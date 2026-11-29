@@ -15,6 +15,7 @@ from sqlalchemy import create_engine, delete, func, inspect, select, text, updat
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
+from server.entities.agent import RejectedAgentRunResponse
 from server.exception import AgentRunConflictError
 from server.service import (
     agent_run_request_queue_service,
@@ -57,6 +58,12 @@ model_config_spec = importlib.util.spec_from_file_location(
 )
 model_config_migration = importlib.util.module_from_spec(model_config_spec)
 model_config_spec.loader.exec_module(model_config_migration)
+
+lifecycle_spec = importlib.util.spec_from_file_location(
+    "lifecycle_migration", MIGRATION_PATH.with_name("0037_request_dispatch_lifecycle.py")
+)
+lifecycle_migration = importlib.util.module_from_spec(lifecycle_spec)
+lifecycle_spec.loader.exec_module(lifecycle_migration)
 
 
 class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
@@ -129,6 +136,7 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(AgentRunRequest.__table__.columns.keys()), {
             "request_id", "uid", "thread_id", "agent_id", "trigger_message_id", "created_at",
             "dispatch_policy", "status", "queue_seq", "agent_request_config",
+            "dispatched_run_id", "dispatched_at", "error", "updated_at",
         })
 
     async def test_run_rollback_preserves_request_and_leaves_message_unbound(self):
@@ -176,7 +184,6 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
 
         self.assertFalse(await self.queue.has_queued_steer_for_thread("thread-1"))
-        self.assertFalse(await self.queue.has_expired_steer_for_run("run-active", grace_seconds=120))
 
         await self.repository.create_agent_run_request(
             request_id="request-steer", uid="user-1", thread_id="thread-1",
@@ -275,6 +282,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             await connection.run_sync(self.migrate, "upgrade")
             await connection.run_sync(self.migrate_queue, "upgrade")
             await connection.run_sync(self.migrate_model_config, "upgrade")
+            await connection.run_sync(self.migrate_lifecycle, "upgrade")
         self.file_id = str(uuid4())
         self.source = f"save/attachments/{self.file_id}"
         self.target = f"save/thread-1/attachments/{self.file_id}"
@@ -333,6 +341,11 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
     def migrate_model_config(connection, action):
         with patch.object(model_config_migration, "op", Operations(MigrationContext.configure(connection))):
             getattr(model_config_migration, action)()
+
+    @staticmethod
+    def migrate_lifecycle(connection, action):
+        with patch.object(lifecycle_migration, "op", Operations(MigrationContext.configure(connection))):
+            getattr(lifecycle_migration, action)()
 
     async def submit(self, request_id="request-1", *, db=None, **changes):
         input_values = {
@@ -393,11 +406,12 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.counts(), (1, 1, 1, 1))
         self.storage.adelete_file.assert_awaited_once_with(attachment_service.ATTACHMENT_BUCKET_NAME, self.source)
 
-    async def test_busy_reject_does_not_save_input(self):
+    async def test_busy_reject_persists_rejected_and_skips_enqueue(self):
         await self.add_blocking_run()
-        with self.assertRaisesRegex(AgentRunConflictError, "正在执行"):
-            await self.submit(dispatch_policy="reject")
-        self.assertEqual(await self.counts(), (0, 0, 1, 0))
+        rejected = await self.submit(dispatch_policy="reject")
+        self.assertIsInstance(rejected, RejectedAgentRunResponse)
+        self.assertEqual(rejected.status, "rejected")
+        self.assertEqual(await self.counts(), (1, 1, 1, 0))
         self.enqueue.assert_not_awaited()
 
     async def promote(self):
@@ -459,11 +473,9 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             await self.submit("req-1")
 
         await self.finish_blocker()
-        async with self.sessions() as db:
-            promoted = await agent_run_request_queue_service.steer_queued_request(
-                db=db, current_user=user, request_id="req-2",
-            )
-            self.assertEqual(promoted.request_id, "req-2")
+        promoted = await self.promote()
+        self.assertIsNotNone(promoted)
+        self.assertEqual(promoted.request_id, "req-2")
 
         async with self.sessions() as db:
             with self.assertRaises(AgentRunConflictError) as conflict:
@@ -520,16 +532,11 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             older = await repo.list_messages(conversation_id=1, limit=1, before_message_id=latest[0].id)
             self.assertEqual(older[0].id, output_id)
 
-    async def test_grace_timeout_uses_queued_steer(self):
-        from datetime import UTC, datetime, timedelta
+    async def test_single_queued_steer_constraint_enforced(self):
         await self.add_blocking_run()
-        await self.submit(dispatch_policy="steer")
-        async with self.sessions() as db:
-            repo = AgentRunRequestQueueRepository(db)
-            self.assertFalse(await repo.has_expired_steer_for_run("blocker", grace_seconds=120))
-            await db.execute(update(AgentRunRequest).values(created_at=datetime.now(UTC) - timedelta(seconds=121)))
-            await db.commit()
-            self.assertTrue(await repo.has_expired_steer_for_run("blocker", grace_seconds=120))
+        await self.submit("req-s1", dispatch_policy="steer")
+        with self.assertRaisesRegex(AgentRunConflictError, "已有等待执行的转向请求"):
+            await self.submit("req-s2", dispatch_policy="steer")
 
     async def test_pending_interaction_rejects_without_input(self):
         await self.add_blocking_run("interrupted")
@@ -585,15 +592,15 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
         self.enqueue.assert_awaited_once()
 
-    async def test_different_requests_concurrently_accept_only_one_input(self):
+    async def test_different_requests_concurrently_accept_only_one_run(self):
         results = await asyncio.wait_for(asyncio.gather(
             self.submit("request-a", dispatch_policy="reject"),
             self.submit("request-b", dispatch_policy="reject"),
             return_exceptions=True,
         ), 15)
         self.assertEqual(sum(isinstance(value, AgentRun) for value in results), 1)
-        self.assertEqual(sum(isinstance(value, AgentRunConflictError) for value in results), 1)
-        self.assertEqual(await self.counts(), (1, 1, 1, 0))
+        self.assertEqual(sum(isinstance(value, RejectedAgentRunResponse) for value in results), 1)
+        self.assertEqual(await self.counts(), (2, 2, 1, 0))
         self.enqueue.assert_awaited_once()
 
     async def test_same_request_across_threads_conflicts_without_duplicate_input(self):
@@ -628,10 +635,12 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({column["name"] for column in columns}, {
                 "request_id", "uid", "thread_id", "agent_id", "trigger_message_id", "created_at",
                 "dispatch_policy", "status", "queue_seq", "agent_request_config",
+                "dispatched_run_id", "dispatched_at", "error", "updated_at",
             })
-            await connection.run_sync(self.migrate_queue, "downgrade")
-            await connection.run_sync(self.migrate_queue, "upgrade")
+            await connection.run_sync(self.migrate_lifecycle, "downgrade")
+            await connection.run_sync(self.migrate_lifecycle, "upgrade")
             self.assertEqual(await connection.scalar(select(AgentRunRequest.request_id)), "request-1")
+            await connection.run_sync(self.migrate_lifecycle, "downgrade")
             await connection.run_sync(self.migrate_model_config, "downgrade")
             await connection.run_sync(self.migrate_queue, "downgrade")
             await connection.run_sync(self.migrate, "downgrade")
@@ -639,6 +648,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             await connection.run_sync(self.migrate, "upgrade")
             await connection.run_sync(self.migrate_queue, "upgrade")
             await connection.run_sync(self.migrate_model_config, "upgrade")
+            await connection.run_sync(self.migrate_lifecycle, "upgrade")
             self.assertEqual(await connection.scalar(select(func.count()).select_from(AgentRunRequest)), 0)
         self.assertEqual((await self.submit()).id, run.id)
 

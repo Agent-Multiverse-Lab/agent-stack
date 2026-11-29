@@ -16,6 +16,7 @@ from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import src.agents.buildin as agent
+from server.service.agent_run_request_queue_service import get_thread_queue_state
 from server.service.input_message_service import AgentInputMsg
 from server.service.langfuse_service import with_langfuse_config
 from server.service.model_message_audit_service import ModelMessageAuditCollector
@@ -238,6 +239,18 @@ async def get_thread_detail(
         thread_id,
         uid=uid,
     )
+    queue_state = await get_thread_queue_state(
+        db=db,
+        uid=uid,
+        thread_id=thread_id,
+        head=queued_requests[0] if queued_requests else None,
+        head_loaded=True,
+        run_repo=run_repository,
+        active_run=active_run,
+        active_run_loaded=True,
+        pending_interaction=pending_interaction_run,
+        pending_interaction_loaded=True,
+    )
     pending_interaction = None
     if pending_interaction_run is not None:
         interrupt_value = dict(pending_interaction_run.run_metadata or {}).get(
@@ -312,6 +325,7 @@ async def get_thread_detail(
             }
             for item in queued_requests
         ],
+        "queue_state": queue_state.model_dump(),
     }
 
 
@@ -438,6 +452,10 @@ async def delete_thread(
         uid=uid,
     ):
         raise ThreadConflictError("当前对话仍有未结束的 Agent Run")
+
+    queue_repo = AgentRunRequestQueueRepository(db)
+    for item in conversation_tree:
+        await queue_repo.cancel_all_queued_for_thread(str(item.thread_id), uid=uid)
 
     await conversations.soft_delete_tree(
         conversation_ids=conversation_ids,
@@ -1172,7 +1190,7 @@ async def save_message_from_langgraph_state(
     )
 
     agent_run_repo = AgentRunRepository(db)
-    locked_run = await agent_run_repo.lock_for_output_update(run_id, worker_id=worker_id)
+    await agent_run_repo.lock_for_output_update(run_id, worker_id=worker_id)
 
     saved_ai_message: Message | None = None
     for message in checkpoint.values.get("messages", []):
@@ -1213,18 +1231,8 @@ async def save_message_from_langgraph_state(
             worker_id=worker_id,
         )
 
-    stop_reason = None
-    if interrupt_message is None and (
-        checkpoint.values.get("steered_run_id") == run_id
-        or await AgentRunRequestQueueRepository(db).has_queued_steer_for_thread(thread_id)
-    ):
-        stop_reason = "steered"
-        locked_run.run_metadata = {**dict(locked_run.run_metadata or {}), "stop_reason": stop_reason}
-        if saved_ai_message is not None:
-            saved_ai_message.msg_metadata = {**dict(saved_ai_message.msg_metadata or {}), "stop_reason": stop_reason}
-
     await db.commit()
-    return stop_reason
+    return None
 
 
 def _build_ask_human_interrupt(

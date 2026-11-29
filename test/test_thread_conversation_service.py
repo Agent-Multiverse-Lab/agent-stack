@@ -102,6 +102,7 @@ class FakeAgentRunRepository:
         self.has_active = False
         self.active_run = None
         self.pending_interaction_run = None
+        self.latest_top_level_run = None
 
     async def get_by_ids_for_conversation(self, **values):
         """返回预设 Run 映射。"""
@@ -121,15 +122,23 @@ class FakeAgentRunRepository:
     async def get_pending_interaction_run(self, **_values):
         return self.pending_interaction_run
 
+    async def get_latest_top_level_for_thread(self, **_values):
+        return self.latest_top_level_run
+
 
 class FakeAgentRunRequestQueueRepository:
     """在内存中模拟 AgentRunRequestQueue Repository。"""
 
     def __init__(self) -> None:
         self.queued: list[SimpleNamespace] = []
+        self.cancelled_threads: list[tuple[str, str]] = []
 
     async def list_queued_for_thread(self, _thread_id: str, *, uid: str):
         return [item for item in self.queued if getattr(item, "uid", uid) == uid]
+
+    async def cancel_all_queued_for_thread(self, thread_id: str, *, uid: str) -> int:
+        self.cancelled_threads.append((thread_id, uid))
+        return 0
 
 
 class FakeMessageAttachmentRepository:
@@ -632,6 +641,10 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             thread_id="thread-1",
         )
         self.assertEqual([1, 2], self.conversations.deleted_ids)
+        self.assertEqual(
+            [("thread-1", "user-1"), ("thread-2", "user-1")],
+            self.requests.cancelled_threads,
+        )
 
     def test_router_exposes_thread_crud(self) -> None:
         """Router 暴露统一 Thread 资源的 CRUD 方法。"""

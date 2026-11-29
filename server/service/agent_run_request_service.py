@@ -7,9 +7,13 @@ from typing import Any, Literal
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.entities.agent import QueuedAgentRunResponse
+from server.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 from server.exception import AgentRunConflictError
-from server.service.agent_run_request_queue_service import enqueue_committed_run
+from server.service.agent_run_request_queue_service import (
+    dispatch_head_in_transaction,
+    enqueue_committed_run,
+    is_steerable_run,
+)
 from server.service.arq_queue_servcie import enqueue_agent_run
 from server.service.attachment_service import (
     attachment_file_ids,
@@ -57,13 +61,14 @@ async def create_agent_run_request(
     model_spec: str | None = None,
     image_content: str | None,
     dispatch_policy: str,
-    active_run: AgentRun | None,
+    active_run: AgentRun | None = None,
     copied_objects: list[tuple[str, str]],
-) -> AgentRunRequest:
-    """在会话行锁事务内校验模型、准备输入消息与附件，并持久化 AgentRunRequest。"""
+    reject_without_dispatch: bool = False,
+    reject_error: str | None = None,
+) -> tuple[AgentRunRequest, str | None]:
+    """在会话行锁事务内校验输入、准备消息与附件，并以 queued 或 rejected 落库。"""
     if model_spec is not None and model_spec != "" and not isinstance(model_spec, str):
         raise ValueError("所选模型必须是字符串")
-    # 运行配置由 Request/Run 持有，其余输入属性归 Message。
     msg_metadata = {
         key: value
         for key, value in request_metadata.items()
@@ -80,25 +85,24 @@ async def create_agent_run_request(
     )
     if agent is None:
         raise LookupError("智能体不存在或已停用")
+
     conversation_repo = ConversationRepository(db)
-    conversation_metadata = dict(conversation.conversation_metadata or {})
-    selected_model = (
-        model_spec
-        if (model_spec is not None and model_spec != "")
-        else conversation_metadata.get("model_spec")
-    )
-    resolved_model = await get_enabled_model(db, selected_model, category="chat")
-    if conversation_metadata.get("model_spec") != resolved_model.model_ref:
-        conversation_metadata["model_spec"] = resolved_model.model_ref
-        await conversation_repo.update_conversation(
-            conversation,
-            title=conversation.title,
-            conversation_metadata=conversation_metadata,
+    resolved_model_ref: str | None = None
+    attachments = []
+    if not reject_without_dispatch:
+        conversation_metadata = dict(conversation.conversation_metadata or {})
+        selected_model = (
+            model_spec
+            if (model_spec is not None and model_spec != "")
+            else conversation_metadata.get("model_spec")
         )
-    attachments, new_copied = await prepare_message_attachments(
-        db, user_id=user_id, thread_id=thread_id, file_ids=file_ids
-    )
-    copied_objects.extend(new_copied)
+        resolved_model = await get_enabled_model(db, selected_model, category="chat")
+        resolved_model_ref = resolved_model.model_ref
+        attachments, new_copied = await prepare_message_attachments(
+            db, user_id=user_id, thread_id=thread_id, file_ids=file_ids
+        )
+        copied_objects.extend(new_copied)
+
     message = await conversation_repo.create_agent_input_message(
         conversation_id=int(conversation.id),
         content=input_message.content,
@@ -107,14 +111,27 @@ async def create_agent_run_request(
         request_id=request_id,
         msg_metadata=input_message.msg_metadata,
     )
+    if reject_without_dispatch:
+        message.status = "rejected"
+        request = await AgentRunRequestRepository(db).create_agent_run_request(
+            request_id=request_id,
+            uid=uid,
+            thread_id=thread_id,
+            agent_id=agent_id,
+            trigger_message_id=int(message.id),
+            dispatch_policy=dispatch_policy,
+            agent_request_config={},
+            status="rejected",
+            queue_seq=None,
+            error=reject_error,
+        )
+        return request, None
+
     await MessageAttachmentRepository(db).create_links(
         message_id=int(message.id), attachments=attachments
     )
-    queue_seq = (
-        await AgentRunRequestQueueRepository(db).get_next_queue_seq(thread_id)
-        if active_run is not None
-        else None
-    )
+    message.status = "queued"
+    queue_seq = await AgentRunRequestQueueRepository(db).get_next_queue_seq(thread_id)
     request = await AgentRunRequestRepository(db).create_agent_run_request(
         request_id=request_id,
         uid=uid,
@@ -122,13 +139,28 @@ async def create_agent_run_request(
         agent_id=agent_id,
         trigger_message_id=int(message.id),
         dispatch_policy=dispatch_policy,
-        agent_request_config={"model_spec": resolved_model.model_ref},
-        status="queued" if active_run is not None else "dispatched",
+        agent_request_config={"model_spec": resolved_model_ref},
+        status="queued",
         queue_seq=queue_seq,
     )
-    if active_run is not None:
-        message.status = "queued"
-    return request
+    return request, resolved_model_ref
+
+
+async def _bind_conversation_model(
+    conversation_repo: ConversationRepository,
+    conversation: Conversation,
+    model_ref: str | None,
+) -> None:
+    if not model_ref:
+        return
+    conversation_metadata = dict(conversation.conversation_metadata or {})
+    if conversation_metadata.get("model_spec") != model_ref:
+        conversation_metadata["model_spec"] = model_ref
+        await conversation_repo.update_conversation(
+            conversation,
+            title=conversation.title,
+            conversation_metadata=conversation_metadata,
+        )
 
 
 async def submit_agent_run_request(
@@ -136,8 +168,8 @@ async def submit_agent_run_request(
     db: AsyncSession,
     current_user: User,
     request_input: SubmitAgentRunRequestInput,
-) -> AgentRun | QueuedAgentRunResponse:
-    """持会话锁接收并分发请求，提交后才入 ARQ。"""
+) -> AgentRun | QueuedAgentRunResponse | RejectedAgentRunResponse:
+    """持会话锁统一先入队再尝试队头派发，提交后才投递 ARQ。"""
     query = request_input.query
     agent_id = request_input.agent_id
     thread_id = request_input.thread_id
@@ -154,6 +186,7 @@ async def submit_agent_run_request(
         raise ValueError("普通创建接口要求 request_metadata.type 为 chat")
     if dispatch_policy not in {"enqueue", "reject", "steer"}:
         raise ValueError("无效的分发策略")
+
     uid, user_id = str(current_user.uid), int(current_user.id)
     request_id = str(request_metadata.get("request_id") or uuid.uuid4())
     conversation_repo = ConversationRepository(db)
@@ -161,6 +194,9 @@ async def submit_agent_run_request(
     request_queue_repo = AgentRunRequestQueueRepository(db)
     agent_run_repo = AgentRunRepository(db)
     copied_objects: list[tuple[str, str]] = []
+    dispatched_to_enqueue: AgentRun | None = None
+    result: AgentRun | QueuedAgentRunResponse | RejectedAgentRunResponse
+
     try:
         conversation = await conversation_repo.get_conversation_by_thread_id_for_user(
             thread_id=thread_id, user_id=uid, for_update=True,
@@ -169,7 +205,10 @@ async def submit_agent_run_request(
             raise LookupError("当前会话不存在或已删除")
         if conversation.agent_id != agent_id:
             raise ValueError("当前会话未绑定所选智能体")
-        agent_run_request = await agent_run_request_repo.get_run_request_by_request_id(request_id)
+
+        agent_run_request = await agent_run_request_repo.get_run_request_by_request_id(
+            request_id
+        )
         existing_run = await agent_run_repo.get_run_by_request_id(request_id)
         for record in (agent_run_request, existing_run):
             if record is not None and (
@@ -183,22 +222,32 @@ async def submit_agent_run_request(
                 raise AgentRunConflictError("request_id 已被其他请求使用")
             await db.commit()
             return existing_run
+
         active_run = await agent_run_repo.get_latest_active_for_thread(
             uid=uid, thread_id=thread_id
         )
-        if agent_run_request is not None and agent_run_request.status == "queued":
-            position = await request_queue_repo.get_queue_position(
-                thread_id, request_id, uid=uid,
-            )
-            result = QueuedAgentRunResponse.from_request(
-                agent_run_request,
-                active_run,
-                queue_position=position,
-            )
-            await db.commit()
-            return result
-        if agent_run_request is not None and agent_run_request.status == "cancelled":
-            raise AgentRunConflictError("请求已从等待区取消")
+        if agent_run_request is not None:
+            status = str(agent_run_request.status)
+            if status == "queued":
+                position = await request_queue_repo.get_queue_position_for(
+                    agent_run_request
+                )
+                queued_view = QueuedAgentRunResponse.from_request(
+                    agent_run_request,
+                    active_run,
+                    queue_position=position,
+                )
+                await db.commit()
+                return queued_view
+            if status == "rejected":
+                rejected_view = RejectedAgentRunResponse.from_request(agent_run_request)
+                await db.commit()
+                return rejected_view
+            if status == "cancelled":
+                raise AgentRunConflictError("请求已从等待区取消")
+            if status == "failed":
+                raise AgentRunConflictError(agent_run_request.error or "请求派发失败")
+
         if (
             await agent_run_repo.get_pending_interaction_run(
                 uid=uid, thread_id=thread_id
@@ -206,11 +255,27 @@ async def submit_agent_run_request(
             is not None
         ):
             raise AgentRunConflictError("当前会话有待回答的问题")
-        if active_run is not None and dispatch_policy == "reject":
-            raise AgentRunConflictError("当前会话有正在执行的任务")
+
+        existing_head = await request_queue_repo.peek_queue_head_for_thread(thread_id)
+        if dispatch_policy == "steer":
+            if not is_steerable_run(active_run):
+                raise AgentRunConflictError("当前运行不支持转向")
+            if (
+                await request_queue_repo.get_pending_steer_for_thread(thread_id)
+                is not None
+            ):
+                raise AgentRunConflictError("当前会话已有等待执行的转向请求")
+
+        reject_without_dispatch = dispatch_policy == "reject" and (
+            active_run is not None or existing_head is not None
+        )
+        reject_error = (
+            "当前会话有正在执行或排队中的任务" if reject_without_dispatch else None
+        )
+
         created_now = agent_run_request is None
         if created_now:
-            agent_run_request = await create_agent_run_request(
+            agent_run_request, resolved_model_ref = await create_agent_run_request(
                 db=db,
                 conversation=conversation,
                 uid=uid,
@@ -225,34 +290,61 @@ async def submit_agent_run_request(
                 dispatch_policy=dispatch_policy,
                 active_run=active_run,
                 copied_objects=copied_objects,
-            )
-        if agent_run_request.status == "queued":
-            position = await request_queue_repo.get_queue_position(
-                thread_id, request_id, uid=uid,
-            )
-            result: AgentRun | QueuedAgentRunResponse = QueuedAgentRunResponse.from_request(
-                agent_run_request,
-                active_run,
-                queue_position=position,
+                reject_without_dispatch=reject_without_dispatch,
+                reject_error=reject_error,
             )
         else:
-            run_metadata = {
-                **dict(agent_run_request.agent_request_config),
-                "request_id": str(agent_run_request.request_id),
-            }
-            if not created_now:
-                await get_enabled_model(db, run_metadata["model_spec"], category="chat")
-            result = await request_queue_repo.dispatch_request_to_run(
-                request=agent_run_request,
-                conversation=conversation,
-                run_metadata=run_metadata,
+            resolved_model_ref = dict(agent_run_request.agent_request_config or {}).get(
+                "model_spec"
+            )
+
+        if reject_without_dispatch:
+            result = RejectedAgentRunResponse.from_request(agent_run_request)
+            await db.commit()
+            return result
+
+        if dispatch_policy != "reject":
+            await _bind_conversation_model(
+                conversation_repo, conversation, resolved_model_ref
+            )
+
+        dispatched_run, _ = await dispatch_head_in_transaction(
+            db=db,
+            conversation=conversation,
+            allow_paused=False,
+            expected_request_id=request_id if dispatch_policy == "reject" else None,
+            skip_model_check_request_id=request_id if created_now else None,
+        )
+        if dispatched_run is not None and str(dispatched_run.request_id) == request_id:
+            if dispatch_policy == "reject":
+                await _bind_conversation_model(
+                    conversation_repo, conversation, resolved_model_ref
+                )
+            dispatched_to_enqueue = dispatched_run
+            result = dispatched_run
+        elif dispatch_policy == "reject":
+            await request_queue_repo.mark_rejected(
+                request_id, error="当前会话有正在执行或排队中的任务"
+            )
+            result = RejectedAgentRunResponse.from_request(agent_run_request)
+        else:
+            if dispatched_run is not None:
+                dispatched_to_enqueue = dispatched_run
+            position = await request_queue_repo.get_queue_position_for(
+                agent_run_request
+            )
+            result = QueuedAgentRunResponse.from_request(
+                agent_run_request,
+                dispatched_run or active_run,
+                queue_position=position,
             )
         await db.commit()
     except IntegrityError:
         await db.rollback()
         await delete_copied_targets(copied_objects)
-        # 不同会话的同名 request 不共用会话锁，主键唯一约束决定胜者。
-        agent_run_request_record = await agent_run_request_repo.get_run_request_by_request_id(request_id)
+        agent_run_request_record = (
+            await agent_run_request_repo.get_run_request_by_request_id(request_id)
+        )
         if agent_run_request_record is not None:
             await db.rollback()
             raise AgentRunConflictError("request_id 已被其他请求使用") from None
@@ -261,9 +353,16 @@ async def submit_agent_run_request(
         await db.rollback()
         await delete_copied_targets(copied_objects)
         raise
+
+    if isinstance(result, RejectedAgentRunResponse):
+        await delete_copied_targets(copied_objects)
+        return result
+
     await delete_copied_sources(copied_objects)
-    return (
-        result
-        if isinstance(result, QueuedAgentRunResponse)
-        else await enqueue_committed_run(db, result, enqueue_fn=enqueue_agent_run)
-    )
+    if dispatched_to_enqueue is not None:
+        enqueued_run = await enqueue_committed_run(
+            db, dispatched_to_enqueue, enqueue_fn=enqueue_agent_run
+        )
+        if isinstance(result, AgentRun):
+            return enqueued_run
+    return result

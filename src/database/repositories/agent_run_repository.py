@@ -505,6 +505,33 @@ class AgentRunRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_latest_top_level_for_thread(
+        self,
+        *,
+        uid: str,
+        thread_id: str,
+    ) -> AgentRun | None:
+        """查询当前会话最近一条顶层 chat/resume Run，用于派生等待区状态。"""
+        result = await self.session.execute(
+            select(AgentRun)
+            .join(Conversation, Conversation.id == AgentRun.conversation_id)
+            .where(
+                AgentRun.uid == uid,
+                AgentRun.thread_id == thread_id,
+                AgentRun.run_type.in_(("chat", "resume")),
+                Conversation.uid == uid,
+                Conversation.thread_id == thread_id,
+                Conversation.deleted_at.is_(None),
+            )
+            .order_by(
+                AgentRun.created_at.desc(),
+                func.coalesce(AgentRun.finished_at, AgentRun.created_at).desc(),
+            )
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     async def get_pending_interaction_run(
         self,
         *,

@@ -1,6 +1,8 @@
 """agent_run_request_service 的 SQLite 单元测试。"""
 
 import unittest
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -8,7 +10,7 @@ from uuid import uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from server.entities.agent import QueuedAgentRunResponse
+from server.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 from server.exception import AgentRunConflictError
 from server.service import (
     agent_run_request_queue_service,
@@ -57,6 +59,11 @@ def _sqlite_async_adapter(db: Session):
 
         async def rollback(self):
             db.rollback()
+
+        @asynccontextmanager
+        async def begin_nested(self):
+            with db.begin_nested():
+                yield
 
     return AsyncSessionAdapter()
 
@@ -243,7 +250,9 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         request = self.db.get(AgentRunRequest, "req-idle")
         self.assertEqual(request.agent_request_config, {"model_spec": "test:switched"})
         self.assertEqual(request.status, "dispatched")
-        self.assertIsNone(request.queue_seq)
+        self.assertEqual(request.queue_seq, 1)
+        self.assertEqual(request.dispatched_run_id, run.id)
+        self.assertIsNotNone(request.dispatched_at)
         message = self.db.get(Message, request.trigger_message_id)
         self.assertEqual(message.status, "completed")
         self.assertEqual(message.agent_run_id, run.id)
@@ -277,7 +286,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             agent_status="running",
         )
         copied: list[tuple[str, str]] = []
-        queued_req = await agent_run_request_service.create_agent_run_request(
+        queued_req, resolved_model_ref = await agent_run_request_service.create_agent_run_request(
             db=self.session,
             conversation=conversation,
             uid="user-1",
@@ -293,6 +302,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             copied_objects=copied,
         )
         self.db.commit()
+        self.assertEqual(resolved_model_ref, "test:initial")
         self.assertEqual(copied, [(self.source, self.target)])
         self.assertEqual(queued_req.status, "queued")
         self.assertEqual(queued_req.queue_seq, 1)
@@ -326,6 +336,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                 request_id="req-enq",
                 model_spec="test:initial",
                 queue_position=1,
+                request_events_url="/api/agent/runs/requests/req-enq/events",
             ),
         )
 
@@ -339,6 +350,17 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(steered.model_spec, "test:switched")
         self.assertEqual(steered.queue_position, 1)
         self.assertEqual(steered.steering_run_id, "blocker")
+        self.assertEqual(
+            steered.request_events_url, "/api/agent/runs/requests/req-steer/events"
+        )
+
+        # 同线程第二条 steer 返回冲突
+        with self.assertRaisesRegex(AgentRunConflictError, "已有等待执行的转向请求"):
+            await self._submit(
+                query="urgent-2",
+                request_metadata={"type": "chat", "request_id": "req-steer-2"},
+                dispatch_policy="steer",
+            )
 
         retried = await self._submit(
             query="ignored-retry",
@@ -363,7 +385,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.enqueue_mock.assert_not_awaited()
 
-    async def test_busy_reject_and_pending_interaction_raise_conflict(self):
+    async def test_busy_reject_persists_rejected_and_pending_interaction_raises_conflict(self):
         blocker = await AgentRunRepository(self.session).create_run(
             run_id="blocker",
             thread_id="thread-1",
@@ -376,9 +398,31 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.db.commit()
 
-        with self.assertRaisesRegex(AgentRunConflictError, "正在执行"):
-            await self._submit(dispatch_policy="reject")
-        self.assertEqual(self._counts(), (0, 0, 1, 0))
+        rejected = await self._submit(
+            model_spec="test:switched",
+            request_metadata={
+                "type": "chat",
+                "request_id": "req-rejected",
+                "attachment_file_ids": [self.file_id],
+            },
+            dispatch_policy="reject",
+        )
+        self.assertIsInstance(rejected, RejectedAgentRunResponse)
+        self.assertEqual(rejected.status, "rejected")
+        self.assertEqual(rejected.request_id, "req-rejected")
+        self.assertEqual(self._counts(), (1, 1, 1, 0))
+        self.storage.acopy_file.assert_not_awaited()
+        self.assertEqual(
+            self.db.get(Conversation, 1).conversation_metadata["model_spec"],
+            "test:initial",
+        )
+        # 幂等重放返回同一 rejected 视图
+        replayed = await self._submit(
+            request_metadata={"type": "chat", "request_id": "req-rejected"},
+            dispatch_policy="reject",
+        )
+        self.assertEqual(replayed, rejected)
+        self.assertEqual(self._counts(), (1, 1, 1, 0))
 
         blocker.agent_status = "interrupted"
         self.db.commit()
@@ -388,8 +432,93 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     request_metadata={"type": "chat", "request_id": f"req-{policy}"},
                     dispatch_policy=policy,
                 )
-        self.assertEqual(self._counts(), (0, 0, 1, 0))
+        self.assertEqual(self._counts(), (1, 1, 1, 0))
         self.enqueue_mock.assert_not_awaited()
+
+    async def test_paused_queue_blocks_bypass_and_steer_requires_running_chat_run(self):
+        failed_run = await AgentRunRepository(self.session).create_run(
+            run_id="run-failed",
+            thread_id="thread-1",
+            conversation_id=1,
+            uid="user-1",
+            agent_slug="leader",
+            request_id="req-0",
+            trigger_message_id=None,
+            agent_status="failed",
+        )
+        failed_at = datetime.now(UTC)
+        failed_run.finished_at = failed_at
+        old_msg = Message(conversation_id=1, role="user", content="older", status="queued")
+        self.db.add(old_msg)
+        self.db.flush()
+        old_req = await AgentRunRequestRepository(self.session).create_agent_run_request(
+            request_id="req-old",
+            uid="user-1",
+            thread_id="thread-1",
+            agent_id="leader",
+            trigger_message_id=old_msg.id,
+            dispatch_policy="enqueue",
+            status="queued",
+            queue_seq=1,
+            agent_request_config={"model_spec": "test:initial"},
+        )
+        old_req.created_at = failed_at - timedelta(seconds=5)
+        self.db.commit()
+
+        # 空闲但队列非空且 paused：enqueue 必须排在队尾，不能越过旧队头插队
+        queued_next = await self._submit(
+            query="newer",
+            request_metadata={"type": "chat", "request_id": "req-newer"},
+            dispatch_policy="enqueue",
+        )
+        self.assertIsInstance(queued_next, QueuedAgentRunResponse)
+        self.assertEqual(queued_next.queue_position, 2)
+        self.enqueue_mock.assert_not_awaited()
+
+        # 空闲但队列非空：reject 必须拒绝落库，不能插队
+        rejected = await self._submit(
+            query="reject-me",
+            request_metadata={"type": "chat", "request_id": "req-rej-paused"},
+            dispatch_policy="reject",
+        )
+        self.assertIsInstance(rejected, RejectedAgentRunResponse)
+        self.enqueue_mock.assert_not_awaited()
+
+        # 空闲/paused 下提交 steer 返回 409
+        with self.assertRaisesRegex(AgentRunConflictError, "不支持转向"):
+            await self._submit(
+                query="steer-paused",
+                request_metadata={"type": "chat", "request_id": "req-steer-paused"},
+                dispatch_policy="steer",
+            )
+
+        # pending 或 resume Run 均不可被 steer
+        pending_run = await AgentRunRepository(self.session).create_run(
+            run_id="run-pending",
+            thread_id="thread-2",
+            conversation_id=2,
+            uid="user-1",
+            agent_slug="leader",
+            request_id="req-t2-p",
+            trigger_message_id=None,
+            agent_status="pending",
+        )
+        self.db.commit()
+        with self.assertRaisesRegex(AgentRunConflictError, "不支持转向"):
+            await self._submit(
+                thread_id="thread-2",
+                request_metadata={"type": "chat", "request_id": "req-steer-pending"},
+                dispatch_policy="steer",
+            )
+        pending_run.agent_status = "running"
+        pending_run.run_type = "resume"
+        self.db.commit()
+        with self.assertRaisesRegex(AgentRunConflictError, "不支持转向"):
+            await self._submit(
+                thread_id="thread-2",
+                request_metadata={"type": "chat", "request_id": "req-steer-resume"},
+                dispatch_policy="steer",
+            )
 
     async def test_idempotency_conflicts_and_validation(self):
         with self.assertRaises(ValueError):

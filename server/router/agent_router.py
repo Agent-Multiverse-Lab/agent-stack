@@ -8,8 +8,11 @@ from server.entities.agent import (
     AgentContext,
     AgentResponse,
     AgentRunCreateRequest,
+    AgentRunRequestViewResponse,
     AgentUpdateRequest,
     QueuedAgentRunResponse,
+    RejectedAgentRunResponse,
+    ThreadQueueSnapshotResponse,
 )
 from server.exception import AgentRunConflictError
 from server.service import (
@@ -132,6 +135,8 @@ async def create_agent_run(
 
     if isinstance(run, QueuedAgentRunResponse):
         return JSONResponse(status_code=202, content=run.model_dump())
+    if isinstance(run, RejectedAgentRunResponse):
+        return run.model_dump()
 
     return {
         "run_id": run.id,
@@ -154,6 +159,126 @@ def _conflict_response(exc: AgentRunConflictError) -> JSONResponse:
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=str(exc),
+    )
+
+
+@agent_router.get(
+    "/threads/{thread_id}/requests",
+    response_model=ThreadQueueSnapshotResponse,
+)
+async def list_thread_queued_requests(
+    thread_id: str,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+) -> ThreadQueueSnapshotResponse:
+    """读取会话当前等待区请求列表与派生队列状态。"""
+    try:
+        return await agent_run_request_queue_service.get_thread_queue_snapshot(
+            db=db,
+            uid=current_user.uid,
+            thread_id=thread_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+
+@agent_router.post("/threads/{thread_id}/requests/continue")
+async def continue_thread_queued_requests(
+    thread_id: str,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+):
+    """在 paused 状态下按队头顺序恢复派发并投入 ARQ。"""
+    if not config.enable_run_queue:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="请开启 ARQ 队列模式",
+        )
+    try:
+        run = await agent_run_request_queue_service.continue_thread_queue(
+            db=db,
+            current_user=current_user,
+            thread_id=thread_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except AgentRunConflictError as exc:
+        return _conflict_response(exc)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "run_id": run.id,
+        "thread_id": run.thread_id,
+        "status": run.agent_status,
+        "request_id": run.request_id,
+        "model_spec": run.run_metadata["model_spec"],
+        "stream_url": (
+            f"/api/agent/runs/{run.id}/events?thread_id={run.thread_id}"
+        ),
+    }
+
+
+@agent_router.get(
+    "/runs/requests/{request_id}",
+    response_model=AgentRunRequestViewResponse,
+)
+async def get_agent_run_request(
+    request_id: str,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+) -> AgentRunRequestViewResponse:
+    """按 request_id 查询当前用户的请求视图。"""
+    result = await agent_run_request_queue_service.get_request_view(
+        db=db,
+        uid=current_user.uid,
+        request_id=request_id,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="等待区请求不存在",
+        )
+    return result
+
+
+@agent_router.get("/runs/requests/{request_id}/events")
+async def stream_agent_run_request_events(
+    request_id: str,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+):
+    """订阅等待区请求的 SSE 事件流（queued 位置变化、run_created 或终态）。"""
+    existing = await agent_run_request_queue_service.get_request_view(
+        db=db,
+        uid=current_user.uid,
+        request_id=request_id,
+    )
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="等待区请求不存在",
+        )
+
+    return StreamingResponse(
+        agent_run_request_queue_service.stream_request_events(
+            request_id=request_id,
+            current_uid=current_user.uid,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -185,7 +310,7 @@ async def steer_queued_agent_run_request(
     current_user: AuthenticatedUser,
     db: AsyncSession = Depends(get_db),
 ):
-    """将等待区请求原地升级为 steer，或在会话空闲时就地晋升执行。"""
+    """将等待区请求原地升级为 steer（仅允许存在运行中的 chat Run）。"""
     if not config.enable_run_queue:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -211,19 +336,7 @@ async def steer_queued_agent_run_request(
             detail=str(exc),
         ) from exc
 
-    if isinstance(result, QueuedAgentRunResponse):
-        return JSONResponse(status_code=202, content=result.model_dump())
-
-    return {
-        "run_id": result.id,
-        "thread_id": result.thread_id,
-        "status": result.agent_status,
-        "request_id": result.request_id,
-        "model_spec": result.run_metadata["model_spec"],
-        "stream_url": (
-            f"/api/agent/runs/{result.id}/events?thread_id={result.thread_id}"
-        ),
-    }
+    return JSONResponse(status_code=202, content=result.model_dump())
 
 
 @agent_router.post("/runs/{interrupted_run_id}/resume")

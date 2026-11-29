@@ -12,7 +12,10 @@ from arq.worker import RetryJob, func
 from sqlalchemy import select
 
 import src.agents.buildin as agent
-from server.service.agent_run_request_queue_service import dispatch_next_queued_request
+from server.service.agent_run_request_queue_service import (
+    dispatch_next_queued_request,
+    recover_ready_queued_requests,
+)
 from server.service.arq_queue_servcie import (
     RUN_REDIS_TTL_SECONDS,
     clear_agent_run_cancel_signal,
@@ -35,7 +38,6 @@ from src.database.models import AgentRun, Message, User
 from src.database.repositories import (
     AgentRepository,
     AgentRunRepository,
-    AgentRunRequestQueueRepository,
 )
 from src.database.repositories.agent_run_repository import (
     AGENT_RUN_TERMINAL_STATUSES,
@@ -55,7 +57,6 @@ WORKER_ID = f"worker-{uuid4().hex}"
 # Run lease：认领时写入 120 秒租约，每 30 秒续期；失去租约的 Worker 必须停止
 # 执行，过期 Run 由扫描任务收敛为终态。
 RUN_LEASE_SECONDS = 120.0
-STEER_GRACE_SECONDS = 120.0
 RUN_HEARTBEAT_SECONDS = 30.0
 LEASE_REAPER_INTERVAL_SECONDS = 30.0
 LEASE_REAPER_CTX_KEY = "lease_reaper"
@@ -82,7 +83,6 @@ class AgentRunController:
     run_id: str
     worker_id: str = ""
     lease_lost: bool = field(default=False, init=False)
-    steer_cancelled: bool = field(default=False, init=False)
     _cancel_event: asyncio.Event = field(
         default_factory=asyncio.Event,
         init=False,
@@ -151,15 +151,6 @@ class AgentRunController:
                 return
             try:
                 renewed = await _renew_run_lease(self.run_id, self.worker_id)
-                if renewed:
-                    async with postgres_manager.get_async_session_context() as db:
-                        steer_expired = await AgentRunRequestQueueRepository(db).has_expired_steer_for_run(
-                            self.run_id, grace_seconds=STEER_GRACE_SECONDS,
-                        )
-                    if steer_expired:
-                        self.steer_cancelled = True
-                        self._cancel_event.set()
-                        return
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -238,6 +229,7 @@ async def worker_startup(ctx) -> None:
         await postgres_manager.setup_langgraph_persistence()
         await ensure_agents_exist()
         await reconcile_expired_run_leases(terminate_active=True)
+        await recover_ready_queued_requests()
         ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper())
     except Exception:
         logger.exception("Worker 启动资源初始化失败")
@@ -327,6 +319,7 @@ async def _run_lease_reaper() -> None:
         await asyncio.sleep(LEASE_REAPER_INTERVAL_SECONDS)
         try:
             await reconcile_expired_run_leases()
+            await recover_ready_queued_requests()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -685,6 +678,15 @@ async def process_agent_run(ctx, run_id: str):
         # agent_status 是当前 Run 生命周期的唯一状态字段。
         initial_status = str(agent_run_event.agent_status)
         if initial_status in AGENT_RUN_TERMINAL_STATUSES:
+            if initial_status == "completed":
+                try:
+                    await dispatch_next_queued_request(str(agent_run_event.thread_id))
+                except Exception:
+                    logger.exception(
+                        "补派发已完成 Run 对应的等待区请求失败：thread_id=%s run_id=%s",
+                        agent_run_event.thread_id,
+                        run_id,
+                    )
             return {"run_id": run_id, "status": initial_status}
 
         running_run = await set_run_running(run_id, worker_id=worker_id)
@@ -894,7 +896,7 @@ async def process_agent_run(ctx, run_id: str):
                             agent_status, changed = await finalize_run(
                                 run_id,
                                 worker_id=worker_id,
-                                status="cancelled" if strem_agent_chunk.get("stop_reason") == "steered" else "completed",
+                                status="completed",
                                 thread_id=str(thread_id),
                                 payload=strem_agent_chunk,
                             )
@@ -962,15 +964,6 @@ async def process_agent_run(ctx, run_id: str):
                     status="cancelled",
                     thread_id=str(thread_id),
                 )
-                if changed and getattr(run_controller, "steer_cancelled", False):
-                    try:
-                        await dispatch_next_queued_request(str(thread_id))
-                    except Exception:
-                        logger.exception(
-                            "派发等待区下一条请求失败：thread_id=%s run_id=%s",
-                            thread_id,
-                            run_id,
-                        )
                 return agent_status, changed
             logger.warning("Agent run 基础设施取消（超时或 Worker 退出）：run_id=%s", run_id)
             return await finalize_run(

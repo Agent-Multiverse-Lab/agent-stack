@@ -182,7 +182,7 @@ class ConversationRepository:
         history_time = func.coalesce(AgentRun.created_at, Message.created_at)
         statement = select(Message).outerjoin(AgentRun, AgentRun.id == Message.agent_run_id).where(
             Message.conversation_id == conversation_id,
-            Message.status.not_in(("queued", "cancelled")),
+            Message.status.not_in(("queued", "cancelled", "rejected", "failed")),
             # 已结束的审计操作也是执行过程；running 行仍由 SSE 恢复。
             or_(
                 func.coalesce(Message.message_type, "text").not_in(AUDIT_MESSAGE_TYPES),
@@ -413,6 +413,38 @@ class ConversationRepository:
             update(Message)
             .where(
                 Message.id == message_id,
+                Message.status == "queued",
+                Message.agent_run_id.is_(None),
+            )
+            .values(status="cancelled")
+        )
+        await self.session.flush()
+
+    async def mark_queued_input_message_status(
+        self, message_id: int, *, status: str
+    ) -> None:
+        """将尚未绑定 Run 的排队输入消息收敛为 failed/rejected/cancelled。"""
+        if status not in {"cancelled", "rejected", "failed"}:
+            raise ValueError(f"不支持的未派发输入消息终态：{status}")
+        await self.session.execute(
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.status == "queued",
+                Message.agent_run_id.is_(None),
+            )
+            .values(status=status)
+        )
+        await self.session.flush()
+
+    async def cancel_queued_input_messages(self, message_ids: Sequence[int]) -> None:
+        """批量软取消尚未绑定 Run 的排队输入消息。"""
+        if not message_ids:
+            return
+        await self.session.execute(
+            update(Message)
+            .where(
+                Message.id.in_(message_ids),
                 Message.status == "queued",
                 Message.agent_run_id.is_(None),
             )
