@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 
+from server.entities.model import ModelProviderResponse
 from server.router.model_provider_router import router
 from server.utils.auth import get_current_user, is_admin_user
 from src.configs import config
@@ -91,6 +92,124 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 "ollama",
                 base_url="http://localhost:11434/v1",
             )
+
+    async def test_response_has_api_key_resolves_environment_and_config_references(self):
+        stored = await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        for env_key, config_key, expected in (
+            ("", "", False),
+            ("fake-env-secret", "", True),
+            (None, "fake-config-secret", True),
+        ):
+            with self.subTest(has_env=bool(env_key), has_config=bool(config_key)), patch.dict(
+                os.environ,
+            ), patch.object(config, "dashscope_api_key", config_key):
+                if env_key is None:
+                    os.environ.pop("DASHSCOPE_API_KEY", None)
+                else:
+                    os.environ["DASHSCOPE_API_KEY"] = env_key
+                response = ModelProviderResponse.model_validate(stored)
+                self.assertIs(response.has_api_key, expected)
+                self.assertNotIn("api_key", response.model_dump())
+                self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+
+    async def test_provider_http_resolves_key_reference_presence_without_leaking_secrets(self):
+        await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        await self.db.commit()
+        user = self.session.get(User, self.user_id)
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+
+        async def get_test_user():
+            return user
+
+        async def get_test_db():
+            return self.db
+
+        app.dependency_overrides[get_current_user] = get_test_user
+        app.dependency_overrides[get_db] = get_test_db
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            for env_key, config_key, expected in (
+                ("", "", False),
+                ("fake-env-secret", "", True),
+                (None, "fake-config-secret", True),
+            ):
+                with self.subTest(has_env=bool(env_key), has_config=bool(config_key)), patch.dict(
+                    os.environ,
+                ), patch.object(config, "dashscope_api_key", config_key):
+                    if env_key is None:
+                        os.environ.pop("DASHSCOPE_API_KEY", None)
+                    else:
+                        os.environ["DASHSCOPE_API_KEY"] = env_key
+                    listed = await client.get("/api/models/providers")
+                    detail = await client.get("/api/models/providers/dashscope")
+                    self.assertEqual(listed.status_code, 200)
+                    self.assertEqual(detail.status_code, 200)
+                    provider = detail.json()["data"]
+                    self.assertEqual(listed.json()["data"], [provider])
+                    self.assertIs(provider["has_api_key"], expected)
+                    self.assertNotIn("api_key", provider)
+                    for secret in ("fake-env-secret", "fake-config-secret", "DASHSCOPE_API_KEY"):
+                        self.assertNotIn(secret, listed.text)
+                        self.assertNotIn(secret, detail.text)
+
+    async def test_empty_key_reference_allows_url_changes_without_resubmitting_key(self):
+        stored = await self.insert_provider(
+            "dashscope", api_key="DASHSCOPE_API_KEY", extra_headers={"X-Private": "private"},
+        )
+        await self.db.commit()
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": ""}), patch.object(
+            config, "dashscope_api_key", "",
+        ), patch.object(service, "_request_json", new_callable=AsyncMock, return_value={"data": []}) as remote:
+            for operation in (service.discover_provider_models, service.test_provider_connection):
+                with self.subTest(operation=operation.__name__):
+                    await operation(self.db, "dashscope", base_url="https://draft.example/v1")
+                    self.assertEqual(remote.call_args.args[0], "https://draft.example/v1")
+                    self.assertEqual(remote.call_args.args[1], {})
+
+            await service.update_model_provider(
+                self.db,
+                "dashscope",
+                base_url="https://saved.example/v1",
+                embedding_base_url="https://saved.example/v1/embeddings",
+                rerank_base_url="https://saved.example/v1/reranks",
+            )
+        self.assertEqual(stored.base_url, "https://saved.example/v1")
+        self.assertEqual(stored.embedding_base_url, "https://saved.example/v1/embeddings")
+        self.assertEqual(stored.rerank_base_url, "https://saved.example/v1/reranks")
+        self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual(stored.extra_headers, {})
+
+    async def test_resolved_key_reference_requires_resubmission_when_urls_change(self):
+        stored = await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        await self.db.commit()
+        original_urls = {
+            "base_url": stored.base_url,
+            "embedding_base_url": stored.embedding_base_url,
+            "rerank_base_url": stored.rerank_base_url,
+        }
+        for env_key, config_key in (("fake-env-secret", ""), (None, "fake-config-secret")):
+            with self.subTest(has_env=bool(env_key)), patch.dict(
+                os.environ,
+            ), patch.object(config, "dashscope_api_key", config_key), patch.object(
+                service, "_request_json", new_callable=AsyncMock,
+            ) as remote:
+                if env_key is None:
+                    os.environ.pop("DASHSCOPE_API_KEY", None)
+                else:
+                    os.environ["DASHSCOPE_API_KEY"] = env_key
+                for field in original_urls:
+                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, "重新提供 API Key"):
+                        await service.update_model_provider(
+                            self.db, "dashscope", **{**original_urls, field: "https://changed.example/v1"},
+                        )
+                for operation in (service.discover_provider_models, service.test_provider_connection):
+                    with self.subTest(operation=operation.__name__), self.assertRaisesRegex(
+                        ValueError, "重新提供 API Key",
+                    ):
+                        await operation(self.db, "dashscope", base_url="https://changed.example/v1")
+                remote.assert_not_called()
+        self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual({field: getattr(stored, field) for field in original_urls}, original_urls)
 
     async def test_discovery_uses_draft_without_saving_and_filters_non_chat(self):
         await service.ensure_builtin_model_providers(self.db)

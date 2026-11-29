@@ -1,18 +1,23 @@
 """Chat / Embedding / Rerank 协议工厂与模型加载入口测试。"""
 
 import json
+import os
 import unittest
 from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
 
 from src.configs import config as sys_config
+from src.configs.config import Config
 from src.model.model_provider import chat as chat_module
 from src.model.model_provider import embedding as embedding_module
 from src.model.model_provider.chat import build_chat_model, load_chat_model
 from src.model.model_provider.embedding import HttpEmbeddings, build_embedding_model, load_embedding_model
 from src.model.model_provider.reranker import HttpReranker, load_reranker
+from src.model.presets import MODEL_PROVIDER_PRESETS
 from src.model.repository import session_context as _unused_session_context  # noqa: F401
 from test.test_model_repository import SQLiteModelTestCase
 
@@ -189,6 +194,45 @@ class ModelLoaderTest(SQLiteModelTestCase):
             ],
         )
         await self.db.commit()
+
+    async def test_loaders_resolve_preset_api_key_without_rewriting_saved_config(self):
+        preset = next(item for item in MODEL_PROVIDER_PRESETS if item.provider_id == "dashscope")
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            dotenv_path = Path(directory) / ".env"
+            dotenv_path.write_text("DASHSCOPE_API_KEY=sk-test-dotenv\n", encoding="utf-8")
+            dotenv_config = Config(_env_file=dotenv_path)
+            self.assertEqual(dotenv_config.dashscope_api_key, "sk-test-dotenv")
+            cases = (
+                ("process", {"DASHSCOPE_API_KEY": "sk-test-process"}, preset.api_key, "sk-test-process"),
+                ("dotenv", {}, preset.api_key, "sk-test-dotenv"),
+                ("literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal", "sk-test-literal"),
+                ("uppercase-literal", {}, "UNKNOWN_LITERAL_TEST_KEY", "UNKNOWN_LITERAL_TEST_KEY"),
+            )
+            for source, environment, stored_key, expected_key in cases:
+                with (
+                    self.subTest(source=source),
+                    patch.dict(os.environ, environment, clear=True),
+                    patch.object(sys_config, "dashscope_api_key", dotenv_config.dashscope_api_key),
+                    patch.object(chat_module, "ChatOpenAI", return_value=object()) as chat_cls,
+                ):
+                    await self.repository.update_model_provider("dashscope", api_key=stored_key)
+                    await self.db.commit()
+
+                    await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)
+                    embedding = await load_embedding_model("dashscope:text-embedding-v4", db=self.db)
+                    reranker = await load_reranker("dashscope:qwen3-rerank", db=self.db)
+
+                    self.assertEqual(
+                        {
+                            "chat": chat_cls.call_args.kwargs["api_key"],
+                            "embedding": embedding.api_key,
+                            "rerank": reranker.api_key,
+                        },
+                        dict.fromkeys(("chat", "embedding", "rerank"), expected_key),
+                    )
+                    saved = await self.repository.get_model_provider_by_id("dashscope")
+                    self.assertEqual(saved.api_key, stored_key)
+                    self.assertFalse(self.session.dirty)
 
     async def test_load_chat_model_preserves_custom_model_id_for_openai_compatible(self):
         await self.insert_provider(

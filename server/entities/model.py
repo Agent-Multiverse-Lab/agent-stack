@@ -4,6 +4,8 @@ from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
+from src.model.utils import resolve_provider_api_key
+
 T = TypeVar("T")
 
 
@@ -27,7 +29,9 @@ class ModelProviderResponse(ModelProvider):
 
     model_config = ConfigDict(from_attributes=True)
 
-    has_api_key: bool = Field(default_factory=lambda data: bool(data["api_key"]))
+    has_api_key: bool = Field(
+        default_factory=lambda data: bool(resolve_provider_api_key(data["api_key"]))
+    )
     models: Any = Field(default_factory=list, validation_alias="enabled_models")
 
     @field_serializer("models")

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.configs import config as sys_config
 
 from ..repository import fetch_model_config
+from ..utils import resolve_provider_api_key
 
 
 class EmbeddingError(RuntimeError):
@@ -238,7 +239,7 @@ async def load_embedding_model(
     provider, model = await fetch_model_config(ref, category="embedding", db=db)
     return build_embedding_model(
         model_id=model["model_id"],
-        api_key=provider.api_key,
+        api_key=resolve_provider_api_key(provider.api_key),
         base_url=provider.embedding_base_url or provider.base_url,
         extra_headers=dict(provider.extra_headers or {}),
         batch_size=sys_config.embedding_batch_size,

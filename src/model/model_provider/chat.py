@@ -7,6 +7,7 @@ from langchain_openai import ChatOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..repository import fetch_model_config
+from ..utils import resolve_provider_api_key
 
 # 标准协议名；其他协议标识统一按 OpenAI compatible 处理。
 SUPPORTED_CHAT_PROTOCOLS = frozenset({"openai_compatible", "anthropic", "gemini"})
@@ -57,7 +58,7 @@ async def load_chat_model(
     return build_chat_model(
         protocol=provider.protocol,
         model_id=model["model_id"],
-        api_key=provider.api_key,
+        api_key=resolve_provider_api_key(provider.api_key),
         base_url=provider.base_url,
         extra_headers=dict(provider.extra_headers or {}),
     )

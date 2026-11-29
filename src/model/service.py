@@ -17,6 +17,7 @@ from src.utils import logger
 
 from .presets import MODEL_PROVIDER_PRESETS
 from .repository import ModelProviderRepository
+from .utils import resolve_provider_api_key
 
 MODEL_CATALOG_CACHE_KEY = "model:catalog:v1"
 MODEL_LIST_CACHE_TTL_SECONDS = 3600
@@ -366,7 +367,7 @@ async def _resolve_remote_config(
 
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if base_url != provider.base_url:
-        if provider.api_key and not api_key_provided:
+        if resolve_provider_api_key(provider.api_key) and not api_key_provided:
             raise ValueError("更改服务地址后必须重新提供 API Key")
         extra_headers = {}
 
@@ -408,7 +409,7 @@ async def update_model_provider(
     )
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if urls_changed:
-        if provider.api_key and not api_key_provided:
+        if resolve_provider_api_key(provider.api_key) and not api_key_provided:
             raise ValueError("更改服务地址后必须重新提供 API Key")
         extra_headers = {}
 
@@ -476,7 +477,7 @@ async def discover_provider_models(
 
 async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]]:
     headers = dict(config["extra_headers"])
-    key = config["api_key"]
+    key = resolve_provider_api_key(config["api_key"])
     protocol = config["protocol"]
     base_url = config["base_url"]
     if protocol == "anthropic":

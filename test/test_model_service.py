@@ -1,6 +1,7 @@
 """模型服务的配置保留、缓存、三协议发现和连通性探测测试。"""
 
 import json
+import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -11,8 +12,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from server.entities.model import ModelProvider as ModelProviderSchema
+from src.configs import config as sys_config
 from src.database.models import ModelProvider
 from src.model import service
+from src.model.presets import MODEL_PROVIDER_PRESETS
 from test.test_model_repository import SQLiteModelTestCase
 
 _AsyncClient = httpx.AsyncClient
@@ -205,6 +208,57 @@ class ModelServiceTest(SQLiteModelTestCase):
                 **kwargs,
             ),
         )
+
+    async def test_discovery_and_connection_resolve_saved_and_temporary_api_keys(self):
+        preset = next(item for item in MODEL_PROVIDER_PRESETS if item.provider_id == "dashscope")
+        await self.insert_provider("dashscope", base_url=preset.base_url)
+        await self.db.commit()
+        cases = (
+            ("saved-process", preset.api_key, {}, {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
+            ("saved-config", preset.api_key, {}, {}, "sk-test-config"),
+            ("saved-empty-process", preset.api_key, {}, {"DASHSCOPE_API_KEY": ""}, ""),
+            ("temporary-process", "sk-test-saved", {"api_key": preset.api_key, "api_key_provided": True},
+             {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
+            ("temporary-config", "sk-test-saved", {"api_key": preset.api_key, "api_key_provided": True},
+             {}, "sk-test-config"),
+            ("saved-literal", "sk-test-literal", {}, {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
+            ("saved-uppercase-literal", "UNKNOWN_LITERAL_TEST_KEY", {}, {}, "UNKNOWN_LITERAL_TEST_KEY"),
+            ("temporary-literal", preset.api_key, {"api_key": "sk-test-literal", "api_key_provided": True},
+             {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
+        )
+        for source, stored_key, override, environment, expected_key in cases:
+            with self.subTest(source=source):
+                await self.repository.update_model_provider("dashscope", api_key=stored_key)
+                await self.db.commit()
+                captured = []
+
+                def handler(request):
+                    captured.append(request)
+                    return httpx.Response(200, json={"data": [{"id": "qwen4-max"}]})
+
+                with (
+                    patch.dict(os.environ, environment, clear=True),
+                    patch.object(sys_config, "dashscope_api_key", "sk-test-config"),
+                    self.http_mock(handler),
+                ):
+                    discovered = await service.discover_provider_models(
+                        self.db, "dashscope", base_url=preset.base_url, **override,
+                    )
+                    connected = await service.test_provider_connection(
+                        self.db, "dashscope", base_url=preset.base_url, **override,
+                    )
+
+                self.assertEqual([item["model_id"] for item in discovered], ["qwen4-max"])
+                self.assertTrue(connected["success"])
+                self.assertEqual(
+                    [request.headers.get("authorization") for request in captured],
+                    [f"Bearer {expected_key}" if expected_key else None] * 2,
+                )
+                saved = await self.repository.get_model_provider_by_id("dashscope")
+                self.assertEqual(saved.api_key, stored_key)
+                self.assertFalse(self.session.dirty)
+                with Session(self.engine) as verifier:
+                    self.assertEqual(verifier.get(ModelProvider, "dashscope").api_key, stored_key)
 
     async def test_discovery_supports_openai_anthropic_and_gemini(self):
         await self.insert_provider("local")
