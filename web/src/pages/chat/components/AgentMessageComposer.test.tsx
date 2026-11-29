@@ -338,3 +338,23 @@ it("submits queue or steer while preserving the explicit stop action", () => {
   fireEvent.click(screen.getByRole("button", { name: "Cancel response" }));
   expect(cancel).toHaveBeenCalledOnce();
 });
+
+it("disables Steer response and falls back to enqueue when canSteer is false", () => {
+  const submit = vi.fn();
+  const { rerender } = render(
+    <AgentMessageComposer {...baseProps} draft="next" running canSteer={true} submit={submit} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Dispatch policy" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Steer response" }));
+
+  rerender(
+    <AgentMessageComposer {...baseProps} draft="next" running canSteer={false} submit={submit} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(submit).toHaveBeenLastCalledWith("enqueue");
+
+  fireEvent.click(screen.getByRole("button", { name: "Dispatch policy" }));
+  expect(
+    screen.getByRole("menuitem", { name: "Steer response" }).getAttribute("aria-disabled"),
+  ).toBe("true");
+});

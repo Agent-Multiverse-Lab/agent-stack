@@ -25,10 +25,19 @@ const makeItem = (
 
 const baseProps: QueuedRequestListProps = {
   requests: [makeItem()],
+  queueState: {
+    status: "running",
+    paused_reason: null,
+    blocking_run_id: null,
+    can_continue: false,
+  },
   isActive: true,
+  canSteerActiveRun: true,
   hasPendingInteraction: false,
   isSubmitting: false,
+  isContinuing: false,
   onSteer: vi.fn(),
+  onContinue: vi.fn(),
   onRemove: vi.fn(),
 };
 
@@ -78,14 +87,41 @@ describe("QueuedRequestList", () => {
     expect(within(items[1]).getByText("Attachment")).toBeTruthy();
   });
 
-  it("shows Steer only for non-steer items when active and triggers callbacks", () => {
+  it("shows Steer only when active run is steerable and no pending steer exists, and hides Remove for active steer", () => {
     const onSteer = vi.fn();
     const onRemove = vi.fn();
 
-    render(
+    const { rerender } = render(
       <QueuedRequestList
         {...baseProps}
         isActive={true}
+        canSteerActiveRun={true}
+        onSteer={onSteer}
+        onRemove={onRemove}
+        requests={[
+          makeItem({
+            request_id: "req-enqueue",
+            dispatch_policy: "enqueue",
+            content: "Queued prompt",
+          }),
+        ]}
+      />,
+    );
+
+    const steerButton = screen.getByRole("button", { name: "Steer" });
+    fireEvent.click(steerButton);
+    expect(onSteer).toHaveBeenCalledWith("req-enqueue");
+
+    const removeButton = screen.getByRole("button", { name: "Remove" });
+    fireEvent.click(removeButton);
+    expect(onRemove).toHaveBeenCalledWith("req-enqueue");
+
+    // Once a steer request exists while active: other enqueue items hide Steer, and active steer hides Remove
+    rerender(
+      <QueuedRequestList
+        {...baseProps}
+        isActive={true}
+        canSteerActiveRun={true}
         onSteer={onSteer}
         onRemove={onRemove}
         requests={[
@@ -104,19 +140,32 @@ describe("QueuedRequestList", () => {
       />,
     );
 
-    const steerButtons = screen.getAllByRole("button", { name: "Steer" });
-    expect(steerButtons).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
 
-    fireEvent.click(steerButtons[0]);
-    expect(onSteer).toHaveBeenCalledWith("req-enqueue");
-
-    const removeButtons = screen.getAllByRole("button", { name: "Remove" });
-    expect(removeButtons).toHaveLength(2);
-    fireEvent.click(removeButtons[1]);
-    expect(onRemove).toHaveBeenCalledWith("req-steer");
+    // When active run is not steerable (e.g. pending or resume): Steer is hidden
+    rerender(
+      <QueuedRequestList
+        {...baseProps}
+        isActive={true}
+        canSteerActiveRun={false}
+        onSteer={onSteer}
+        onRemove={onRemove}
+        requests={[
+          makeItem({
+            request_id: "req-enqueue",
+            dispatch_policy: "enqueue",
+            content: "Queued prompt",
+          }),
+        ]}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
   });
 
-  it("handles idle Run now visibility and disabled state", () => {
+  it("renders paused notice with Continue queue button and interrupted notice without Run now", () => {
+    const onContinue = vi.fn();
+    const onRemove = vi.fn();
     const requests = [
       makeItem({
         request_id: "req-1",
@@ -135,41 +184,91 @@ describe("QueuedRequestList", () => {
       <QueuedRequestList
         {...baseProps}
         requests={requests}
+        queueState={{
+          status: "paused",
+          paused_reason: "failed",
+          blocking_run_id: "run-failed",
+          can_continue: true,
+        }}
         isActive={false}
+        canSteerActiveRun={false}
         hasPendingInteraction={false}
         isSubmitting={false}
+        isContinuing={false}
+        onContinue={onContinue}
+        onRemove={onRemove}
       />,
     );
 
-    const runNowButtons = screen.getAllByRole("button", { name: "Run now" });
-    expect(runNowButtons).toHaveLength(2);
-    expect((runNowButtons[0] as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(
+      screen.getByText("Previous run failed. Waiting queue is paused."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
+    // Both items (including lingering steer) are removable when paused/inactive
+    expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(2);
+
+    const continueButton = screen.getByRole("button", {
+      name: "Continue queue",
+    }) as HTMLButtonElement;
+    expect(continueButton.disabled).toBe(false);
+    fireEvent.click(continueButton);
+    expect(onContinue).toHaveBeenCalledOnce();
 
     rerender(
       <QueuedRequestList
         {...baseProps}
         requests={requests}
+        queueState={{
+          status: "paused",
+          paused_reason: "cancelled",
+          blocking_run_id: "run-cancelled",
+          can_continue: true,
+        }}
         isActive={false}
+        canSteerActiveRun={false}
         hasPendingInteraction={false}
-        isSubmitting={true}
+        isSubmitting={false}
+        isContinuing={true}
+        onContinue={onContinue}
+        onRemove={onRemove}
       />,
     );
 
-    screen
-      .getAllByRole("button", { name: "Run now" })
-      .forEach((button) => expect((button as HTMLButtonElement).disabled).toBe(true));
+    expect(
+      screen.getByText("Previous run was cancelled. Waiting queue is paused."),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Continue queue" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
 
     rerender(
       <QueuedRequestList
         {...baseProps}
         requests={requests}
+        queueState={{
+          status: "interrupted",
+          paused_reason: null,
+          blocking_run_id: "run-int",
+          can_continue: false,
+        }}
         isActive={false}
+        canSteerActiveRun={false}
         hasPendingInteraction={true}
         isSubmitting={false}
+        onContinue={onContinue}
+        onRemove={onRemove}
       />,
     );
 
-    expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
+    expect(
+      screen.getByText(
+        "Waiting for your answer before continuing queued requests.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue queue" })).toBeNull();
   });
 
   it("collapses and re-expands the waiting request list", () => {

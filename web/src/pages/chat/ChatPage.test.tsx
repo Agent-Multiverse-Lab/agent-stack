@@ -35,12 +35,31 @@ vi.mock("@/api/attachment", () => ({
 vi.mock("@/i18n", () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 vi.mock("@/pages/chat/hooks/useAgentRun", () => ({
   useAgentRun: () => ({
-    state: { pendingInteraction: null, queuedRequests: [], cancelling: false, resuming: false },
-    getState: () => ({ pendingInteraction: null, queuedRequests: [] }),
+    state: {
+      pendingInteraction: null,
+      queuedRequests: [],
+      queueState: {
+        status: "idle",
+        paused_reason: null,
+        blocking_run_id: null,
+        can_continue: false,
+      },
+      cancelling: false,
+      resuming: false,
+      continuingQueue: false,
+    },
+    getState: () => ({
+      pendingInteraction: null,
+      queuedRequests: [],
+      continuingQueue: false,
+    }),
     isActive: () => false,
+    isSteerable: () => false,
     clearRun: () => {},
     restoreRunFromThread: () => null,
     setQueuedRequests: () => {},
+    setQueueSnapshot: () => {},
+    continueQueue: vi.fn(),
     createRun: mocks.createRun,
   }),
 }));

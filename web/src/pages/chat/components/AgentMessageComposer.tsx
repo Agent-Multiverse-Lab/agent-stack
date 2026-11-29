@@ -70,6 +70,7 @@ type AgentMessageComposerProps = {
   attachments: UploadedAttachmentResponse[];
   uploading: number;
   running: boolean;
+  canSteer?: boolean;
   disabled: boolean;
   modelId: string;
   models: ChatModelOption[];
@@ -163,6 +164,7 @@ export function AgentMessageComposer({
   attachments,
   uploading,
   running,
+  canSteer = true,
   disabled,
   modelId,
   models,
@@ -549,11 +551,14 @@ export function AgentMessageComposer({
     setListening(false);
   };
 
+  const effectiveDispatchPolicy: "enqueue" | "steer" =
+    dispatchPolicy === "steer" && !canSteer ? "enqueue" : dispatchPolicy;
+
   const submitMessage = () => {
     stopDictation();
     setDismissedMentionStart(null);
     setCaretOffset(null);
-    submit(running ? dispatchPolicy : undefined);
+    submit(running ? effectiveDispatchPolicy : undefined);
   };
 
   const toggleDictation = () => {
@@ -1009,11 +1014,11 @@ export function AgentMessageComposer({
               <>
                 <DropdownMenu>
                   <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />} disabled={disabled} aria-label={t("Dispatch policy")}>
-                    {t(dispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
+                    {t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
                   </DropdownMenuTrigger>
                   <DropdownMenuContent>
                     <DropdownMenuItem onClick={() => setDispatchPolicy("enqueue")}>{t("Queue message")}</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setDispatchPolicy("steer")}>{t("Steer response")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!canSteer} onClick={() => setDispatchPolicy("steer")}>{t("Steer response")}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
                 <Button type="button" size="icon" disabled={disabled || uploading > 0} aria-label={t("Send message")} onClick={submitMessage}><ArrowUpIcon /></Button>

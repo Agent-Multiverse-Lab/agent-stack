@@ -1,10 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 
 import {
+  IDLE_QUEUE_STATE,
   buildAgentRunStreamUrl,
   cancelAgentRun,
   cancelQueuedAgentRunRequest,
   consumeAgentRunStream,
+  continueThreadQueue,
   createAgentRun,
   resumeAgentRun,
   steerQueuedAgentRunRequest,
@@ -12,6 +14,7 @@ import {
 import type {
   AgentRunCreateRequest,
   AgentRunStreamEvent,
+  QueueStateResponse,
   ThreadRunMetadataResponse,
 } from "@/api/agent-run";
 import type {
@@ -26,13 +29,16 @@ import type {
 
 interface RunState {
   runId: string | null;
+  runType: string | null;
   runStatus: string | null;
   startedAt: number | null;
   streamUrl: string | null;
   pendingInteraction: InteractionRequired | null;
   queuedRequests: QueuedRunRequestItem[];
+  queueState: QueueStateResponse;
   cancelling: boolean;
   resuming: boolean;
+  continuingQueue: boolean;
 }
 
 type RunStateUpdater = (previous: RunState) => RunState;
@@ -40,13 +46,16 @@ type RunStateUpdater = (previous: RunState) => RunState;
 /** 创建空的 Run 状态，供 Hook 初始化和切换会话时重置。 */
 const initialState = (): RunState => ({
   runId: null,
+  runType: null,
   runStatus: null,
   startedAt: null,
   streamUrl: null,
   pendingInteraction: null,
   queuedRequests: [],
+  queueState: IDLE_QUEUE_STATE,
   cancelling: false,
   resuming: false,
+  continuingQueue: false,
 });
 
 const activeStatuses = new Set(["pending", "running", "cancel_requested"]);
@@ -91,7 +100,7 @@ const isInteractionRequiredEvent = (
   event.questions.length > 0 &&
   event.questions.every(isHumanQuestion);
 
-/** 管理当前会话的 Run 状态、待回答交互，以及创建、恢复、订阅和取消操作。 */
+/** 管理当前会话的 Run 状态、等待区队列状态、待回答交互及各类生命周期操作。 */
 export function useAgentRun() {
   const [state, setState] = useState<RunState>(initialState);
   const current = useRef(state);
@@ -104,6 +113,13 @@ export function useAgentRun() {
     () => isActiveStatus(current.current.runStatus),
     [],
   );
+  /** 判断当前活动 Run 是否支持被 steer（仅 running 的 chat Run）。 */
+  const isSteerable = useCallback(
+    () =>
+      current.current.runStatus === "running" &&
+      current.current.runType === "chat",
+    [],
+  );
   /** 同步更新异步流程读取的状态 ref 和驱动页面渲染的 React state。 */
   const update = useCallback((updater: RunStateUpdater) => {
     const next = updater(current.current);
@@ -113,7 +129,6 @@ export function useAgentRun() {
 
   /**
    * 提交正文、附件和模型选择，记录返回的 Run ID、状态及订阅地址。
-   * 操作版本避免过期响应覆盖当前状态；返回创建结果，由页面加载消息和订阅事件。
    */
   async function createRun(request: AgentRunCreateInput) {
     const expected = ++version.current;
@@ -129,6 +144,7 @@ export function useAgentRun() {
       update((previous) => ({
         ...previous,
         runId: run.run_id,
+        runType: "chat",
         runStatus: run.status,
         startedAt: null,
         streamUrl: run.stream_url,
@@ -152,6 +168,7 @@ export function useAgentRun() {
         update((previous) => ({
           ...previous,
           runId: run.run_id,
+          runType: run.run_type,
           runStatus: run.status,
           startedAt: null,
           streamUrl: run.stream_url,
@@ -167,8 +184,7 @@ export function useAgentRun() {
   }
 
   /**
-   * 从会话详情恢复 Run 和待回答交互，优先采用 active_run，再采用消息中的最近 Run。
-   * 仅为活动 Run 重建订阅地址，并将它返回给页面决定是否重新连接事件流。
+   * 从会话详情恢复 Run、等待区状态和待回答交互，优先采用 active_run，再采用消息中的最近 Run。
    */
   function restoreRunFromThread(
     detail: ThreadDetailResponse,
@@ -183,7 +199,9 @@ export function useAgentRun() {
       ...previous,
       pendingInteraction: detail.pending_interaction,
       queuedRequests: detail.queued_requests ?? [],
+      queueState: detail.queue_state ?? IDLE_QUEUE_STATE,
       runId: restored?.run_id ?? null,
+      runType: restored?.run_type ?? null,
       runStatus: restored?.status ?? null,
       startedAt:
         parseStartedAt(restored?.started_at) ??
@@ -199,7 +217,6 @@ export function useAgentRun() {
 
   /**
    * 订阅当前活动 Run，更新运行状态与提问信息，并将事件交给页面合并消息。
-   * 终态事件也交给页面处理，随后清除订阅地址；无可订阅 Run 时返回 null。
    */
   async function consumeRunStream(
     signal: AbortSignal,
@@ -217,7 +234,6 @@ export function useAgentRun() {
           update((previous) => ({
             ...previous,
             runStatus,
-            // pending 可能尚无开始时间；事件重放时保留已知开始时间。
             startedAt:
               previous.startedAt ??
               (runStatus === "running"
@@ -295,27 +311,52 @@ export function useAgentRun() {
     [update],
   );
 
+  /** 同步等待区列表与派生状态快照。 */
+  const setQueueSnapshot = useCallback(
+    (requests: QueuedRunRequestItem[], queueState: QueueStateResponse) => {
+      update((previous) => ({
+        ...previous,
+        queuedRequests: requests,
+        queueState,
+      }));
+    },
+    [update],
+  );
+
   /** 逻辑软取消等待区中的指定排队请求。 */
   async function cancelQueuedRequest(requestId: string) {
     return cancelQueuedAgentRunRequest(requestId);
   }
 
-  /** 将等待区请求原地升级为 steer（202）或在会话空闲时立即晋升执行（200）。 */
+  /** 将等待区请求原地升级为 steer（202）。 */
   async function steerQueuedRequest(requestId: string) {
+    return steerQueuedAgentRunRequest(requestId);
+  }
+
+  /** 在 paused 状态下按队头顺序恢复派发。 */
+  async function continueQueue(threadId: string) {
     const expected = ++version.current;
-    const result = await steerQueuedAgentRunRequest(requestId);
-    if (version.current === expected && result.run_id !== null) {
-      update((previous) => ({
-        ...previous,
-        runId: result.run_id,
-        runStatus: result.status,
-        startedAt: null,
-        streamUrl: result.stream_url,
-        cancelling: false,
-        pendingInteraction: null,
-      }));
+    update((previous) => ({ ...previous, continuingQueue: true }));
+    try {
+      const result = await continueThreadQueue(threadId);
+      if (version.current === expected) {
+        update((previous) => ({
+          ...previous,
+          runId: result.run_id,
+          runType: "chat",
+          runStatus: result.status,
+          startedAt: null,
+          streamUrl: result.stream_url,
+          cancelling: false,
+          pendingInteraction: null,
+        }));
+      }
+      return result;
+    } finally {
+      if (version.current === expected) {
+        update((previous) => ({ ...previous, continuingQueue: false }));
+      }
     }
-    return result;
   }
 
   /** 清空本地 Run 状态并使在途操作失效，后台执行是否停止由取消接口决定。 */
@@ -328,14 +369,17 @@ export function useAgentRun() {
     state,
     getState,
     isActive,
+    isSteerable,
     createRun,
     resumeRun,
     restoreRunFromThread,
     consumeRunStream,
     cancelCurrentRun,
     setQueuedRequests,
+    setQueueSnapshot,
     cancelQueuedRequest,
     steerQueuedRequest,
+    continueQueue,
     clearRun,
   };
 }

@@ -2,6 +2,7 @@ import { apiClient } from "@/api/client";
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment";
 import type {
   InteractionRequiredResponse,
+  QueueStateResponse,
   ThreadRunMetadataResponse,
 } from "@/api/agent-run";
 import type { Agent } from "@/types/agent";
@@ -56,7 +57,7 @@ export interface ThreadMessageResponse {
 export interface QueuedRunRequestItem {
   request_id: string;
   dispatch_policy: string;
-  model_spec: string;
+  model_spec?: string | null;
   queue_seq: number | null;
   content: string;
   created_at: string;
@@ -69,6 +70,7 @@ export interface ThreadDetailResponse {
   active_run: ThreadRunMetadataResponse | null;
   pending_interaction: InteractionRequiredResponse | null;
   queued_requests?: QueuedRunRequestItem[];
+  queue_state?: QueueStateResponse;
 }
 
 export interface ThreadListResponse {

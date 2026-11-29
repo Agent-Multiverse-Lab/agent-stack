@@ -6,17 +6,25 @@ import { ApiError } from "@/api/client";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import ChatPage from "./ChatPage";
-import type { AgentRunStreamEvent } from "@/api/agent-run";
+import type {
+  AgentRunRequestStreamEvent,
+  AgentRunStreamEvent,
+  QueueStateResponse,
+  ThreadQueueSnapshotResponse,
+} from "@/api/agent-run";
 import type { ThreadDetailResponse } from "@/api/thread";
 
 const mocks = vi.hoisted(() => ({
   getThreadDetail: vi.fn(),
+  getQueueSnapshot: vi.fn(),
   consume: vi.fn(),
+  consumeRequest: vi.fn(),
   create: vi.fn(),
   resume: vi.fn(),
   cancel: vi.fn(),
   cancelQueued: vi.fn(),
   steerQueued: vi.fn(),
+  continueQueue: vi.fn(),
 }));
 vi.mock("@/i18n", () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
 vi.mock("@/context/ModelContext", () => ({
@@ -27,19 +35,22 @@ vi.mock("@/pages/chat/components/AgentMessageComposer", () => ({
     draft,
     setDraft,
     submit,
+    disabled,
   }: {
     draft: string;
     setDraft: (value: string) => void;
     submit: (policy?: "enqueue" | "steer") => void;
+    disabled: boolean;
   }) => (
     <div>
       <Input
         aria-label="Message"
         value={draft}
+        disabled={disabled}
         onChange={(event) => setDraft(event.target.value)}
       />
-      <Button onClick={() => submit("enqueue")}>Queue</Button>
-      <Button onClick={() => submit("steer")}>Steer now</Button>
+      <Button disabled={disabled} onClick={() => submit("enqueue")}>Queue</Button>
+      <Button disabled={disabled} onClick={() => submit("steer")}>Steer now</Button>
     </div>
   ),
 }));
@@ -49,13 +60,23 @@ vi.mock("@/pages/chat/components/AskUser", () => ({
   ),
 }));
 vi.mock("@/api/agent-run", () => ({
+  IDLE_QUEUE_STATE: {
+    status: "idle",
+    paused_reason: null,
+    blocking_run_id: null,
+    can_continue: false,
+  },
   consumeAgentRunStream: mocks.consume,
+  consumeAgentRunRequestStream: mocks.consumeRequest,
+  getThreadQueueSnapshot: mocks.getQueueSnapshot,
+  continueThreadQueue: mocks.continueQueue,
   createAgentRun: mocks.create,
   resumeAgentRun: mocks.resume,
   cancelAgentRun: mocks.cancel,
   cancelQueuedAgentRunRequest: mocks.cancelQueued,
   steerQueuedAgentRunRequest: mocks.steerQueued,
   buildAgentRunStreamUrl: (runId: string, threadId: string) => `/runs/${runId}/events?thread=${threadId}`,
+  buildAgentRunRequestStreamUrl: (requestId: string) => `/requests/${requestId}/events`,
 }));
 vi.mock("@/api/thread", () => ({
   getThreadDetail: mocks.getThreadDetail,
@@ -69,6 +90,45 @@ vi.mock("@/api/attachment", () => ({
 const start = "2026-10-18T00:00:00Z";
 const startMs = Date.parse(start);
 const streams: { signal: AbortSignal; finish: () => void; emit: (event: AgentRunStreamEvent) => Promise<void> }[] = [];
+const reqStreams: {
+  requestId: string;
+  signal: AbortSignal;
+  emit: (event: AgentRunRequestStreamEvent) => Promise<void>;
+}[] = [];
+
+const runningQueueState: QueueStateResponse = {
+  status: "running",
+  paused_reason: null,
+  blocking_run_id: null,
+  can_continue: false,
+};
+
+function makeSnapshot(
+  requests: { request_id: string; dispatch_policy: string; queue_seq: number; content: string; created_at: string }[],
+  queue: QueueStateResponse = runningQueueState,
+): ThreadQueueSnapshotResponse {
+  return {
+    requests: requests.map((item, idx) => ({
+      request_id: item.request_id,
+      thread_id: "A",
+      agent_id: "LeaderAgent",
+      dispatch_policy: item.dispatch_policy,
+      status: "queued",
+      queue_seq: item.queue_seq,
+      queue_position: idx + 1,
+      model_spec: "model",
+      content: item.content,
+      run_id: null,
+      stream_url: null,
+      request_events_url: `/requests/${item.request_id}/events`,
+      error: null,
+      created_at: item.created_at,
+      dispatched_at: null,
+      updated_at: item.created_at,
+    })),
+    queue,
+  };
+}
 
 function detail(id: string, startedAt: string | null = start): ThreadDetailResponse {
   return {
@@ -77,6 +137,7 @@ function detail(id: string, startedAt: string | null = start): ThreadDetailRespo
     active_run: { run_id: `run-${id}`, run_type: "chat", status: startedAt ? "running" : "pending", started_at: startedAt, finished_at: null, created_by_run_id: null, metadata: {} },
     pending_interaction: null,
     queued_requests: [],
+    queue_state: runningQueueState,
     next_before_message_id: null,
   };
 }
@@ -96,16 +157,37 @@ function renderChat() {
 beforeEach(() => {
   vi.clearAllMocks();
   streams.length = 0;
+  reqStreams.length = 0;
   HTMLElement.prototype.scrollTo = vi.fn();
   mocks.getThreadDetail.mockImplementation(async (id: string) =>
     detail(id, id === "B" ? new Date(startMs + 1_000).toISOString() : start),
   );
+  mocks.getQueueSnapshot.mockResolvedValue(makeSnapshot([]));
   mocks.consume.mockImplementation((_url: string, signal: AbortSignal, emit: (event: AgentRunStreamEvent) => Promise<void>) => {
     return new Promise((resolve, reject) => {
       streams.push({ signal, emit, finish: () => resolve(event({ type: "end", status: "completed" })) });
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     });
   });
+  mocks.consumeRequest.mockImplementation(
+    (
+      requestId: string,
+      signal: AbortSignal,
+      onEvent?: (ev: AgentRunRequestStreamEvent) => void | Promise<void>,
+    ) => {
+      return new Promise((resolve, reject) => {
+        reqStreams.push({
+          requestId,
+          signal,
+          emit: async (ev) => {
+            await onEvent?.(ev);
+            if (ev.event !== "queued") resolve(ev);
+          },
+        });
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
+    },
+  );
 });
 afterEach(cleanup);
 
@@ -193,19 +275,19 @@ it("removes Thinking status indicator after a terminal event", async () => {
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
-it("persists busy enqueue submissions immediately, supports reload recovery, optimistic delete, steer, and post-end handover", async () => {
+it("persists busy enqueue submissions immediately, supports reload recovery, optimistic delete, steer, and Request SSE handover", async () => {
   const queuedDrop = { request_id: "req-drop", dispatch_policy: "enqueue", queue_seq: 1, content: "Drop me", created_at: start };
   const queuedNext = { request_id: "req-next", dispatch_policy: "enqueue", queue_seq: 2, content: "Next question", created_at: start };
 
   renderChat();
   await waitFor(() => expect(streams).toHaveLength(1));
 
-  // 1. 运行中发起 enqueue 立即调 POST /api/agent/runs 并刷新等待区，同时不中断当前流
+  // 1. 运行中发起 enqueue 立即调 POST /api/agent/runs 并通过队列快照刷新等待区与 Request SSE，不中断当前流
   mocks.create.mockResolvedValueOnce({
     run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
     request_id: "req-drop", queue_position: 1, steering_run_id: null, stream_url: null,
   });
-  mocks.getThreadDetail.mockResolvedValueOnce({ ...detail("A"), queued_requests: [queuedDrop] });
+  mocks.getQueueSnapshot.mockResolvedValueOnce(makeSnapshot([queuedDrop]));
 
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Drop me" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
@@ -213,6 +295,7 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
   expect(await screen.findByText("Drop me")).toBeTruthy();
   expect(streams).toHaveLength(1);
   expect(streams[0].signal.aborted).toBe(false);
+  expect(reqStreams.map((entry) => entry.requestId)).toEqual(["req-drop"]);
 
   // 2. 点击 Remove 乐观删除并调用 DELETE；失败时回滚并显示错误
   let rejectDelete!: (err: unknown) => void;
@@ -223,19 +306,20 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
   expect(screen.getByText("Drop me")).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toBe("Delete failed");
 
-  // 3. 删除成功后保持清空
+  // 3. 删除成功后保持清空并中止已取消条目的 Request SSE
   mocks.cancelQueued.mockResolvedValueOnce({ request_id: "req-drop", status: "cancelled" });
-  mocks.getThreadDetail.mockResolvedValueOnce({ ...detail("A"), queued_requests: [] });
+  mocks.getQueueSnapshot.mockResolvedValueOnce(makeSnapshot([]));
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(mocks.cancelQueued).toHaveBeenCalledTimes(2));
   expect(screen.queryByText("Drop me")).toBeNull();
+  expect(reqStreams[0].signal.aborted).toBe(true);
 
   // 4. 切走会话再切回可从 ThreadDetailResponse.queued_requests 恢复，并支持原地升级 steer
   mocks.create.mockResolvedValueOnce({
     run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
     request_id: "req-next", queue_position: 1, steering_run_id: null, stream_url: null,
   });
-  mocks.getThreadDetail.mockResolvedValueOnce({ ...detail("A"), queued_requests: [queuedNext] });
+  mocks.getQueueSnapshot.mockResolvedValueOnce(makeSnapshot([queuedNext]));
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Next question" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
   expect(await screen.findByText("Next question")).toBeTruthy();
@@ -251,15 +335,13 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
     run_id: null, thread_id: "A", status: "queued", dispatch_policy: "steer",
     request_id: "req-next", queue_position: 1, steering_run_id: "run-A", stream_url: null,
   });
-  mocks.getThreadDetail.mockResolvedValueOnce({
-    ...detail("A"),
-    queued_requests: [{ ...queuedNext, dispatch_policy: "steer" }],
-  });
+  mocks.getQueueSnapshot.mockResolvedValueOnce(makeSnapshot([{ ...queuedNext, dispatch_policy: "steer" }]));
   fireEvent.click(screen.getByRole("button", { name: "Steer" }));
   await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith("req-next"));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Steer" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
 
-  // 5. 收到 end 后首次详情若短暂无 active_run，通过短退避重查接入 Worker 晋升的新 Run
+  // 5. 收到 end 后若详情短暂仍显示 queued，由 Request SSE 的 run_created 推送切流到新 Run
   mocks.getThreadDetail
     .mockResolvedValueOnce({ ...detail("A"), active_run: null, queued_requests: [{ ...queuedNext, dispatch_policy: "steer" }] })
     .mockResolvedValueOnce({
@@ -268,12 +350,107 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
       queued_requests: [],
     });
   await act(async () => streams[2].finish());
+  await waitFor(() => expect(screen.getByText("Next question")).toBeTruthy());
+
+  const activeReqStream = reqStreams.filter((entry) => entry.requestId === "req-next" && !entry.signal.aborted).at(-1)!;
+  await act(async () => {
+    await activeReqStream.emit({
+      event: "run_created",
+      request_id: "req-next",
+      thread_id: "A",
+      status: "dispatched",
+      run_id: "next-run",
+      stream_url: "/runs/next-run/events?thread=A",
+    });
+  });
   await waitFor(() => expect(streams).toHaveLength(4));
   expect(mocks.consume.mock.calls[3][0]).toBe("/runs/next-run/events?thread=A");
   expect(screen.queryByText("Next question")).toBeNull();
 });
 
-it("handles 409 already-promoted conflicts, idle Run now, and non-polling failed termination correctly", async () => {
+it("finishes an in-flight enqueue submission when Request SSE hands over to another Run", async () => {
+  const earlier = { request_id: "req-earlier", dispatch_policy: "enqueue", queue_seq: 1, content: "Earlier request", created_at: start };
+  const submitted = { request_id: "req-submitted", dispatch_policy: "enqueue", queue_seq: 2, content: "Overlapping request", created_at: start };
+  mocks.getThreadDetail.mockResolvedValueOnce({ ...detail("A"), queued_requests: [earlier] });
+  let finishSubmission!: (value: unknown) => void;
+  mocks.create.mockReturnValueOnce(new Promise((resolve) => { finishSubmission = resolve; }));
+
+  renderChat();
+  await waitFor(() => expect(reqStreams).toHaveLength(1));
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: submitted.content } });
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", true);
+
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    active_run: { ...detail("A").active_run!, run_id: "promoted-run" },
+    queued_requests: [],
+  });
+  await act(async () => reqStreams[0].emit({
+    event: "run_created", request_id: earlier.request_id, thread_id: "A",
+    status: "dispatched", run_id: "promoted-run", stream_url: "/runs/promoted-run/events?thread=A",
+  }));
+  await waitFor(() => expect(streams).toHaveLength(2));
+
+  mocks.getQueueSnapshot.mockResolvedValueOnce(makeSnapshot([submitted]));
+  await act(async () => finishSubmission({
+    run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
+    request_id: submitted.request_id, queue_position: 1, steering_run_id: null, stream_url: null,
+  }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", false));
+  expect(screen.getByLabelText("Message")).toHaveProperty("value", "");
+  expect(screen.getByText(submitted.content)).toBeTruthy();
+  expect(streams[1].signal.aborted).toBe(false);
+
+  mocks.create.mockResolvedValueOnce({
+    run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
+    request_id: "req-next", queue_position: 2, steering_run_id: null, stream_url: null,
+  });
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Another request" } });
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "LeaderAgent", "A", [], "model", "enqueue");
+});
+
+it("does not let an old submission clear a new submission after switching away and back", async () => {
+  let finishOldSubmission!: (value: unknown) => void;
+  let finishCurrentSubmission!: (value: unknown) => void;
+  mocks.create
+    .mockReturnValueOnce(new Promise((resolve) => { finishOldSubmission = resolve; }))
+    .mockReturnValueOnce(new Promise((resolve) => { finishCurrentSubmission = resolve; }));
+  renderChat();
+  await waitFor(() => expect(streams).toHaveLength(1));
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Old submission" } });
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByRole("button", { name: "B" }));
+  await waitFor(() => expect(streams).toHaveLength(2));
+  fireEvent.click(screen.getByRole("button", { name: "A" }));
+  await waitFor(() => expect(streams).toHaveLength(3));
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Current submission" } });
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+
+  await act(async () => finishOldSubmission({
+    run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
+    request_id: "req-old", queue_position: 1, steering_run_id: null, stream_url: null,
+  }));
+  expect(screen.getByLabelText("Message")).toHaveProperty("value", "Current submission");
+  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", true);
+  expect(mocks.getQueueSnapshot).not.toHaveBeenCalled();
+
+  await act(async () => finishCurrentSubmission({
+    run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
+    request_id: "req-current", queue_position: 2, steering_run_id: null, stream_url: null,
+  }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", false));
+  expect(screen.getByLabelText("Message")).toHaveProperty("value", "");
+  expect(mocks.getQueueSnapshot).toHaveBeenCalledTimes(1);
+});
+
+it("handles 409 already-promoted conflicts, paused Continue queue, and Request SSE poison-pill failure", async () => {
   const queuedItem = { request_id: "req-1", dispatch_policy: "enqueue", queue_seq: 1, content: "Manual run", created_at: start };
   mocks.getThreadDetail.mockResolvedValueOnce({ ...detail("A"), queued_requests: [queuedItem] });
 
@@ -292,9 +469,10 @@ it("handles 409 already-promoted conflicts, idle Run now, and non-polling failed
   await waitFor(() => expect(streams).toHaveLength(2));
   expect(mocks.consume.mock.calls[1][0]).toBe("/runs/promoted-1/events?thread=A");
 
-  // 验证 failed 终态：不自动轮询，保留等待区与 Run now，点击后发起 200 新流
+  // 验证 failed 终态：队列进入 paused，展示提示与 Continue queue（无 Run now），点击后调用 continue 并接流
   cleanup();
   streams.length = 0;
+  reqStreams.length = 0;
   const consumeCallsBefore = mocks.consume.mock.calls.length;
   mocks.getThreadDetail.mockReset();
   mocks.getThreadDetail
@@ -303,11 +481,22 @@ it("handles 409 already-promoted conflicts, idle Run now, and non-polling failed
       active_run: { ...detail("A").active_run!, run_id: "run-fail" },
       queued_requests: [queuedItem],
     })
-    .mockResolvedValueOnce({ ...detail("A"), active_run: null, queued_requests: [queuedItem] })
+    .mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: null,
+      queued_requests: [queuedItem],
+      queue_state: {
+        status: "paused",
+        paused_reason: "failed",
+        blocking_run_id: "run-fail",
+        can_continue: true,
+      },
+    })
     .mockResolvedValueOnce({
       ...detail("A"),
       active_run: { ...detail("A").active_run!, run_id: "manual-run" },
       queued_requests: [],
+      queue_state: runningQueueState,
     });
   mocks.consume.mockImplementationOnce((_url: string, signal: AbortSignal) =>
     new Promise((resolve, reject) => {
@@ -319,9 +508,34 @@ it("handles 409 already-promoted conflicts, idle Run now, and non-polling failed
   renderChat();
   await waitFor(() => expect(streams).toHaveLength(1));
   await act(async () => streams[0].finish());
-  const runNowButton = await screen.findByRole("button", { name: "Run now" });
+
+  const continueButton = await screen.findByRole("button", { name: "Continue queue" });
+  expect(screen.getByText("Paused")).toBeTruthy();
+  expect(screen.getByText("Previous run failed. Waiting queue is paused.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
   expect(screen.getByRole("alert").textContent).toBe("Boom");
   expect(mocks.getThreadDetail).toHaveBeenCalledTimes(2);
+
+  // 验证 Request SSE 推送 failed（毒丸模型不可用）时提示错误并刷新队列快照
+  const poisonStream = reqStreams.filter((entry) => entry.requestId === "req-1" && !entry.signal.aborted).at(-1)!;
+  mocks.getQueueSnapshot.mockResolvedValueOnce(
+    makeSnapshot([queuedItem], {
+      status: "paused",
+      paused_reason: "failed",
+      blocking_run_id: "run-fail",
+      can_continue: true,
+    }),
+  );
+  await act(async () => {
+    await poisonStream.emit({
+      event: "failed",
+      request_id: "req-1",
+      thread_id: "A",
+      status: "failed",
+      error: "Model disabled",
+    });
+  });
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Model disabled"));
 
   mocks.consume.mockImplementationOnce((_url: string, signal: AbortSignal, emit: (ev: AgentRunStreamEvent) => Promise<void>) =>
     new Promise((resolve, reject) => {
@@ -329,12 +543,12 @@ it("handles 409 already-promoted conflicts, idle Run now, and non-polling failed
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     }),
   );
-  mocks.steerQueued.mockResolvedValueOnce({
+  mocks.continueQueue.mockResolvedValueOnce({
     run_id: "manual-run", thread_id: "A", status: "pending",
-    request_id: "req-1", stream_url: "/runs/manual-run/events?thread=A",
+    request_id: "req-1", model_spec: "model", stream_url: "/runs/manual-run/events?thread=A",
   });
-  fireEvent.click(runNowButton);
-  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith("req-1"));
+  fireEvent.click(continueButton);
+  await waitFor(() => expect(mocks.continueQueue).toHaveBeenCalledWith("A"));
   await waitFor(() => expect(streams).toHaveLength(2));
   expect(mocks.consume.mock.calls[consumeCallsBefore + 1][0]).toBe("/runs/manual-run/events?thread=A");
 });

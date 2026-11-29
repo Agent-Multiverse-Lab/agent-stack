@@ -9,11 +9,16 @@ import {
   getThreadDetail,
   listChatAgents,
   renameThread,
+  type QueuedRunRequestItem,
 } from "@/api/thread";
 import { ApiError } from "@/api/client";
 import type { UploadedAttachmentResponse } from "@/api/attachment";
 import { Input } from "@/components/ui/input";
-import type { AgentRunEndEvent } from "@/api/agent-run";
+import {
+  consumeAgentRunRequestStream,
+  getThreadQueueSnapshot,
+  type AgentRunEndEvent,
+} from "@/api/agent-run";
 import { AskUser } from "@/pages/chat/components/AskUser";
 import { AgentMessageComposer } from "@/pages/chat/components/AgentMessageComposer";
 import { QueuedRequestList } from "@/pages/chat/components/QueuedRequestList";
@@ -38,8 +43,6 @@ const isPromotedConflictError = (caught: unknown) =>
   caught instanceof ApiError &&
   caught.status === 409 &&
   typeof caught.data?.run_id === "string";
-
-const PROMOTE_RECHECK_DELAYS_MS = [80, 160, 320];
 
 interface ChatSubmission {
   query: string;
@@ -67,7 +70,10 @@ export default function ChatPage() {
   const run = useAgentRun();
   const scroller = useRef<HTMLDivElement>(null);
   const controller = useRef<AbortController | null>(null);
+  const requestStreams = useRef<Map<string, AbortController>>(new Map());
+  const requestStreamThread = useRef<string | null>(null);
   const operation = useRef(0);
+  const threadVersion = useRef(0);
   const submissionInFlight = useRef(false);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
@@ -79,12 +85,109 @@ export default function ChatPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("state");
 
-  /** 仅在版本仍匹配时拉取并同步等待区列表，避免流式输出期间覆盖页面消息。 */
-  async function syncQueuedRequests(id: string, expected: number) {
-    const detail = await getThreadDetail(id);
-    if (operation.current === expected) {
-      run.setQueuedRequests(detail.queued_requests ?? []);
+  /** 关闭不再需要或全部的 Request SSE 订阅。 */
+  const abortRequestStreams = (keepIds?: Set<string>) => {
+    for (const [requestId, streamController] of requestStreams.current.entries()) {
+      if (!keepIds || !keepIds.has(requestId)) {
+        streamController.abort();
+        requestStreams.current.delete(requestId);
+      }
     }
+    if (!keepIds) {
+      requestStreamThread.current = null;
+    }
+  };
+
+  /** 为当前会话等待区中尚未订阅的请求建立 Request SSE，在派发或终态时自动同步页面。 */
+  function subscribeQueuedRequests(id: string, requests: QueuedRunRequestItem[]) {
+    if (requestStreamThread.current !== id) {
+      abortRequestStreams();
+      requestStreamThread.current = id;
+    }
+    const keepIds = new Set(requests.map((item) => item.request_id));
+    abortRequestStreams(keepIds);
+
+    for (const item of requests) {
+      if (requestStreams.current.has(item.request_id)) continue;
+      const streamController = new AbortController();
+      requestStreams.current.set(item.request_id, streamController);
+      void consumeAgentRunRequestStream(
+        item.request_id,
+        streamController.signal,
+        async (reqEvent) => {
+          if (
+            requestStreams.current.get(item.request_id) !== streamController ||
+            requestStreamThread.current !== id
+          ) {
+            return;
+          }
+          if (reqEvent.event === "run_created") {
+            streamController.abort();
+            requestStreams.current.delete(item.request_id);
+            run.setQueuedRequests((items) =>
+              items.filter((entry) => entry.request_id !== item.request_id),
+            );
+            if (
+              reqEvent.run_id &&
+              (run.getState().runId !== reqEvent.run_id || !run.isActive())
+            ) {
+              void refreshAndMonitorThread(id);
+            }
+          } else if (reqEvent.event === "failed") {
+            streamController.abort();
+            requestStreams.current.delete(item.request_id);
+            setError(reqEvent.error || t("Queued request failed"));
+            void syncQueuedRequests(id, operation.current).then((snapshot) => {
+              if (snapshot?.queue.status === "running" && !run.isActive()) {
+                void refreshAndMonitorThread(id);
+              }
+            });
+          } else if (
+            reqEvent.event === "cancelled" ||
+            reqEvent.event === "rejected"
+          ) {
+            streamController.abort();
+            requestStreams.current.delete(item.request_id);
+            void syncQueuedRequests(id, operation.current).then((snapshot) => {
+              if (snapshot?.queue.status === "running" && !run.isActive()) {
+                void refreshAndMonitorThread(id);
+              }
+            });
+          }
+        },
+      )
+        .catch((caught) => {
+          if (isAbortError(caught)) return;
+          if (
+            requestStreams.current.get(item.request_id) === streamController &&
+            requestStreamThread.current === id
+          ) {
+            console.warn("Request SSE error:", caught);
+          }
+        })
+        .finally(() => {
+          if (requestStreams.current.get(item.request_id) === streamController) {
+            requestStreams.current.delete(item.request_id);
+          }
+        });
+    }
+  }
+
+  /** 仅在版本仍匹配时拉取轻量等待区快照并同步 Request SSE，避免覆盖流式消息。 */
+  async function syncQueuedRequests(id: string, expected: number) {
+    const snapshot = await getThreadQueueSnapshot(id);
+    if (operation.current !== expected) return null;
+    const items: QueuedRunRequestItem[] = snapshot.requests.map((entry) => ({
+      request_id: entry.request_id,
+      dispatch_policy: entry.dispatch_policy,
+      model_spec: entry.model_spec,
+      queue_seq: entry.queue_seq,
+      content: entry.content,
+      created_at: entry.created_at,
+    }));
+    run.setQueueSnapshot(items, snapshot.queue);
+    subscribeQueuedRequests(id, items);
+    return snapshot;
   }
 
   /** 中断当前页面的事件订阅并释放控制器引用。 */
@@ -95,9 +198,11 @@ export default function ChatPage() {
   /** 使旧会话及附件上传的在途操作失效，重置流合并状态并断开旧订阅。 */
   const invalidate = () => {
     operation.current++;
+    threadVersion.current++;
     attachments.invalidate();
     thread.resetStream();
     abortStream();
+    abortRequestStreams();
   };
 
   /** 加载会话和持久化消息；仅在操作版本仍匹配时更新页面，并返回活动 Run。 */
@@ -106,7 +211,9 @@ export default function ChatPage() {
     if (operation.current !== expected) return null;
     thread.setThread(detail.thread);
     thread.setMessages(detail.messages);
-    return run.restoreRunFromThread(detail);
+    const activeRun = run.restoreRunFromThread(detail);
+    subscribeQueuedRequests(id, detail.queued_requests ?? []);
+    return activeRun;
   }
 
   /**
@@ -173,9 +280,6 @@ export default function ChatPage() {
 
       if (operation.current !== expected) return;
       setError("");
-      const hadSteerQueued = run
-        .getState()
-        .queuedRequests.some((item) => item.dispatch_policy === "steer");
       try {
         await loadThreadDetail(id, expected);
       } catch (caught) {
@@ -189,41 +293,6 @@ export default function ChatPage() {
         continue;
       }
 
-      const shouldRecheckPromotion =
-        endEvent.status === "completed" ||
-        (endEvent.status === "cancelled" &&
-          (hadSteerQueued ||
-            run
-              .getState()
-              .queuedRequests.some((item) => item.dispatch_policy === "steer")));
-      if (shouldRecheckPromotion) {
-        for (const delay of PROMOTE_RECHECK_DELAYS_MS) {
-          if (
-            operation.current !== expected ||
-            run.isActive() ||
-            run.getState().pendingInteraction ||
-            run.getState().queuedRequests.length === 0
-          ) {
-            break;
-          }
-          await new Promise((resolve) => window.setTimeout(resolve, delay));
-          if (operation.current !== expected) return;
-          try {
-            await loadThreadDetail(id, expected);
-          } catch {
-            // 仅作等待区切换窗口的短暂补偿重拉，读取失败时不覆盖终态页面。
-          }
-          if (operation.current !== expected) return;
-          if (run.isActive() && run.getState().runId !== monitoredRunId) {
-            break;
-          }
-        }
-        if (run.isActive() && run.getState().runId !== monitoredRunId) {
-          monitoredRunId = run.getState().runId ?? "";
-          continue;
-        }
-      }
-
       if (endEvent.status === "failed") {
         setError(endEvent.error || t("Agent execution failed"));
       }
@@ -234,8 +303,10 @@ export default function ChatPage() {
   /** 切换到指定会话，重置本地输入和 Run 状态，加载详情后接续已有活动 Run。 */
   async function loadThread(id: string) {
     const expected = ++operation.current;
+    threadVersion.current++;
     attachments.reset();
     abortStream();
+    abortRequestStreams();
     run.clearRun();
     thread.resetThread();
     setDraft("");
@@ -392,6 +463,7 @@ export default function ChatPage() {
   }) {
     const currentThread = thread.getState().thread;
     if (!currentThread || submissionInFlight.current) return false;
+    const submittedThreadVersion = threadVersion.current;
     let activeExpected = operation.current;
     submissionInFlight.current = true;
     setSubmitting(true);
@@ -405,7 +477,9 @@ export default function ChatPage() {
         modelSpec: selectedModelId || undefined,
         dispatchPolicy: packet.dispatchPolicy,
       });
-      if (operation.current !== activeExpected) return false;
+      if (threadVersion.current !== submittedThreadVersion) return false;
+      // 同一会话的 Request SSE 切流不使本次提交失效。
+      activeExpected = operation.current;
       setDraft("");
       attachments.clearAttachments();
       attachments.clearAttachmentError();
@@ -426,12 +500,12 @@ export default function ChatPage() {
       }
       return true;
     } catch (caught) {
-      if (operation.current === activeExpected && !isAbortError(caught)) {
+      if (threadVersion.current === submittedThreadVersion && !isAbortError(caught)) {
         setError(errorText(caught));
       }
       return false;
     } finally {
-      if (operation.current === activeExpected) {
+      if (threadVersion.current === submittedThreadVersion) {
         submissionInFlight.current = false;
         setSubmitting(false);
       }
@@ -444,7 +518,7 @@ export default function ChatPage() {
    */
   async function submit(dispatchPolicy: "enqueue" | "steer" = "enqueue") {
     if (run.getState().pendingInteraction) return;
-    if (run.isActive()) {
+    if (run.isActive() || run.getState().queuedRequests.length > 0) {
       const currentThread = thread.getState().thread;
       const selected = [...attachments.getState().attachments];
       const query = draft.trim();
@@ -459,7 +533,7 @@ export default function ChatPage() {
       await sendBusySubmission({
         query,
         attachments: selected,
-        dispatchPolicy,
+        dispatchPolicy: run.isActive() ? dispatchPolicy : "enqueue",
       });
       return;
     }
@@ -535,7 +609,14 @@ export default function ChatPage() {
     try {
       await run.cancelQueuedRequest(requestId);
       if (operation.current !== expected) return;
-      await syncQueuedRequests(currentThread.thread_id, expected);
+      const snapshot = await syncQueuedRequests(currentThread.thread_id, expected);
+      if (
+        operation.current === expected &&
+        snapshot?.queue.status === "running" &&
+        !run.isActive()
+      ) {
+        await refreshAndMonitorThread(currentThread.thread_id);
+      }
     } catch (caught) {
       if (operation.current !== expected || isAbortError(caught)) return;
       if (isPromotedConflictError(caught)) {
@@ -553,32 +634,18 @@ export default function ChatPage() {
     }
   }
 
-  /** 将等待区请求原地升级为 steer（202），或在会话空闲时就地晋升执行（200）。 */
+  /** 将等待区请求原地升级为 steer（202）。 */
   async function steerQueuedRequest(requestId: string) {
     const currentThread = thread.getState().thread;
     if (!currentThread || submissionInFlight.current) return;
-    let activeExpected = operation.current;
+    const activeExpected = operation.current;
     submissionInFlight.current = true;
     setSubmitting(true);
     setError("");
     try {
-      const result = await run.steerQueuedRequest(requestId);
+      await run.steerQueuedRequest(requestId);
       if (operation.current !== activeExpected) return;
-      if (result.run_id !== null) {
-        activeExpected = ++operation.current;
-        abortStream();
-        const activeRun = await loadThreadDetail(
-          currentThread.thread_id,
-          activeExpected,
-        );
-        if (operation.current !== activeExpected) return;
-        if (result.status === "failed") setError(t("Agent execution failed"));
-        if (activeRun && run.isActive()) {
-          void monitorRun(currentThread.thread_id, activeExpected);
-        }
-      } else {
-        await syncQueuedRequests(currentThread.thread_id, activeExpected);
-      }
+      await syncQueuedRequests(currentThread.thread_id, activeExpected);
     } catch (caught) {
       if (operation.current !== activeExpected || isAbortError(caught)) return;
       if (isPromotedConflictError(caught)) {
@@ -601,6 +668,41 @@ export default function ChatPage() {
       if (operation.current === activeExpected) {
         submissionInFlight.current = false;
         setSubmitting(false);
+      }
+    }
+  }
+
+  /** 在 paused 状态下按队头顺序恢复派发并切入新 Run 事件流。 */
+  async function handleContinueQueue() {
+    const currentThread = thread.getState().thread;
+    if (
+      !currentThread ||
+      submissionInFlight.current ||
+      run.getState().continuingQueue
+    ) {
+      return;
+    }
+    const expected = ++operation.current;
+    abortStream();
+    setError("");
+    try {
+      const continued = await run.continueQueue(currentThread.thread_id);
+      if (operation.current !== expected) return;
+      const activeRun = await loadThreadDetail(currentThread.thread_id, expected);
+      if (operation.current !== expected) return;
+      if (continued.status === "failed") {
+        setError(t("Agent execution failed"));
+      }
+      if (activeRun && run.isActive()) {
+        void monitorRun(currentThread.thread_id, expected);
+      }
+    } catch (caught) {
+      if (operation.current !== expected || isAbortError(caught)) return;
+      setError(errorText(caught));
+      try {
+        await syncQueuedRequests(currentThread.thread_id, expected);
+      } catch {
+        // 同步失败时不覆盖已展示的继续失败提示。
       }
     }
   }
@@ -665,6 +767,10 @@ export default function ChatPage() {
   const attachmentState = attachments.state;
   const runState = run.state;
   const active = run.isActive();
+  const canSteerActiveRun = run.isSteerable();
+  const hasPendingSteer = runState.queuedRequests.some(
+    (item) => item.dispatch_policy === "steer",
+  );
   const pending = runState.pendingInteraction;
   const inputDisabled =
     loading ||
@@ -828,10 +934,14 @@ export default function ChatPage() {
             {runState.queuedRequests.length > 0 && (
               <QueuedRequestList
                 requests={runState.queuedRequests}
+                queueState={runState.queueState}
                 isActive={active}
+                canSteerActiveRun={canSteerActiveRun}
                 hasPendingInteraction={Boolean(pending)}
                 isSubmitting={submitting}
+                isContinuing={runState.continuingQueue}
                 onSteer={(requestId) => void steerQueuedRequest(requestId)}
+                onContinue={() => void handleContinueQueue()}
                 onRemove={(requestId) => void removeQueuedRequest(requestId)}
               />
             )}
@@ -841,6 +951,7 @@ export default function ChatPage() {
               attachments={attachmentState.attachments}
               uploading={attachmentState.uploadingCount}
               running={active}
+              canSteer={canSteerActiveRun && !hasPendingSteer && !pending}
               disabled={inputDisabled}
               modelId={selectedModelId}
               models={models}
