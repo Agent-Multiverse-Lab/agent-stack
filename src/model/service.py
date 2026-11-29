@@ -48,28 +48,6 @@ class ModelProviderConflictError(ValueError):
     """模型供应商标识已存在。"""
 
 
-def _provider_dict(provider: ModelProvider) -> dict[str, Any]:
-    return {
-        "provider_id": provider.provider_id,
-        "name": provider.name,
-        "protocol": provider.protocol,
-        "base_url": provider.base_url or "",
-        "embedding_base_url": provider.embedding_base_url or "",
-        "rerank_base_url": provider.rerank_base_url or "",
-        "is_enabled": bool(provider.is_enabled),
-        "has_api_key": bool(provider.api_key),
-        "models": [
-            {
-                "model_id": item["model_id"],
-                "category": item.get("category", "chat"),
-                "capabilities": list(item.get("capabilities") or []),
-            }
-            for item in (provider.enabled_models or [])
-            if isinstance(item, dict) and isinstance(item.get("model_id"), str)
-        ],
-    }
-
-
 async def get_enabled_model(
     db: AsyncSession,
     model_ref: str | None,
@@ -275,16 +253,15 @@ async def ensure_builtin_model_providers(db: AsyncSession) -> None:
 async def get_model_provider(
     db: AsyncSession,
     provider_id: str,
-) -> dict[str, Any]:
+) -> ModelProvider:
     provider = await ModelProviderRepository(db).get_model_provider_by_id(provider_id)
     if provider is None:
         raise LookupError("模型供应商不存在")
-    return _provider_dict(provider)
+    return provider
 
 
-async def list_model_providers(db: AsyncSession) -> list[dict[str, Any]]:
-    providers = await ModelProviderRepository(db).list_model_providers()
-    return [_provider_dict(provider) for provider in providers]
+async def list_model_providers(db: AsyncSession) -> list[ModelProvider]:
+    return await ModelProviderRepository(db).list_model_providers()
 
 
 async def create_model_provider(

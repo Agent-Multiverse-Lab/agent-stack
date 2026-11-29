@@ -78,13 +78,11 @@ class ModelSettingsTest(SQLiteModelTestCase):
         clean_env = {key: value for key, value in os.environ.items() if key != "DEEPSEEK_API_KEY"}
         with patch.dict(os.environ, clean_env, clear=True), patch.object(config, "deepseek_api_key", ""):
             template = await service.get_model_provider(self.db, "deepseek")
-        self.assertEqual(template["name"], "DeepSeek")
-        self.assertEqual(template["base_url"], "https://api.deepseek.com/v1")
-        self.assertNotIn("api_key", template)
-        self.assertFalse(template["is_enabled"])
-        self.assertTrue(template["has_api_key"])
-        self.assertEqual(len(template["models"]), 2)
-        self.assertIsNotNone(await self.repository.get_model_provider_by_id("deepseek"))
+        self.assertEqual(template.name, "DeepSeek")
+        self.assertEqual(template.base_url, "https://api.deepseek.com/v1")
+        self.assertFalse(template.is_enabled)
+        self.assertEqual(len(template.enabled_models), 2)
+        self.assertIs(template, await self.repository.get_model_provider_by_id("deepseek"))
         with self.assertRaises(LookupError):
             await service.get_model_provider(self.db, "ollama")
         with self.assertRaises(LookupError):
@@ -195,6 +193,157 @@ class ModelSettingsTest(SQLiteModelTestCase):
                     remote.assert_not_called()
             response = await client.get("/api/models")
             self.assertEqual(response.status_code, 401)
+
+    async def test_provider_list_and_details_share_safe_response_projection(self):
+        mixed_models = [
+            None,
+            "ignored",
+            {},
+            {"model_id": 42},
+            {"model_id": "", "private": "model-secret"},
+            {"model_id": "org/model:latest", "capabilities": None, "private": "model-secret"},
+            {"model_id": "embed", "category": "embedding", "capabilities": ["tools"]},
+        ]
+        stored = await self.insert_provider(
+            "enabled",
+            name="Enabled",
+            base_url="https://example.com/v1/?version=1",
+            embedding_base_url="https://example.com/vectorize/?version=2",
+            rerank_base_url="https://example.com/reorder/",
+            api_key="provider-secret",
+            extra_headers={"X-Private": "header-secret"},
+            enabled_models=mixed_models,
+        )
+        await self.insert_provider("disabled", api_key="", is_enabled=False, enabled_models=[])
+        await self.db.commit()
+        user = self.session.get(User, self.user_id)
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+
+        async def get_test_user():
+            return user
+
+        async def get_test_db():
+            return self.db
+
+        app.dependency_overrides[get_current_user] = get_test_user
+        app.dependency_overrides[get_db] = get_test_db
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            response = await client.get("/api/models/providers")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "success")
+            providers = response.json()["data"]
+            self.assertEqual([item["provider_id"] for item in providers], ["disabled", "enabled"])
+            for item in providers:
+                self.assertEqual(set(item), {
+                    "provider_id", "name", "protocol", "base_url", "embedding_base_url",
+                    "rerank_base_url", "is_enabled", "has_api_key", "models",
+                })
+                detail = await client.get(f"/api/models/providers/{item['provider_id']}")
+                self.assertEqual(detail.status_code, 200)
+                self.assertEqual(detail.json(), {"status": "success", "data": item})
+                for secret in ("provider-secret", "header-secret", "model-secret"):
+                    self.assertNotIn(secret, detail.text)
+                    self.assertNotIn(secret, response.text)
+
+        self.assertFalse(providers[0]["is_enabled"])
+        self.assertFalse(providers[0]["has_api_key"])
+        self.assertEqual(providers[0]["models"], [])
+        self.assertTrue(providers[1]["is_enabled"])
+        self.assertTrue(providers[1]["has_api_key"])
+        self.assertEqual(providers[1]["base_url"], stored.base_url)
+        self.assertEqual(providers[1]["embedding_base_url"], stored.embedding_base_url)
+        self.assertEqual(providers[1]["rerank_base_url"], stored.rerank_base_url)
+        self.assertEqual(providers[1]["models"], [
+            {"model_id": "", "category": "chat", "capabilities": []},
+            {"model_id": "org/model:latest", "category": "chat", "capabilities": []},
+            {"model_id": "embed", "category": "embedding", "capabilities": ["tools"]},
+        ])
+        self.assertEqual(stored.enabled_models, mixed_models)
+        self.assertEqual(stored.api_key, "provider-secret")
+
+    async def test_response_projection_preserves_provider_save_request_contract(self):
+        user = self.session.get(User, self.user_id)
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+
+        async def get_test_user():
+            return user
+
+        async def get_test_db():
+            return self.db
+
+        app.dependency_overrides[get_current_user] = get_test_user
+        app.dependency_overrides[get_db] = get_test_db
+        payload = {
+            "provider_id": "custom",
+            "name": "Custom",
+            "protocol": "openai_compatible",
+            "base_url": "https://example.com/v1",
+            "embedding_base_url": "https://example.com/vectorize/?version=1",
+            "rerank_base_url": "https://example.com/reorder/",
+            "api_key": "saved-secret",
+            "is_enabled": True,
+            "models": [{"model_id": "original", "capabilities": None, "metadata": "saved-only"}],
+        }
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            created = await client.post("/api/models/providers", json=payload)
+            self.assertEqual(created.status_code, 201)
+            stored = await self.repository.get_model_provider_by_id("custom")
+            self.assertEqual(stored.enabled_models, payload["models"])
+            self.assertEqual(stored.api_key, "saved-secret")
+
+            detail = await client.get("/api/models/providers/custom")
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(detail.json()["data"]["models"], [
+                {"model_id": "original", "category": "chat", "capabilities": []},
+            ])
+            self.assertNotIn("saved-secret", detail.text)
+            self.assertNotIn("saved-only", detail.text)
+            self.assertEqual(stored.enabled_models, payload["models"])
+
+            update = {
+                "base_url": payload["base_url"],
+                "embedding_base_url": payload["embedding_base_url"],
+                "rerank_base_url": payload["rerank_base_url"],
+                "is_enabled": False,
+                "models": [{"model_id": "replacement", "metadata": "still-saved-only"}],
+            }
+            saved = await client.put("/api/models/providers/custom", json=update)
+            self.assertEqual(saved.status_code, 200)
+            detail = await client.get("/api/models/providers/custom")
+            self.assertEqual(detail.status_code, 200)
+            self.assertFalse(detail.json()["data"]["is_enabled"])
+            self.assertTrue(detail.json()["data"]["has_api_key"])
+            self.assertEqual(detail.json()["data"]["models"], [
+                {"model_id": "replacement", "category": "chat", "capabilities": []},
+            ])
+            self.assertEqual(stored.enabled_models, update["models"])
+            self.assertEqual(stored.api_key, "saved-secret")
+            self.assertEqual(stored.name, "Custom")
+            self.assertEqual(stored.protocol, "openai_compatible")
+
+            without_key = {key: value for key, value in payload.items() if key != "api_key"}
+            without_key["provider_id"] = "without_key"
+            created = await client.post("/api/models/providers", json=without_key)
+            self.assertEqual(created.status_code, 201)
+            detail = await client.get("/api/models/providers/without_key")
+            self.assertEqual(detail.status_code, 200)
+            self.assertFalse(detail.json()["data"]["has_api_key"])
+            self.assertNotIn("api_key", detail.json()["data"])
+            self.assertEqual((await self.repository.get_model_provider_by_id("without_key")).api_key, "")
+
+            for extra in ({"enabled_models": []}, {"unexpected": True}):
+                with self.subTest(extra=extra):
+                    invalid_create = {key: value for key, value in payload.items() if key != "models"}
+                    invalid_create.update(extra)
+                    rejected = await client.post("/api/models/providers", json=invalid_create)
+                    self.assertEqual(rejected.status_code, 422)
+                    invalid_update = {key: value for key, value in update.items() if key != "models"}
+                    invalid_update.update(extra)
+                    rejected = await client.put("/api/models/providers/custom", json=invalid_update)
+                    self.assertEqual(rejected.status_code, 422)
+            self.assertEqual(stored.enabled_models, update["models"])
 
     async def test_non_admin_can_read_save_discover_and_test_providers_without_key_leak(self):
         await service.ensure_builtin_model_providers(self.db)

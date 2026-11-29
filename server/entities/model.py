@@ -2,7 +2,7 @@
 
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 T = TypeVar("T")
 
@@ -20,6 +20,27 @@ class ModelProvider(BaseModel):
     is_enabled: bool = Field(default=False, strict=True)
     has_api_key: bool = False
     models: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ModelProviderResponse(ModelProvider):
+    """从供应商记录读取公开字段，保持请求实体的输入行为。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    has_api_key: bool = Field(default_factory=lambda data: bool(data["api_key"]))
+    models: Any = Field(default_factory=list, validation_alias="enabled_models")
+
+    @field_serializer("models")
+    def serialize_models(self, value: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "model_id": item["model_id"],
+                "category": item.get("category", "chat"),
+                "capabilities": list(item.get("capabilities") or []),
+            }
+            for item in (value or [])
+            if isinstance(item, dict) and isinstance(item.get("model_id"), str)
+        ]
 
 
 class ModelCatalogItem(BaseModel):
@@ -43,5 +64,6 @@ __all__ = [
     "ModelApiResponse",
     "ModelCatalogItem",
     "ModelProvider",
+    "ModelProviderResponse",
     "ProviderModelCatalog",
 ]

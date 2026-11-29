@@ -75,14 +75,14 @@ class ModelServiceTest(SQLiteModelTestCase):
         self.cache_patch.start()
         self.addCleanup(self.cache_patch.stop)
 
-    async def test_provider_reads_public_fields_and_resolves_model_identity(self):
+    async def test_provider_reads_orm_record_and_resolves_public_model_identity(self):
         await self.insert_provider("custom", api_key="sk-plain-123")
         await self.db.commit()
         fetched = await service.get_model_provider(self.db, "custom")
-        self.assertNotIn("api_key", fetched)
-        self.assertTrue(fetched["has_api_key"])
+        self.assertIsInstance(fetched, ModelProvider)
+        self.assertEqual(fetched.api_key, "sk-plain-123")
         provider, _ = await self.repository.require_model("custom:qwen3:8b")
-        self.assertEqual(provider.api_key, "sk-plain-123")
+        self.assertIs(fetched, provider)
         resolved = await service.get_enabled_model(self.db, "custom:qwen3:8b", category="chat")
         self.assertEqual(resolved.model_ref, "custom:qwen3:8b")
         self.assertEqual(resolved.provider_id, "custom")
@@ -104,10 +104,10 @@ class ModelServiceTest(SQLiteModelTestCase):
         self.assertEqual(created, {"provider_id": "custom", "cache_refreshed": True})
 
         fetched = await service.get_model_provider(self.db, "custom")
-        self.assertEqual(fetched["protocol"], "anthropic")
-        self.assertEqual(fetched["base_url"], "https://api.anthropic.com/")
-        self.assertTrue(fetched["has_api_key"])
-        self.assertNotIn("api_key", fetched)
+        self.assertIsInstance(fetched, ModelProvider)
+        self.assertEqual(fetched.protocol, "anthropic")
+        self.assertEqual(fetched.base_url, "https://api.anthropic.com/")
+        self.assertEqual(fetched.api_key, "sk-ant")
 
         with self.assertRaises(service.ModelProviderConflictError):
             await service.create_model_provider(

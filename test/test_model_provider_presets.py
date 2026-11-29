@@ -58,7 +58,7 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
             ],
         )
         self.assertEqual(
-            [item["provider_id"] for item in await service.list_model_providers(self.db)],
+            [item.provider_id for item in await service.list_model_providers(self.db)],
             ["anthropic", "custom", "dashscope", "deepseek", "gemini", "openai"],
         )
 
