@@ -1,8 +1,8 @@
 """知识库组织、处理设置与持久任务的 API 契约。"""
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints
 
 EntryName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255, pattern=r'^[^/\\]+$')]
 
@@ -38,12 +38,6 @@ class KnowledgeFileUpdate(BaseModel):
 class KnowledgeTaskCreate(BaseModel):
     operation: Literal['parse', 'index', 'extract', 'delete']
     file_ids: list[str] = Field(min_length=1, max_length=500)
-
-    @model_validator(mode='after')
-    def unique_files(self) -> Self:
-        if len(set(self.file_ids)) != len(self.file_ids):
-            raise ValueError('文件不能重复')
-        return self
 
 
 class KnowledgeEvaluationSample(BaseModel):

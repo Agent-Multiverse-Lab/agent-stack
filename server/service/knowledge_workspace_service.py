@@ -117,6 +117,8 @@ async def create_task(db, uid, kb_id, operation, payload):
     repo = KnowledgeWorkspaceRepository(db)
     await repo.require_base(uid, kb_id, lock=True)
     file_ids = payload.get('file_ids', [])
+    if len(file_ids) != len(set(file_ids)):
+        raise ValueError('文件不能重复')
     if file_ids:
         await repo.files(kb_id, file_ids)
         for task in await repo.tasks(uid, kb_id, active=True):

@@ -16,8 +16,8 @@ from server.service import (
     agent_run_request_queue_service,
     agent_run_request_service,
     agent_run_service,
+    agent_service,
 )
-from server.service.agent_service import get_agent_context
 from server.utils.auth import AuthenticatedUser
 from src.configs import config
 from src.database import get_db
@@ -54,7 +54,7 @@ async def read_agent_context(
     db: AsyncSession = Depends(get_db),
 ) -> AgentContext:
     """读取已认证用户查看的 Agent 基础配置。"""
-    context = await get_agent_context(db, agent_id)
+    context = await agent_service.get_agent_context(db, agent_id)
     if context is None:
         raise HTTPException(status_code=404, detail="Agent 不存在")
     return context
@@ -68,14 +68,16 @@ async def update_agent(
     db: AsyncSession = Depends(get_db),
 ) -> AgentResponse:
     """保存已认证用户对 Agent 基础字段的修改。"""
-    agent = await AgentRepository(db).update_agent(
-        agent_id,
-        **payload.model_dump(exclude_unset=True),
-    )
-    if agent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent 不存在")
-    await db.commit()
-    await db.refresh(agent)
+    try:
+        agent = await agent_service.update_agent(
+            db,
+            agent_id,
+            payload.model_dump(exclude_unset=True),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return AgentResponse(
         id=agent.slug,
         name=agent.name,

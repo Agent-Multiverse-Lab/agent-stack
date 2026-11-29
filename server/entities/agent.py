@@ -8,7 +8,6 @@ from pydantic import (
     Field,
     StrictBool,
     StringConstraints,
-    model_validator,
 )
 
 
@@ -92,11 +91,3 @@ class AgentUpdateRequest(BaseModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)] | None = None
     description: str | None = None
     enabled: StrictBool | None = None
-
-    @model_validator(mode="after")
-    def validate_partial_update(self) -> Self:
-        if not self.model_fields_set:
-            raise ValueError("至少提供一个需要更新的字段")
-        if any(getattr(self, field) is None for field in self.model_fields_set):
-            raise ValueError("更新字段不能为 null")
-        return self
