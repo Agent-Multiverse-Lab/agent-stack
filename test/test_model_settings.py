@@ -30,7 +30,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
         await self.insert_provider(
             "dashscope",
             base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-            embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
             rerank_base_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
             extra_headers={"X-Private": "header-secret"},
             enabled_models=[
@@ -46,7 +46,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 self.db,
                 "dashscope",
                 base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-                embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
                 rerank_base_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
                 models=[{"model_id": "qwen3-rerank", "category": "rerank", "capabilities": ["chat"]}],
             )
@@ -56,21 +56,21 @@ class ModelSettingsTest(SQLiteModelTestCase):
         self.assertEqual(saved.extra_headers, {"X-Private": "header-secret"})
         self.assertEqual(saved.enabled_models[0]["category"], "rerank")
         self.assertEqual(saved.enabled_models[0]["capabilities"], ["chat"])
-        self.assertEqual(saved.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(saved.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings")
         self.assertEqual(saved.rerank_base_url, "https://dashscope.aliyuncs.com/compatible-api/v1/reranks")
         self.assertFalse(saved.is_enabled)
         await service.update_model_provider(
             self.db,
             "dashscope",
             base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-            embedding_base_url="https://embed.example/v1",
+            embedding_base_url="https://embed.example/v1/embeddings",
             rerank_base_url="https://rerank.example/v1/reranks",
             models=[{"model_id": "qwen3-rerank", "category": "rerank", "capabilities": ["chat"]}],
             api_key="",
             api_key_provided=True,
         )
         self.assertEqual(saved.api_key, "")
-        self.assertEqual(saved.embedding_base_url, "https://embed.example/v1")
+        self.assertEqual(saved.embedding_base_url, "https://embed.example/v1/embeddings")
         self.assertEqual(saved.rerank_base_url, "https://rerank.example/v1/reranks")
 
     async def test_details_read_database_and_missing_records_are_not_synthesized(self):
@@ -82,7 +82,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
         self.assertEqual(template["base_url"], "https://api.deepseek.com/v1")
         self.assertNotIn("api_key", template)
         self.assertFalse(template["is_enabled"])
-        self.assertFalse(template["has_api_key"])
+        self.assertTrue(template["has_api_key"])
         self.assertEqual(len(template["models"]), 2)
         self.assertIsNotNone(await self.repository.get_model_provider_by_id("deepseek"))
         with self.assertRaises(LookupError):
@@ -117,7 +117,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 api_key_provided=True,
             )
         self.assertEqual([m["model_id"] for m in result], ["chat", "unknown"])
-        self.assertEqual(result[0]["capabilities"], ["chat", "tools"])
+        self.assertCountEqual(result[0]["capabilities"], ["chat", "tools"])
         self.assertEqual(result[1]["capabilities"], [])
         self.assertEqual(remote.call_args.args[0], "http://localhost:8000/v1")
         self.assertEqual(remote.call_args.args[1], {"Authorization": "Bearer draft-secret"})
@@ -300,10 +300,10 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 self.assertEqual(dup.status_code, 409)
 
                 for bad_payload in (
-                    {**create_payload, "provider_id": "bad/id"},
-                    {**create_payload, "provider_id": "ok_id", "name": "  "},
-                    {**create_payload, "provider_id": "ok_id", "base_url": ""},
-                    {**create_payload, "provider_id": "ok_id", "protocol": "unknown"},
+                    {**create_payload, "provider_id": 123},
+                    {**create_payload, "is_enabled": "true"},
+                    {**create_payload, "models": None},
+                    {**create_payload, "extra_setting": True},
                 ):
                     bad_resp = await client.post("/api/models/providers", json=bad_payload)
                     self.assertEqual(bad_resp.status_code, 422)
@@ -335,10 +335,10 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 self.assertEqual((await client.get("/api/models/providers/custom_claude")).status_code, 404)
                 self.assertEqual((await client.delete("/api/models/providers/custom_claude")).status_code, 404)
 
-    async def test_null_key_rejected(self):
+    async def test_null_key_database_failure_rolls_back(self):
         await self.insert_provider("deepseek")
         await self.db.commit()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "更新模型供应商失败"):
             await service.update_model_provider(
                 self.db,
                 "deepseek",
@@ -346,3 +346,6 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 api_key=None,
                 api_key_provided=True,
             )
+        self.db.rollback.assert_awaited_once()
+        saved = await self.repository.get_model_provider_by_id("deepseek")
+        self.assertEqual(saved.api_key, "secret-key")

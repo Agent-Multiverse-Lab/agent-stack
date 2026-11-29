@@ -122,7 +122,7 @@ export function useAgentRun() {
       request.agentId,
       request.threadId,
       request.attachmentFileIds,
-      request.modelId,
+      request.modelSpec,
       request.dispatchPolicy,
     );
     if (version.current === expected && run.run_id !== null) {

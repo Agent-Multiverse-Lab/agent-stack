@@ -81,7 +81,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             thread_id="thread-1",
             agent_id="leader",
             title="test",
-            conversation_metadata={"model": "test/initial"},
+            conversation_metadata={"model_spec": "test:initial"},
         )
         self.db.add(self.conversation)
         self.db.flush()
@@ -110,6 +110,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             dispatch_policy="enqueue",
             status="queued",
             queue_seq=await self.queue.get_next_queue_seq("thread-1"),
+            agent_request_config={"model_spec": "test:initial"},
         )
         await self.requests.create_agent_run_request(
             request_id="req-2",
@@ -120,6 +121,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             dispatch_policy="enqueue",
             status="queued",
             queue_seq=await self.queue.get_next_queue_seq("thread-1"),
+            agent_request_config={"model_spec": "test:initial"},
         )
         req_3 = await self.requests.create_agent_run_request(
             request_id="req-3",
@@ -130,6 +132,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             dispatch_policy="enqueue",
             status="queued",
             queue_seq=await self.queue.get_next_queue_seq("thread-1"),
+            agent_request_config={"model_spec": "test:initial"},
         )
         req_4 = await self.requests.create_agent_run_request(
             request_id="req-4",
@@ -139,6 +142,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             trigger_message_id=msg_4.id,
             dispatch_policy="enqueue",
             status="dispatched",
+            agent_request_config={"model_spec": "test:initial"},
         )
         await AgentRunRepository(self.session).create_run(
             run_id="run-active",
@@ -186,7 +190,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         promoted_run = await self.queue.dispatch_request_to_run(
             request=popped,
             conversation=self.conversation,
-            run_metadata={"model": "test/initial", "request_id": "req-3"},
+            run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
             run_id="run-promoted",
         )
         self.db.commit()
@@ -201,7 +205,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         direct_run = await self.queue.dispatch_request_to_run(
             request=req_4,
             conversation=self.conversation,
-            run_metadata={"model": "test/initial", "request_id": "req-4"},
+            run_metadata={"model_spec": "test:initial", "request_id": "req-4"},
             run_id="run-direct",
         )
         self.db.commit()
@@ -239,7 +243,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
                 thread_id="thread-1",
                 agent_id="leader",
                 title="test",
-                conversation_metadata={"model": "test:initial"},
+                conversation_metadata={"model_spec": "test:initial"},
             )
         )
         self.db.flush()
@@ -275,11 +279,13 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
             request_id="req-1", uid="user-1", thread_id="thread-1",
             agent_id="leader", trigger_message_id=msg_1.id,
             dispatch_policy="enqueue", status="queued", queue_seq=1,
+            agent_request_config={"model_spec": "test:initial"},
         )
         await requests.create_agent_run_request(
             request_id="req-2", uid="user-1", thread_id="thread-1",
             agent_id="leader", trigger_message_id=msg_2.id,
             dispatch_policy="enqueue", status="queued", queue_seq=2,
+            agent_request_config={"model_spec": "test:initial"},
         )
         blocker = await AgentRunRepository(self.session).create_run(
             run_id="run-active", uid="user-1", conversation_id=1,
@@ -302,6 +308,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
             db=self.session, current_user=user, request_id="req-2",
         )
         self.assertEqual(upgraded.dispatch_policy, "steer")
+        self.assertEqual(upgraded.model_spec, "test:initial")
         self.assertEqual(upgraded.queue_position, 1)
         self.assertEqual(upgraded.steering_run_id, blocker.id)
 
@@ -323,12 +330,15 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
 
         # 阻塞 Run 完成后，dispatch_next_queued_request 晋升 req-2 并入 ARQ
         blocker.agent_status = "completed"
+        conversation = self.db.get(Conversation, 1)
+        conversation.conversation_metadata = {"model_spec": "test:changed"}
         self.db.commit()
         dispatched_run = await agent_run_request_queue_service.dispatch_next_queued_request(
             "thread-1"
         )
         self.assertIsNotNone(dispatched_run)
         self.assertEqual(dispatched_run.request_id, "req-2")
+        self.assertEqual(dispatched_run.run_metadata["model_spec"], "test:initial")
         self.enqueue_mock.assert_awaited_once_with(str(dispatched_run.id))
 
         # 已晋升的请求再调用 cancel / steer 返回带 run_id 的冲突
@@ -358,6 +368,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
             dispatch_policy="enqueue",
             status="queued",
             queue_seq=1,
+            agent_request_config={"model_spec": "test:initial"},
         )
         interrupted = await AgentRunRepository(self.session).create_run(
             run_id="run-int",

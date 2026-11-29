@@ -39,7 +39,7 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
         <h3 id={`${id}-model-heading`} className="text-sm font-semibold">{t("Model and prompt")}</h3>
         <Field>
           <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
-          <Input id={`${id}-model`} value={configuration.model} readOnly placeholder={empty} />
+          <Input id={`${id}-model`} value={configuration.model ? `${configuration.provider_id}:${configuration.model}` : ""} readOnly placeholder={empty} />
         </Field>
         <Field>
           <FieldLabel htmlFor={`${id}-prompt`}>{t("System prompt")}</FieldLabel>

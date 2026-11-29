@@ -54,6 +54,7 @@ class ThreadRunMetadataResponse(BaseModel):
     run_type: str
     status: str
     created_by_run_id: str | None
+    model_spec: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     started_at: datetime | None
     finished_at: datetime | None
@@ -126,6 +127,7 @@ class QueuedRunRequestItem(BaseModel):
     request_id: str
     dispatch_policy: str
     queue_seq: int | None = None
+    model_spec: str
     content: str
     created_at: datetime
 

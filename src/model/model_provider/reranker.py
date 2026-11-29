@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.configs import config as sys_config
 
 from ..repository import fetch_model_config
-from ..utils import ModelProtocol, normalize_base_url, resolve_provider_api_key
 
 _MAX_DOCUMENTS = 500
 
@@ -195,37 +194,36 @@ class BaseReranker(ABC):
 
 
 class HttpReranker(BaseReranker):
-    """通过标准 HTTP Rerank URL（OpenAI / DashScope / Cohere 兼容）执行重排。"""
+    """直接请求 base_url 指定的完整地址执行重排。"""
 
     def __init__(
         self,
         *,
         model: str,
         api_key: str,
-        endpoint: str,
+        base_url: str,
         extra_headers: dict[str, str] | None = None,
         request_timeout: float = 30.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         model_name = model.strip()
-        api_key_value = api_key.strip()
-        rerank_url = endpoint.strip()
+        api_key_value = api_key
 
         if not model_name:
             raise ValueError("Rerank 模型名称不能为空")
         if not api_key_value:
             raise ValueError("未配置 Rerank API Key")
-        if not rerank_url:
+        if not base_url:
             raise ValueError("未配置 Rerank URL")
-        endpoint_url = httpx.URL(rerank_url)
-        if endpoint_url.scheme not in {"http", "https"} or not endpoint_url.host:
+        request_url = httpx.URL(base_url)
+        if request_url.scheme not in {"http", "https"} or not request_url.host:
             raise ValueError("Rerank URL 必须是有效的 HTTP 地址")
         if request_timeout <= 0:
             raise ValueError("Rerank 请求超时必须大于 0")
 
         self.model = model_name
         self.api_key = api_key_value
-        self.endpoint = str(endpoint_url)
+        self.base_url = base_url
         self.extra_headers = dict(extra_headers or {})
         self.request_timeout = request_timeout
         self._client = client
@@ -260,7 +258,7 @@ class HttpReranker(BaseReranker):
         try:
             if self._client is not None:
                 response = await self._client.post(
-                    self.endpoint,
+                    self.base_url,
                     headers=headers,
                     json=payload,
                     timeout=self.request_timeout,
@@ -270,7 +268,7 @@ class HttpReranker(BaseReranker):
                     timeout=self.request_timeout
                 ) as client:
                     response = await client.post(
-                        self.endpoint,
+                        self.base_url,
                         headers=headers,
                         json=payload,
                     )
@@ -331,24 +329,16 @@ class HttpReranker(BaseReranker):
 
 def build_reranker(
     *,
-    protocol: ModelProtocol,
     model_id: str,
     api_key: str,
     base_url: str,
-    endpoint: str | None = None,
     extra_headers: dict[str, str] | None = None,
     request_timeout: float = 30.0,
 ) -> HttpReranker:
-    if endpoint is not None and endpoint.strip():
-        target = normalize_base_url(endpoint.strip())
-    elif protocol == "openai_compatible" and base_url.strip():
-        target = f"{normalize_base_url(base_url)}/reranks"
-    else:
-        raise ValueError("Rerank 模型缺少有效的服务地址")
     return HttpReranker(
         model=model_id,
         api_key=api_key,
-        endpoint=target,
+        base_url=base_url,
         extra_headers=extra_headers,
         request_timeout=request_timeout,
     )
@@ -364,15 +354,13 @@ async def load_reranker(
     if not ref:
         raise ValueError("未配置 Rerank 模型，应设置 RERANK_MODEL=provider_id:model_id")
     provider, model = await fetch_model_config(ref, category="rerank", db=db)
-    endpoint = provider.rerank_base_url or None
-    if endpoint is None and provider.provider_id == "dashscope" and sys_config.dashscope_rerank_url.strip():
-        endpoint = sys_config.dashscope_rerank_url.strip()
+    base_url = provider.rerank_base_url
+    if not base_url and provider.provider_id == "dashscope":
+        base_url = sys_config.dashscope_rerank_url
     return build_reranker(
-        protocol=provider.protocol,
         model_id=model["model_id"],
-        api_key=resolve_provider_api_key(provider.api_key or ""),
-        base_url=provider.base_url,
-        endpoint=endpoint,
+        api_key=provider.api_key,
+        base_url=base_url or provider.base_url,
         extra_headers=dict(provider.extra_headers or {}),
         request_timeout=sys_config.rerank_request_timeout_seconds,
     )

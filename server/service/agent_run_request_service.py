@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,19 @@ from src.database.repositories import (
 from src.model import get_enabled_model
 
 
+@dataclass(slots=True, kw_only=True)
+class SubmitAgentRunRequestInput:
+    """提交 Agent Run Request 的 Service 层输入。"""
+
+    agent_id: str
+    thread_id: str
+    query: str | None = None
+    request_metadata: dict[str, Any] = field(default_factory=dict)
+    model_spec: str | None = None
+    image_content: str | None = None
+    dispatch_policy: Literal["enqueue", "reject", "steer"] = "enqueue"
+
+
 async def create_agent_run_request(
     *,
     db: AsyncSession,
@@ -40,20 +54,20 @@ async def create_agent_run_request(
     request_id: str,
     query: str | None,
     request_metadata: dict[str, Any],
+    model_spec: str | None = None,
     image_content: str | None,
     dispatch_policy: str,
     active_run: AgentRun | None,
     copied_objects: list[tuple[str, str]],
 ) -> AgentRunRequest:
     """在会话行锁事务内校验模型、准备输入消息与附件，并持久化 AgentRunRequest。"""
-    model_id = request_metadata.get("model")
-    if model_id is not None and model_id != "" and not isinstance(model_id, str):
+    if model_spec is not None and model_spec != "" and not isinstance(model_spec, str):
         raise ValueError("所选模型必须是字符串")
-    # 控制字段由 Run/Conversation 持有，其余输入属性归 Message。
+    # 运行配置由 Request/Run 持有，其余输入属性归 Message。
     msg_metadata = {
         key: value
         for key, value in request_metadata.items()
-        if key not in {"type", "model", "request_id", "resume"}
+        if key not in {"type", "request_id", "resume"}
     }
     file_ids = attachment_file_ids(msg_metadata)
     input_message = build_agent_input_msg(
@@ -69,13 +83,13 @@ async def create_agent_run_request(
     conversation_repo = ConversationRepository(db)
     conversation_metadata = dict(conversation.conversation_metadata or {})
     selected_model = (
-        model_id
-        if (model_id is not None and model_id != "")
-        else conversation_metadata.get("model")
+        model_spec
+        if (model_spec is not None and model_spec != "")
+        else conversation_metadata.get("model_spec")
     )
     resolved_model = await get_enabled_model(db, selected_model, category="chat")
-    if conversation_metadata.get("model") != resolved_model.model_ref:
-        conversation_metadata["model"] = resolved_model.model_ref
+    if conversation_metadata.get("model_spec") != resolved_model.model_ref:
+        conversation_metadata["model_spec"] = resolved_model.model_ref
         await conversation_repo.update_conversation(
             conversation,
             title=conversation.title,
@@ -108,6 +122,7 @@ async def create_agent_run_request(
         agent_id=agent_id,
         trigger_message_id=int(message.id),
         dispatch_policy=dispatch_policy,
+        agent_request_config={"model_spec": resolved_model.model_ref},
         status="queued" if active_run is not None else "dispatched",
         queue_seq=queue_seq,
     )
@@ -120,16 +135,21 @@ async def submit_agent_run_request(
     *,
     db: AsyncSession,
     current_user: User,
-    query: str | None,
-    agent_id: str,
-    thread_id: str,
-    request_metadata: dict[str, Any],
-    image_content: str | None,
-    dispatch_policy: str = "enqueue",
+    request_input: SubmitAgentRunRequestInput,
 ) -> AgentRun | QueuedAgentRunResponse:
     """持会话锁接收并分发请求，提交后才入 ARQ。"""
+    query = request_input.query
+    agent_id = request_input.agent_id
+    thread_id = request_input.thread_id
+    request_metadata = request_input.request_metadata
+    model_spec = request_input.model_spec
+    image_content = request_input.image_content
+    dispatch_policy = request_input.dispatch_policy
+
     if not thread_id:
         raise ValueError("会话 ID 不能为空")
+    if {"model", "model_spec"} & request_metadata.keys():
+        raise ValueError("模型标识必须通过顶层 model_spec 提交")
     if request_metadata.get("type", "chat") != "chat":
         raise ValueError("普通创建接口要求 request_metadata.type 为 chat")
     if dispatch_policy not in {"enqueue", "reject", "steer"}:
@@ -171,7 +191,9 @@ async def submit_agent_run_request(
                 thread_id, request_id, uid=uid,
             )
             result = QueuedAgentRunResponse.from_request(
-                agent_run_request, active_run, queue_position=position
+                agent_run_request,
+                active_run,
+                queue_position=position,
             )
             await db.commit()
             return result
@@ -198,6 +220,7 @@ async def submit_agent_run_request(
                 request_id=request_id,
                 query=query,
                 request_metadata=request_metadata,
+                model_spec=model_spec,
                 image_content=image_content,
                 dispatch_policy=dispatch_policy,
                 active_run=active_run,
@@ -208,15 +231,17 @@ async def submit_agent_run_request(
                 thread_id, request_id, uid=uid,
             )
             result: AgentRun | QueuedAgentRunResponse = QueuedAgentRunResponse.from_request(
-                agent_run_request, active_run, queue_position=position
+                agent_run_request,
+                active_run,
+                queue_position=position,
             )
         else:
             run_metadata = {
-                **dict(conversation.conversation_metadata or {}),
+                **dict(agent_run_request.agent_request_config),
                 "request_id": str(agent_run_request.request_id),
             }
             if not created_now:
-                await get_enabled_model(db, run_metadata.get("model"), category="chat")
+                await get_enabled_model(db, run_metadata["model_spec"], category="chat")
             result = await request_queue_repo.dispatch_request_to_run(
                 request=agent_run_request,
                 conversation=conversation,

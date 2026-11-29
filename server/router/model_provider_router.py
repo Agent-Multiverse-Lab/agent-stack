@@ -18,7 +18,6 @@ from src.model.service import (
     test_provider_connection,
     update_model_provider,
 )
-from src.model.utils import ModelCategory
 
 
 class ModelSettingsRoute(APIRoute):
@@ -52,7 +51,7 @@ router = APIRouter(prefix="/models", tags=["models"], route_class=ModelSettingsR
 @router.get("", response_model=ModelApiResponse[dict[str, ProviderModelCatalog]])
 async def get_models(
     current_user: AuthenticatedUser,
-    category: ModelCategory = "chat",
+    category: str = "chat",
     db: AsyncSession = Depends(get_db),
 ):
     return {

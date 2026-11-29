@@ -4,7 +4,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Any, get_args
+from typing import Any
 
 import httpx
 from redis.exceptions import RedisError
@@ -15,24 +15,8 @@ from src.database.models import ModelProvider
 from src.storage import get_async_redis_client
 from src.utils import logger
 
-from .model_provider.chat import supports_chat_protocol
 from .presets import MODEL_PROVIDER_PRESETS
 from .repository import ModelProviderRepository
-from .utils import (
-    ChatCapability,
-    ModelCategory,
-    ModelProtocol,
-    normalize_base_url,
-    normalize_enabled_models,
-    normalize_optional_url,
-    resolve_provider_api_key,
-    validate_api_key,
-    validate_category,
-    validate_model_id,
-    validate_name,
-    validate_protocol,
-    validate_provider_id,
-)
 
 MODEL_CATALOG_CACHE_KEY = "model:catalog:v1"
 MODEL_LIST_CACHE_TTL_SECONDS = 3600
@@ -46,9 +30,9 @@ class ResolvedModel:
     provider_id: str
     display_name: str
     model_id: str
-    protocol: ModelProtocol
-    category: ModelCategory
-    capabilities: tuple[ChatCapability, ...] = ()
+    protocol: str
+    category: str
+    capabilities: tuple[str, ...] = ()
 
 
 class ModelConnectionError(RuntimeError):
@@ -73,7 +57,7 @@ def _provider_dict(provider: ModelProvider) -> dict[str, Any]:
         "embedding_base_url": provider.embedding_base_url or "",
         "rerank_base_url": provider.rerank_base_url or "",
         "is_enabled": bool(provider.is_enabled),
-        "has_api_key": bool(resolve_provider_api_key(provider.api_key or "")),
+        "has_api_key": bool(provider.api_key),
         "models": [
             {
                 "model_id": item["model_id"],
@@ -90,7 +74,7 @@ async def get_enabled_model(
     db: AsyncSession,
     model_ref: str | None,
     *,
-    category: ModelCategory,
+    category: str,
 ) -> ResolvedModel:
     """业务层单一查库校验入口：确认模型已启用、属于目标分类并返回脱敏信息。"""
     if not isinstance(model_ref, str) or not model_ref:
@@ -111,7 +95,7 @@ async def get_enabled_model(
 
 def _filter_catalog(
     catalog: dict[str, dict[str, Any]],
-    category: ModelCategory,
+    category: str,
 ) -> dict[str, dict[str, Any]]:
     filtered: dict[str, dict[str, Any]] = {}
     for provider_id, entry in catalog.items():
@@ -160,13 +144,11 @@ def _is_valid_catalog(parsed: Any) -> bool:
 async def build_model_catalog(
     db: AsyncSession,
     *,
-    category: ModelCategory | None = None,
+    category: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """从 PostgreSQL 构建按厂商分组的已启用脱敏模型目录。"""
-    resolved_category = validate_category(category) if category is not None else None
     catalog: dict[str, dict[str, Any]] = {}
     for provider in await ModelProviderRepository(db).list_model_providers(enabled_only=True):
-        chat_supported = supports_chat_protocol(provider.protocol)
         models: list[dict[str, Any]] = []
         for model in provider.enabled_models or []:
             if not isinstance(model, dict):
@@ -175,9 +157,7 @@ async def build_model_catalog(
             item_category = model.get("category", "chat")
             if not isinstance(model_id, str) or not model_id:
                 continue
-            if item_category == "chat" and not chat_supported:
-                continue
-            if resolved_category is not None and item_category != resolved_category:
+            if category is not None and item_category != category:
                 continue
             models.append(
                 {
@@ -207,10 +187,9 @@ async def _write_model_list_cache(catalog: dict[str, Any]) -> None:
 async def list_models(
     db: AsyncSession,
     *,
-    category: ModelCategory = "chat",
+    category: str = "chat",
 ) -> dict[str, dict[str, Any]]:
     """读取全量已启用模型目录（按 category 过滤）；缓存失效或不可用时回源 PostgreSQL。"""
-    resolved_category = validate_category(category)
     try:
         redis = await get_async_redis_client()
         cached = await redis.get(MODEL_CATALOG_CACHE_KEY)
@@ -219,7 +198,7 @@ async def list_models(
                 raw = cached.decode() if isinstance(cached, (bytes, bytearray)) else cached
                 parsed = json.loads(raw)
                 if _is_valid_catalog(parsed):
-                    return _filter_catalog(parsed, resolved_category)
+                    return _filter_catalog(parsed, category)
                 logger.warning("模型目录缓存结构无效，已回源 PostgreSQL")
             except (ValueError, UnicodeDecodeError):
                 logger.warning("模型目录缓存结构无效，已回源 PostgreSQL")
@@ -231,7 +210,7 @@ async def list_models(
         await _write_model_list_cache(catalog)
     except (RedisError, OSError, ValueError) as exc:
         logger.warning("模型目录 Redis 回填失败：%s", exc)
-    return _filter_catalog(catalog, resolved_category)
+    return _filter_catalog(catalog, category)
 
 
 async def refresh_model_list_cache(
@@ -272,8 +251,8 @@ async def ensure_builtin_model_providers(db: AsyncSession) -> None:
                     provider_id=preset.provider_id,
                     name=preset.name.strip(),
                     base_url=preset.base_url.rstrip("/"),
-                    embedding_base_url=preset.embedding_base_url.rstrip("/"),
-                    rerank_base_url=preset.rerank_base_url.rstrip("/"),
+                    embedding_base_url=preset.embedding_base_url,
+                    rerank_base_url=preset.rerank_base_url,
                     protocol=preset.protocol,
                     api_key=preset.api_key,
                     extra_headers={},
@@ -324,18 +303,17 @@ async def create_model_provider(
     """创建平台模型供应商配置并刷新全局目录缓存。"""
     if not isinstance(is_enabled, bool):
         raise ValueError("is_enabled 必须是布尔值")
-    pid = validate_provider_id(provider_id)
     record = {
-        "provider_id": pid,
-        "name": validate_name(name),
-        "protocol": validate_protocol(protocol),
-        "base_url": normalize_base_url(base_url),
-        "embedding_base_url": normalize_optional_url(embedding_base_url),
-        "rerank_base_url": normalize_optional_url(rerank_base_url),
-        "api_key": validate_api_key(api_key),
+        "provider_id": provider_id,
+        "name": name,
+        "protocol": protocol,
+        "base_url": base_url,
+        "embedding_base_url": embedding_base_url,
+        "rerank_base_url": rerank_base_url,
+        "api_key": api_key,
         "extra_headers": {},
         "is_enabled": is_enabled,
-        "enabled_models": normalize_enabled_models(models),
+        "enabled_models": models,
     }
     try:
         await ModelProviderRepository(db).create_model_provider(**record)
@@ -347,7 +325,7 @@ async def create_model_provider(
         await db.rollback()
         raise RuntimeError("保存模型供应商失败") from None
     return {
-        "provider_id": pid,
+        "provider_id": provider_id,
         "cache_refreshed": await refresh_model_list_cache(db),
     }
 
@@ -407,26 +385,19 @@ async def _resolve_remote_config(
     provider = await ModelProviderRepository(db).get_model_provider_by_id(provider_id)
     if provider is None:
         raise LookupError("模型供应商不存在")
-    resolved_protocol = validate_protocol(protocol) if protocol is not None else provider.protocol
-    normalized_base = normalize_base_url(base_url)
-    if api_key_provided:
-        if api_key is None:
-            raise ValueError("API Key 不可为 null")
-        validated_key = validate_api_key(api_key)
-    else:
-        validated_key = provider.api_key or ""
+    resolved_protocol = protocol if protocol is not None else provider.protocol
 
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
-    if normalized_base != provider.base_url:
-        if resolve_provider_api_key(provider.api_key or "") and not api_key_provided:
+    if base_url != provider.base_url:
+        if provider.api_key and not api_key_provided:
             raise ValueError("更改服务地址后必须重新提供 API Key")
         extra_headers = {}
 
     return {
         "protocol": resolved_protocol,
-        "base_url": normalized_base,
+        "base_url": base_url,
         "extra_headers": extra_headers,
-        "api_key": validated_key,
+        "api_key": api_key if api_key_provided else provider.api_key,
     }
 
 
@@ -450,41 +421,32 @@ async def update_model_provider(
         raise LookupError("模型供应商不存在")
     if not isinstance(is_enabled, bool):
         raise ValueError("is_enabled 必须是布尔值")
-    resolved_name = validate_name(name) if name is not None else provider.name
-    resolved_protocol = validate_protocol(protocol) if protocol is not None else provider.protocol
-    normalized_base = normalize_base_url(base_url)
-    normalized_embedding = normalize_optional_url(embedding_base_url)
-    normalized_rerank = normalize_optional_url(rerank_base_url)
-    if api_key_provided:
-        if api_key is None:
-            raise ValueError("API Key 不可为 null")
-        validated_key = validate_api_key(api_key)
-    else:
-        validated_key = None
+    resolved_name = name if name is not None else provider.name
+    resolved_protocol = protocol if protocol is not None else provider.protocol
 
     urls_changed = (
-        normalized_base != provider.base_url
-        or normalized_embedding != (getattr(provider, "embedding_base_url", "") or "")
-        or normalized_rerank != (getattr(provider, "rerank_base_url", "") or "")
+        base_url != provider.base_url
+        or embedding_base_url != (getattr(provider, "embedding_base_url", "") or "")
+        or rerank_base_url != (getattr(provider, "rerank_base_url", "") or "")
     )
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if urls_changed:
-        if resolve_provider_api_key(provider.api_key or "") and not api_key_provided:
+        if provider.api_key and not api_key_provided:
             raise ValueError("更改服务地址后必须重新提供 API Key")
         extra_headers = {}
 
     update_fields: dict[str, Any] = {
         "name": resolved_name,
         "protocol": resolved_protocol,
-        "base_url": normalized_base,
-        "embedding_base_url": normalized_embedding,
-        "rerank_base_url": normalized_rerank,
+        "base_url": base_url,
+        "embedding_base_url": embedding_base_url,
+        "rerank_base_url": rerank_base_url,
         "extra_headers": extra_headers,
         "is_enabled": is_enabled,
-        "enabled_models": normalize_enabled_models(models),
+        "enabled_models": models,
     }
-    if validated_key is not None:
-        update_fields["api_key"] = validated_key
+    if api_key_provided:
+        update_fields["api_key"] = api_key
     try:
         updated = await ModelProviderRepository(db).update_model_provider(provider_id, **update_fields)
         if updated is None:
@@ -537,7 +499,7 @@ async def discover_provider_models(
 
 async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]]:
     headers = dict(config["extra_headers"])
-    key = resolve_provider_api_key(config.get("api_key") or "")
+    key = config["api_key"]
     protocol = config["protocol"]
     base_url = config["base_url"]
     if protocol == "anthropic":
@@ -574,7 +536,7 @@ async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]
             methods = item.get("supportedGenerationMethods")
             if isinstance(methods, list) and "generateContent" not in methods:
                 continue
-            capabilities: list[ChatCapability] = ["chat"]
+            capabilities: list[str] = ["chat"]
         else:
             model_id = item.get("id")
             if not isinstance(model_id, str) or not model_id:
@@ -585,12 +547,8 @@ async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]
             if isinstance(metadata, dict):
                 metadata = [k for k, v in metadata.items() if v is True]
             labels = {v for v in metadata if isinstance(v, str)} if isinstance(metadata, list) else set()
-            capabilities = [label for label in get_args(ChatCapability) if label in labels]
+            capabilities = list(labels)
 
-        try:
-            validate_model_id(model_id)
-        except ValueError:
-            raise ModelConnectionError("invalid_response") from None
         models[model_id] = {
             "model_id": model_id,
             "category": "chat",

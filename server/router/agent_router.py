@@ -104,12 +104,15 @@ async def create_agent_run(
         run = await agent_run_request_service.submit_agent_run_request(
             db=db,
             current_user=current_user,
-            query=agentrun_request.query,
-            agent_id=agentrun_request.agent_id,
-            thread_id=agentrun_request.thread_id,
-            request_metadata=agentrun_request.request_metadata,
-            image_content=agentrun_request.image_content,
-            dispatch_policy=agentrun_request.dispatch_policy,
+            request_input=agent_run_request_service.SubmitAgentRunRequestInput(
+                query=agentrun_request.query,
+                agent_id=agentrun_request.agent_id,
+                thread_id=agentrun_request.thread_id,
+                request_metadata=agentrun_request.request_metadata,
+                model_spec=agentrun_request.model_spec,
+                image_content=agentrun_request.image_content,
+                dispatch_policy=agentrun_request.dispatch_policy,
+            ),
         )
     except LookupError as exc:
         raise HTTPException(
@@ -135,6 +138,7 @@ async def create_agent_run(
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
+        "model_spec": run.run_metadata["model_spec"],
         "stream_url": (
             f"/api/agent/runs/{run.id}/events?thread_id={run.thread_id}"
         ),
@@ -215,6 +219,7 @@ async def steer_queued_agent_run_request(
         "thread_id": result.thread_id,
         "status": result.agent_status,
         "request_id": result.request_id,
+        "model_spec": result.run_metadata["model_spec"],
         "stream_url": (
             f"/api/agent/runs/{result.id}/events?thread_id={result.thread_id}"
         ),
@@ -243,6 +248,7 @@ async def resume_agent_run(
             agent_id=resume_request.agent_id,
             thread_id=resume_request.thread_id,
             request_metadata=resume_request.request_metadata,
+            model_spec=resume_request.model_spec,
         )
     except LookupError as exc:
         raise HTTPException(
@@ -267,6 +273,7 @@ async def resume_agent_run(
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
+        "model_spec": run.run_metadata["model_spec"],
         "stream_url": (
             f"/api/agent/runs/{run.id}/events?thread_id={run.thread_id}"
         ),

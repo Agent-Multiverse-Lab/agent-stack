@@ -259,6 +259,9 @@ class AgentRunRequest(Base):
     trigger_message_id = Column(
         Integer, ForeignKey("message.id", ondelete="CASCADE"), nullable=False,
     )
+    agent_request_config = Column(
+        JSON, nullable=False, comment="首次提交时冻结的 Agent 请求配置",
+    )
     dispatch_policy = Column(String(16), nullable=False, server_default="enqueue")
     status = Column(String(16), nullable=False, server_default="dispatched")
     queue_seq = Column(Integer, nullable=True)

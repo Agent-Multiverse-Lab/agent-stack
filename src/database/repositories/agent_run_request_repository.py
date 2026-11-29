@@ -1,3 +1,5 @@
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,12 +22,14 @@ class AgentRunRequestRepository:
     async def create_agent_run_request(
         self, *, request_id: str, uid: str, thread_id: str, agent_id: str,
         trigger_message_id: int, dispatch_policy: str, status: str,
+        agent_request_config: dict[str, Any],
         queue_seq: int | None = None,
     ) -> AgentRunRequest:
         request = AgentRunRequest(
             request_id=request_id, uid=uid, thread_id=thread_id, agent_id=agent_id,
             trigger_message_id=trigger_message_id, dispatch_policy=dispatch_policy,
             status=status, queue_seq=queue_seq,
+            agent_request_config=dict(agent_request_config),
         )
         self.session.add(request)
         await self.session.flush()

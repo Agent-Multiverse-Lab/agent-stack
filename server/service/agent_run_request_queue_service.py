@@ -74,10 +74,10 @@ async def dispatch_next_queued_request(thread_id: str) -> AgentRun | None:
         if request is None:
             return None
         run_metadata = {
-            **dict(conversation.conversation_metadata or {}),
+            **dict(request.agent_request_config),
             "request_id": str(request.request_id),
         }
-        await get_enabled_model(db, run_metadata.get("model"), category="chat")
+        await get_enabled_model(db, run_metadata["model_spec"], category="chat")
         run = await queue_repo.dispatch_request_to_run(
             request=request,
             conversation=conversation,
@@ -194,15 +194,17 @@ async def steer_queued_request(
                 thread_id, request_id, uid=uid
             )
             result = QueuedAgentRunResponse.from_request(
-                upgraded, active_run, queue_position=position
+                upgraded,
+                active_run,
+                queue_position=position,
             )
             await db.commit()
             return result
         run_metadata = {
-            **dict(conversation.conversation_metadata or {}),
+            **dict(request.agent_request_config),
             "request_id": str(request.request_id),
         }
-        await get_enabled_model(db, run_metadata.get("model"), category="chat")
+        await get_enabled_model(db, run_metadata["model_spec"], category="chat")
         promoted_run = await queue_repo.dispatch_request_to_run(
             request=request,
             conversation=conversation,

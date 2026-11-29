@@ -116,6 +116,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
 
         from server.entities.agent import AgentRunCreateRequest, QueuedAgentRunResponse
         from server.exception import AgentRunConflictError
+        from server.service.agent_run_request_service import SubmitAgentRunRequestInput
 
         tree = ast.parse(Path("server/router/agent_router.py").read_text())
         target_names = {
@@ -132,7 +133,10 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
             AuthenticatedUser=Any, AsyncSession=Any,
             Depends=Depends, get_db=Mock(), HTTPException=HTTPException, JSONResponse=JSONResponse,
             status=status, config=SimpleNamespace(enable_run_queue=True), AgentRunConflictError=AgentRunConflictError,
-            agent_run_request_service=SimpleNamespace(submit_agent_run_request=AsyncMock()),
+            agent_run_request_service=SimpleNamespace(
+                SubmitAgentRunRequestInput=SubmitAgentRunRequestInput,
+                submit_agent_run_request=AsyncMock(),
+            ),
             agent_run_request_queue_service=SimpleNamespace(
                 cancel_queued_request=AsyncMock(),
                 steer_queued_request=AsyncMock(),
@@ -148,18 +152,55 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         queued_model = self.module["QueuedAgentRunResponse"]
         default_req = request_model(agent_id="a", thread_id="t")
         self.assertEqual(default_req.dispatch_policy, "enqueue")
+        self.assertIsNone(default_req.model_spec)
+        self.assertEqual(
+            request_model(agent_id="a", thread_id="t", model_spec="dashscope:qwen").model_spec,
+            "dashscope:qwen",
+        )
         self.assertEqual(request_model(agent_id="a", thread_id="t", dispatch_policy="reject").dispatch_policy, "reject")
         with self.assertRaises(ValidationError):
             request_model(agent_id="a", thread_id="t", dispatch_policy="queue")
+        for forbidden_key in ("model", "model_spec"):
+            request = request_model(
+                agent_id="a",
+                thread_id="t",
+                request_metadata={"type": "chat", forbidden_key: "dashscope:qwen"},
+            )
+            self.assertEqual(request.request_metadata[forbidden_key], "dashscope:qwen")
 
-        enqueue_response = queued_model(thread_id="t", dispatch_policy="enqueue", request_id="q1", queue_position=1)
+        self.module["agent_run_request_service"].submit_agent_run_request.return_value = SimpleNamespace(
+            id="run-1",
+            thread_id="t",
+            agent_status="pending",
+            request_id="q0",
+            run_metadata={"model_spec": "dashscope:qwen"},
+        )
+        direct_result = await self.module["create_agent_run"](
+            request_model(agent_id="a", thread_id="t", model_spec="dashscope:qwen"),
+            SimpleNamespace(uid="u"), object(),
+        )
+        self.assertEqual(
+            self.module["agent_run_request_service"]
+            .submit_agent_run_request.await_args.kwargs["request_input"]
+            .model_spec,
+            "dashscope:qwen",
+        )
+        self.assertEqual(direct_result["model_spec"], "dashscope:qwen")
+
+        enqueue_response = queued_model(
+            thread_id="t", dispatch_policy="enqueue", request_id="q1", model_spec="dashscope:qwen", queue_position=1,
+        )
         self.module["agent_run_request_service"].submit_agent_run_request.return_value = enqueue_response
         result = await self.module["create_agent_run"](default_req, SimpleNamespace(uid="u"), object())
         self.assertEqual(result.status_code, 202)
         self.assertEqual(json.loads(result.body), enqueue_response.model_dump())
+        self.assertEqual(json.loads(result.body)["model_spec"], "dashscope:qwen")
         self.assertIsNone(json.loads(result.body)["steering_run_id"])
 
-        steer_response = queued_model(thread_id="t", dispatch_policy="steer", request_id="q2", queue_position=1, steering_run_id="r")
+        steer_response = queued_model(
+            thread_id="t", dispatch_policy="steer", request_id="q2", model_spec="dashscope:qwen",
+            queue_position=1, steering_run_id="r",
+        )
         self.module["agent_run_request_service"].submit_agent_run_request.return_value = steer_response
         result = await self.module["create_agent_run"](
             request_model(agent_id="a", thread_id="t", dispatch_policy="steer"),
@@ -167,6 +208,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.status_code, 202)
         self.assertEqual(json.loads(result.body), steer_response.model_dump())
+        self.assertEqual(json.loads(result.body)["model_spec"], "dashscope:qwen")
         self.assertEqual(json.loads(result.body)["steering_run_id"], "r")
 
     async def test_cancel_and_steer_queued_request_routes(self):
@@ -192,18 +234,23 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(conflict_resp.body), {"detail": "请求已开始执行", "run_id": "run-9"})
 
         self.module["agent_run_request_queue_service"].steer_queued_request.return_value = queued_model(
-            thread_id="t", dispatch_policy="steer", request_id="q1", queue_position=1, steering_run_id="run-active",
+            thread_id="t", dispatch_policy="steer", request_id="q1", model_spec="dashscope:qwen",
+            queue_position=1, steering_run_id="run-active",
         )
         steered = await self.module["steer_queued_agent_run_request"]("q1", SimpleNamespace(uid="u"), object())
         self.assertEqual(steered.status_code, 202)
+        self.assertEqual(json.loads(steered.body)["model_spec"], "dashscope:qwen")
         self.assertEqual(json.loads(steered.body)["steering_run_id"], "run-active")
 
         self.module["agent_run_request_queue_service"].steer_queued_request.return_value = SimpleNamespace(
             id="run-new", thread_id="t", agent_status="pending", request_id="q1",
+            run_metadata={"model_spec": "dashscope:qwen"},
         )
         promoted = await self.module["steer_queued_agent_run_request"]("q1", SimpleNamespace(uid="u"), object())
         self.assertEqual(promoted["run_id"], "run-new")
+        self.assertEqual(promoted["model_spec"], "dashscope:qwen")
         self.assertEqual(promoted["stream_url"], "/api/agent/runs/run-new/events?thread_id=t")
+
 
 
 class SteerGraceTest(unittest.IsolatedAsyncioTestCase):

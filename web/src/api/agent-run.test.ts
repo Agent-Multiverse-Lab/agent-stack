@@ -16,8 +16,8 @@ vi.mock("@/i18n", () => ({ default: { t: (value: string) => value } }))
 
 beforeEach(() => vi.clearAllMocks())
 
-it("sends model and attachments in the chat request metadata with default enqueue policy", async () => {
-  await createAgentRun("Analyze", "LeaderAgent", "thread-1", ["file-1"], "provider/model")
+it("sends model_spec at top level and attachments in the chat request metadata with default enqueue policy", async () => {
+  await createAgentRun("Analyze", "LeaderAgent", "thread-1", ["file-1"], "provider:model")
   expect(apiClient.apiPost).toHaveBeenCalledWith(
     "/api/agent/runs",
     {
@@ -25,9 +25,9 @@ it("sends model and attachments in the chat request metadata with default enqueu
       dispatch_policy: "enqueue",
       agent_id: "LeaderAgent",
       thread_id: "thread-1",
+      model_spec: "provider:model",
       request_metadata: {
         type: "chat",
-        model: "provider/model",
         attachment_file_ids: ["file-1"],
       },
     },
@@ -37,7 +37,16 @@ it("sends model and attachments in the chat request metadata with default enqueu
   await createAgentRun("Reject busy", "LeaderAgent", "thread-1", [], undefined, "reject")
   expect(apiClient.apiPost).toHaveBeenLastCalledWith(
     "/api/agent/runs",
-    expect.objectContaining({ dispatch_policy: "reject" }),
+    {
+      query: "Reject busy",
+      dispatch_policy: "reject",
+      agent_id: "LeaderAgent",
+      thread_id: "thread-1",
+      request_metadata: {
+        type: "chat",
+        attachment_file_ids: [],
+      },
+    },
     { requiresAuth: true },
   )
 

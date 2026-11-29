@@ -246,7 +246,7 @@ it.each(["enqueue", "steer"] as const)("keeps the active stream when a busy %s r
 
 it("restores, updates, cancels, and steers persisted queued requests", async () => {
   const queued = [
-    { request_id: "req-1", dispatch_policy: "enqueue", queue_seq: 1, content: "Queued item", created_at: start },
+    { request_id: "req-1", dispatch_policy: "enqueue", model_spec: "provider:model", queue_seq: 1, content: "Queued item", created_at: start },
   ];
   const { result } = renderHook(() => useAgentRun());
   act(() => result.current.restoreRunFromThread({ ...detail, queued_requests: queued }));

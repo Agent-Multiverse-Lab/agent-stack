@@ -6,6 +6,7 @@ export interface ThreadRunMetadataResponse {
   run_type: string
   status: string
   created_by_run_id: string | null
+  model_spec?: string | null
   metadata: Record<string, unknown>
   started_at: string | null
   finished_at: string | null
@@ -30,9 +31,9 @@ export interface AgentRunCreateRequest {
   query?: string | null
   agent_id: string
   thread_id: string
+  model_spec?: string | null
   request_metadata: {
     type: "chat" | "resume"
-    model?: string
     request_id?: string
     attachment_file_ids?: string[]
     resume?: { answers: Record<string, string> }
@@ -45,6 +46,7 @@ export interface AgentRunCreateResponse {
   thread_id: string
   status: string
   request_id: string | null
+  model_spec: string | null
   stream_url: string
 }
 
@@ -54,6 +56,7 @@ export interface QueuedAgentRunResponse {
   status: "queued"
   dispatch_policy: "enqueue" | "steer"
   request_id: string
+  model_spec: string | null
   queue_position: number
   steering_run_id: string | null
   stream_url: null
@@ -106,20 +109,20 @@ export interface AgentRunEndEvent extends AgentRunStreamEvent {
 }
 
 /**
- * 提交普通对话输入，将模型和附件 ID 合并到 request_metadata，并标记 type 为 chat。
+ * 提交普通对话输入，将附件 ID 放在 request_metadata（type 为 chat），并在顶层附带可选 model_spec。
  * @param query 用户输入的正文；仅发送附件时可为空字符串。
  * @param agentId 当前会话绑定的 Agent 标识。
  * @param threadId 已创建的会话 ID。
  * @param attachmentFileIds 上传接口返回的附件 file_id 列表。
- * @param modelId 所选模型的 provider_id:model_id；省略时由后端读取会话绑定模型。
- * @returns Run 标识、当前状态、请求 ID 和用于订阅执行事件的 stream_url。
+ * @param modelSpec 所选模型的 provider_id:model_id；省略时由后端读取会话绑定模型。
+ * @returns Run 标识、当前状态、请求 ID、生效模型和用于订阅执行事件的 stream_url。
  */
 export const createAgentRun = (
   query: string,
   agentId: string,
   threadId: string,
   attachmentFileIds: string[],
-  modelId?: string,
+  modelSpec?: string,
   dispatchPolicy: DispatchPolicy = "enqueue",
 ) =>
   apiClient.apiPost<AgentRunCreateResponse | QueuedAgentRunResponse, AgentRunCreateRequest>(
@@ -129,9 +132,9 @@ export const createAgentRun = (
       dispatch_policy: dispatchPolicy,
       agent_id: agentId,
       thread_id: threadId,
+      ...(modelSpec ? { model_spec: modelSpec } : {}),
       request_metadata: {
         type: "chat",
-        ...(modelId ? { model: modelId } : {}),
         attachment_file_ids: attachmentFileIds,
       },
     },

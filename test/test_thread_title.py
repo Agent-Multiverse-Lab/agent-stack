@@ -17,7 +17,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "_require_thread",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model": "provider:fast"})),
+                AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(return_value=model)) as load,
         ):
@@ -25,7 +25,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
                 db, uid="user", thread_id="thread", query="如何设计知识库检索？",
             )
         self.assertEqual(title, "知识库 检索设计")
-        load.assert_awaited_once_with("provider:fast", db=db)
+        load.assert_awaited_once_with(provider_id="provider", model_id="fast", db=db)
         self.assertEqual(model.ainvoke.call_args.args[0][1], ("human", "如何设计知识库检索？"))
 
     async def test_model_failure_uses_question_prefix(self):
@@ -33,7 +33,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "_require_thread",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model": "provider:fast"})),
+                AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(side_effect=RuntimeError("unavailable"))),
         ):

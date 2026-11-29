@@ -38,7 +38,10 @@ async def create_resume_agent_run(
     agent_id: str,
     thread_id: str,
     request_metadata: dict[str, Any],
+    model_spec: str | None = None,
 ) -> AgentRun:
+    if model_spec is not None or {"model", "model_spec"} & request_metadata.keys():
+        raise ValueError("恢复请求继承父 Run 模型，不能指定模型")
     if not thread_id:
         raise AgentRunConflictError("恢复请求的会话 ID 不能为空")
     if request_metadata.get("type") != "resume":
@@ -142,10 +145,11 @@ async def create_resume_agent_run(
         raise AgentRunConflictError("当前会话有正在执行的任务")
 
     # 模型配置由父 Run 决定，回答请求不能替换模型。
-    run_metadata.pop("model", None)
     parent_metadata = dict(parent.run_metadata or {})
-    if "model" in parent_metadata:
-        run_metadata["model"] = parent_metadata["model"]
+    parent_model_spec = parent_metadata.get("model_spec")
+    if not isinstance(parent_model_spec, str) or not parent_model_spec:
+        raise ValueError("父 Run 缺少模型配置")
+    run_metadata["model_spec"] = parent_model_spec
 
     resume_run = await agent_run_repo.create_run(
         run_id=str(uuid.uuid4()),

@@ -16,6 +16,7 @@ const makeItem = (
 ): QueuedRunRequestItem => ({
   request_id: "req-1",
   dispatch_policy: "enqueue",
+  model_spec: "provider:model",
   queue_seq: 1,
   content: "First queued prompt",
   created_at: "2026-11-24T00:00:00Z",

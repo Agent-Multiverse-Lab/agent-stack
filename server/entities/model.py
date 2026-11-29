@@ -4,8 +4,6 @@ from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.model.utils import ChatCapability, ModelCategory, ModelProtocol
-
 T = TypeVar("T")
 
 
@@ -14,10 +12,10 @@ class ModelProvider(BaseModel):
 
     provider_id: str = ""
     name: str = ""
-    protocol: ModelProtocol = "openai_compatible"
+    protocol: str = "openai_compatible"
     base_url: str = ""
-    embedding_base_url: str = ""
-    rerank_base_url: str = ""
+    embedding_base_url: str = Field(default="", description="Embedding 完整请求地址，原样使用")
+    rerank_base_url: str = Field(default="", description="Rerank 完整请求地址，原样使用")
     api_key: str | None = Field(default=None, exclude=True)
     is_enabled: bool = Field(default=False, strict=True)
     has_api_key: bool = False
@@ -26,8 +24,8 @@ class ModelProvider(BaseModel):
 
 class ModelCatalogItem(BaseModel):
     model_id: str
-    category: ModelCategory
-    capabilities: list[ChatCapability] = Field(default_factory=list)
+    category: str
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class ProviderModelCatalog(BaseModel):

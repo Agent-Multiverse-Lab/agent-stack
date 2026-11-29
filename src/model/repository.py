@@ -8,8 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.database import session_context
 from src.database.models import ModelProvider
 
-from .utils import ModelCategory, parse_model_ref
-
 
 class ModelProviderRepository:
     def __init__(self, session: AsyncSession):
@@ -36,11 +34,11 @@ class ModelProviderRepository:
         self,
         model_ref: str,
         *,
-        category: ModelCategory | None = None,
+        category: str | None = None,
         require_enabled: bool = True,
     ) -> tuple[ModelProvider, dict[str, Any]]:
         """按 provider_id:model_id 查库校验存在性、启用状态与分类。"""
-        provider_id, model_id = parse_model_ref(model_ref)
+        provider_id, model_id = model_ref.split(":", 1)
 
         provider = await self.get_model_provider_by_id(provider_id)
         if provider is None:
@@ -99,7 +97,7 @@ class ModelProviderRepository:
 async def fetch_model_config(
     model_ref: str,
     *,
-    category: ModelCategory | None = None,
+    category: str | None = None,
     db: AsyncSession | None = None,
 ) -> tuple[ModelProvider, dict[str, Any]]:
     """复用已有会话或创建只读会话查询已启用模型配置。"""

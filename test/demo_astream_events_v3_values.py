@@ -22,7 +22,8 @@ async def main() -> None:
     try:
         async with postgres_manager.get_async_session_context() as db:
             model_ref = os.environ.get("DEMO_CHAT_MODEL", "dashscope:qwen4-max")
-            model = await load_chat_model(model_ref, db=db)
+            provider_id, model_id = model_ref.split(":", 1)
+            model = await load_chat_model(provider_id=provider_id, model_id=model_id, db=db)
     finally:
         await postgres_manager.dispose()
 

@@ -16,7 +16,14 @@ async def get_agent_context(db: AsyncSession, agent_id: str) -> AgentContext | N
     values = {
         key: stored.get(key, getattr(defaults, key))
         for key in AgentContext.model_fields
+        if key not in {"model", "provider_id"}
     }
+    model_spec = stored.get("model_spec")
+    values["provider_id"], values["model"] = (
+        model_spec.split(":", 1)
+        if model_spec
+        else (defaults.provider_id, defaults.model)
+    )
     if values["skill_root"] is not None:
         values["skill_root"] = str(values["skill_root"])
     return AgentContext(**values)

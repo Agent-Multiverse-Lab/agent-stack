@@ -1,5 +1,6 @@
 export interface AgentContext {
   system_prompt: string
+  provider_id: string
   model: string
   summary_threshold: number
   summary_keep_messages: number

@@ -195,11 +195,11 @@ class SubAgentRunService:
             agent = await AgentRepository(self.db).get_by_slug_for_run_type(slug=agent_slug, run_type="subagent")
             if agent is None:
                 raise ValueError("子智能体不存在或已停用")
-            agent_model = (agent.agent_config or {}).get("model")
+            agent_model = (agent.agent_config or {}).get("model_spec")
             selected_model = (
                 agent_model
                 if (isinstance(agent_model, str) and agent_model)
-                else (parent_run.run_metadata or {}).get("model")
+                else (parent_run.run_metadata or {}).get("model_spec")
             )
             resolved_model = await get_enabled_model(self.db, selected_model, category="chat")
             model = resolved_model.model_ref
@@ -210,7 +210,7 @@ class SubAgentRunService:
                 uid=uid,
                 thread_id=child_thread_id,
                 agent_slug=agent_slug,
-                conversation_metadata={"model": model},
+                conversation_metadata={"model_spec": model},
             )
             trigger_message = (
                 await self.conversation_repository.create_agent_input_message(
@@ -234,7 +234,7 @@ class SubAgentRunService:
                 trigger_message_id=int(trigger_message.id),
                 run_type="subagent",
                 created_by_run_id=created_by_run_id,
-                run_metadata={"tool_call_id": tool_call_id, "model": model},
+                run_metadata={"tool_call_id": tool_call_id, "model_spec": model},
             )
             await self.conversation_repository.create_subagent_relation(
                 uid=uid,

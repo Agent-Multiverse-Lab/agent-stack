@@ -92,7 +92,7 @@ const catalog = {
 
 const thread = {
   uid: "user-1", thread_id: "thread-1", title: "Conversation", agent_id: "LeaderAgent",
-  metadata: { model: deepseek }, created_at: "2026-10-14T00:00:00Z", updated_at: "2026-10-14T00:00:00Z",
+  metadata: { model_spec: deepseek }, created_at: "2026-10-14T00:00:00Z", updated_at: "2026-10-14T00:00:00Z",
 };
 
 beforeEach(() => {
@@ -141,7 +141,7 @@ it("binds the selected model while creating a conversation and its first Run", a
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
   expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek);
-  expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thread-1", modelId: deepseek }));
+  expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thread-1", modelSpec: deepseek }));
   await waitFor(() => expect(mocks.renameThread).toHaveBeenCalledWith("thread-1", "Greeting"));
   expect(mocks.generateThreadTitle).toHaveBeenCalledWith("thread-1", "Hello");
 });

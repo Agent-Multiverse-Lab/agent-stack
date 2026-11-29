@@ -1,7 +1,6 @@
-"""模型服务的校验、缓存、三协议发现和连通性探测测试。"""
+"""模型服务的配置保留、缓存、三协议发现和连通性探测测试。"""
 
 import json
-import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -12,15 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from server.entities.model import ModelProvider as ModelProviderSchema
-from src.configs import config as sys_config
 from src.database.models import ModelProvider
 from src.model import service
-from src.model.utils import (
-    normalize_base_url,
-    normalize_enabled_models,
-    normalize_optional_url,
-    resolve_provider_api_key,
-)
 from test.test_model_repository import SQLiteModelTestCase
 
 _AsyncClient = httpx.AsyncClient
@@ -50,13 +42,13 @@ class FakeRedis:
         self.data.pop(key, None)
 
 
-class ModelValidationTest(unittest.TestCase):
-    def test_schema_excludes_api_key_and_validates_urls(self):
+class ModelSchemaTest(unittest.TestCase):
+    def test_schema_excludes_api_key_and_preserves_configured_values(self):
         provider = ModelProviderSchema(
             provider_id="local",
             name="Local",
             base_url="http://192.168.1.2:8000/v1/",
-            embedding_base_url="http://192.168.1.2:8001/v1/",
+            embedding_base_url="http://192.168.1.2:8001/vectorize/?version=1",
             rerank_base_url="http://192.168.1.2:8002/v1/reranks/",
             api_key="secret-key",
             is_enabled=True,
@@ -65,44 +57,14 @@ class ModelValidationTest(unittest.TestCase):
         )
         dumped = provider.model_dump()
         self.assertNotIn("api_key", dumped)
-
-        self.assertEqual(normalize_base_url("http://192.168.1.2:8000/v1/"), "http://192.168.1.2:8000/v1")
-        self.assertEqual(normalize_optional_url(""), "")
-        self.assertEqual(normalize_optional_url("http://192.168.1.2:8002/v1/reranks/"), "http://192.168.1.2:8002/v1/reranks")
-
-        for bad_url in [
-            "file:///tmp",
-            "https://user:key@host/v1",
-            "http://host/?secret=1",
-            "http://host/#x",
-            "http://host:bad/v1",
-            "http://host/ bad",
-            "http://",
-        ]:
-            with self.subTest(bad_url=bad_url), self.assertRaises(ValueError):
-                normalize_base_url(bad_url)
-            with self.subTest(optional_bad=bad_url), self.assertRaises(ValueError):
-                normalize_optional_url(bad_url)
-
-    def test_normalize_enabled_models_validation(self):
-        models = normalize_enabled_models(
-            [{"model_id": "org/model:tag", "category": "chat", "capabilities": ["vision"]}]
-        )
         self.assertEqual(
-            models,
-            [{"model_id": "org/model:tag", "category": "chat", "capabilities": ["vision"]}],
+            (dumped["base_url"], dumped["embedding_base_url"], dumped["rerank_base_url"]),
+            (
+                "http://192.168.1.2:8000/v1/",
+                "http://192.168.1.2:8001/vectorize/?version=1",
+                "http://192.168.1.2:8002/v1/reranks/",
+            ),
         )
-
-        for bad_model in [
-            {"model_id": "m", "model_type": "qwen"},
-            {"model_id": "m", "category": "unknown"},
-            {"model_id": "m", "capability": "embedding"},
-            {"model_id": " m"},
-            {"model_id": "m\n"},
-            {"model_id": ""},
-        ]:
-            with self.subTest(bad_model=bad_model), self.assertRaises(ValueError):
-                normalize_enabled_models([bad_model])
 
 
 class ModelServiceTest(SQLiteModelTestCase):
@@ -113,23 +75,14 @@ class ModelServiceTest(SQLiteModelTestCase):
         self.cache_patch.start()
         self.addCleanup(self.cache_patch.stop)
 
-    async def test_resolve_provider_api_key_supports_env_and_plaintext(self):
-        clean_env = {key: value for key, value in os.environ.items() if key != "DEEPSEEK_API_KEY"}
-        with patch.dict(os.environ, clean_env, clear=True), patch.object(sys_config, "deepseek_api_key", ""):
-            self.assertEqual(resolve_provider_api_key("DEEPSEEK_API_KEY"), "")
-        with patch.dict(os.environ, {**clean_env, "DEEPSEEK_API_KEY": " env-deepseek-key "}, clear=True):
-            self.assertEqual(resolve_provider_api_key("DEEPSEEK_API_KEY"), "env-deepseek-key")
-        with patch.dict(os.environ, clean_env, clear=True), patch.object(sys_config, "deepseek_api_key", "cfg-deepseek-key"):
-            self.assertEqual(resolve_provider_api_key("DEEPSEEK_API_KEY"), "cfg-deepseek-key")
-
+    async def test_provider_reads_public_fields_and_resolves_model_identity(self):
         await self.insert_provider("custom", api_key="sk-plain-123")
         await self.db.commit()
-        public = await service.get_model_provider(self.db, "custom")
-        self.assertNotIn("api_key", public)
-        self.assertTrue(public["has_api_key"])
+        fetched = await service.get_model_provider(self.db, "custom")
+        self.assertNotIn("api_key", fetched)
+        self.assertTrue(fetched["has_api_key"])
         provider, _ = await self.repository.require_model("custom:qwen3:8b")
-        self.assertEqual(resolve_provider_api_key(provider.api_key or ""), "sk-plain-123")
-
+        self.assertEqual(provider.api_key, "sk-plain-123")
         resolved = await service.get_enabled_model(self.db, "custom:qwen3:8b", category="chat")
         self.assertEqual(resolved.model_ref, "custom:qwen3:8b")
         self.assertEqual(resolved.provider_id, "custom")
@@ -152,7 +105,7 @@ class ModelServiceTest(SQLiteModelTestCase):
 
         fetched = await service.get_model_provider(self.db, "custom")
         self.assertEqual(fetched["protocol"], "anthropic")
-        self.assertEqual(fetched["base_url"], "https://api.anthropic.com")
+        self.assertEqual(fetched["base_url"], "https://api.anthropic.com/")
         self.assertTrue(fetched["has_api_key"])
         self.assertNotIn("api_key", fetched)
 
@@ -167,7 +120,7 @@ class ModelServiceTest(SQLiteModelTestCase):
         await service.update_model_provider(
             self.db,
             "custom",
-            base_url="https://api.anthropic.com",
+            base_url="https://api.anthropic.com/",
             is_enabled=True,
             models=[{"model_id": "claude-opus-5-5", "category": "chat", "capabilities": []}],
         )

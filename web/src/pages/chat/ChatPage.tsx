@@ -274,10 +274,10 @@ export default function ChatPage() {
   });
   /** 页面卸载时使在途操作失效，并关闭当前事件订阅。 */
   const onUnmount = useEffectEvent(() => invalidate());
-  const boundModelId = thread.state.thread?.metadata.model;
+  const boundModelSpec = thread.state.thread?.metadata.model_spec;
   useEffect(() => {
-    if (typeof boundModelId === "string" && boundModelId) selectModel(boundModelId);
-  }, [boundModelId, thread.state.thread?.thread_id, selectModel]);
+    if (typeof boundModelSpec === "string" && boundModelSpec) selectModel(boundModelSpec);
+  }, [boundModelSpec, thread.state.thread?.thread_id, selectModel]);
   useEffect(() => {
     onRouteChange(threadId);
   }, [threadId]);
@@ -402,7 +402,7 @@ export default function ChatPage() {
         agentId: currentThread.agent_id,
         threadId: currentThread.thread_id,
         attachmentFileIds: packet.attachments.map((item) => item.file_id),
-        modelId: selectedModelId || undefined,
+        modelSpec: selectedModelId || undefined,
         dispatchPolicy: packet.dispatchPolicy,
       });
       if (operation.current !== activeExpected) return false;
@@ -491,7 +491,7 @@ export default function ChatPage() {
         agentId: currentThread.agent_id,
         threadId: currentThread.thread_id,
         attachmentFileIds: submission.attachments.map((item) => item.file_id),
-        modelId: selectedModelId || undefined,
+        modelSpec: selectedModelId || undefined,
       });
       if (operation.current !== expected) return;
       runCreated = true;

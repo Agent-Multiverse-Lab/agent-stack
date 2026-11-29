@@ -114,7 +114,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     is_subagent=False,
                     internal_only=False,
                     enabled=True,
-                    agent_config={"model": "test:initial"},
+                    agent_config={"model_spec": "test:initial"},
                 ),
                 Conversation(
                     id=1,
@@ -123,7 +123,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     agent_id="leader",
                     title="test",
                     conversation_metadata={
-                        "model": "test:initial",
+                        "model_spec": "test:initial",
                         "workspace": "demo",
                     },
                 ),
@@ -133,7 +133,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     thread_id="thread-2",
                     agent_id="leader",
                     title="test-2",
-                    conversation_metadata={"model": "test:initial"},
+                    conversation_metadata={"model_spec": "test:initial"},
                 ),
                 Conversation(
                     id=3,
@@ -141,7 +141,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     thread_id="thread-other",
                     agent_id="leader",
                     title="other",
-                    conversation_metadata={"model": "test:initial"},
+                    conversation_metadata={"model_spec": "test:initial"},
                 ),
             ]
         )
@@ -191,9 +191,8 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
 
     async def _submit(self, **overrides):
-        values = {
-            "db": self.session,
-            "current_user": self.user,
+        current_user = overrides.pop("current_user", self.user)
+        input_values = {
             "query": "分析附件",
             "agent_id": "leader",
             "thread_id": "thread-1",
@@ -201,8 +200,14 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             "image_content": None,
             "dispatch_policy": "enqueue",
         }
-        values.update(overrides)
-        return await agent_run_request_service.submit_agent_run_request(**values)
+        input_values.update(overrides)
+        return await agent_run_request_service.submit_agent_run_request(
+            db=self.session,
+            current_user=current_user,
+            request_input=agent_run_request_service.SubmitAgentRunRequestInput(
+                **input_values
+            ),
+        )
 
     def _counts(self) -> tuple[int, int, int, int]:
         return tuple(
@@ -214,29 +219,29 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         run = await self._submit(
+            model_spec="test:switched",
             request_metadata={
                 "type": "chat",
                 "request_id": "req-idle",
-                "model": "test:switched",
                 "attachment_file_ids": [self.file_id],
                 "source": "web",
-            }
+            },
         )
         self.assertIsInstance(run, AgentRun)
         self.assertEqual(run.agent_status, "pending")
         self.assertEqual(
             run.run_metadata,
             {
-                "model": "test:switched",
-                "workspace": "demo",
+                "model_spec": "test:switched",
                 "request_id": "req-idle",
             },
         )
         self.db.expire_all()
 
         conversation = self.db.get(Conversation, 1)
-        self.assertEqual(conversation.conversation_metadata["model"], "test:switched")
+        self.assertEqual(conversation.conversation_metadata["model_spec"], "test:switched")
         request = self.db.get(AgentRunRequest, "req-idle")
+        self.assertEqual(request.agent_request_config, {"model_spec": "test:switched"})
         self.assertEqual(request.status, "dispatched")
         self.assertIsNone(request.queue_seq)
         message = self.db.get(Message, request.trigger_message_id)
@@ -319,25 +324,30 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                 thread_id="thread-1",
                 dispatch_policy="enqueue",
                 request_id="req-enq",
+                model_spec="test:initial",
                 queue_position=1,
             ),
         )
 
         steered = await self._submit(
             query="urgent",
+            model_spec="test:switched",
             request_metadata={"type": "chat", "request_id": "req-steer"},
             dispatch_policy="steer",
         )
         self.assertEqual(steered.dispatch_policy, "steer")
+        self.assertEqual(steered.model_spec, "test:switched")
         self.assertEqual(steered.queue_position, 1)
         self.assertEqual(steered.steering_run_id, "blocker")
 
         retried = await self._submit(
             query="ignored-retry",
+            model_spec="test:changed",
             request_metadata={"type": "chat", "request_id": "req-enq"},
             dispatch_policy="enqueue",
         )
         self.assertEqual(retried.request_id, "req-enq")
+        self.assertEqual(retried.model_spec, "test:initial")
         self.assertEqual(retried.queue_position, 2)
 
         self.assertEqual(self._counts(), (2, 2, 1, 0))
@@ -389,7 +399,10 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self._submit(dispatch_policy="invalid")
         with self.assertRaises(ValueError):
-            await self._submit(request_metadata={"type": "chat", "model": 123})
+            await self._submit(model_spec=123)
+        for forbidden_key in ("model", "model_spec"):
+            with self.subTest(forbidden_key=forbidden_key), self.assertRaisesRegex(ValueError, "顶层 model_spec"):
+                await self._submit(request_metadata={"type": "chat", forbidden_key: "test:initial"})
         conversation = self.db.get(Conversation, 2)
         conversation.conversation_metadata = {}
         self.db.commit()
@@ -398,7 +411,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                 thread_id="thread-2",
                 request_metadata={"type": "chat", "request_id": "req-no-model"},
             )
-        conversation.conversation_metadata = {"model": "test:initial"}
+        conversation.conversation_metadata = {"model_spec": "test:initial"}
         self.db.commit()
 
         existing = await AgentRunRepository(self.session).create_run(
@@ -425,6 +438,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             dispatch_policy="enqueue",
             status="cancelled",
             queue_seq=1,
+            agent_request_config={"model_spec": "test:initial"},
         )
         self.db.commit()
 
@@ -458,18 +472,18 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "create failed"):
                 await self._submit(
+                    model_spec="test:switched",
                     request_metadata={
                         "type": "chat",
                         "request_id": "req-fail",
-                        "model": "test:switched",
                         "attachment_file_ids": [self.file_id],
-                    }
+                    },
                 )
         self.db.expire_all()
         self.assertEqual(self._counts(), (0, 0, 0, 0))
         self.assertEqual(self.db.get(Attachment, 1).object_name, self.source)
         self.assertEqual(
-            self.db.get(Conversation, 1).conversation_metadata["model"], "test:initial"
+            self.db.get(Conversation, 1).conversation_metadata["model_spec"], "test:initial"
         )
         self.storage.adelete_file.assert_awaited_once_with(
             attachment_service.ATTACHMENT_BUCKET_NAME,

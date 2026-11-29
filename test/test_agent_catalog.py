@@ -132,7 +132,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
     async def test_context_returns_stored_configuration_and_base_defaults(self):
         row = await self.repository._get_by_slug("z_disabled_child")
         row.agent_config = {
-            "system_prompt": "Stored prompt", "model": "provider/custom",
+            "system_prompt": "Stored prompt", "model_spec": "provider:custom",
             "summary_threshold": 64, "mcps": ["documents"],
         }
         self.db.session.flush()
@@ -143,7 +143,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         context = response.json()
         self.assertEqual(context["system_prompt"], "Stored prompt")
-        self.assertEqual(context["model"], "provider/custom")
+        self.assertEqual(context["provider_id"], "provider")
+        self.assertEqual(context["model"], "custom")
         self.assertEqual(context["summary_threshold"], 64)
         self.assertEqual(context["summary_keep_messages"], 10)
         self.assertEqual(context["summary_tool_result_token_limit"], 300)
@@ -152,6 +153,15 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         app = self.create_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             self.assertEqual((await client.get("/api/agent/z_disabled_child/context")).status_code, 401)
+
+    async def test_context_without_model_binding_returns_empty_model_fields(self):
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            response = await client.get("/api/agent/LeaderAgent/context")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["provider_id"], "")
+        self.assertEqual(response.json()["model"], "")
+        self.assertEqual(response.json()["system_prompt"], "private-system-prompt")
 
     async def test_partial_update_persists_and_preserves_role_and_configuration(self):
         row = await self.repository._get_by_slug("z_disabled_child")

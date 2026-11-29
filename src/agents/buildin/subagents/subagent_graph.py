@@ -51,7 +51,10 @@ class SubAgentGraph(BaseAgent):
     async def get_agent(self, context: SubAgentContext):
         """消费子 Run 自己的 Context，父 Run 只通过身份字段关联。"""
         tools, mcp_tool_names = await _create_tools(context)
-        chat_model = await load_chat_model(context.model)
+        chat_model = await load_chat_model(
+            provider_id=context.provider_id,
+            model_id=context.model,
+        )
         return create_agent(
             model=chat_model,
             system_prompt=context.system_prompt,

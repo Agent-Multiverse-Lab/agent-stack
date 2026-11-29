@@ -15,6 +15,7 @@ class AgentContext(BaseModel):
     """Agent 运行上下文配置。"""
 
     system_prompt: str
+    provider_id: str
     model: str
     summary_threshold: int
     summary_keep_messages: int
@@ -42,10 +43,14 @@ class AgentRunCreateRequest(BaseModel):
     query: str | None = Field(default=None, description="问题")
     agent_id: str = Field(default=..., description="Agent 标识")
     thread_id: str = Field(default=..., description="对话 thread_id")
+    model_spec: str | None = Field(
+        default=None,
+        description="可选模型标识（provider_id:model_id）；省略时沿用会话绑定模型",
+    )
     dispatch_policy: Literal["enqueue", "reject", "steer"] = "enqueue"
     request_metadata: dict[str, Any] = Field(
         default_factory=dict,
-        description="请求元数据：type（chat/resume）、model、request_id、attachment_file_ids、resume.answers",
+        description="请求元数据：type（chat/resume）、request_id、attachment_file_ids、resume.answers",
     )
     image_content: str | None = Field(None, description="图像文件")
 
@@ -58,6 +63,7 @@ class QueuedAgentRunResponse(BaseModel):
     status: Literal["queued"] = "queued"
     dispatch_policy: Literal["enqueue", "reject", "steer"]
     request_id: str
+    model_spec: str | None = None
     queue_position: int = 1
     steering_run_id: str | None = None
     stream_url: None = None
@@ -74,6 +80,7 @@ class QueuedAgentRunResponse(BaseModel):
             thread_id=str(request.thread_id),
             dispatch_policy=request.dispatch_policy,
             request_id=str(request.request_id),
+            model_spec=request.agent_request_config["model_spec"],
             queue_position=queue_position,
             steering_run_id=(
                 str(active_run.id)

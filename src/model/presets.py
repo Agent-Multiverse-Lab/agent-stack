@@ -2,14 +2,12 @@
 
 from dataclasses import dataclass
 
-from .utils import ChatCapability, ModelCategory, ModelProtocol
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PresetModel:
     model_id: str
-    category: ModelCategory = "chat"
-    capabilities: tuple[ChatCapability, ...] = ()
+    category: str = "chat"
+    capabilities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -21,7 +19,7 @@ class ModelProviderPreset:
     rerank_base_url: str = ""
     enabled_models: tuple[PresetModel, ...]
     api_key: str = ""
-    protocol: ModelProtocol = "openai_compatible"
+    protocol: str = "openai_compatible"
     is_enabled: bool = False
 
 
@@ -43,7 +41,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         provider_id="dashscope",
         name="Qwen",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-        embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
         rerank_base_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
         api_key="DASHSCOPE_API_KEY",
         protocol="openai_compatible",
@@ -65,7 +63,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         provider_id="openai",
         name="OpenAI",
         base_url="https://api.openai.com/v1",
-        embedding_base_url="https://api.openai.com/v1",
+        embedding_base_url="https://api.openai.com/v1/embeddings",
         api_key="OPENAI_API_KEY",
         protocol="openai_compatible",
         enabled_models=(
@@ -95,7 +93,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         provider_id="gemini",
         name="Gemini",
         base_url="https://generativelanguage.googleapis.com",
-        embedding_base_url="https://generativelanguage.googleapis.com",
+        embedding_base_url="https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
         api_key="GEMINI_API_KEY",
         protocol="gemini",
         enabled_models=(

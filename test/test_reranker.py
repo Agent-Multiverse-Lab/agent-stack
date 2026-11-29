@@ -15,8 +15,10 @@ from src.model import (
     HttpReranker,
     RerankDocument,
     RerankError,
+    build_reranker,
     load_reranker,
 )
+from src.model.model_provider import reranker as reranker_module
 
 
 class FakeReranker(BaseReranker):
@@ -96,6 +98,7 @@ class HttpRerankerTest(unittest.IsolatedAsyncioTestCase):
         captured: dict[str, object] = {}
 
         async def handler(request: httpx.Request) -> httpx.Response:
+            captured["url"] = str(request.url)
             captured["authorization"] = request.headers["Authorization"]
             captured["payload"] = json.loads(request.content)
             return httpx.Response(
@@ -114,7 +117,7 @@ class HttpRerankerTest(unittest.IsolatedAsyncioTestCase):
             reranker = HttpReranker(
                 model="qwen3-rerank",
                 api_key="test-key",
-                endpoint="https://example.com/reranks",
+                base_url="https://example.com/reranks",
                 client=client,
             )
             results = await reranker.arerank(
@@ -136,6 +139,7 @@ class HttpRerankerTest(unittest.IsolatedAsyncioTestCase):
                 top_n=2,
             )
 
+        self.assertEqual("https://example.com/reranks", captured["url"])
         self.assertEqual("Bearer test-key", captured["authorization"])
         self.assertEqual(
             {
@@ -155,6 +159,29 @@ class HttpRerankerTest(unittest.IsolatedAsyncioTestCase):
             results[0].document.metadata["file_id"],
         )
 
+    async def test_factory_posts_to_complete_urls_unchanged(self) -> None:
+        for url in (
+            "https://example.com/custom/reorder/?api-version=preview",
+            "https://example.com/reranks",
+        ):
+            with self.subTest(url=url):
+                captured: list[httpx.Request] = []
+
+                async def handler(request: httpx.Request) -> httpx.Response:
+                    captured.append(request)
+                    return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}]})
+
+                client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+                with patch.object(reranker_module.httpx, "AsyncClient", return_value=client):
+                    reranker = build_reranker(model_id="custom", api_key="key", base_url=url)
+                    results = await reranker.arerank(
+                        "query", [RerankDocument(id="a", text="A", original_rank=1)], top_n=1
+                    )
+
+                self.assertEqual([(request.method, str(request.url)) for request in captured], [("POST", url)])
+                self.assertEqual(results[0].document.id, "a")
+                self.assertEqual(results[0].relevance_score, 0.9)
+
     async def test_converts_http_status_without_leaking_body(self) -> None:
         """HTTP 错误只暴露状态码和请求 ID。"""
 
@@ -170,7 +197,7 @@ class HttpRerankerTest(unittest.IsolatedAsyncioTestCase):
             reranker = HttpReranker(
                 model="qwen3-rerank",
                 api_key="test-key",
-                endpoint="https://example.com/reranks",
+                base_url="https://example.com/reranks",
                 client=client,
             )
             with self.assertRaisesRegex(
@@ -222,7 +249,7 @@ class HttpRerankerTest(unittest.IsolatedAsyncioTestCase):
             await case.asyncTearDown()
 
         self.assertIsInstance(reranker, HttpReranker)
-        self.assertEqual("https://example.com/reranks", reranker.endpoint)
+        self.assertEqual("https://example.com/reranks", reranker.base_url)
         self.assertEqual(12.0, reranker.request_timeout)
 
 

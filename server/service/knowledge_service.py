@@ -705,8 +705,11 @@ async def extract_file(
             )
             markdown_text = markdown_text[:_EXTRACT_MAX_CHARS]
         chat_model_ref = await _require_chat_model_ref(db, model_ref)
+        provider_id, model_id = chat_model_ref.split(":", 1)
         result = await GraphExtractor(
-            model=await load_chat_model(chat_model_ref, db=db)
+            model=await load_chat_model(
+                provider_id=provider_id, model_id=model_id, db=db
+            )
         ).extract(markdown_text)
 
         entities = []
@@ -947,7 +950,8 @@ async def chat(
         )
     )
     chat_model_ref = await _require_chat_model_ref(db, model_ref)
-    model = await load_chat_model(chat_model_ref, db=db)
+    provider_id, model_id = chat_model_ref.split(":", 1)
+    model = await load_chat_model(provider_id=provider_id, model_id=model_id, db=db)
     response = await model.ainvoke(
         [
             SystemMessage(content=_CHAT_SYSTEM_PROMPT),

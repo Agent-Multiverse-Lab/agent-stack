@@ -32,7 +32,7 @@ class ResumeRepository:
         self.parent = SimpleNamespace(
             id="parent-run", uid="user-1", thread_id="thread-1", conversation_id=7,
             agent_id="LeaderAgent", agent_status="interrupted",
-            run_metadata={"model": "parent-model", "interrupt": {"name": "ask_user", "questions": copy.deepcopy(QUESTIONS)}},
+            run_metadata={"model_spec": "parent:model", "interrupt": {"name": "ask_user", "questions": copy.deepcopy(QUESTIONS)}},
         )
         self.existing = None
         self.active_run = None
@@ -92,7 +92,7 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
         return await agent_run_service.create_resume_agent_run(
             db=self.db, current_user=SimpleNamespace(uid=uid), interrupted_run_id="parent-run",
             agent_id=agent_id, thread_id=thread_id,
-            request_metadata={"type": "resume", "request_id": request_id, "model": "injected-model",
+            request_metadata={"type": "resume", "request_id": request_id,
                               "resume": {"answers": ANSWERS if answers is None else answers}},
         )
 
@@ -104,14 +104,35 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created["run_type"], "resume")
         self.assertIsNone(created["trigger_message_id"])
         self.assertEqual(created["run_metadata"]["resume"], {"answers": ANSWERS})
-        self.assertEqual(created["run_metadata"]["model"], "parent-model")
+        self.assertEqual(created["run_metadata"]["model_spec"], "parent:model")
         self.assertEqual(self.repo.parent.agent_status, "interrupted")
         self.enqueue.assert_awaited_once_with(run.id)
 
     async def test_absent_parent_model_does_not_accept_request_model(self):
-        self.repo.parent.run_metadata.pop("model")
-        await self.submit()
-        self.assertNotIn("model", self.repo.create_arguments["run_metadata"])
+        self.repo.parent.run_metadata.pop("model_spec")
+        with self.assertRaisesRegex(ValueError, "父 Run 缺少模型配置"):
+            await self.submit()
+        self.assertIsNone(self.repo.create_arguments)
+
+    async def test_resume_rejects_model_overrides(self):
+        for override in (
+            {"model_spec": "injected:model"},
+            {"request_metadata": {"type": "resume", "model": "injected:model"}},
+            {"request_metadata": {"type": "resume", "model_spec": "injected:model"}},
+        ):
+            values = {
+                "db": self.db,
+                "current_user": SimpleNamespace(uid="user-1"),
+                "interrupted_run_id": "parent-run",
+                "agent_id": "LeaderAgent",
+                "thread_id": "thread-1",
+                "request_metadata": {"type": "resume", "resume": {"answers": ANSWERS}},
+                **override,
+            }
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, "不能指定模型"):
+                await agent_run_service.create_resume_agent_run(**values)
+        self.assertIsNone(self.repo.create_arguments)
+        self.enqueue.assert_not_awaited()
 
     async def test_resume_endpoint_rejects_chat_type(self):
         with self.assertRaisesRegex(ValueError, "request_metadata.type"):
@@ -218,8 +239,10 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         from server.service import thread_service
 
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
-        self.saved = AsyncMock()
-        self.require = AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))
+        self.saved = AsyncMock(return_value=None)
+        self.require = AsyncMock(return_value=SimpleNamespace(
+            conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
+        ))
         for name, value in (("save_message_from_langgraph_state", self.saved), ("_require_thread", self.require)):
             p = patch.object(thread_service, name, value)
             p.start()
@@ -229,7 +252,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         from server.service import thread_service
 
         values = dict(resume_input=ANSWERS, thread_id="thread-1",
-                      runtime_metadata={"worker_id": "owner-1", "run_id": "resume-run", "request_id": "request-1"},
+                      runtime_metadata={"uid": "user-1", "thread_id": "thread-1", "model_spec": "dashscope:qwen3.8-max", "worker_id": "owner-1", "run_id": "resume-run", "request_id": "request-1"},
                       current_user=SimpleNamespace(uid="user-1"), db=SimpleNamespace())
         values.update(overrides)
         @asynccontextmanager
@@ -239,7 +262,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 thread_service, "_build_agent_runtime",
-                AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope/qwen3.8-max")),
+                AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope:qwen3.8-max")),
             ) as get_agent,
             patch.object(thread_service.postgres_manager, "get_async_session_context", session),
         ):
@@ -277,7 +300,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks[-1]["status"], "error")
         self.assertIn("checkpoint", chunks[-1]["error"])
         self.assertIsNone(agent.command)
-        self.saved.assert_not_awaited()
+        self.saved.assert_awaited_once()
 
     async def test_initialization_failure_uses_error_chunk(self):
         self.require.side_effect = LookupError("thread missing")
@@ -325,15 +348,17 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
             if save_error:
                 raise save_error
         agent = SimpleNamespace(agent_context=FixtureContext, stream_messages_with_event=events)
-        with patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope/qwen3.8-max"))), patch.object(
-            thread_service, "_check_conv_status", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))
+        with patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope:qwen3.8-max"))), patch.object(
+            thread_service, "_check_conv_status", AsyncMock(return_value=SimpleNamespace(
+                conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
+            ))
         ), patch.object(thread_service, "check_agent_interrupt_handler", handler), patch.object(
             thread_service, "save_message_from_langgraph_state", side_effect=save
         ) as saved, patch.object(thread_service, "_reslove_interrupt_state", wraps=thread_service._reslove_interrupt_state) as resolve:
             chunks = []
             async for chunk in thread_service.stream_agent_response(
                 agent_slug="LeaderAgent", thread_id="thread-1",
-                runtime_metadata={"worker_id": "owner-1", "run_id": "parent-run", "request_id": "request-1"},
+                runtime_metadata={"model_spec": "dashscope:qwen3.8-max", "worker_id": "owner-1", "run_id": "parent-run", "request_id": "request-1"},
                 thread_input_message=SimpleNamespace(
                     content="开始",
                     image_content=None,

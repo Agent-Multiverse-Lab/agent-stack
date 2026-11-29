@@ -56,7 +56,7 @@ beforeEach(() => {
   installBrowserStubs()
   vi.mocked(listAgents).mockResolvedValue(agentList)
   vi.mocked(getAgentContext).mockResolvedValue({
-    model: "provider/model", system_prompt: "Persisted system prompt", summary_threshold: 64,
+    provider_id: "provider", model: "model", system_prompt: "Persisted system prompt", summary_threshold: 64,
     summary_keep_messages: 8, summary_tool_result_token_limit: 250, summary_prompt: "Summarize findings",
     tools: ["search"], mcps: ["documents"], skill_root: "/skills",
   })
