@@ -80,6 +80,7 @@ const emptyDraft = (): Draft => ({
   base_url: "",
   embedding_base_url: "",
   rerank_base_url: "",
+  api_key_env: "",
   is_enabled: false,
   models: [],
   key: "",
@@ -91,6 +92,7 @@ const providerDraft = (value: ModelProvider): Draft => ({
   base_url: value.base_url,
   embedding_base_url: value.embedding_base_url,
   rerank_base_url: value.rerank_base_url,
+  api_key_env: value.api_key_env,
   is_enabled: value.is_enabled,
   models: value.models.map((model) => ({
     model_id: model.model_id,
@@ -210,6 +212,7 @@ export default function SettingsModels() {
       base_url: draft.base_url,
       embedding_base_url: draft.embedding_base_url,
       rerank_base_url: draft.rerank_base_url,
+      api_key_env: draft.api_key_env,
       is_enabled: draft.is_enabled,
       models: draft.models.map((model) => ({
         ...model,
@@ -473,6 +476,20 @@ export default function SettingsModels() {
             </InputGroup>
           </Field>
 
+          <Field>
+            <FieldLabel htmlFor="provider-api-key-env">{t("API Key Env")}</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="provider-api-key-env"
+                value={draft.api_key_env ?? ""}
+                onChange={(event) => edit({ api_key_env: event.target.value })}
+                disabled={blocked}
+                placeholder="OPENAI_API_KEY"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </InputGroup>
+          </Field>
         </FieldGroup>
 
         <Separator className="mt-4" />

@@ -234,6 +234,7 @@ async def ensure_builtin_model_providers(db: AsyncSession) -> None:
                     rerank_base_url=preset.rerank_base_url,
                     protocol=preset.protocol,
                     api_key=preset.api_key,
+                    api_key_env=preset.api_key_env,
                     extra_headers={},
                     is_enabled=preset.is_enabled,
                     enabled_models=[
@@ -277,6 +278,7 @@ async def create_model_provider(
     is_enabled: bool = False,
     models: Sequence[dict[str, Any]] = (),
     api_key: str = "",
+    api_key_env: str = "",
 ) -> dict[str, Any]:
     """创建平台模型供应商配置并刷新全局目录缓存。"""
     if not isinstance(is_enabled, bool):
@@ -289,6 +291,7 @@ async def create_model_provider(
         "embedding_base_url": embedding_base_url,
         "rerank_base_url": rerank_base_url,
         "api_key": api_key,
+        "api_key_env": api_key_env,
         "extra_headers": {},
         "is_enabled": is_enabled,
         "enabled_models": models,
@@ -358,6 +361,7 @@ async def _resolve_remote_config(
     base_url: str,
     api_key: str | None = None,
     api_key_provided: bool = False,
+    api_key_env: str | None = None,
     protocol: str | None = None,
 ) -> dict[str, Any]:
     provider = await ModelProviderRepository(db).get_model_provider_by_id(provider_id)
@@ -367,7 +371,7 @@ async def _resolve_remote_config(
 
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if base_url != provider.base_url:
-        if resolve_provider_api_key(provider.api_key) and not api_key_provided:
+        if resolve_provider_api_key(provider.api_key, provider.api_key_env) and not api_key_provided:
             raise ValueError("更改服务地址后必须重新提供 API Key")
         extra_headers = {}
 
@@ -376,6 +380,7 @@ async def _resolve_remote_config(
         "base_url": base_url,
         "extra_headers": extra_headers,
         "api_key": api_key if api_key_provided else provider.api_key,
+        "api_key_env": api_key_env if api_key_env is not None else provider.api_key_env,
     }
 
 
@@ -390,6 +395,7 @@ async def update_model_provider(
     models: Sequence[dict[str, Any]] = (),
     api_key: str | None = None,
     api_key_provided: bool = False,
+    api_key_env: str | None = None,
     name: str | None = None,
     protocol: str | None = None,
 ) -> dict[str, Any]:
@@ -409,7 +415,7 @@ async def update_model_provider(
     )
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if urls_changed:
-        if resolve_provider_api_key(provider.api_key) and not api_key_provided:
+        if resolve_provider_api_key(provider.api_key, provider.api_key_env) and not api_key_provided:
             raise ValueError("更改服务地址后必须重新提供 API Key")
         extra_headers = {}
 
@@ -425,6 +431,8 @@ async def update_model_provider(
     }
     if api_key_provided:
         update_fields["api_key"] = api_key
+    if api_key_env is not None:
+        update_fields["api_key_env"] = api_key_env
     try:
         updated = await ModelProviderRepository(db).update_model_provider(provider_id, **update_fields)
         if updated is None:
@@ -462,6 +470,7 @@ async def discover_provider_models(
     base_url: str,
     api_key: str | None = None,
     api_key_provided: bool = False,
+    api_key_env: str | None = None,
     protocol: str | None = None,
 ) -> list[dict[str, Any]]:
     config = await _resolve_remote_config(
@@ -470,6 +479,7 @@ async def discover_provider_models(
         base_url=base_url,
         api_key=api_key,
         api_key_provided=api_key_provided,
+        api_key_env=api_key_env,
         protocol=protocol,
     )
     return await _discover_config_models(config)
@@ -477,7 +487,7 @@ async def discover_provider_models(
 
 async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]]:
     headers = dict(config["extra_headers"])
-    key = resolve_provider_api_key(config["api_key"])
+    key = resolve_provider_api_key(config["api_key"], config["api_key_env"])
     protocol = config["protocol"]
     base_url = config["base_url"]
     if protocol == "anthropic":
@@ -542,6 +552,7 @@ async def test_provider_connection(
     base_url: str,
     api_key: str | None = None,
     api_key_provided: bool = False,
+    api_key_env: str | None = None,
     protocol: str | None = None,
 ) -> dict[str, Any]:
     config = await _resolve_remote_config(
@@ -550,6 +561,7 @@ async def test_provider_connection(
         base_url=base_url,
         api_key=api_key,
         api_key_provided=api_key_provided,
+        api_key_env=api_key_env,
         protocol=protocol,
     )
     started = perf_counter()

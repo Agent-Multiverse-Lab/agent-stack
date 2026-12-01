@@ -19,6 +19,7 @@ class ModelProvider(BaseModel):
     embedding_base_url: str = Field(default="", description="Embedding 完整请求地址，原样使用")
     rerank_base_url: str = Field(default="", description="Rerank 完整请求地址，原样使用")
     api_key: str | None = Field(default=None, exclude=True)
+    api_key_env: str = ""
     is_enabled: bool = Field(default=False, strict=True)
     has_api_key: bool = False
     models: list[dict[str, Any]] = Field(default_factory=list)
@@ -30,7 +31,7 @@ class ModelProviderResponse(ModelProvider):
     model_config = ConfigDict(from_attributes=True)
 
     has_api_key: bool = Field(
-        default_factory=lambda data: bool(resolve_provider_api_key(data["api_key"]))
+        default_factory=lambda data: bool(resolve_provider_api_key(data["api_key"], data["api_key_env"]))
     )
     models: Any = Field(default_factory=list, validation_alias="enabled_models")
 

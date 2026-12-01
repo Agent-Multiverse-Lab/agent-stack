@@ -94,6 +94,7 @@ async def create_provider(payload: ModelProvider, current_user: AuthenticatedUse
             is_enabled=payload.is_enabled,
             models=payload.models,
             api_key=payload.api_key if "api_key" in payload.model_fields_set else "",
+            api_key_env=payload.api_key_env,
         ),
     }
 
@@ -125,6 +126,7 @@ async def update_provider(provider_id: str, payload: ModelProvider, current_user
             models=payload.models,
             api_key=payload.api_key,
             api_key_provided="api_key" in payload.model_fields_set,
+            api_key_env=payload.api_key_env if "api_key_env" in payload.model_fields_set else None,
             name=payload.name if "name" in payload.model_fields_set else None,
             protocol=payload.protocol if "protocol" in payload.model_fields_set else None,
         ),
@@ -149,6 +151,7 @@ async def discover_provider(provider_id: str, payload: ModelProvider, current_us
             base_url=payload.base_url,
             api_key=payload.api_key,
             api_key_provided="api_key" in payload.model_fields_set,
+            api_key_env=payload.api_key_env if "api_key_env" in payload.model_fields_set else None,
             protocol=payload.protocol if "protocol" in payload.model_fields_set else None,
         ),
     }
@@ -164,6 +167,7 @@ async def test_provider(provider_id: str, payload: ModelProvider, current_user: 
             base_url=payload.base_url,
             api_key=payload.api_key,
             api_key_provided="api_key" in payload.model_fields_set,
+            api_key_env=payload.api_key_env if "api_key_env" in payload.model_fields_set else None,
             protocol=payload.protocol if "protocol" in payload.model_fields_set else None,
         ),
     }

@@ -510,6 +510,7 @@ const translations = {
   "Enable provider": "启用供应商",
   "Hide API Key": "隐藏 API Key",
   "Show API Key": "显示 API Key",
+  "API Key Env": "API Key 环境变量名",
   "Base URL": "Base URL",
   "Embedding Base URL": "Embedding Base URL",
   "Rerank Base URL": "Rerank Base URL",

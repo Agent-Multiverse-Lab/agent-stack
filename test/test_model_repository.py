@@ -151,19 +151,28 @@ class ModelMigrationTest(unittest.TestCase):
         spec_0032 = importlib.util.spec_from_file_location("model_provider_urls", root / "0032_model_provider_category_urls.py")
         urls_migration = importlib.util.module_from_spec(spec_0032)
         spec_0032.loader.exec_module(urls_migration)
+        spec_0038 = importlib.util.spec_from_file_location("model_provider_api_key_env", root / "0038_model_provider_api_key_env.py")
+        env_migration = importlib.util.module_from_spec(spec_0038)
+        spec_0038.loader.exec_module(env_migration)
         engine = create_engine("sqlite://")
         try:
             with engine.begin() as connection:
                 operations = Operations(MigrationContext.configure(connection))
-                with patch.object(migration, "op", operations), patch.object(urls_migration, "op", operations):
+                with (
+                    patch.object(migration, "op", operations),
+                    patch.object(urls_migration, "op", operations),
+                    patch.object(env_migration, "op", operations),
+                ):
                     migration.upgrade()
                     urls_migration.upgrade()
+                    env_migration.upgrade()
                     actual = {c["name"]: c for c in inspect(connection).get_columns("model_provider")}
                     expected = {column.name: column for column in ModelProvider.__table__.columns if column.name != "user_id"}
                     self.assertEqual(set(actual), set(expected.keys()))
                     for column in expected.values():
                         self.assertEqual(actual[column.name]["nullable"], column.nullable)
                     self.assertEqual(inspect(connection).get_pk_constraint("model_provider")["constrained_columns"], ["provider_id"])
+                    env_migration.downgrade()
                     urls_migration.downgrade()
                     migration.downgrade()
                     self.assertFalse(inspect(connection).has_table("model_provider"))

@@ -1,24 +1,20 @@
-"""模型供应商 API Key 引用解析。"""
+"""读取模型供应商的明文密钥或环境变量配置。"""
 
 import os
-import re
 
 from src.configs import config as sys_config
 
-_ENV_VAR_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
-
-def resolve_provider_api_key(value: str) -> str:
-    """解析已声明的环境变量或配置引用，其他值按明文密钥使用。"""
-    if not value:
+def resolve_provider_api_key(api_key: str | None = "", api_key_env: str = "") -> str:
+    """优先使用明文密钥，否则读取指定环境变量或项目配置。"""
+    if api_key:
+        return api_key
+    if not api_key_env:
         return ""
-    if _ENV_VAR_NAME.fullmatch(value):
-        if value in os.environ:
-            return os.environ[value].strip()
-        configured = getattr(sys_config, value.lower(), None)
-        if isinstance(configured, str):
-            return configured.strip()
-    return value
+    value = os.environ.get(api_key_env)
+    if value is None:
+        value = getattr(sys_config, api_key_env.lower(), "")
+    return value.strip()
 
 
 __all__ = ["resolve_provider_api_key"]

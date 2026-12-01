@@ -19,6 +19,7 @@ class ModelProviderPreset:
     rerank_base_url: str = ""
     enabled_models: tuple[PresetModel, ...]
     api_key: str = ""
+    api_key_env: str = ""
     protocol: str = "openai_compatible"
     is_enabled: bool = False
 
@@ -29,7 +30,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         provider_id="deepseek",
         name="DeepSeek",
         base_url="https://api.deepseek.com/v1",
-        api_key="DEEPSEEK_API_KEY",
+        api_key_env="DEEPSEEK_API_KEY",
         protocol="openai_compatible",
         enabled_models=(
             PresetModel(model_id="deepseek-v4-pro", category="chat"),
@@ -43,7 +44,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
         rerank_base_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
-        api_key="DASHSCOPE_API_KEY",
+        api_key_env="DASHSCOPE_API_KEY",
         protocol="openai_compatible",
         enabled_models=(
             PresetModel(model_id="qwen4-max", category="chat"),
@@ -64,7 +65,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         name="OpenAI",
         base_url="https://api.openai.com/v1",
         embedding_base_url="https://api.openai.com/v1/embeddings",
-        api_key="OPENAI_API_KEY",
+        api_key_env="OPENAI_API_KEY",
         protocol="openai_compatible",
         enabled_models=(
             PresetModel(model_id="gpt-5.6-sol", category="chat"),
@@ -79,7 +80,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         provider_id="anthropic",
         name="Anthropic",
         base_url="https://api.anthropic.com",
-        api_key="ANTHROPIC_API_KEY",
+        api_key_env="ANTHROPIC_API_KEY",
         protocol="anthropic",
         enabled_models=(
             PresetModel(model_id="claude-fable-5-2", category="chat"),
@@ -94,7 +95,7 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
         name="Gemini",
         base_url="https://generativelanguage.googleapis.com",
         embedding_base_url="https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
-        api_key="GEMINI_API_KEY",
+        api_key_env="GEMINI_API_KEY",
         protocol="gemini",
         enabled_models=(
             PresetModel(model_id="gemini-4-carbon", category="chat"),

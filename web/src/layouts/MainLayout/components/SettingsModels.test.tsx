@@ -33,6 +33,7 @@ beforeEach(() => {
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: false,
+      api_key_env: "",
       has_api_key: false,
       models: [],
     },
@@ -43,6 +44,7 @@ beforeEach(() => {
       embedding_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
       rerank_base_url: "https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
       is_enabled: false,
+      api_key_env: "",
       has_api_key: false,
       models: [],
     },
@@ -54,6 +56,7 @@ beforeEach(() => {
     embedding_base_url: "",
     rerank_base_url: "",
     is_enabled: false,
+    api_key_env: "",
     has_api_key: false,
     models: [],
   });
@@ -75,7 +78,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("sends the unsaved API key and URLs to the backend test without requiring a model", async () => {
+it("sends the unsaved API key, environment name and URLs to the backend test without requiring a model", async () => {
   render(<SettingsModels />);
 
   const apiKey = await screen.findByLabelText("API Key");
@@ -89,6 +92,7 @@ it("sends the unsaved API key and URLs to the backend test without requiring a m
     target: { value: "https://rerank.example/v1/reranks" },
   });
   fireEvent.change(apiKey, { target: { value: "test-api-key" } });
+  fireEvent.change(screen.getByLabelText("API Key Env"), { target: { value: "CUSTOM_API_KEY" } });
   fireEvent.click(
     screen.getByRole("button", { name: "Test model connection" }),
   );
@@ -99,6 +103,7 @@ it("sends the unsaved API key and URLs to the backend test without requiring a m
       embedding_base_url: "https://embed.example/v1",
       rerank_base_url: "https://rerank.example/v1/reranks",
       api_key: "test-api-key",
+      api_key_env: "CUSTOM_API_KEY",
       is_enabled: false,
       models: [],
     }),
@@ -116,6 +121,7 @@ it("renders the provider navigation from the backend list", async () => {
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: false,
+      api_key_env: "",
       has_api_key: false,
       models: [],
     },
@@ -126,6 +132,7 @@ it("renders the provider navigation from the backend list", async () => {
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: true,
+      api_key_env: "",
       has_api_key: true,
       models: [],
     },
@@ -145,6 +152,7 @@ it("reloads the redacted provider after saving a new key", async () => {
     embedding_base_url: "",
     rerank_base_url: "",
     is_enabled: false,
+    api_key_env: "",
     has_api_key: true,
     models: [],
   });
@@ -163,6 +171,7 @@ it("reloads the redacted provider after saving a new key", async () => {
       embedding_base_url: "",
       rerank_base_url: "",
       api_key: "new-secret",
+      api_key_env: "",
       is_enabled: false,
       models: [],
     }),
@@ -183,6 +192,7 @@ it("shows the exact declared capabilities with icons and readable labels", async
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: true,
+      api_key_env: "",
       has_api_key: true,
       models: [{
         model_id: "declared-model",
@@ -212,6 +222,7 @@ it("does not infer capabilities from a model name when metadata is absent", asyn
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: false,
+      api_key_env: "",
       has_api_key: false,
       models: [{ model_id: "vision-audio-reasoning-model", category: "chat", capabilities: [] }],
     },
@@ -263,6 +274,7 @@ it("shows discovery capabilities and saves only explicitly selected models", asy
     embedding_base_url: "",
     rerank_base_url: "",
     is_enabled: false,
+    api_key_env: "",
     models: [{ model_id: "visual-model", category: "chat", capabilities: ["vision"] }],
   }));
 });
@@ -276,6 +288,7 @@ it("preserves configured models and capabilities when discovery is cancelled", a
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: false,
+      api_key_env: "",
       has_api_key: false,
       models: [{ model_id: "configured-model", category: "chat", capabilities: ["reasoning"] }],
     },
