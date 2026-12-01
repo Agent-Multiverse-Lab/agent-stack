@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Bot, Eye, EyeOff, Plug, Plus, RefreshCw, Search } from "lucide-react"
+import { Bot, ChevronRight, Eye, EyeOff, Plug, RefreshCw, Search, X } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -26,7 +26,12 @@ import zhipuLogo from "@/assets/models/zhipu-color.svg"
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import {
   Dialog,
   DialogContent,
@@ -48,13 +53,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group"
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemGroup,
-  ItemTitle,
-} from "@/components/ui/item"
+import { ItemGroup } from "@/components/ui/item"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -64,12 +63,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Separator } from "@/components/ui/separator"
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import { SettingsModelOption } from "@/layouts/MainLayout/components/SettingsModelOption"
+import { cn } from "@/lib/utils"
 import type {
   ModelProtocol,
   ModelProvider,
@@ -91,10 +99,21 @@ const providerLogos: Record<string, string> = {
   vllm: vllmLogo,
 }
 
-function ProviderMark({ providerId }: { providerId: string }) {
+function ProviderMark({
+  providerId,
+  className,
+}: {
+  providerId: string
+  className?: string
+}) {
   const logo = providerLogos[providerId.toLowerCase()]
   return (
-    <span className="flex size-8 shrink-0 items-center justify-center rounded-[7px] border border-border/60 bg-muted/40 p-1.5">
+    <span
+      className={cn(
+        "flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/40 p-1.5",
+        className
+      )}
+    >
       {logo ? (
         <img src={logo} alt="" className="size-full object-contain" />
       ) : (
@@ -151,13 +170,19 @@ const emptyCreateForm = (): CreateModelProviderRequest => ({
   models: [],
 })
 
-export function ModelProviderCards() {
+export function ModelProviderCards({
+  createOpen,
+  onCreateOpenChange,
+}: {
+  createOpen: boolean
+  onCreateOpenChange: (open: boolean) => void
+}) {
   const { t, i18n } = useTranslation()
   const { accessToken } = useAuth()
   const [providers, setProviders] = useState<ModelProvider[]>([])
   const [selected, setSelected] = useState<ModelProviderId>("")
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [createOpen, setCreateOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [createForm, setCreateForm] = useState<CreateModelProviderRequest>(emptyCreateForm)
   const [creating, setCreating] = useState(false)
   const [drafts, setDrafts] = useState<Partial<Record<string, Draft>>>({})
@@ -198,6 +223,9 @@ export function ModelProviderCards() {
       try {
         const value = await getModelProvider(providerId)
         if (current !== version.current) return
+        if (value.embedding_base_url || value.rerank_base_url) {
+          setAdvancedOpen(true)
+        }
         setDrafts((previous) =>
           !force && previous[providerId]?.initialized
             ? previous
@@ -224,6 +252,7 @@ export function ModelProviderCards() {
     setProviders([])
     setSelected("")
     setDialogOpen(false)
+    setAdvancedOpen(false)
     setDrafts({})
     setCandidates(null)
     setChosen([])
@@ -262,8 +291,10 @@ export function ModelProviderCards() {
     setSelected(providerId)
     setRevealKey(false)
     setDetailError(false)
+    const currentDraft = drafts[providerId]
+    setAdvancedOpen(Boolean(currentDraft?.embedding_base_url || currentDraft?.rerank_base_url))
     setDialogOpen(true)
-    if (!drafts[providerId]?.initialized) {
+    if (!currentDraft?.initialized) {
       void loadDetail(providerId)
     }
   }
@@ -371,7 +402,7 @@ export function ModelProviderCards() {
       })
       if (result.cache_refreshed) toast.success(t("Saved"))
       else toast.warning(t("Saved, but refreshing the model cache failed"))
-      setCreateOpen(false)
+      onCreateOpenChange(false)
       setCreateForm(emptyCreateForm())
       setReloadKey((value) => value + 1)
     } catch (error) {
@@ -386,51 +417,53 @@ export function ModelProviderCards() {
       open={createOpen}
       onOpenChange={(open) => {
         if (creating) return
-        setCreateOpen(open)
+        onCreateOpenChange(open)
         if (!open) setCreateForm(emptyCreateForm())
       }}
     >
       <DialogContent
-        className="z-[100] flex max-h-[min(680px,calc(100dvh-48px))] w-[calc(100vw-32px)] max-w-lg flex-col gap-0 overflow-hidden p-0"
+        className="z-[100] flex max-h-[min(680px,calc(100dvh-48px))] w-[calc(100vw-32px)] max-w-md flex-col gap-0 overflow-hidden p-0"
         overlayClassName="z-[90]"
       >
         <DialogHeader className="shrink-0 border-b border-border px-6 py-4 pr-12">
           <DialogTitle className="text-base font-semibold">{t("Add provider")}</DialogTitle>
           <DialogDescription className="sr-only">{t("Add provider")}</DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto p-6">
-          <FieldGroup className="gap-3">
-            <Field>
-              <FieldLabel htmlFor="create-provider-id">{t("Provider ID")}</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="create-provider-id"
-                  value={createForm.provider_id}
-                  onChange={(event) =>
-                    setCreateForm((prev) => ({ ...prev, provider_id: event.target.value }))
-                  }
-                  disabled={creating}
-                  placeholder="openai"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </InputGroup>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="create-provider-name">{t("Display name")}</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="create-provider-name"
-                  value={createForm.name}
-                  onChange={(event) =>
-                    setCreateForm((prev) => ({ ...prev, name: event.target.value }))
-                  }
-                  disabled={creating}
-                  placeholder="OpenAI"
-                  autoComplete="off"
-                />
-              </InputGroup>
-            </Field>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          <FieldGroup className="gap-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <Field>
+                <FieldLabel htmlFor="create-provider-id">{t("Provider ID")}</FieldLabel>
+                <InputGroup>
+                  <InputGroupInput
+                    id="create-provider-id"
+                    value={createForm.provider_id}
+                    onChange={(event) =>
+                      setCreateForm((prev) => ({ ...prev, provider_id: event.target.value }))
+                    }
+                    disabled={creating}
+                    placeholder="openai"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </InputGroup>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="create-provider-name">{t("Display name")}</FieldLabel>
+                <InputGroup>
+                  <InputGroupInput
+                    id="create-provider-name"
+                    value={createForm.name}
+                    onChange={(event) =>
+                      setCreateForm((prev) => ({ ...prev, name: event.target.value }))
+                    }
+                    disabled={creating}
+                    placeholder="OpenAI"
+                    autoComplete="off"
+                  />
+                </InputGroup>
+              </Field>
+            </div>
             <Field>
               <FieldLabel htmlFor="create-provider-protocol">{t("Protocol")}</FieldLabel>
               <Select
@@ -486,12 +519,12 @@ export function ModelProviderCards() {
             </Field>
           </FieldGroup>
         </div>
-        <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border px-6 py-4">
+        <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border px-6 py-3.5">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             disabled={creating}
-            onClick={() => setCreateOpen(false)}
+            onClick={() => onCreateOpenChange(false)}
           >
             {t("Cancel")}
           </Button>
@@ -513,7 +546,7 @@ export function ModelProviderCards() {
   if (listLoading) {
     return (
       <div
-        className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground"
+        className="flex min-h-60 items-center justify-center gap-2 text-sm text-muted-foreground"
         role="status"
       >
         <Spinner className="size-5" />
@@ -525,7 +558,7 @@ export function ModelProviderCards() {
   if (listError) {
     return (
       <div
-        className="flex min-h-48 flex-col items-center justify-center gap-3 text-center"
+        className="flex min-h-60 flex-col items-center justify-center gap-3 text-center"
         role="alert"
       >
         <p className="text-sm font-medium">{t("Load failed")}</p>
@@ -540,20 +573,11 @@ export function ModelProviderCards() {
   if (!providers.length) {
     return (
       <>
-        <Empty className="min-h-48">
+        <Empty className="min-h-60">
           <EmptyMedia>
             <Bot aria-hidden="true" />
           </EmptyMedia>
           <EmptyTitle>{t("No models available")}</EmptyTitle>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Plus className="size-4" />
-            {t("Add provider")}
-          </Button>
         </Empty>
         {createProviderDialog}
       </>
@@ -563,80 +587,77 @@ export function ModelProviderCards() {
   return (
     <>
       <section className="space-y-3" aria-labelledby="model-providers-heading">
-        <div className="flex items-center justify-between gap-3">
-          <h2 id="model-providers-heading" className="flex items-center gap-2 text-sm font-medium">
-            {t("Model providers")} <Badge>{providers.length}</Badge>
-          </h2>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Plus className="size-4" />
-            {t("Add provider")}
-          </Button>
-        </div>
+        <h2
+          id="model-providers-heading"
+          className="flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground"
+        >
+          <span>{t("Model providers")}</span>
+          <Badge variant="secondary" className="rounded-md px-1.5 font-normal tabular-nums">
+            {providers.length}
+          </Badge>
+        </h2>
         <ul
           aria-label={t("Model providers")}
-          className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))]"
+          className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {providers.map((item) => {
             const itemDraft = drafts[item.provider_id]
             const isEnabled = itemDraft?.initialized ? itemDraft.is_enabled : item.is_enabled
             const hasKey = itemDraft?.initialized ? itemDraft.hasKey : item.has_api_key
             const models = itemDraft?.models ?? []
-            const previewModels = models.slice(0, 3)
+            const previewModels = models.slice(0, 2)
             const remainingCount = models.length - previewModels.length
 
             return (
               <li key={item.provider_id} className="h-full">
                 <article aria-label={item.name} className="h-full">
-                  <Card className="relative h-full cursor-pointer gap-2.5 rounded-lg p-4 hover:border-input hover:bg-muted">
-                    <CardHeader className="p-0">
+                  <Card className="relative h-full cursor-pointer gap-3 rounded-xl border border-border bg-card p-4 transition-colors hover:border-input hover:bg-muted/35">
+                    <div className={cn("flex flex-1 flex-col gap-3", !isEnabled && "opacity-75")}>
                       <div className="flex min-w-0 items-center justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex min-w-0 items-center gap-3">
                           <ProviderMark providerId={item.provider_id} />
-                          <h3 className="truncate text-sm font-semibold">{item.name}</h3>
+                          <div className="min-w-0 space-y-0.5">
+                            <h3 className="truncate text-sm font-semibold tracking-tight">{item.name}</h3>
+                            <p className="truncate font-mono text-xs text-muted-foreground">{item.provider_id}</p>
+                          </div>
                         </div>
-                        <Badge variant={isEnabled ? "success" : "default"} className="shrink-0">
-                          {t(isEnabled ? "Enabled" : "Disabled")}
-                        </Badge>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              isEnabled ? "bg-success" : "bg-muted-foreground/35"
+                            )}
+                          />
+                          <span>{t(isEnabled ? "Enabled" : "Disabled")}</span>
+                        </span>
                       </div>
-                    </CardHeader>
-                    <CardContent className="p-0">
-                      {models.length > 0 ? (
-                        <div className="flex min-h-[2.8em] flex-wrap content-start items-center gap-1.5">
-                          {previewModels.map((model) => (
-                            <Badge
-                              key={model.model_id}
-                              variant="secondary"
-                              className="max-w-full truncate rounded-md px-2 py-0.5 font-mono text-xs font-normal"
-                            >
-                              {model.model_id}
-                            </Badge>
-                          ))}
-                          {remainingCount > 0 && (
-                            <Badge
-                              variant="outline"
-                              className="rounded-md px-1.5 py-0.5 text-xs font-normal tabular-nums"
-                            >
-                              +{remainingCount}
-                            </Badge>
-                          )}
-                        </div>
-                      ) : (
-                        <p className="line-clamp-2 min-h-[2.8em] text-[13px] leading-[1.4] text-muted-foreground">
-                          {hasKey ? t("No models available") : t("Not configured")}
-                        </p>
-                      )}
-                    </CardContent>
+
+                      <div className="flex min-h-[2.6rem] items-center">
+                        {models.length > 0 ? (
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <p className="truncate font-mono text-xs text-muted-foreground">
+                              {previewModels.map((model) => model.model_id).join(" · ")}
+                            </p>
+                            {remainingCount > 0 && (
+                              <span className="shrink-0 font-mono text-xs text-muted-foreground/80 tabular-nums">
+                                +{remainingCount}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="truncate text-[13px] text-muted-foreground">
+                            {hasKey ? t("No models available") : t("Not configured")}
+                          </p>
+                        )}
+                      </div>
+                    </div>
                     <Button
                       type="button"
                       variant="ghost"
                       aria-label={item.name}
                       onClick={() => handleOpenProvider(item.provider_id)}
-                      className="absolute inset-0 z-10 h-full w-full rounded-lg border-0 p-0 hover:bg-transparent focus-visible:ring-inset"
+                      className="absolute inset-0 z-10 h-full w-full rounded-xl border-0 p-0 hover:bg-transparent focus-visible:ring-inset"
                     />
                   </Card>
                 </article>
@@ -646,7 +667,7 @@ export function ModelProviderCards() {
         </ul>
       </section>
 
-      <Dialog
+      <Sheet
         open={dialogOpen}
         onOpenChange={(open) => {
           if (busy !== null) return
@@ -656,44 +677,43 @@ export function ModelProviderCards() {
           }
         }}
       >
-        <DialogContent
-          className="z-[100] flex max-h-[min(680px,calc(100dvh-48px))] w-[calc(100vw-32px)] max-w-lg flex-col gap-0 overflow-hidden p-0"
-          overlayClassName="z-[90]"
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          className="gap-0 rounded-none data-[side=right]:w-[30rem] data-[side=right]:max-w-[30rem]"
         >
-          <DialogHeader className="shrink-0 border-b border-border px-6 py-4 pr-12">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex min-w-0 items-center gap-2.5">
-                {provider && <ProviderMark providerId={provider.provider_id} />}
-                <DialogTitle className="truncate text-base font-semibold">
-                  {provider?.name ?? t("Models")}
-                </DialogTitle>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Label htmlFor="provider-enabled" className="text-xs text-muted-foreground">
-                  {t("Enabled")}
-                </Label>
-                <Switch
-                  id="provider-enabled"
-                  aria-label={t("Enable provider")}
-                  checked={draft.is_enabled}
-                  disabled={blocked}
-                  onCheckedChange={(checked) => edit({ is_enabled: checked })}
-                />
-              </div>
+          <SheetHeader className="shrink-0 flex-row items-center justify-between gap-3 border-b border-border px-6 py-4">
+            <div className="flex min-w-0 items-center gap-3">
+              {provider && <ProviderMark providerId={provider.provider_id} />}
+              <SheetTitle className="min-w-0 truncate text-base font-semibold tracking-tight">
+                {provider?.name ?? t("Models")}
+              </SheetTitle>
             </div>
-            <DialogDescription className="sr-only">
+            <SheetDescription className="sr-only">
               {provider?.name ?? t("Model providers")}
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+            <SheetClose
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={busy !== null}
+                  aria-label={t("Close")}
+                />
+              }
+            >
+              <X aria-hidden />
+            </SheetClose>
+          </SheetHeader>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-6" aria-busy={detailLoading}>
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5" aria-busy={detailLoading}>
             {detailLoading ? (
-              <Alert className="mb-4">
+              <Alert>
                 <Spinner className="text-muted-foreground" />
                 <AlertTitle>{t("Loading")}</AlertTitle>
               </Alert>
             ) : detailError ? (
-              <Alert variant="destructive" className="mb-4">
+              <Alert variant="destructive">
                 <AlertTitle>{t("Load failed")}</AlertTitle>
                 <AlertAction>
                   <Button
@@ -709,7 +729,20 @@ export function ModelProviderCards() {
               </Alert>
             ) : null}
 
-            <FieldGroup className="gap-3">
+            <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 px-3.5 py-2.5">
+              <Label htmlFor="provider-enabled" className="text-sm font-medium">
+                {t("Enable provider")}
+              </Label>
+              <Switch
+                id="provider-enabled"
+                aria-label={t("Enable provider")}
+                checked={draft.is_enabled}
+                disabled={blocked}
+                onCheckedChange={(checked) => edit({ is_enabled: checked })}
+              />
+            </div>
+
+            <FieldGroup className="gap-3.5">
               <Field>
                 <FieldLabel htmlFor="provider-base-url">{t("Base URL")}</FieldLabel>
                 <InputGroup>
@@ -720,40 +753,6 @@ export function ModelProviderCards() {
                     type="url"
                     disabled={blocked}
                     placeholder="https://api.example.com/v1"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </InputGroup>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="provider-embedding-base-url">{t("Embedding Base URL")}</FieldLabel>
-                <InputGroup>
-                  <InputGroupInput
-                    id="provider-embedding-base-url"
-                    value={draft.embedding_base_url}
-                    onChange={(event) =>
-                      edit({ embedding_base_url: event.target.value })
-                    }
-                    type="url"
-                    disabled={blocked}
-                    placeholder="https://api.example.com/v1/embeddings"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </InputGroup>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="provider-rerank-base-url">{t("Rerank Base URL")}</FieldLabel>
-                <InputGroup>
-                  <InputGroupInput
-                    id="provider-rerank-base-url"
-                    value={draft.rerank_base_url}
-                    onChange={(event) =>
-                      edit({ rerank_base_url: event.target.value })
-                    }
-                    type="url"
-                    disabled={blocked}
-                    placeholder="https://api.example.com/v1/reranks"
                     autoComplete="off"
                     spellCheck={false}
                   />
@@ -783,46 +782,102 @@ export function ModelProviderCards() {
                     >
                       {revealKey ? <EyeOff /> : <Eye />}
                     </InputGroupButton>
-                    <InputGroupButton
-                      size="icon-xs"
-                      aria-label={t("Test model connection")}
-                      disabled={blocked}
-                      onClick={() => void act("test")}
-                    >
-                      {busy === "test" ? <Spinner /> : <Plug />}
-                    </InputGroupButton>
                   </InputGroupAddon>
                 </InputGroup>
               </Field>
             </FieldGroup>
 
-            <Separator className="my-4" />
-
-            <FieldGroup className="gap-3">
-              <Item className="px-0 py-0">
-                <ItemContent>
-                  <ItemTitle>{t("Models")}</ItemTitle>
-                </ItemContent>
-                <ItemActions>
+            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+              <CollapsibleTrigger
+                render={
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={blocked}
-                    className="text-muted-foreground"
-                    onClick={() => void act("discover")}
-                  >
-                    {busy === "discover" ? (
-                      <>
-                        <Spinner />
-                        {t("Discovering...")}
-                      </>
-                    ) : (
-                      t("Discover models")
-                    )}
-                  </Button>
-                </ItemActions>
-              </Item>
+                    className="-ml-2 h-7 gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                  />
+                }
+              >
+                <ChevronRight
+                  className={cn("size-3.5 transition-transform", advancedOpen && "rotate-90")}
+                  aria-hidden
+                />
+                {t("Advanced endpoints")}
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pt-3">
+                <FieldGroup className="gap-3.5">
+                  <Field>
+                    <FieldLabel htmlFor="provider-embedding-base-url">
+                      {t("Embedding Base URL")}
+                    </FieldLabel>
+                    <InputGroup>
+                      <InputGroupInput
+                        id="provider-embedding-base-url"
+                        value={draft.embedding_base_url}
+                        onChange={(event) =>
+                          edit({ embedding_base_url: event.target.value })
+                        }
+                        type="url"
+                        disabled={blocked}
+                        placeholder="https://api.example.com/v1/embeddings"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </InputGroup>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="provider-rerank-base-url">
+                      {t("Rerank Base URL")}
+                    </FieldLabel>
+                    <InputGroup>
+                      <InputGroupInput
+                        id="provider-rerank-base-url"
+                        value={draft.rerank_base_url}
+                        onChange={(event) =>
+                          edit({ rerank_base_url: event.target.value })
+                        }
+                        type="url"
+                        disabled={blocked}
+                        placeholder="https://api.example.com/v1/reranks"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </InputGroup>
+                  </Field>
+                </FieldGroup>
+              </CollapsibleContent>
+            </Collapsible>
+
+            <div className="space-y-3 border-t border-border pt-5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-medium">{t("Models")}</h3>
+                  {draft.models.length > 0 && (
+                    <Badge variant="secondary" className="rounded-md px-1.5 font-normal tabular-nums">
+                      {draft.models.length}
+                    </Badge>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={blocked}
+                  onClick={() => void act("discover")}
+                >
+                  {busy === "discover" ? (
+                    <>
+                      <Spinner aria-hidden />
+                      {t("Discovering...")}
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="size-3.5" aria-hidden />
+                      {t("Discover models")}
+                    </>
+                  )}
+                </Button>
+              </div>
 
               {draft.models.length ? (
                 <ScrollArea className="max-h-60">
@@ -837,44 +892,56 @@ export function ModelProviderCards() {
                   </ItemGroup>
                 </ScrollArea>
               ) : (
-                <Empty className="min-h-24 border-0 p-3">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <Bot />
-                    </EmptyMedia>
-                    <EmptyTitle>{t("No models available")}</EmptyTitle>
-                  </EmptyHeader>
-                </Empty>
+                <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-xs text-muted-foreground">
+                  {t("No models available")}
+                </p>
               )}
-            </FieldGroup>
+            </div>
           </div>
 
-          <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border px-6 py-4">
+          <SheetFooter className="shrink-0 flex-row items-center justify-between gap-3 border-t border-border px-6 py-3.5">
             <Button
               type="button"
               variant="outline"
-              disabled={busy !== null}
-              onClick={() => setDialogOpen(false)}
-            >
-              {t("Cancel")}
-            </Button>
-            <Button
-              type="button"
+              size="sm"
+              aria-label={t("Test model connection")}
               disabled={blocked}
-              onClick={() => void act("save")}
+              onClick={() => void act("test")}
             >
-              {busy === "save" ? (
-                <>
-                  <Spinner />
-                  {t("Saving...")}
-                </>
+              {busy === "test" ? (
+                <Spinner aria-hidden />
               ) : (
-                t("Save")
+                <Plug className="size-3.5" aria-hidden />
               )}
+              {t("Test connection")}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy !== null}
+                onClick={() => setDialogOpen(false)}
+              >
+                {t("Cancel")}
+              </Button>
+              <Button
+                type="button"
+                disabled={blocked}
+                onClick={() => void act("save")}
+              >
+                {busy === "save" ? (
+                  <>
+                    <Spinner aria-hidden />
+                    {t("Saving...")}
+                  </>
+                ) : (
+                  t("Save")
+                )}
+              </Button>
+            </div>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       <Dialog
         open={candidates !== null}
