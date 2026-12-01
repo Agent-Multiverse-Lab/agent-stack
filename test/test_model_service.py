@@ -84,7 +84,7 @@ class ModelServiceTest(SQLiteModelTestCase):
         fetched = await service.get_model_provider(self.db, "custom")
         self.assertIsInstance(fetched, ModelProvider)
         self.assertEqual(fetched.api_key, "sk-plain-123")
-        provider, _ = await self.repository.require_model("custom:qwen3:8b")
+        provider, _ = await self.repository.get_model_config_by_spec("custom:qwen3:8b")
         self.assertIs(fetched, provider)
         resolved = await service.get_enabled_model(self.db, "custom:qwen3:8b", category="chat")
         self.assertEqual(resolved.model_ref, "custom:qwen3:8b")

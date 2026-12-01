@@ -291,13 +291,13 @@ class ModelLoaderTest(SQLiteModelTestCase):
             reranker = await load_reranker("custom:rerank", db=self.db)
         self.assertEqual(reranker.base_url, fallback_url)
 
-    async def test_require_and_load_three_categories_with_mismatch_guard(self):
-        await self.repository.require_model("dashscope:qwen3.8-max", category="chat")
-        await self.repository.require_model("dashscope:text-embedding-v4", category="embedding")
-        await self.repository.require_model("dashscope:qwen3-rerank", category="rerank")
+    async def test_get_config_and_load_three_categories_with_mismatch_guard(self):
+        await self.repository.get_model_config_by_spec("dashscope:qwen3.8-max", category="chat")
+        await self.repository.get_model_config_by_spec("dashscope:text-embedding-v4", category="embedding")
+        await self.repository.get_model_config_by_spec("dashscope:qwen3-rerank", category="rerank")
 
         with self.assertRaisesRegex(ValueError, "模型类型不匹配"):
-            await self.repository.require_model("dashscope:text-embedding-v4", category="chat")
+            await self.repository.get_model_config_by_spec("dashscope:text-embedding-v4", category="chat")
 
         with patch("src.model.model_provider.chat.ChatOpenAI", return_value=object()) as chat_cls:
             chat = await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)

@@ -34,7 +34,7 @@ class ModelGlobalProviderTest(SQLiteModelTestCase):
         other = ModelProviderRepository(self.db)
         provider = await other.get_model_provider_by_id("deepseek")
         self.assertEqual(provider.name, "Shared")
-        await other.require_model("deepseek:chat")
+        await other.get_model_config_by_spec("deepseek:chat")
         await self.repository.delete_model_provider("deepseek")
         await self.db.commit()
         self.assertIsNone(await other.get_model_provider_by_id("deepseek"))

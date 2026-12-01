@@ -58,7 +58,7 @@ async def get_enabled_model(
     """业务层单一查库校验入口：确认模型已启用、属于目标分类并返回脱敏信息。"""
     if not isinstance(model_ref, str) or not model_ref:
         raise ValueError("未指定模型")
-    provider, model = await ModelProviderRepository(db).require_model(
+    provider, model = await ModelProviderRepository(db).get_model_config_by_spec(
         model_ref, category=category
     )
     return ResolvedModel(

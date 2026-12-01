@@ -79,7 +79,7 @@ class ModelProviderRepositoryTest(SQLiteModelTestCase):
         self.assertIsNone(await self.repository.get_model_provider_by_id("local"))
         self.assertEqual(1, len(await self.repository.list_model_providers()))
 
-    async def test_require_model_validates_format_existence_enabled_and_category(self):
+    async def test_get_model_config_by_spec_validates_format_existence_enabled_and_category(self):
         await self.insert_provider(
             "local",
             enabled_models=[
@@ -94,28 +94,30 @@ class ModelProviderRepositoryTest(SQLiteModelTestCase):
         )
         await self.db.commit()
 
-        provider, model = await self.repository.require_model("local:org/qwen3:8b", category="chat")
+        provider, model = await self.repository.get_model_config_by_spec(
+            model_spec="local:org/qwen3:8b", category="chat"
+        )
         self.assertEqual(provider.provider_id, "local")
         self.assertEqual(model["model_id"], "org/qwen3:8b")
 
-        _, emb = await self.repository.require_model("local:bge-m3", category="embedding")
+        _, emb = await self.repository.get_model_config_by_spec("local:bge-m3", category="embedding")
         self.assertEqual(emb["category"], "embedding")
 
         for invalid in ("local", "local/model"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                await self.repository.require_model(invalid)
+                await self.repository.get_model_config_by_spec(invalid)
 
         for missing in ("unknown:model", "local:missing", ":model", "local:", " local:m"):
             with self.subTest(missing=missing), self.assertRaises(LookupError):
-                await self.repository.require_model(missing)
+                await self.repository.get_model_config_by_spec(missing)
 
         with self.assertRaisesRegex(ValueError, "停用"):
-            await self.repository.require_model("disabled:m1")
-        disabled_provider, _ = await self.repository.require_model("disabled:m1", require_enabled=False)
+            await self.repository.get_model_config_by_spec("disabled:m1")
+        disabled_provider, _ = await self.repository.get_model_config_by_spec("disabled:m1", require_enabled=False)
         self.assertEqual(disabled_provider.provider_id, "disabled")
 
         with self.assertRaisesRegex(ValueError, "模型类型不匹配"):
-            await self.repository.require_model("local:bge-m3", category="chat")
+            await self.repository.get_model_config_by_spec("local:bge-m3", category="chat")
 
     async def test_duplicate_provider_is_rejected_by_database(self):
         await self.insert_provider()

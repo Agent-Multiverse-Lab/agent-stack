@@ -30,15 +30,15 @@ class ModelProviderRepository:
         )
         return result.scalar_one_or_none()
 
-    async def require_model(
+    async def get_model_config_by_spec(
         self,
-        model_ref: str,
+        model_spec: str,
         *,
         category: str | None = None,
         require_enabled: bool = True,
     ) -> tuple[ModelProvider, dict[str, Any]]:
         """按 provider_id:model_id 查库校验存在性、启用状态与分类。"""
-        provider_id, model_id = model_ref.split(":", 1)
+        provider_id, model_id = model_spec.split(":", 1)
 
         provider = await self.get_model_provider_by_id(provider_id)
         if provider is None:
@@ -102,9 +102,9 @@ async def fetch_model_config(
 ) -> tuple[ModelProvider, dict[str, Any]]:
     """复用已有会话或创建只读会话查询已启用模型配置。"""
     if db is not None:
-        return await ModelProviderRepository(db).require_model(model_ref, category=category)
+        return await ModelProviderRepository(db).get_model_config_by_spec(model_ref, category=category)
     async with session_context() as session:
-        return await ModelProviderRepository(session).require_model(model_ref, category=category)
+        return await ModelProviderRepository(session).get_model_config_by_spec(model_ref, category=category)
 
 
 __all__ = [
