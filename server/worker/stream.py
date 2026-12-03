@@ -40,9 +40,9 @@ def resolve_thread_id(
     ):
         if not isinstance(source, Mapping):
             continue
-        candidate = source.get("thread_id")
-        if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip()
+        thread_id = source.get("thread_id")
+        if isinstance(thread_id, str) and thread_id.strip():
+            return thread_id.strip()
 
     return thread_id
 

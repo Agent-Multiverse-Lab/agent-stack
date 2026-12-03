@@ -19,8 +19,6 @@ WORKER_ID = f"worker-{uuid4().hex}"
 # 执行，过期 Run 由扫描任务收敛为终态。
 RUN_LEASE_SECONDS = 120.0
 RUN_HEARTBEAT_SECONDS = 30.0
-WORKER_MAX_TRIES = 3  # 包含首次执行，最多再重试两次。
-
 
 def init_worker_id(ctx) -> str:
     """初始化id"""

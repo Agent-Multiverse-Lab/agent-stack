@@ -13,6 +13,10 @@ from src.configs import config
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+ARQ_QUEUE_NAME = "agenjt-stack-worker-queue"
+WORKER_MAX_TRIES = 3 # 最大执行尝试次数，包括首次执行和重试。
+ARQ_JOB_TIMEOUT_SECONDS = getattr(config, "arq_job_timeout_seconds", 3600)
+ARQ_KEEP_RESULT_SECONDS = getattr(config, "arq_keep_result_seconds", 60)
 
 class ArqWorker(Worker):
     async def start_jobs(self, job_ids: list[bytes]) -> None:
@@ -28,11 +32,11 @@ class ArqWorker(Worker):
 
 class WorkerSettings:
     functions = [process_agent_run, func(process_knowledge_task, max_tries=1)]
-    queue_name = config.arq_queue_name
+    queue_name = ARQ_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(config.redis_url)
     max_jobs = config.arq_max_jobs
-    job_timeout = getattr(config, "arq_job_timeout_seconds", 3600)
-    keep_result = getattr(config, "arq_keep_result_seconds", 60)
+    job_timeout = ARQ_JOB_TIMEOUT_SECONDS
+    keep_result = ARQ_KEEP_RESULT_SECONDS
     retry_jobs = True
     max_tries = WORKER_MAX_TRIES
     on_startup = worker_startup
