@@ -77,7 +77,7 @@ describe("QueuedRequestList", () => {
     const toggle = screen.getByRole("button", {
       name: "Collapse waiting requests",
     });
-    expect(within(toggle).getByText("Waiting requests")).toBeTruthy();
+    expect(within(toggle).queryByText("Waiting requests")).toBeNull();
     expect(within(toggle).getByText("2")).toBeTruthy();
     const items = screen.getAllByRole("listitem");
     expect(items).toHaveLength(2);

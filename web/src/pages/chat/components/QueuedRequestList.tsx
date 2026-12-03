@@ -84,7 +84,6 @@ export function QueuedRequestList({
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <ListOrdered className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">{t("Waiting requests")}</span>
           <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm bg-secondary px-1 text-[11px] font-medium text-secondary-foreground tabular-nums">
             {requests.length}
           </span>
