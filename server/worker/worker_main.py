@@ -5,8 +5,7 @@ import logging.config
 from arq.logs import default_log_config
 from arq.worker import get_kwargs
 
-from server.arq_worker import ArqWorker
-from server.worker import WorkerSettings
+from server.worker.app import ArqWorker, WorkerSettings
 
 
 def main() -> None:

@@ -12,13 +12,13 @@ python server/main.py
 ## ARQ Worker
 
 ```bash
-uv run --no-sync python -m server.worker_main
+uv run --no-sync python -m server.worker.worker_main
 ```
 
-本地和 Docker Compose 使用同一个 [Python 启动入口](../../server/worker_main.py)，
-由入口初始化 ARQ 日志并启动 [ArqWorker](../../server/arq_worker.py)。Worker 从待启动
+本地和 Docker Compose 使用同一个 [Python 启动入口](../../server/worker/worker_main.py)，
+由入口初始化 ARQ 日志并启动 [ArqWorker](../../server/worker/app.py)。Worker 从待启动
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
-VS Code 调试配置的 `module` 使用 `server.worker_main`。
+VS Code 调试配置的 `module` 使用 `server.worker.worker_main`。
 
 ## 网页搜索
 
@@ -79,7 +79,7 @@ docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod
 ## 后端定向验证
 
 ```bash
-uv run --no-sync python -m compileall server/router server/service server/worker.py src/agents src/database/repositories src/storage
+uv run --no-sync python -m compileall server/router server/service server/worker src/agents src/database/repositories src/storage
 git diff --check
 ```
 

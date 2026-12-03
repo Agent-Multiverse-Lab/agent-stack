@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 from arq.constants import in_progress_key_prefix
 from redis.exceptions import WatchError
 
-from server.arq_worker import ArqWorker
+from server.worker.app import ArqWorker
 
 
 async def sample_job(ctx):
@@ -131,15 +131,16 @@ class WorkerMainTest(unittest.TestCase):
             on_startup=AsyncMock(),
             on_shutdown=AsyncMock(),
         )
-        worker_module = ModuleType("server.worker")
-        worker_module.WorkerSettings = settings
+        app_module = ModuleType("server.worker.app")
+        app_module.WorkerSettings = settings
+        worker_class = MagicMock()
+        app_module.ArqWorker = worker_class
 
         with (
-            patch.dict(sys.modules, {"server.worker": worker_module}),
-            patch("server.arq_worker.ArqWorker") as worker_class,
+            patch.dict(sys.modules, {"server.worker.app": app_module}),
             patch("logging.config.dictConfig") as configure_logging,
         ):
-            runpy.run_module("server.worker_main", run_name="__main__")
+            runpy.run_module("server.worker.worker_main", run_name="__main__")
 
         configure_logging.assert_called_once()
         worker_class.assert_called_once_with(**vars(settings))

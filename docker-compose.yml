@@ -165,7 +165,7 @@ services:
       - --no-sync
       - python
       - -m
-      - server.worker_main
+      - server.worker.worker_main
     env_file:
       - ./.env
     environment:
