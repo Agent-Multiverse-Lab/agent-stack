@@ -53,7 +53,7 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             "dispatch_next_queued_request": AsyncMock(),
             "RetryJob": RetryJob, "RedisSettings": RedisSettings,
             "asyncio": asyncio, "logger": Mock(),
-            "uuid4": uuid4, "WORKER_ID": "worker-test",
+            "uuid4": uuid4, "WORKER_ID": "worker-test", "WORKER_MAX_TRIES": 3,
             "config": SimpleNamespace(arq_queue_name="test-runs", arq_max_jobs=1, redis_url="redis://localhost:6379/0"),
             "worker_startup": AsyncMock(), "worker_shutdown": AsyncMock(),
             "AGENT_RUN_TERMINAL_STATUSES": frozenset({"completed", "failed", "cancelled", "interrupted"}),
@@ -70,24 +70,27 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             "StreamEventSmoother": Mock(return_value=SimpleNamespace(release=AsyncMock(), append=AsyncMock())),
             "postgres_manager": SimpleNamespace(get_async_session_context=session),
             "stream_agent_response": stream, "resume_agent_response": stream,
-            "_cancellable_stream": cancellable_stream,
-            "_normalize_steam_agent_chunk": lambda chunk: [chunk],
-            "reslove_thread_id": lambda chunk, thread_id: thread_id,
+            "cancellable_stream": cancellable_stream,
+            "normalize_stream_agent_chunk": lambda chunk: [chunk],
+            "resolve_thread_id": lambda chunk, thread_id: thread_id,
             "map_stream_event": Mock(return_value=("status", {})),
             "finalize_run": AsyncMock(side_effect=finalize),
         }
         # 加载生产函数的原始 AST，避免导入应用时加载 .env 或连接基础设施。
-        path = Path(__file__).resolve().parents[1] / "server" / "worker.py"
-        source = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        nodes = [
-            node for node in source.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and node.name in {
-                "init_worker_id", "create_run_owner",
-                "RetryableWorkerError", "process_agent_run", "WorkerSettings",
-            }
-        ]
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
+        worker_dir = Path(__file__).resolve().parents[1] / "server" / "worker"
+        sources = (
+            (worker_dir / "lease.py", {"init_worker_id", "create_run_owner"}),
+            (worker_dir / "jobs" / "agent_run.py", {"RetryableWorkerError", "process_agent_run"}),
+            (worker_dir / "app.py", {"WorkerSettings"}),
+        )
+        for path, names in sources:
+            source = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            nodes = [
+                node for node in source.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name in names
+            ]
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
         self.process = self.namespace["process_agent_run"]
         self.retryable_error = self.namespace["RetryableWorkerError"]
 

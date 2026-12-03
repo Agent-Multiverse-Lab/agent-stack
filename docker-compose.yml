@@ -163,8 +163,9 @@ services:
       - uv
       - run
       - --no-sync
-      - arq
-      - server.worker.WorkerSettings
+      - python
+      - -m
+      - server.worker.worker_main
     env_file:
       - ./.env
     environment:

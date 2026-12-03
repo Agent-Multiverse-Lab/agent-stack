@@ -17,9 +17,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import src.agents.buildin as agent
-from server import worker
 from server.exception import AgentRunTimeOut
 from server.service import agent_run_service, thread_service
+from server.worker import lifespan as worker_lifespan
 from src.agents.base_agent import BaseAgent
 from src.agents.base_context import BaseContext
 from src.agents.buildin.leader.agent import LeaderAgent
@@ -32,7 +32,6 @@ from src.agents.middlewares.subagent_middlware import (
     SubAgentMiddleware,
     create_subagent_middleware,
 )
-from src.configs import config as sys_config
 from src.database.models import Agent
 from src.database.repositories.agent_repository import AgentRepository
 
@@ -120,9 +119,9 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             yield self.db
 
         expected_slugs = {LEADER_AGENT.slug, *(definition.slug for definition in SUBAGENTS)}
-        with patch.object(worker.postgres_manager, "get_async_session_context", session_context):
+        with patch.object(worker_lifespan.postgres_manager, "get_async_session_context", session_context):
             for _ in range(2):
-                await worker.ensure_agents_exist()
+                await worker_lifespan.ensure_agents_exist()
                 self.db.session.expire_all()
                 rows = self.db.session.execute(select(Agent)).scalars().all()
                 self.assertEqual({row.slug for row in rows}, expected_slugs)
