@@ -31,6 +31,7 @@ def resolve_thread_id(
     if not isinstance(stream_agent_chunk, Mapping):
         return thread_id
 
+    default_thread_id = thread_id
     for source in (
         stream_agent_chunk,
         stream_agent_chunk.get("configurable"),
@@ -44,7 +45,7 @@ def resolve_thread_id(
         if isinstance(thread_id, str) and thread_id.strip():
             return thread_id.strip()
 
-    return thread_id
+    return default_thread_id
 
 
 async def cancellable_stream(

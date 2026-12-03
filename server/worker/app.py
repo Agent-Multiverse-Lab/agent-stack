@@ -13,8 +13,7 @@ from src.configs import config
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-ARQ_QUEUE_NAME = "agenjt-stack-worker-queue"
-WORKER_MAX_TRIES = 3 # 最大执行尝试次数，包括首次执行和重试。
+ARQ_QUEUE_NAME = config.arq_queue_name
 ARQ_JOB_TIMEOUT_SECONDS = getattr(config, "arq_job_timeout_seconds", 3600)
 ARQ_KEEP_RESULT_SECONDS = getattr(config, "arq_keep_result_seconds", 60)
 
