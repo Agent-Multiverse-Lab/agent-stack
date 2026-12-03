@@ -380,7 +380,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
 
 class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_and_set_run_terminal_do_not_dispatch_queue_directly(self):
-        from server import worker
+        from server.worker import lease as worker_lease
 
         fake_repo = SimpleNamespace(
             reconcile_expired_leases=AsyncMock(
@@ -398,19 +398,22 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
         with (
-            patch.object(worker.postgres_manager, "get_async_session_context", fake_session),
-            patch.object(worker, "AgentRunRepository", return_value=fake_repo),
-            patch.object(worker, "dispatch_next_queued_request", AsyncMock()) as dispatch_mock,
-            patch.object(worker, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
+            patch.object(worker_lease.postgres_manager, "get_async_session_context", fake_session),
+            patch.object(worker_lease, "AgentRunRepository", return_value=fake_repo),
+            patch(
+                "server.service.agent_run_request_queue_service.dispatch_next_queued_request",
+                AsyncMock(),
+            ) as dispatch_mock,
+            patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
         ):
-            await worker.reconcile_expired_run_leases(terminate_active=True)
+            await worker_lease.reconcile_expired_run_leases(terminate_active=True)
             enqueue_mock.assert_awaited_once_with("r-pending")
             dispatch_mock.assert_not_awaited()
-            await worker.set_run_terminal("r1", status="completed", worker_id="w1")
+            await worker_lease.set_run_terminal("r1", status="completed", worker_id="w1")
             dispatch_mock.assert_not_awaited()
 
     async def test_lease_reaper_runs_ready_queue_recovery(self):
-        from server import worker
+        from server.worker import lifespan as worker_lifespan
 
         sleep_calls = 0
 
@@ -423,17 +426,17 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
         reconcile_mock = AsyncMock()
         recover_mock = AsyncMock()
         with (
-            patch.object(worker.asyncio, "sleep", side_effect=fake_sleep),
-            patch.object(worker, "reconcile_expired_run_leases", reconcile_mock),
-            patch.object(worker, "recover_ready_queued_requests", recover_mock),
+            patch.object(worker_lifespan.asyncio, "sleep", side_effect=fake_sleep),
+            patch.object(worker_lifespan, "reconcile_expired_run_leases", reconcile_mock),
+            patch.object(worker_lifespan, "recover_ready_queued_requests", recover_mock),
         ):
             with self.assertRaises(asyncio.CancelledError):
-                await worker._run_lease_reaper()
+                await worker_lifespan._run_lease_reaper()
         reconcile_mock.assert_awaited_once()
         recover_mock.assert_awaited_once()
 
     async def test_process_agent_run_dispatch_on_completed_and_redelivery(self):
-        from server import worker
+        from server.worker.jobs import agent_run as worker_job
 
         async def run_case(
             *,
@@ -476,9 +479,9 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
             dispatch_mock = AsyncMock(side_effect=dispatch_side_effect)
             with (
-                patch.object(worker, "_get_agent_run", AsyncMock(return_value=run)),
+                patch.object(worker_job, "_get_agent_run", AsyncMock(return_value=run)),
                 patch.object(
-                    worker,
+                    worker_job,
                     "_get_agent_input_msg",
                     AsyncMock(
                         return_value=SimpleNamespace(
@@ -489,29 +492,29 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                         )
                     ),
                 ),
-                patch.object(worker, "_get_user", AsyncMock(return_value=SimpleNamespace(uid="u1"))),
-                patch.object(worker, "build_agent_input_msg", Mock(return_value="input")),
-                patch.object(worker, "set_run_running", AsyncMock(return_value=run)),
-                patch.object(worker, "AgentRunController", return_value=controller),
+                patch.object(worker_job, "_get_user", AsyncMock(return_value=SimpleNamespace(uid="u1"))),
+                patch.object(worker_job, "build_agent_input_msg", Mock(return_value="input")),
+                patch.object(worker_job, "set_run_running", AsyncMock(return_value=run)),
+                patch.object(worker_job, "AgentRunController", return_value=controller),
                 patch.object(
-                    worker,
+                    worker_job,
                     "StreamEventSmoother",
                     return_value=SimpleNamespace(append=AsyncMock(), release=AsyncMock()),
                 ),
                 patch.object(
-                    worker, "stream_agent_response", side_effect=lambda **kwargs: fake_stream(**kwargs)
+                    worker_job, "stream_agent_response", side_effect=lambda **kwargs: fake_stream(**kwargs)
                 ),
-                patch.object(worker, "_cancellable_stream", new=passthrough),
-                patch.object(worker, "_normalize_steam_agent_chunk", side_effect=lambda c: [c]),
-                patch.object(worker, "reslove_thread_id", side_effect=lambda _c, tid: tid),
-                patch.object(worker, "write_stream_event", AsyncMock()),
-                patch.object(worker, "write_end_stream_event", AsyncMock()),
+                patch.object(worker_job, "cancellable_stream", new=passthrough),
+                patch.object(worker_job, "normalize_stream_agent_chunk", side_effect=lambda c: [c]),
+                patch.object(worker_job, "resolve_thread_id", side_effect=lambda _c, tid: tid),
+                patch.object(worker_job, "write_stream_event", AsyncMock()),
+                patch.object(worker_job, "write_end_stream_event", AsyncMock()),
                 patch.object(
-                    worker, "finalize_run", AsyncMock(return_value=(final_status, changed))
+                    worker_job, "finalize_run", AsyncMock(return_value=(final_status, changed))
                 ) as finalize_mock,
-                patch.object(worker, "dispatch_next_queued_request", dispatch_mock),
+                patch.object(worker_job, "dispatch_next_queued_request", dispatch_mock),
             ):
-                await worker.process_agent_run({"worker_id": "w1"}, "run-1")
+                await worker_job.process_agent_run({"worker_id": "w1"}, "run-1")
             return dispatch_mock, finalize_mock
 
         # 1. 自然 completed（含安全点 steer 让位后结束）-> 写 completed 并触发派发

@@ -25,9 +25,7 @@ Web/UI
 | `server/main.py`、`server/lifespan.py` | FastAPI 应用构造、路由注册与 API 进程生命周期管理 |
 | `server/router/` | HTTP 鉴权入口、参数校验与响应整形 |
 | `server/service/` | 跨仓储和基础设施的业务编排，以及 ARQ 队列、事件流协作 |
-| `server/worker_main.py` | Worker 进程启动入口与 ARQ 日志初始化 |
-| `server/arq_worker.py` | ARQ Worker 子类，按本进程活跃任务过滤待启动 job |
-| `server/worker.py` | ARQ 配置、Worker 资源生命周期与任务执行 |
+| `server/worker/` | Worker 进程启动入口（`worker_main.py`）、ARQ Worker 装配与生命周期（`app.py`、`lifespan.py`）、Run 租约控制（`lease.py`）、流事件处理（`stream.py`）与任务入口（`jobs/`） |
 | `src/agents/` | `LeaderAgent`、共享子代理执行图、角色预设、工具、中间件与运行后端适配 |
 | `src/model/` | 平台级 Chat / Embedding / Rerank 供应商配置、目录缓存与单次运行时构造 |
 | `src/knowledge/` | 文件解析、切块、向量化、图谱抽取、索引与检索重排 |

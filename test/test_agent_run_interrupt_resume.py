@@ -394,7 +394,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
 
 class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
     async def run_stream(self, chunks, cancelled=False):
-        from server import worker
+        from server.worker.jobs import agent_run as worker_job
 
         run = SimpleNamespace(agent_status="pending", uid="user-1", agent_id="LeaderAgent",
                               request_id="request-1", thread_id="thread-1", run_type="resume",
@@ -420,8 +420,8 @@ class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
             "AgentRunController": Mock(return_value=controller), "resume_agent_response": stream,
             "finalize_run": finalize, "write_stream_event": AsyncMock(), "write_end_stream_event": AsyncMock(),
         }
-        with patch.multiple(worker, **patches), patch.object(worker.postgres_manager, "get_async_session_context", session):
-            await worker.process_agent_run({"worker_id": "worker-test"}, "resume-run")
+        with patch.multiple(worker_job, **patches), patch.object(worker_job.postgres_manager, "get_async_session_context", session):
+            await worker_job.process_agent_run({"worker_id": "worker-test"}, "resume-run")
         controller.close.assert_awaited_once()
         return finalize, patches["write_end_stream_event"]
 
