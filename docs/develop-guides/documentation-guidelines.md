@@ -38,4 +38,4 @@
 
 - 页面新增、移动、拆分或删除时，同步更新所在目录索引与仓库内的全部入站链接，不留下失效锚点。
 - 需要记录非平凡架构或生命周期决策时，遵循 [决策记录规范](decisions/README.md)；个人临时推演与任务草稿放在被 `.gitignore` 忽略的 `docs/vibe/`。
-- 提交前检查所有相对 Markdown 链接有效，并运行 `git diff --check`；报告验证结果时严格区分已运行通过项与未执行项。
+- 提交前运行 `python .github/workflows/scripts/check_repository.py` 检查相对 Markdown 链接有效，并运行 `git diff --check`；报告验证结果时严格区分已运行通过项与未执行项。

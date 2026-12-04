@@ -7,10 +7,11 @@ import {
   getKnowledgeFileMarkdown,
   getKnowledgeGraph,
   listKnowledgeFiles,
-  parseKnowledgeFile,
+  listKnowledgeFolders,
+  listKnowledgeTasks,
+  getKnowledgeSettings,
+  startKnowledgeTask,
   uploadKnowledgeFile,
-  indexKnowledgeFile,
-  extractKnowledgeFile,
   deleteKnowledgeFile,
   chatWithKnowledgeBase,
   searchKnowledgeEntities,
@@ -24,9 +25,10 @@ vi.mock("@/api/knowledge", () => ({
   getKnowledgeBase: vi.fn(),
   listKnowledgeFiles: vi.fn(),
   getKnowledgeFileMarkdown: vi.fn(),
-  parseKnowledgeFile: vi.fn(),
-  indexKnowledgeFile: vi.fn(),
-  extractKnowledgeFile: vi.fn(),
+  listKnowledgeFolders: vi.fn(),
+  listKnowledgeTasks: vi.fn(),
+  getKnowledgeSettings: vi.fn(),
+  startKnowledgeTask: vi.fn(),
   deleteKnowledgeFile: vi.fn(),
   uploadKnowledgeFile: vi.fn(),
   getKnowledgeGraph: vi.fn(),
@@ -50,6 +52,17 @@ beforeEach(() => {
   vi.resetAllMocks()
   installBrowserStubs()
   HTMLElement.prototype.scrollTo = vi.fn()
+  vi.mocked(listKnowledgeFolders).mockResolvedValue([])
+  vi.mocked(listKnowledgeTasks).mockResolvedValue([])
+  vi.mocked(startKnowledgeTask).mockImplementation(async (kbId, operation, fileIds) => ({
+    task_id: "task-1", kb_id: kbId, operation, status: "pending", total: fileIds.length,
+    completed: 0, results: [], report: null, error: null, created_at: "2026-01-01T00:00:00Z", finished_at: null
+  }))
+  vi.mocked(getKnowledgeSettings).mockResolvedValue({
+    kb_id: "kb-1", name: "Docs", description: "", status: "active", embedding_model_spec: null,
+    settings: { chunker: "title", title_method: "hierarchy", target_level: 3, chunk_token_size: 1024,
+      embedding_model_spec: null, top_k: 8, candidate_limit: 20, min_score: null, rerank: false }
+  })
   vi.mocked(getKnowledgeBase).mockResolvedValue({
     kb_id: "kb-1",
     name: "Docs",
@@ -121,26 +134,17 @@ it("renders detail page with file list", async () => {
 })
 
 it("parse action posts and refreshes the file list", async () => {
-  vi.mocked(parseKnowledgeFile).mockResolvedValue({
-    file_id: "file-1",
-    kb_id: "kb-1",
-    original_file_name: "manual.pdf",
-    original_object_name: "original",
-    markdown_object_name: "parsed/document.md",
-    content_type: "application/pdf",
-    file_size: 100,
-    status: "parsed",
-    error_message: null
-  })
   const { container } = renderPage()
   await screen.findAllByText("manual.pdf")
+  const readsBeforeSubmission = vi.mocked(listKnowledgeFiles).mock.calls.length
 
   fireEvent.click(screen.getByRole("button", { name: "Open file actions" }))
   fireEvent.click(await screen.findByRole("menuitem", { name: "Parse file" }))
 
   await waitFor(() =>
-    expect(parseKnowledgeFile).toHaveBeenCalledWith("kb-1", "file-1")
+    expect(startKnowledgeTask).toHaveBeenCalledWith("kb-1", "parse", ["file-1"])
   )
+  await waitFor(() => expect(vi.mocked(listKnowledgeFiles).mock.calls.length).toBeGreaterThan(readsBeforeSubmission))
   expect(container.querySelector("input[type='file']")).not.toBeNull()
 })
 
@@ -177,16 +181,16 @@ it("uploads supported files and skips unsupported files", async () => {
   renderPage()
   await screen.findAllByText("manual.pdf")
   const file = new File(["document"], "guide.pdf", { type: "application/pdf" })
+  Object.defineProperty(file, "webkitRelativePath", { value: "" })
   const unsupported = new File(["binary"], "program.exe")
   fireEvent.change(screen.getByLabelText("Choose files to upload"), { target: { files: [file, unsupported] } })
   await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenCalledTimes(1))
-  expect(uploadKnowledgeFile).toHaveBeenCalledWith("kb-1", file)
+  expect(uploadKnowledgeFile).toHaveBeenCalledWith("kb-1", file, null)
 })
 
 it("respects the parse, index and graph extraction status contract", async () => {
   const uploaded = (await vi.mocked(listKnowledgeFiles)("kb-1"))[0]!
   vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...uploaded, status: "parsed" }])
-  vi.mocked(indexKnowledgeFile).mockResolvedValue({ kb_id: "kb-1", file_id: "file-1", status: "indexed", chunk_count: 4, collection_name: "collection", embedding_model_spec: "embedding", embedding_dimension: 3 })
   renderPage()
   const [doc] = await screen.findAllByRole("button", { name: /manual.pdf/ })
   fireEvent.click(doc!)
@@ -195,26 +199,27 @@ it("respects the parse, index and graph extraction status contract", async () =>
   expect(screen.getByRole("menuitem", { name: "Extract graph" }).getAttribute("aria-disabled")).toBe("true")
   vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...uploaded, status: "indexed" }])
   fireEvent.click(screen.getByRole("menuitem", { name: "Build index" }))
-  await waitFor(() => expect(indexKnowledgeFile).toHaveBeenCalledWith("kb-1", "file-1"))
-  vi.mocked(extractKnowledgeFile).mockResolvedValue({ kb_id: "kb-1", file_id: "file-1", status: "extracted", entity_count: 3, relation_count: 2 })
+  await waitFor(() => expect(startKnowledgeTask).toHaveBeenCalledWith("kb-1", "index", ["file-1"]))
   fireEvent.click(await screen.findByRole("button", { name: "Extract graph" }))
-  await waitFor(() => expect(extractKnowledgeFile).toHaveBeenCalledWith("kb-1", "file-1"))
+  await waitFor(() => expect(startKnowledgeTask).toHaveBeenCalledWith("kb-1", "extract", ["file-1"]))
 })
 
 it("guards parse and delete while a file operation is running", async () => {
-  let finishParse: (value: Awaited<ReturnType<typeof parseKnowledgeFile>>) => void = () => {}
-  const uploaded = (await vi.mocked(listKnowledgeFiles)("kb-1"))[0]!
-  vi.mocked(parseKnowledgeFile).mockImplementation(() => new Promise((resolve) => { finishParse = resolve }))
+  let finishParse: (value: Awaited<ReturnType<typeof startKnowledgeTask>>) => void = () => {}
+  vi.mocked(startKnowledgeTask).mockImplementation(() => new Promise((resolve) => { finishParse = resolve }))
   renderPage()
   const [doc2] = await screen.findAllByRole("button", { name: /manual.pdf/ })
   fireEvent.click(doc2!)
   fireEvent.click(screen.getByRole("button", { name: "Parse file" }))
   fireEvent.click(screen.getByRole("button", { name: "Parse file" }))
-  expect(parseKnowledgeFile).toHaveBeenCalledTimes(1)
+  expect(startKnowledgeTask).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByRole("button", { name: "Open file actions" }))
   expect((await screen.findByRole("menuitem", { name: "Delete file" })).getAttribute("aria-disabled")).toBe("true")
   expect(deleteKnowledgeFile).not.toHaveBeenCalled()
-  finishParse({ ...uploaded, status: "parsed" })
+  await act(async () => finishParse({
+    task_id: "task-1", kb_id: "kb-1", operation: "parse", status: "pending", total: 1,
+    completed: 0, results: [], report: null, error: null, created_at: "2026-01-01T00:00:00Z", finished_at: null
+  }))
   await waitFor(() => expect(screen.queryAllByText("Parsing…")).toHaveLength(0))
 })
 
@@ -431,10 +436,12 @@ it("searches chunks with a configurable top K and groups results by document", a
   renderPage()
   await screen.findAllByText("manual.pdf")
   fireEvent.click(screen.getByRole("tab", { name: "Search" }))
+  await waitFor(() => expect(getKnowledgeSettings).toHaveBeenCalledWith("kb-1"))
+  await waitFor(() => expect(screen.getByRole("spinbutton", { name: "Top K" })).toHaveProperty("value", "8"))
   fireEvent.change(screen.getByRole("textbox", { name: "Query" }), { target: { value: "refund" } })
   fireEvent.change(screen.getByRole("spinbutton", { name: "Top K" }), { target: { value: "5" } })
   fireEvent.click(screen.getByRole("button", { name: "Search collection" }))
-  await waitFor(() => expect(searchKnowledgeChunks).toHaveBeenCalledWith("kb-1", "refund", 5))
+  await waitFor(() => expect(searchKnowledgeChunks).toHaveBeenCalledWith("kb-1", "refund", 5, undefined))
   expect(await screen.findByText(/refund policy/)).toBeTruthy()
   expect(screen.getByText(/2 chunks from 1 files/)).toBeTruthy()
   expect(screen.getByText("0.9123")).toBeTruthy()

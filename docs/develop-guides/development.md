@@ -94,11 +94,20 @@ GitHub Actions 对 `main` 的 Pull Request 和 push 执行以下核心检查：
 ```bash
 uv sync --frozen --no-dev
 uv run --no-sync python -m compileall -q server src
+uv run --no-sync ruff check server src .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
+uv run --no-sync python -m unittest discover -s test -p test_repository_guards.py
+uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
+uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
+uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
 
 cd web
 npm ci
+npm run lint
+npm run test:lint
+npm test
 npm run build
 cd ..
+git diff --check
 ```
 
-这些命令只验证后端源码与前端产物可构建，不启动 Compose 服务，也不部署应用。
+具体检查以 [CI 工作流](../../.github/workflows/ci.yml) 为准。以上包括源码检查、组件回归、前端测试与构建；数据库并发、外部服务与部署行为需要单独验证。
