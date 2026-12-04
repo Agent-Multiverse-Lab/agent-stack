@@ -102,8 +102,9 @@ class FakeAgentRunRepository:
         self.has_active = False
         self.active_run = None
         self.pending_interaction_run = None
+        self.latest_top_level_run = None
 
-    async def get_by_ids_for_conversation(self, **values):
+    async def get_conversation_runs(self, **values):
         """返回预设 Run 映射。"""
         return {
             run_id: self.runs[run_id]
@@ -121,15 +122,23 @@ class FakeAgentRunRepository:
     async def get_pending_interaction_run(self, **_values):
         return self.pending_interaction_run
 
+    async def get_latest_top_level_for_thread(self, **_values):
+        return self.latest_top_level_run
+
 
 class FakeAgentRunRequestQueueRepository:
     """在内存中模拟 AgentRunRequestQueue Repository。"""
 
     def __init__(self) -> None:
         self.queued: list[SimpleNamespace] = []
+        self.cancelled_threads: list[tuple[str, str]] = []
 
     async def list_queued_for_thread(self, _thread_id: str, *, uid: str):
         return [item for item in self.queued if getattr(item, "uid", uid) == uid]
+
+    async def cancel_all_queued_for_thread(self, thread_id: str, *, uid: str) -> int:
+        self.cancelled_threads.append((thread_id, uid))
+        return 0
 
 
 class FakeMessageAttachmentRepository:
@@ -167,7 +176,7 @@ class FakeAgentRepository:
     """返回固定顶层 Agent。"""
 
     def __init__(self):
-        self.agent_config = {"model": "dashscope:qwen3.8-max"}
+        self.agent_config = {"model_spec": "dashscope:qwen3.8-max"}
 
     async def get_by_slug_for_run_type(self, *, slug, run_type):
         """返回请求的顶层 Agent。"""
@@ -294,7 +303,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             uid="user-1",
             agent_id="leaderagent",
             title="  新会话  ",
-            metadata={"backend_id": "client", "workspace": "research", "model": "dashscope:qwen3.8-max"},
+            metadata={"backend_id": "client", "workspace": "research", "model_spec": "dashscope:qwen3.8-max"},
         )
 
         self.assertEqual("新会话", conversation.title)
@@ -302,14 +311,14 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             "leader-backend",
             conversation.conversation_metadata["backend_id"],
         )
-        self.assertEqual("dashscope:qwen3.8-max", conversation.conversation_metadata["model"])
+        self.assertEqual("dashscope:qwen3.8-max", conversation.conversation_metadata["model_spec"])
 
     async def test_create_thread_prefers_selected_model_and_preserves_client_metadata(self):
-        metadata = {"model": "deepseek:deepseek-v4-flash", "workspace": "research"}
+        metadata = {"model_spec": "deepseek:deepseek-v4-flash", "workspace": "research"}
         conversation = await thread_service.create_thread(
             self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=metadata,
         )
-        self.assertEqual(conversation.conversation_metadata["model"], "deepseek:deepseek-v4-flash")
+        self.assertEqual(conversation.conversation_metadata["model_spec"], "deepseek:deepseek-v4-flash")
         self.assertEqual(conversation.conversation_metadata["workspace"], "research")
         self.assertNotIn("backend_id", metadata)
 
@@ -318,7 +327,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         conversation = await thread_service.create_thread(
             self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=None,
         )
-        self.assertNotIn("model", conversation.conversation_metadata)
+        self.assertNotIn("model_spec", conversation.conversation_metadata)
         self.resolve_model.assert_not_awaited()
 
     async def test_invalid_thread_model_is_rejected_before_creation(self):
@@ -326,7 +335,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         for model in (42, "unknown:model", " deepseek:deepseek-v4-flash"):
             with self.subTest(model=model), self.assertRaises(ValueError):
                 await thread_service.create_thread(
-                    self.db, uid="user-1", agent_id="leaderagent", title=None, metadata={"model": model},
+                    self.db, uid="user-1", agent_id="leaderagent", title=None, metadata={"model_spec": model},
                 )
         self.assertIsNone(self.conversations.created_values)
 
@@ -392,6 +401,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             {"source": "web"},
             result["messages"][0]["run"]["metadata"],
         )
+        self.assertIsNone(result["messages"][0]["run"]["model_spec"])
         self.assertEqual([], result["messages"][0]["attachments"])
         self.assertEqual(
             [3, 2],
@@ -401,11 +411,44 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["pending_interaction"])
         self.assertEqual([], result["queued_requests"])
 
+    async def test_detail_exposes_top_level_model_spec_on_run_and_active_run(self) -> None:
+        self.conversations.conversation = make_conversation(1)
+        self.conversations.messages = [make_message(1, role="assistant", run_id="run-1")]
+        self.runs.runs["run-1"] = SimpleNamespace(
+            id="run-1",
+            run_type="chat",
+            agent_status="completed",
+            created_by_run_id=None,
+            run_metadata={"model_spec": "dashscope:qwen3.8-max", "source": "web"},
+            started_at=NOW,
+            finished_at=NOW + timedelta(minutes=1),
+        )
+        self.runs.active_run = SimpleNamespace(
+            id="run-active",
+            run_type="chat",
+            agent_status="running",
+            created_by_run_id=None,
+            run_metadata={"model_spec": "deepseek:deepseek-v4-flash"},
+            started_at=NOW,
+            finished_at=None,
+        )
+
+        result = await thread_service.get_thread_detail(
+            self.db,
+            uid="user-1",
+            thread_id="thread-1",
+            message_limit=10,
+        )
+
+        self.assertEqual("dashscope:qwen3.8-max", result["messages"][0]["run"]["model_spec"])
+        self.assertEqual("deepseek:deepseek-v4-flash", result["active_run"]["model_spec"])
+
     async def test_detail_returns_queued_requests_from_waiting_area(self) -> None:
         self.conversations.conversation = make_conversation(1)
         self.requests.queued = [
             SimpleNamespace(
                 request_id="req-steer",
+                agent_request_config={"model_spec": "dashscope:qwen3.8-max"},
                 uid="user-1",
                 dispatch_policy="steer",
                 queue_seq=2,
@@ -414,6 +457,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             ),
             SimpleNamespace(
                 request_id="req-enqueue",
+                agent_request_config={"model_spec": "deepseek:deepseek-v4-flash"},
                 uid="user-1",
                 dispatch_policy="enqueue",
                 queue_seq=1,
@@ -433,6 +477,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             [
                 {
                     "request_id": "req-steer",
+                    "model_spec": "dashscope:qwen3.8-max",
                     "dispatch_policy": "steer",
                     "queue_seq": 2,
                     "content": "urgent question",
@@ -440,6 +485,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
                 },
                 {
                     "request_id": "req-enqueue",
+                    "model_spec": "deepseek:deepseek-v4-flash",
                     "dispatch_policy": "enqueue",
                     "queue_seq": 1,
                     "content": "normal question",
@@ -595,6 +641,10 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             thread_id="thread-1",
         )
         self.assertEqual([1, 2], self.conversations.deleted_ids)
+        self.assertEqual(
+            [("thread-1", "user-1"), ("thread-2", "user-1")],
+            self.requests.cancelled_threads,
+        )
 
     def test_router_exposes_thread_crud(self) -> None:
         """Router 暴露统一 Thread 资源的 CRUD 方法。"""

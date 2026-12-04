@@ -54,7 +54,7 @@ export interface AgentRunCreateInput {
   agentId: string
   threadId: string
   attachmentFileIds: string[]
-  modelId?: string
+  modelSpec?: string
 }
 
 export type ChatAttachment =

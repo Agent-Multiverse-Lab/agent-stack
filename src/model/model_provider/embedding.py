@@ -1,4 +1,4 @@
-"""基于 HTTP URL 的向量化模型实现，支持 OpenAI 兼容与 Gemini 协议。"""
+"""基于 HTTP URL 的向量化模型实现，按接口地址选择请求与响应格式。"""
 
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -10,9 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.configs import config as sys_config
 
 from ..repository import fetch_model_config
-from ..utils import ModelProtocol, normalize_base_url, resolve_provider_api_key
-
-SUPPORTED_EMBEDDING_PROTOCOLS = frozenset({"openai_compatible", "gemini"})
+from ..utils import resolve_provider_api_key
 
 
 class EmbeddingError(RuntimeError):
@@ -22,21 +20,6 @@ class EmbeddingError(RuntimeError):
         self.code = code
         self.status_code = status_code
         super().__init__(message)
-
-
-def _default_embedding_url(*, protocol: ModelProtocol, base_url: str, model: str) -> str:
-    root = normalize_base_url(base_url)
-    if protocol == "openai_compatible":
-        if root.endswith("/embeddings"):
-            return root
-        return f"{root}/embeddings"
-    if protocol == "gemini":
-        if ":batchEmbedContents" in root:
-            return root
-        if root.endswith("/v1beta"):
-            return f"{root}/models/{model}:batchEmbedContents"
-        return f"{root}/v1beta/models/{model}:batchEmbedContents"
-    raise ValueError(f"不支持的 Embedding 协议：{protocol}")
 
 
 def _request_id(response: httpx.Response) -> str:
@@ -49,16 +32,14 @@ def _request_id(response: httpx.Response) -> str:
 
 
 class HttpEmbeddings(Embeddings):
-    """直连 HTTP URL 执行文本向量化并实现 LangChain Embeddings 契约。"""
+    """直接请求 base_url 指定的完整地址并实现 LangChain Embeddings 契约。"""
 
     def __init__(
         self,
         *,
         model: str,
-        protocol: ModelProtocol = "openai_compatible",
+        base_url: str,
         api_key: str = "",
-        base_url: str = "",
-        endpoint: str | None = None,
         extra_headers: dict[str, str] | None = None,
         batch_size: int = 32,
         request_timeout: float = 30.0,
@@ -67,28 +48,17 @@ class HttpEmbeddings(Embeddings):
         model_name = model.strip()
         if not model_name:
             raise ValueError("Embedding 模型名称不能为空")
-        if protocol not in SUPPORTED_EMBEDDING_PROTOCOLS:
-            raise ValueError(f"不支持的 Embedding 协议：{protocol}")
         if batch_size <= 0:
             raise ValueError("Embedding batch_size 必须大于 0")
         if request_timeout <= 0:
             raise ValueError("Embedding 请求超时必须大于 0")
 
-        if endpoint is not None and endpoint.strip():
-            resolved_url = normalize_base_url(endpoint.strip())
-        elif base_url.strip():
-            resolved_url = _default_embedding_url(
-                protocol=protocol,
-                base_url=base_url.strip(),
-                model=model_name,
-            )
-        else:
+        if not base_url:
             raise ValueError("Embedding 缺少有效的服务地址")
 
         self.model = model_name
-        self.protocol = protocol
-        self.api_key = api_key.strip()
-        self.endpoint = resolved_url
+        self.api_key = api_key
+        self.base_url = base_url
         self.extra_headers = dict(extra_headers or {})
         self.batch_size = batch_size
         self.request_timeout = request_timeout
@@ -97,14 +67,14 @@ class HttpEmbeddings(Embeddings):
     def _headers(self) -> dict[str, str]:
         headers = {**self.extra_headers, "Content-Type": "application/json"}
         if self.api_key:
-            if self.protocol == "gemini":
+            if ":batchEmbedContents" in self.base_url:
                 headers["x-goog-api-key"] = self.api_key
             else:
                 headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
     def _build_payload(self, batch: Sequence[str]) -> dict[str, Any]:
-        if self.protocol == "gemini":
+        if ":batchEmbedContents" in self.base_url:
             return {
                 "requests": [
                     {
@@ -124,7 +94,7 @@ class HttpEmbeddings(Embeddings):
         if not isinstance(payload, Mapping):
             raise EmbeddingError("Embedding 响应必须是 JSON 对象", code="invalid_response")
 
-        if self.protocol == "gemini":
+        if ":batchEmbedContents" in self.base_url:
             items = payload.get("embeddings")
             if not isinstance(items, list) or len(items) != expected_count:
                 raise EmbeddingError("Embedding 返回数量或结构无效", code="invalid_response")
@@ -155,7 +125,7 @@ class HttpEmbeddings(Embeddings):
         try:
             if self._client is not None:
                 response = await self._client.post(
-                    self.endpoint,
+                    self.base_url,
                     headers=headers,
                     json=payload,
                     timeout=self.request_timeout,
@@ -163,7 +133,7 @@ class HttpEmbeddings(Embeddings):
             else:
                 async with httpx.AsyncClient(timeout=self.request_timeout) as client:
                     response = await client.post(
-                        self.endpoint,
+                        self.base_url,
                         headers=headers,
                         json=payload,
                     )
@@ -209,7 +179,7 @@ class HttpEmbeddings(Embeddings):
                 for start in range(0, len(texts), self.batch_size):
                     batch = texts[start : start + self.batch_size]
                     response = client.post(
-                        self.endpoint,
+                        self.base_url,
                         headers=headers,
                         json=self._build_payload(batch),
                     )
@@ -240,21 +210,17 @@ class HttpEmbeddings(Embeddings):
 
 def build_embedding_model(
     *,
-    protocol: ModelProtocol,
     model_id: str,
     api_key: str,
     base_url: str,
-    endpoint: str | None = None,
     extra_headers: dict[str, str] | None = None,
     batch_size: int = 32,
     request_timeout: float = 30.0,
 ) -> HttpEmbeddings:
     return HttpEmbeddings(
         model=model_id,
-        protocol=protocol,
         api_key=api_key,
         base_url=base_url,
-        endpoint=endpoint,
         extra_headers=extra_headers,
         batch_size=batch_size,
         request_timeout=request_timeout,
@@ -272,9 +238,8 @@ async def load_embedding_model(
         raise ValueError("未配置 Embedding 模型，应设置 EMBED_MODEL=provider_id:model_id")
     provider, model = await fetch_model_config(ref, category="embedding", db=db)
     return build_embedding_model(
-        protocol=provider.protocol,
         model_id=model["model_id"],
-        api_key=resolve_provider_api_key(provider.api_key or ""),
+        api_key=resolve_provider_api_key(provider.api_key),
         base_url=provider.embedding_base_url or provider.base_url,
         extra_headers=dict(provider.extra_headers or {}),
         batch_size=sys_config.embedding_batch_size,
@@ -285,7 +250,6 @@ async def load_embedding_model(
 __all__ = [
     "EmbeddingError",
     "HttpEmbeddings",
-    "SUPPORTED_EMBEDDING_PROTOCOLS",
     "build_embedding_model",
     "load_embedding_model",
 ]

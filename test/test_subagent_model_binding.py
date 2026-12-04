@@ -10,15 +10,15 @@ from server.service import subagent_service
 class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = SimpleNamespace(flush=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
-        self.agent = SimpleNamespace(agent_config={"model": "deepseek:deepseek-v4-flash"})
+        self.agent = SimpleNamespace(agent_config={"model_spec": "deepseek:deepseek-v4-flash"})
         self.agents = SimpleNamespace(get_by_slug_for_run_type=AsyncMock(return_value=self.agent))
         self.parent = SimpleNamespace(
             id="parent-run",
             uid="user-1",
             conversation_id=1,
-            run_metadata={"model": "dashscope:qwen3.8-max"},
+            run_metadata={"model_spec": "dashscope:qwen3.8-max"},
         )
-        self.runs = SimpleNamespace(get_by_id=AsyncMock(return_value=self.parent), create_run=AsyncMock())
+        self.runs = SimpleNamespace(get_run=AsyncMock(return_value=self.parent), create_run=AsyncMock())
         self.conversations = SimpleNamespace(
             get_conversation_by_id=AsyncMock(return_value=SimpleNamespace(id=1, uid="user-1")),
             create_conversation=AsyncMock(),
@@ -92,11 +92,11 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         self.agents.get_by_slug_for_run_type.assert_awaited_once_with(slug="search_agent", run_type="subagent")
         self.assertEqual(
             self.conversations.create_conversation.await_args.kwargs["conversation_metadata"],
-            {"model": "deepseek:deepseek-v4-flash"},
+            {"model_spec": "deepseek:deepseek-v4-flash"},
         )
         self.assertEqual(
             self.runs.create_run.await_args.kwargs["run_metadata"],
-            {"model": "deepseek:deepseek-v4-flash", "tool_call_id": "tool-1"},
+            {"model_spec": "deepseek:deepseek-v4-flash", "tool_call_id": "tool-1"},
         )
         self.conversations.create_subagent_relation.assert_awaited_once()
         relation = self.conversations.create_subagent_relation.await_args.kwargs
@@ -109,7 +109,7 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         self.agent.agent_config = {}
         await self.create()
         self.assertEqual(
-            self.runs.create_run.await_args.kwargs["run_metadata"]["model"],
+            self.runs.create_run.await_args.kwargs["run_metadata"]["model_spec"],
             "dashscope:qwen3.8-max",
         )
 
@@ -122,7 +122,7 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         self.runs.create_run.assert_not_awaited()
 
     async def test_unavailable_model_stops_before_creating_child(self):
-        self.agent.agent_config = {"model": "unknown:model"}
+        self.agent.agent_config = {"model_spec": "unknown:model"}
         self.resolve_model.side_effect = ValueError("模型未配置")
         with self.assertRaisesRegex(ValueError, "模型未配置"):
             await self.create()

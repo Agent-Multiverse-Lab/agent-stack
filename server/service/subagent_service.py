@@ -142,7 +142,7 @@ class SubAgentRunService:
     async def get_parent_run(self, *, created_by_run_id: str) -> AgentRun:
         """按父 Agent context 中的 Run ID 查询父 Run。"""
 
-        parent_run = await self.run_repository.get_by_id(created_by_run_id)
+        parent_run = await self.run_repository.get_run(created_by_run_id)
 
         if parent_run is None:
             raise ValueError(f"父 Agent Run 不存在：{created_by_run_id}")
@@ -156,9 +156,9 @@ class SubAgentRunService:
     ) -> SubAgentRunStatus:
         """校验父子 Run 归属并返回子 Agent Run 的数据库生命周期状态。"""
 
-        run = await self.run_repository.get_child_for_parent(
+        run = await self.run_repository.get_subagent_run_for_parent(
             run_id=run_id,
-            created_by_run_id=created_by_run_id,
+            parent_run_id=created_by_run_id,
         )
 
         if run is None:
@@ -178,7 +178,7 @@ class SubAgentRunService:
         # TODO 需要再完善一下，因为目前来说，子 agent 落库的流程还没有梳理清楚， 2026-07-20
 
         try:
-            parent_run = await self.run_repository.get_by_id(created_by_run_id)
+            parent_run = await self.run_repository.get_run(created_by_run_id)
             if parent_run is None:
                 raise ValueError(f"父运行不存在：{created_by_run_id}")
 
@@ -195,11 +195,11 @@ class SubAgentRunService:
             agent = await AgentRepository(self.db).get_by_slug_for_run_type(slug=agent_slug, run_type="subagent")
             if agent is None:
                 raise ValueError("子智能体不存在或已停用")
-            agent_model = (agent.agent_config or {}).get("model")
+            agent_model = (agent.agent_config or {}).get("model_spec")
             selected_model = (
                 agent_model
                 if (isinstance(agent_model, str) and agent_model)
-                else (parent_run.run_metadata or {}).get("model")
+                else (parent_run.run_metadata or {}).get("model_spec")
             )
             resolved_model = await get_enabled_model(self.db, selected_model, category="chat")
             model = resolved_model.model_ref
@@ -210,7 +210,7 @@ class SubAgentRunService:
                 uid=uid,
                 thread_id=child_thread_id,
                 agent_slug=agent_slug,
-                conversation_metadata={"model": model},
+                conversation_metadata={"model_spec": model},
             )
             trigger_message = (
                 await self.conversation_repository.create_agent_input_message(
@@ -234,7 +234,7 @@ class SubAgentRunService:
                 trigger_message_id=int(trigger_message.id),
                 run_type="subagent",
                 created_by_run_id=created_by_run_id,
-                run_metadata={"tool_call_id": tool_call_id, "model": model},
+                run_metadata={"tool_call_id": tool_call_id, "model_spec": model},
             )
             await self.conversation_repository.create_subagent_relation(
                 uid=uid,

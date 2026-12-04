@@ -35,7 +35,7 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
         qwen = await self.repository.get_model_provider_by_id("dashscope")
         self.assertFalse(qwen.is_enabled)
         self.assertEqual(qwen.api_key, "DASHSCOPE_API_KEY")
-        self.assertEqual(qwen.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(qwen.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings")
         self.assertEqual(qwen.rerank_base_url, "https://dashscope.aliyuncs.com/compatible-api/v1/reranks")
         self.assertEqual(qwen.extra_headers, {})
         self.assertEqual(len(qwen.enabled_models), 9)
@@ -44,9 +44,9 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
             ["chat"] * 4 + ["embedding"] * 3 + ["rerank"] * 2,
         )
         openai = await self.repository.get_model_provider_by_id("openai")
-        self.assertEqual(openai.embedding_base_url, "https://api.openai.com/v1")
+        self.assertEqual(openai.embedding_base_url, "https://api.openai.com/v1/embeddings")
         gemini = await self.repository.get_model_provider_by_id("gemini")
-        self.assertEqual(gemini.embedding_base_url, "https://generativelanguage.googleapis.com")
+        self.assertEqual(gemini.embedding_base_url, "https://generativelanguage.googleapis.com/v1beta/openai/embeddings")
         self.assertEqual(
             [(preset.provider_id, preset.api_key) for preset in MODEL_PROVIDER_PRESETS],
             [
@@ -58,15 +58,29 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
             ],
         )
         self.assertEqual(
-            [item["provider_id"] for item in await service.list_model_providers(self.db)],
+            [item.provider_id for item in await service.list_model_providers(self.db)],
             ["anthropic", "custom", "dashscope", "deepseek", "gemini", "openai"],
         )
 
-    async def test_mapping_normalizes_values_and_leaves_preset_untouched(self):
+    async def test_existing_root_urls_are_not_rewritten(self):
+        await self.insert_provider(
+            "openai",
+            embedding_base_url="https://api.openai.com/v1",
+            rerank_base_url="https://rerank.example/v1",
+        )
+        await self.db.commit()
+
+        await service.ensure_builtin_model_providers(self.db)
+
+        saved = await self.repository.get_model_provider_by_id("openai")
+        self.assertEqual(saved.embedding_base_url, "https://api.openai.com/v1")
+        self.assertEqual(saved.rerank_base_url, "https://rerank.example/v1")
+
+    async def test_mapping_preserves_complete_category_urls_and_leaves_preset_untouched(self):
         preset = ModelProviderPreset(
             provider_id="custom", name=" Custom ", base_url="https://custom.example/v1/",
-            embedding_base_url="https://embed.example/v1/",
-            rerank_base_url="https://rerank.example/v1/",
+            embedding_base_url="https://embed.example/custom/vectorize/?api-version=2026-01",
+            rerank_base_url="https://rerank.example/custom/rank/",
             enabled_models=(PresetModel(model_id="chat", category="embedding"),),
         )
         with patch.object(service, "MODEL_PROVIDER_PRESETS", (preset,)):
@@ -74,7 +88,12 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
         saved = await self.repository.get_model_provider_by_id("custom")
         self.assertEqual(
             (saved.name, saved.base_url, saved.embedding_base_url, saved.rerank_base_url),
-            ("Custom", "https://custom.example/v1", "https://embed.example/v1", "https://rerank.example/v1"),
+            (
+                "Custom",
+                "https://custom.example/v1",
+                "https://embed.example/custom/vectorize/?api-version=2026-01",
+                "https://rerank.example/custom/rank/",
+            ),
         )
         self.assertEqual(saved.enabled_models[0]["category"], "embedding")
         self.assertEqual((preset.name, preset.base_url), (" Custom ", "https://custom.example/v1/"))

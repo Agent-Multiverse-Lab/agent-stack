@@ -3,7 +3,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.entities.model import ModelApiResponse, ModelProvider, ProviderModelCatalog
+from server.entities.model import (
+    ModelApiResponse,
+    ModelProvider,
+    ModelProviderResponse,
+    ProviderModelCatalog,
+)
 from server.utils.auth import AuthenticatedUser
 from src.database import get_db
 from src.model.service import (
@@ -18,7 +23,6 @@ from src.model.service import (
     test_provider_connection,
     update_model_provider,
 )
-from src.model.utils import ModelCategory
 
 
 class ModelSettingsRoute(APIRoute):
@@ -52,7 +56,7 @@ router = APIRouter(prefix="/models", tags=["models"], route_class=ModelSettingsR
 @router.get("", response_model=ModelApiResponse[dict[str, ProviderModelCatalog]])
 async def get_models(
     current_user: AuthenticatedUser,
-    category: ModelCategory = "chat",
+    category: str = "chat",
     db: AsyncSession = Depends(get_db),
 ):
     return {
@@ -64,7 +68,7 @@ async def get_models(
 settings_router = APIRouter(prefix="/providers", route_class=ModelSettingsRoute)
 
 
-@settings_router.get("", response_model=ModelApiResponse[list[ModelProvider]])
+@settings_router.get("", response_model=ModelApiResponse[list[ModelProviderResponse]])
 async def list_providers(
     current_user: AuthenticatedUser,
     db: AsyncSession = Depends(get_db),
@@ -94,7 +98,7 @@ async def create_provider(payload: ModelProvider, current_user: AuthenticatedUse
     }
 
 
-@settings_router.get("/{provider_id}", response_model=ModelApiResponse[ModelProvider])
+@settings_router.get("/{provider_id}", response_model=ModelApiResponse[ModelProviderResponse])
 async def get_provider(
     provider_id: str,
     current_user: AuthenticatedUser,

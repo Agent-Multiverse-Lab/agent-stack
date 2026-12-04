@@ -412,7 +412,7 @@ export default function SettingsModels() {
                 }
                 type="url"
                 disabled={blocked}
-                placeholder="https://api.example.com/v1"
+                placeholder="https://api.example.com/v1/embeddings"
                 autoComplete="off"
                 spellCheck={false}
               />

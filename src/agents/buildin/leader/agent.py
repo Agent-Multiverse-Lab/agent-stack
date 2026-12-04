@@ -72,7 +72,10 @@ class LeaderAgent(BaseAgent):
         """消费已组装的 Context；不在构图过程中重新解析运行配置。"""
         runtime_context = context or self.context()
         mcp_tools = await get_mcp_tools(runtime_context.mcps)
-        chat_model = await load_chat_model(runtime_context.model)
+        chat_model = await load_chat_model(
+            provider_id=runtime_context.provider_id,
+            model_id=runtime_context.model,
+        )
         return await self._build_agent(
             runtime_context,
             tools=[*mcp_tools, ask_user, calculator, present_artifacts, web_search],

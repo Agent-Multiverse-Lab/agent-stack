@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from server.router.project_router import router as project_router
 from server.router.thread_router import router as thread_router
-from server.service import thread_service
+from server.service import project_service, thread_service
 from server.utils.auth import get_current_user
 from src.database import get_db
 from src.database.models import AgentRun, Conversation, Message, Project, SubAgentConversationRelation
@@ -46,6 +46,16 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
         return await self.conversations.create_conversation(
             uid=uid, thread_id=f"thread-{count}", agent_slug="leader", title=f"Thread {count}", project_id=project_id,
         )
+
+    async def test_project_update_validation_is_owned_by_service(self):
+        for fields in ({}, {"name": None}, {"pinned": None}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                await project_service.update_project(
+                    None,
+                    uid="user-1",
+                    project_id="project-1",
+                    fields=fields,
+                )
 
     async def test_project_crud_thread_binding_and_user_isolation(self):
         conversation = await self.conversation()

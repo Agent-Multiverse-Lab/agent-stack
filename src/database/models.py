@@ -250,6 +250,13 @@ class AgentRunRequest(Base):
         Index("ix_agent_run_request_thread_queued", "thread_id", "queue_seq",
               postgresql_where=text("status = 'queued'"),
               sqlite_where=text("status = 'queued'")),
+        Index(
+            "uq_agent_run_request_one_queued_steer_per_thread",
+            "thread_id",
+            unique=True,
+            postgresql_where=text("status = 'queued' AND dispatch_policy = 'steer'"),
+            sqlite_where=text("status = 'queued' AND dispatch_policy = 'steer'"),
+        ),
     )
 
     request_id = Column(String(128), primary_key=True)
@@ -259,10 +266,35 @@ class AgentRunRequest(Base):
     trigger_message_id = Column(
         Integer, ForeignKey("message.id", ondelete="CASCADE"), nullable=False,
     )
+    agent_request_config = Column(
+        JSON, nullable=False, comment="首次提交时冻结的 Agent 请求配置",
+    )
     dispatch_policy = Column(String(16), nullable=False, server_default="enqueue")
-    status = Column(String(16), nullable=False, server_default="dispatched")
+    status = Column(
+        String(16),
+        nullable=False,
+        server_default="dispatched",
+        comment="请求状态 queued/dispatched/cancelled/rejected/failed",
+    )
     queue_seq = Column(Integer, nullable=True)
+    dispatched_run_id = Column(
+        String(64),
+        ForeignKey("agent_run.id", ondelete="SET NULL", name="fk_agent_run_request_dispatched_run"),
+        nullable=True,
+        index=True,
+        comment="已派发的 AgentRun ID",
+    )
+    dispatched_at = Column(
+        DateTime(timezone=True), nullable=True, comment="派发为 AgentRun 的时间",
+    )
+    error = Column(Text, nullable=True, comment="请求失败或拒绝时的错误信息")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
     trigger_message = relationship("Message")
 
 

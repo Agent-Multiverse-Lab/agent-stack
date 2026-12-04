@@ -31,7 +31,10 @@ class AgentLibrary:
         object.__setattr__(self, "context", deepcopy(self.context))
 
     def validate_context(self, context_class: type[BaseContext]) -> None:
-        unknown_fields = self.context.keys() - {item.name for item in fields(context_class)}
+        config_fields = (
+            {item.name for item in fields(context_class)} - {"model", "provider_id"}
+        ) | {"model_spec"}
+        unknown_fields = self.context.keys() - config_fields
         if unknown_fields:
             raise ValueError(f"未知 Agent Context 参数：{', '.join(sorted(unknown_fields))}")
 

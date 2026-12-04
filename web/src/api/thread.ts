@@ -2,6 +2,7 @@ import { apiClient } from "@/api/client";
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment";
 import type {
   InteractionRequiredResponse,
+  QueueStateResponse,
   ThreadRunMetadataResponse,
 } from "@/api/agent-run";
 import type { Agent } from "@/types/agent";
@@ -56,6 +57,7 @@ export interface ThreadMessageResponse {
 export interface QueuedRunRequestItem {
   request_id: string;
   dispatch_policy: string;
+  model_spec?: string | null;
   queue_seq: number | null;
   content: string;
   created_at: string;
@@ -68,6 +70,7 @@ export interface ThreadDetailResponse {
   active_run: ThreadRunMetadataResponse | null;
   pending_interaction: InteractionRequiredResponse | null;
   queued_requests?: QueuedRunRequestItem[];
+  queue_state?: QueueStateResponse;
 }
 
 export interface ThreadListResponse {
@@ -176,14 +179,14 @@ export const deleteThread = (threadId: string) =>
 /**
  * 创建新会话。
  * @param agentId 绑定的 Agent 标识。
- * @param modelId 可选的模型标识，写入会话初始 metadata。
+ * @param modelSpec 可选的 provider_id:model_id，写入会话初始 metadata.model_spec。
  * @param projectId 可选的归属项目 UUID。
  * @returns 新建会话的完整元数据。
  */
-export const createThread = (agentId: string, modelId?: string, projectId?: string) =>
+export const createThread = (agentId: string, modelSpec?: string, projectId?: string) =>
   apiClient.apiPost<ThreadResponse, CreateThreadRequest>(
     "/api/chat/thread",
-    { agent_id: agentId, metadata: modelId ? { model: modelId } : {}, project_id: projectId },
+    { agent_id: agentId, metadata: modelSpec ? { model_spec: modelSpec } : {}, project_id: projectId },
     { requiresAuth: true },
   );
 

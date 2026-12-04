@@ -101,11 +101,11 @@ class ModelProviderRepositoryTest(SQLiteModelTestCase):
         _, emb = await self.repository.require_model("local:bge-m3", category="embedding")
         self.assertEqual(emb["category"], "embedding")
 
-        for invalid in ("local", ":model", "local:", "local/model", " local:m", 123):
+        for invalid in ("local", "local/model"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                await self.repository.require_model(invalid)  # type: ignore[arg-type]
+                await self.repository.require_model(invalid)
 
-        for missing in ("unknown:model", "local:missing"):
+        for missing in ("unknown:model", "local:missing", ":model", "local:", " local:m"):
             with self.subTest(missing=missing), self.assertRaises(LookupError):
                 await self.repository.require_model(missing)
 

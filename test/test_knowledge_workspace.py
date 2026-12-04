@@ -96,6 +96,10 @@ class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(LookupError):
             await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['foreign']})
 
+    async def test_batch_rejects_duplicate_files(self):
+        with self.assertRaisesRegex(ValueError, '不能重复'):
+            await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1', 'f1']})
+
     async def test_cancel_pending_task(self):
         queue = SimpleNamespace(enqueue_job=AsyncMock(return_value=object()))
         with patch.object(service, 'get_arq_pool', AsyncMock(return_value=queue)):

@@ -69,6 +69,20 @@ class ModelCatalogTest(SQLiteModelTestCase):
             [{"model_id": "text-embedding-v4", "category": "embedding", "capabilities": []}],
         )
 
+    async def test_catalog_includes_chat_models_using_default_protocol_path(self):
+        for protocol in ("openai", "deepseek", "custom", "unknown"):
+            with self.subTest(protocol=protocol):
+                await self.repository.update_model_provider("dashscope", protocol=protocol)
+                await self.db.commit()
+
+                catalog = await service.build_model_catalog(self.db, category="chat")
+
+                self.assertEqual(list(catalog), ["dashscope"])
+                self.assertEqual(
+                    catalog["dashscope"]["models"],
+                    [{"model_id": "qwen3.8-max", "category": "chat", "capabilities": ["tools"]}],
+                )
+
     async def test_cache_hit_returns_filtered_catalog_without_rewrite(self):
         cached_catalog = {
             "dashscope": {

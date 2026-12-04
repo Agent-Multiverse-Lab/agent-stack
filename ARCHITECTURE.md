@@ -25,7 +25,7 @@ Web/UI
 | `server/main.py`、`server/lifespan.py` | FastAPI 应用构造、路由注册与 API 进程生命周期管理 |
 | `server/router/` | HTTP 鉴权入口、参数校验与响应整形 |
 | `server/service/` | 跨仓储和基础设施的业务编排，以及 ARQ 队列、事件流协作 |
-| `server/worker.py` | 独立 ARQ Worker 生命周期与 Run 执行入口 |
+| `server/worker/` | Worker 进程启动入口（`worker_main.py`）、ARQ Worker 装配与生命周期（`app.py`、`lifespan.py`）、Run 租约控制（`lease.py`）、流事件处理（`stream.py`）与任务入口（`jobs/`） |
 | `src/agents/` | `LeaderAgent`、共享子代理执行图、角色预设、工具、中间件与运行后端适配 |
 | `src/model/` | 平台级 Chat / Embedding / Rerank 供应商配置、目录缓存与单次运行时构造 |
 | `src/knowledge/` | 文件解析、切块、向量化、图谱抽取、索引与检索重排 |
@@ -53,8 +53,8 @@ Web/UI
 ## 核心域与运行链路
 
 - **Agent**：`LeaderAgent` 统一编排工具与子代理；子角色通过配置与上下文复用共享子代理执行图，经由 Run 系统委派与追踪，不直接读写业务数据库或队列。
-- **Run**：管理对话与子任务的异步执行生命周期（排队、转向 `steer`、取消、`ask_user` 中断与 `resume` 恢复）；同一时刻一个 Run 仅由单一持有有效租约的 Worker 执行，终态单向收敛（`completed` / `failed` / `cancelled` / `interrupted`）。
-- **Model**：平台级 Chat / Embedding / Rerank 供应商配置存于 PostgreSQL，Redis 缓存可重建的已启用脱敏目录；采用显式 `provider_id:model_id` 选型并校验可用性，不做静默降级，Run 执行消费冻结快照。
+- **Run**：管理对话与子任务的异步执行生命周期（排队、转向 `steer`、取消、`ask_user` 中断与 `resume` 恢复）；同一时刻一个 Run 仅由单一持有有效租约的 Worker 执行，终态单向收敛（`completed` / `failed` / `cancelled` / `interrupted`）。请求队列状态投影（含 `paused` 门控）、纯安全点 `steer`、`reject` 落库与 Request SSE 详见[请求分发与等待队列生命周期](docs/develop-guides/decisions/implemented/2026-11-29-request-dispatch-lifecycle.md)。
+- **Model**：平台级 Chat / Embedding / Rerank 供应商配置存于 PostgreSQL，Redis 缓存可重建的已启用脱敏目录；采用显式 `provider_id:model_id` 选型并校验可用性，不做静默降级。请求首次接收时冻结运行配置，派发为 Run 后执行消费该快照；Agent Context 分别携带供应商与纯模型 ID，详见[请求配置与模型标识边界](docs/develop-guides/decisions/implemented/2026-11-27-request-model-config.md)。
 - **Knowledge**：负责文件上传、解析、切块、向量化、图谱抽取与检索重排；每个知识库显式绑定 Embedding 模型与维度；聊天附件与知识库文件分属独立边界。
 - **Sandbox**：工具与代码执行隔离在独立 CubeSandbox MicroVM 中，应用通过用户级实例发现与连接交互，业务库不持久化沙箱实例 ID，主流程不依赖沙箱本地状态决策终态。
 - **Auth**：邮箱密码登录与 JWT 身份识别；平台管理权限由部署配置 `ADMIN_EMAILS` 在后端路由依赖处独立校验。

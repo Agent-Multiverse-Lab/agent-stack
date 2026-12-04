@@ -26,6 +26,8 @@ async def create_project(db: AsyncSession, *, uid: str, name: str) -> dict:
 async def update_project(db: AsyncSession, *, uid: str, project_id: str, fields: dict) -> dict:
     if not fields:
         raise ValueError("未提供可更新的项目字段")
+    if any(value is None for value in fields.values()):
+        raise ValueError("更新字段不能为 null")
     repository = ProjectRepository(db)
     project = await repository.require_for_user(uid, project_id, for_update=True)
     return project_response(await repository.update(project, fields))

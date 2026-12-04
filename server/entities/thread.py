@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from server.entities.agent import QueueStateResponse
+
 
 class ThreadRequest(BaseModel):
     """创建顶层对话的请求。"""
@@ -54,6 +56,7 @@ class ThreadRunMetadataResponse(BaseModel):
     run_type: str
     status: str
     created_by_run_id: str | None
+    model_spec: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     started_at: datetime | None
     finished_at: datetime | None
@@ -126,6 +129,7 @@ class QueuedRunRequestItem(BaseModel):
     request_id: str
     dispatch_policy: str
     queue_seq: int | None = None
+    model_spec: str
     content: str
     created_at: datetime
 
@@ -139,6 +143,7 @@ class ThreadDetailResponse(BaseModel):
     active_run: ThreadRunMetadataResponse | None
     pending_interaction: InteractionRequired | None
     queued_requests: list[QueuedRunRequestItem] = Field(default_factory=list)
+    queue_state: QueueStateResponse = Field(default_factory=QueueStateResponse)
 
 
 class ThreadUpdateRequest(BaseModel):

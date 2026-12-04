@@ -21,7 +21,9 @@ class BaseContext:
 
     tools: list = field(default_factory=list, metadata={"description": "工具集合"})
 
-    model: str = field(default="", metadata={"description": "agent使用的模型"})
+    provider_id: str = field(default="", metadata={"description": "模型供应商标识"})
+
+    model: str = field(default="", metadata={"description": "agent使用的纯模型 ID"})
 
     summary_threshold: int = field(
         default=100,

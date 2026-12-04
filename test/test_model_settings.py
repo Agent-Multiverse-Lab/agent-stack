@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 
+from server.entities.model import ModelProviderResponse
 from server.router.model_provider_router import router
 from server.utils.auth import get_current_user, is_admin_user
 from src.configs import config
@@ -30,7 +31,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
         await self.insert_provider(
             "dashscope",
             base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-            embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
             rerank_base_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
             extra_headers={"X-Private": "header-secret"},
             enabled_models=[
@@ -46,7 +47,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 self.db,
                 "dashscope",
                 base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-                embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                embedding_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
                 rerank_base_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
                 models=[{"model_id": "qwen3-rerank", "category": "rerank", "capabilities": ["chat"]}],
             )
@@ -56,21 +57,21 @@ class ModelSettingsTest(SQLiteModelTestCase):
         self.assertEqual(saved.extra_headers, {"X-Private": "header-secret"})
         self.assertEqual(saved.enabled_models[0]["category"], "rerank")
         self.assertEqual(saved.enabled_models[0]["capabilities"], ["chat"])
-        self.assertEqual(saved.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(saved.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings")
         self.assertEqual(saved.rerank_base_url, "https://dashscope.aliyuncs.com/compatible-api/v1/reranks")
         self.assertFalse(saved.is_enabled)
         await service.update_model_provider(
             self.db,
             "dashscope",
             base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-            embedding_base_url="https://embed.example/v1",
+            embedding_base_url="https://embed.example/v1/embeddings",
             rerank_base_url="https://rerank.example/v1/reranks",
             models=[{"model_id": "qwen3-rerank", "category": "rerank", "capabilities": ["chat"]}],
             api_key="",
             api_key_provided=True,
         )
         self.assertEqual(saved.api_key, "")
-        self.assertEqual(saved.embedding_base_url, "https://embed.example/v1")
+        self.assertEqual(saved.embedding_base_url, "https://embed.example/v1/embeddings")
         self.assertEqual(saved.rerank_base_url, "https://rerank.example/v1/reranks")
 
     async def test_details_read_database_and_missing_records_are_not_synthesized(self):
@@ -78,13 +79,11 @@ class ModelSettingsTest(SQLiteModelTestCase):
         clean_env = {key: value for key, value in os.environ.items() if key != "DEEPSEEK_API_KEY"}
         with patch.dict(os.environ, clean_env, clear=True), patch.object(config, "deepseek_api_key", ""):
             template = await service.get_model_provider(self.db, "deepseek")
-        self.assertEqual(template["name"], "DeepSeek")
-        self.assertEqual(template["base_url"], "https://api.deepseek.com/v1")
-        self.assertNotIn("api_key", template)
-        self.assertFalse(template["is_enabled"])
-        self.assertFalse(template["has_api_key"])
-        self.assertEqual(len(template["models"]), 2)
-        self.assertIsNotNone(await self.repository.get_model_provider_by_id("deepseek"))
+        self.assertEqual(template.name, "DeepSeek")
+        self.assertEqual(template.base_url, "https://api.deepseek.com/v1")
+        self.assertFalse(template.is_enabled)
+        self.assertEqual(len(template.enabled_models), 2)
+        self.assertIs(template, await self.repository.get_model_provider_by_id("deepseek"))
         with self.assertRaises(LookupError):
             await service.get_model_provider(self.db, "ollama")
         with self.assertRaises(LookupError):
@@ -93,6 +92,124 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 "ollama",
                 base_url="http://localhost:11434/v1",
             )
+
+    async def test_response_has_api_key_resolves_environment_and_config_references(self):
+        stored = await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        for env_key, config_key, expected in (
+            ("", "", False),
+            ("fake-env-secret", "", True),
+            (None, "fake-config-secret", True),
+        ):
+            with self.subTest(has_env=bool(env_key), has_config=bool(config_key)), patch.dict(
+                os.environ,
+            ), patch.object(config, "dashscope_api_key", config_key):
+                if env_key is None:
+                    os.environ.pop("DASHSCOPE_API_KEY", None)
+                else:
+                    os.environ["DASHSCOPE_API_KEY"] = env_key
+                response = ModelProviderResponse.model_validate(stored)
+                self.assertIs(response.has_api_key, expected)
+                self.assertNotIn("api_key", response.model_dump())
+                self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+
+    async def test_provider_http_resolves_key_reference_presence_without_leaking_secrets(self):
+        await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        await self.db.commit()
+        user = self.session.get(User, self.user_id)
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+
+        async def get_test_user():
+            return user
+
+        async def get_test_db():
+            return self.db
+
+        app.dependency_overrides[get_current_user] = get_test_user
+        app.dependency_overrides[get_db] = get_test_db
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            for env_key, config_key, expected in (
+                ("", "", False),
+                ("fake-env-secret", "", True),
+                (None, "fake-config-secret", True),
+            ):
+                with self.subTest(has_env=bool(env_key), has_config=bool(config_key)), patch.dict(
+                    os.environ,
+                ), patch.object(config, "dashscope_api_key", config_key):
+                    if env_key is None:
+                        os.environ.pop("DASHSCOPE_API_KEY", None)
+                    else:
+                        os.environ["DASHSCOPE_API_KEY"] = env_key
+                    listed = await client.get("/api/models/providers")
+                    detail = await client.get("/api/models/providers/dashscope")
+                    self.assertEqual(listed.status_code, 200)
+                    self.assertEqual(detail.status_code, 200)
+                    provider = detail.json()["data"]
+                    self.assertEqual(listed.json()["data"], [provider])
+                    self.assertIs(provider["has_api_key"], expected)
+                    self.assertNotIn("api_key", provider)
+                    for secret in ("fake-env-secret", "fake-config-secret", "DASHSCOPE_API_KEY"):
+                        self.assertNotIn(secret, listed.text)
+                        self.assertNotIn(secret, detail.text)
+
+    async def test_empty_key_reference_allows_url_changes_without_resubmitting_key(self):
+        stored = await self.insert_provider(
+            "dashscope", api_key="DASHSCOPE_API_KEY", extra_headers={"X-Private": "private"},
+        )
+        await self.db.commit()
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": ""}), patch.object(
+            config, "dashscope_api_key", "",
+        ), patch.object(service, "_request_json", new_callable=AsyncMock, return_value={"data": []}) as remote:
+            for operation in (service.discover_provider_models, service.test_provider_connection):
+                with self.subTest(operation=operation.__name__):
+                    await operation(self.db, "dashscope", base_url="https://draft.example/v1")
+                    self.assertEqual(remote.call_args.args[0], "https://draft.example/v1")
+                    self.assertEqual(remote.call_args.args[1], {})
+
+            await service.update_model_provider(
+                self.db,
+                "dashscope",
+                base_url="https://saved.example/v1",
+                embedding_base_url="https://saved.example/v1/embeddings",
+                rerank_base_url="https://saved.example/v1/reranks",
+            )
+        self.assertEqual(stored.base_url, "https://saved.example/v1")
+        self.assertEqual(stored.embedding_base_url, "https://saved.example/v1/embeddings")
+        self.assertEqual(stored.rerank_base_url, "https://saved.example/v1/reranks")
+        self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual(stored.extra_headers, {})
+
+    async def test_resolved_key_reference_requires_resubmission_when_urls_change(self):
+        stored = await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        await self.db.commit()
+        original_urls = {
+            "base_url": stored.base_url,
+            "embedding_base_url": stored.embedding_base_url,
+            "rerank_base_url": stored.rerank_base_url,
+        }
+        for env_key, config_key in (("fake-env-secret", ""), (None, "fake-config-secret")):
+            with self.subTest(has_env=bool(env_key)), patch.dict(
+                os.environ,
+            ), patch.object(config, "dashscope_api_key", config_key), patch.object(
+                service, "_request_json", new_callable=AsyncMock,
+            ) as remote:
+                if env_key is None:
+                    os.environ.pop("DASHSCOPE_API_KEY", None)
+                else:
+                    os.environ["DASHSCOPE_API_KEY"] = env_key
+                for field in original_urls:
+                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, "重新提供 API Key"):
+                        await service.update_model_provider(
+                            self.db, "dashscope", **{**original_urls, field: "https://changed.example/v1"},
+                        )
+                for operation in (service.discover_provider_models, service.test_provider_connection):
+                    with self.subTest(operation=operation.__name__), self.assertRaisesRegex(
+                        ValueError, "重新提供 API Key",
+                    ):
+                        await operation(self.db, "dashscope", base_url="https://changed.example/v1")
+                remote.assert_not_called()
+        self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual({field: getattr(stored, field) for field in original_urls}, original_urls)
 
     async def test_discovery_uses_draft_without_saving_and_filters_non_chat(self):
         await service.ensure_builtin_model_providers(self.db)
@@ -117,7 +234,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 api_key_provided=True,
             )
         self.assertEqual([m["model_id"] for m in result], ["chat", "unknown"])
-        self.assertEqual(result[0]["capabilities"], ["chat", "tools"])
+        self.assertCountEqual(result[0]["capabilities"], ["chat", "tools"])
         self.assertEqual(result[1]["capabilities"], [])
         self.assertEqual(remote.call_args.args[0], "http://localhost:8000/v1")
         self.assertEqual(remote.call_args.args[1], {"Authorization": "Bearer draft-secret"})
@@ -195,6 +312,157 @@ class ModelSettingsTest(SQLiteModelTestCase):
                     remote.assert_not_called()
             response = await client.get("/api/models")
             self.assertEqual(response.status_code, 401)
+
+    async def test_provider_list_and_details_share_safe_response_projection(self):
+        mixed_models = [
+            None,
+            "ignored",
+            {},
+            {"model_id": 42},
+            {"model_id": "", "private": "model-secret"},
+            {"model_id": "org/model:latest", "capabilities": None, "private": "model-secret"},
+            {"model_id": "embed", "category": "embedding", "capabilities": ["tools"]},
+        ]
+        stored = await self.insert_provider(
+            "enabled",
+            name="Enabled",
+            base_url="https://example.com/v1/?version=1",
+            embedding_base_url="https://example.com/vectorize/?version=2",
+            rerank_base_url="https://example.com/reorder/",
+            api_key="provider-secret",
+            extra_headers={"X-Private": "header-secret"},
+            enabled_models=mixed_models,
+        )
+        await self.insert_provider("disabled", api_key="", is_enabled=False, enabled_models=[])
+        await self.db.commit()
+        user = self.session.get(User, self.user_id)
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+
+        async def get_test_user():
+            return user
+
+        async def get_test_db():
+            return self.db
+
+        app.dependency_overrides[get_current_user] = get_test_user
+        app.dependency_overrides[get_db] = get_test_db
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            response = await client.get("/api/models/providers")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "success")
+            providers = response.json()["data"]
+            self.assertEqual([item["provider_id"] for item in providers], ["disabled", "enabled"])
+            for item in providers:
+                self.assertEqual(set(item), {
+                    "provider_id", "name", "protocol", "base_url", "embedding_base_url",
+                    "rerank_base_url", "is_enabled", "has_api_key", "models",
+                })
+                detail = await client.get(f"/api/models/providers/{item['provider_id']}")
+                self.assertEqual(detail.status_code, 200)
+                self.assertEqual(detail.json(), {"status": "success", "data": item})
+                for secret in ("provider-secret", "header-secret", "model-secret"):
+                    self.assertNotIn(secret, detail.text)
+                    self.assertNotIn(secret, response.text)
+
+        self.assertFalse(providers[0]["is_enabled"])
+        self.assertFalse(providers[0]["has_api_key"])
+        self.assertEqual(providers[0]["models"], [])
+        self.assertTrue(providers[1]["is_enabled"])
+        self.assertTrue(providers[1]["has_api_key"])
+        self.assertEqual(providers[1]["base_url"], stored.base_url)
+        self.assertEqual(providers[1]["embedding_base_url"], stored.embedding_base_url)
+        self.assertEqual(providers[1]["rerank_base_url"], stored.rerank_base_url)
+        self.assertEqual(providers[1]["models"], [
+            {"model_id": "", "category": "chat", "capabilities": []},
+            {"model_id": "org/model:latest", "category": "chat", "capabilities": []},
+            {"model_id": "embed", "category": "embedding", "capabilities": ["tools"]},
+        ])
+        self.assertEqual(stored.enabled_models, mixed_models)
+        self.assertEqual(stored.api_key, "provider-secret")
+
+    async def test_response_projection_preserves_provider_save_request_contract(self):
+        user = self.session.get(User, self.user_id)
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+
+        async def get_test_user():
+            return user
+
+        async def get_test_db():
+            return self.db
+
+        app.dependency_overrides[get_current_user] = get_test_user
+        app.dependency_overrides[get_db] = get_test_db
+        payload = {
+            "provider_id": "custom",
+            "name": "Custom",
+            "protocol": "openai_compatible",
+            "base_url": "https://example.com/v1",
+            "embedding_base_url": "https://example.com/vectorize/?version=1",
+            "rerank_base_url": "https://example.com/reorder/",
+            "api_key": "saved-secret",
+            "is_enabled": True,
+            "models": [{"model_id": "original", "capabilities": None, "metadata": "saved-only"}],
+        }
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            created = await client.post("/api/models/providers", json=payload)
+            self.assertEqual(created.status_code, 201)
+            stored = await self.repository.get_model_provider_by_id("custom")
+            self.assertEqual(stored.enabled_models, payload["models"])
+            self.assertEqual(stored.api_key, "saved-secret")
+
+            detail = await client.get("/api/models/providers/custom")
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(detail.json()["data"]["models"], [
+                {"model_id": "original", "category": "chat", "capabilities": []},
+            ])
+            self.assertNotIn("saved-secret", detail.text)
+            self.assertNotIn("saved-only", detail.text)
+            self.assertEqual(stored.enabled_models, payload["models"])
+
+            update = {
+                "base_url": payload["base_url"],
+                "embedding_base_url": payload["embedding_base_url"],
+                "rerank_base_url": payload["rerank_base_url"],
+                "is_enabled": False,
+                "models": [{"model_id": "replacement", "metadata": "still-saved-only"}],
+            }
+            saved = await client.put("/api/models/providers/custom", json=update)
+            self.assertEqual(saved.status_code, 200)
+            detail = await client.get("/api/models/providers/custom")
+            self.assertEqual(detail.status_code, 200)
+            self.assertFalse(detail.json()["data"]["is_enabled"])
+            self.assertTrue(detail.json()["data"]["has_api_key"])
+            self.assertEqual(detail.json()["data"]["models"], [
+                {"model_id": "replacement", "category": "chat", "capabilities": []},
+            ])
+            self.assertEqual(stored.enabled_models, update["models"])
+            self.assertEqual(stored.api_key, "saved-secret")
+            self.assertEqual(stored.name, "Custom")
+            self.assertEqual(stored.protocol, "openai_compatible")
+
+            without_key = {key: value for key, value in payload.items() if key != "api_key"}
+            without_key["provider_id"] = "without_key"
+            created = await client.post("/api/models/providers", json=without_key)
+            self.assertEqual(created.status_code, 201)
+            detail = await client.get("/api/models/providers/without_key")
+            self.assertEqual(detail.status_code, 200)
+            self.assertFalse(detail.json()["data"]["has_api_key"])
+            self.assertNotIn("api_key", detail.json()["data"])
+            self.assertEqual((await self.repository.get_model_provider_by_id("without_key")).api_key, "")
+
+            for extra in ({"enabled_models": []}, {"unexpected": True}):
+                with self.subTest(extra=extra):
+                    invalid_create = {key: value for key, value in payload.items() if key != "models"}
+                    invalid_create.update(extra)
+                    rejected = await client.post("/api/models/providers", json=invalid_create)
+                    self.assertEqual(rejected.status_code, 422)
+                    invalid_update = {key: value for key, value in update.items() if key != "models"}
+                    invalid_update.update(extra)
+                    rejected = await client.put("/api/models/providers/custom", json=invalid_update)
+                    self.assertEqual(rejected.status_code, 422)
+            self.assertEqual(stored.enabled_models, update["models"])
 
     async def test_non_admin_can_read_save_discover_and_test_providers_without_key_leak(self):
         await service.ensure_builtin_model_providers(self.db)
@@ -300,10 +568,10 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 self.assertEqual(dup.status_code, 409)
 
                 for bad_payload in (
-                    {**create_payload, "provider_id": "bad/id"},
-                    {**create_payload, "provider_id": "ok_id", "name": "  "},
-                    {**create_payload, "provider_id": "ok_id", "base_url": ""},
-                    {**create_payload, "provider_id": "ok_id", "protocol": "unknown"},
+                    {**create_payload, "provider_id": 123},
+                    {**create_payload, "is_enabled": "true"},
+                    {**create_payload, "models": None},
+                    {**create_payload, "extra_setting": True},
                 ):
                     bad_resp = await client.post("/api/models/providers", json=bad_payload)
                     self.assertEqual(bad_resp.status_code, 422)
@@ -335,10 +603,10 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 self.assertEqual((await client.get("/api/models/providers/custom_claude")).status_code, 404)
                 self.assertEqual((await client.delete("/api/models/providers/custom_claude")).status_code, 404)
 
-    async def test_null_key_rejected(self):
+    async def test_null_key_database_failure_rolls_back(self):
         await self.insert_provider("deepseek")
         await self.db.commit()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "更新模型供应商失败"):
             await service.update_model_provider(
                 self.db,
                 "deepseek",
@@ -346,3 +614,6 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 api_key=None,
                 api_key_provided=True,
             )
+        self.db.rollback.assert_awaited_once()
+        saved = await self.repository.get_model_provider_by_id("deepseek")
+        self.assertEqual(saved.api_key, "secret-key")

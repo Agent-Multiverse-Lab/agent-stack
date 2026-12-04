@@ -13,8 +13,15 @@ const mocks = vi.hoisted(() => ({
   resumeRun: vi.fn(),
   cancelQueued: vi.fn(),
   steerQueued: vi.fn(),
+  continueQueue: vi.fn(),
 }));
 vi.mock("@/api/agent-run", () => ({
+  IDLE_QUEUE_STATE: {
+    status: "idle",
+    paused_reason: null,
+    blocking_run_id: null,
+    can_continue: false,
+  },
   createAgentRun: mocks.createRun,
   consumeAgentRunStream: mocks.consumeStream,
   buildAgentRunStreamUrl: vi.fn(),
@@ -22,6 +29,7 @@ vi.mock("@/api/agent-run", () => ({
   resumeAgentRun: mocks.resumeRun,
   cancelQueuedAgentRunRequest: mocks.cancelQueued,
   steerQueuedAgentRunRequest: mocks.steerQueued,
+  continueThreadQueue: mocks.continueQueue,
 }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -244,14 +252,25 @@ it.each(["enqueue", "steer"] as const)("keeps the active stream when a busy %s r
   expect(mocks.createRun).toHaveBeenLastCalledWith("next", "LeaderAgent", "thread", [], undefined, policy);
 });
 
-it("restores, updates, cancels, and steers persisted queued requests", async () => {
+it("restores, updates, steers, continues paused queue, and evaluates isSteerable", async () => {
   const queued = [
-    { request_id: "req-1", dispatch_policy: "enqueue", queue_seq: 1, content: "Queued item", created_at: start },
+    { request_id: "req-1", dispatch_policy: "enqueue", model_spec: "provider:model", queue_seq: 1, content: "Queued item", created_at: start },
   ];
   const { result } = renderHook(() => useAgentRun());
   act(() => result.current.restoreRunFromThread({ ...detail, queued_requests: queued }));
   expect(result.current.state.queuedRequests).toEqual(queued);
+  expect(result.current.isSteerable()).toBe(true);
 
+  act(() =>
+    result.current.restoreRunFromThread({
+      ...detail,
+      active_run: { ...detail.active_run!, run_type: "resume" },
+      queued_requests: queued,
+    }),
+  );
+  expect(result.current.isSteerable()).toBe(false);
+
+  act(() => result.current.restoreRunFromThread({ ...detail, queued_requests: queued }));
   act(() => result.current.setQueuedRequests((items) => items.filter((item) => item.request_id !== "req-1")));
   expect(result.current.state.queuedRequests).toEqual([]);
 
@@ -265,13 +284,16 @@ it("restores, updates, cancels, and steers persisted queued requests", async () 
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");
 
-  mocks.steerQueued.mockResolvedValueOnce({
-    run_id: "promoted-run", thread_id: "thread", status: "pending",
-    request_id: "req-1", stream_url: "/runs/promoted-run/events",
+  mocks.continueQueue.mockResolvedValueOnce({
+    run_id: "continued-run", thread_id: "thread", status: "pending",
+    request_id: "req-1", model_spec: "provider:model", stream_url: "/runs/continued-run/events",
   });
   await act(async () => {
-    await result.current.steerQueuedRequest("req-1");
+    await result.current.continueQueue("thread");
   });
-  expect(result.current.state.runId).toBe("promoted-run");
-  expect(result.current.state.streamUrl).toBe("/runs/promoted-run/events");
+  expect(mocks.continueQueue).toHaveBeenCalledWith("thread");
+  expect(result.current.state.runId).toBe("continued-run");
+  expect(result.current.state.runType).toBe("chat");
+  expect(result.current.state.streamUrl).toBe("/runs/continued-run/events");
+  expect(result.current.state.continuingQueue).toBe(false);
 });

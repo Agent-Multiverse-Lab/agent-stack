@@ -13,12 +13,32 @@ from server.utils.agent_run_utils import format_agent_run_sse
 
 class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
     def test_request_uses_unified_metadata(self):
+        self.assertIn("model_spec", AgentRunCreateRequest.model_fields)
         self.assertIn("request_metadata", AgentRunCreateRequest.model_fields)
         self.assertNotIn("thread_metadata", AgentRunCreateRequest.model_fields)
         self.assertNotIn("msg_metadata", AgentRunCreateRequest.model_fields)
         self.assertNotIn("attachment_ids", AgentRunCreateRequest.model_fields)
         self.assertNotIn("is_resume", AgentRunCreateRequest.model_fields)
         self.assertNotIn("created_by_run_id", AgentRunCreateRequest.model_fields)
+
+        req = AgentRunCreateRequest(
+            query="你好",
+            agent_id="LeaderAgent",
+            thread_id="thread-1",
+            model_spec="dashscope:qwen3.8-max",
+            request_metadata={"type": "chat", "request_id": "req-1"},
+        )
+        self.assertEqual(req.model_spec, "dashscope:qwen3.8-max")
+
+        for forbidden_key in ("model", "model_spec"):
+            with self.subTest(forbidden_key=forbidden_key):
+                request = AgentRunCreateRequest(
+                    query="你好",
+                    agent_id="LeaderAgent",
+                    thread_id="thread-1",
+                    request_metadata={"type": "chat", forbidden_key: "dashscope:qwen3.8-max"},
+                )
+                self.assertEqual(request.request_metadata[forbidden_key], "dashscope:qwen3.8-max")
 
     def test_format_sse_uses_queue_envelope(self):
         envelope = build_agent_chunk_envolope(
@@ -78,7 +98,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
             agent_status="running",
         )
         repo = SimpleNamespace(
-            get_by_id_for_user=AsyncMock(return_value=sub_run),
+            get_user_run=AsyncMock(return_value=sub_run),
             cascade_cancel_descendants=AsyncMock(return_value=[]),
             request_cancel=AsyncMock(),
         )
@@ -117,7 +137,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
             agent_status="cancelled",
         )
         repo = SimpleNamespace(
-            get_by_id_for_user=AsyncMock(return_value=interrupted_run),
+            get_user_run=AsyncMock(return_value=interrupted_run),
             cascade_cancel_descendants=AsyncMock(return_value=[]),
             request_cancel=AsyncMock(return_value=cancelled_run),
         )
