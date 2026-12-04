@@ -123,8 +123,6 @@ class BaseTitleChunker(ABC):
         """使用 RAGFlow 的 bigram 思路将 PDF outline 映射到块层级。"""
         if not line_records or not document.outlines:
             return None
-        if len(document.outlines) / len(line_records) <= 0.03:
-            return None
 
         candidates = [
             (index, _outline_text(title), max(depth + 1, 1))

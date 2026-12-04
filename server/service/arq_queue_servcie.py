@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -37,7 +37,7 @@ async def enqueue_agent_run(run_id: str) -> None:
 
 
 @asynccontextmanager
-async def subscribe_redis_channel(channel: str) -> AsyncGenerator[PubSub, None]:
+async def subscribe_redis_channel(channel: str) -> AsyncGenerator[PubSub]:
     """订阅信道，并在退出上下文时关闭 PubSub。"""
 
     redis = await get_async_redis_client()

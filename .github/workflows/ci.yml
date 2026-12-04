@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           enable-cache: true
@@ -26,6 +28,16 @@ jobs:
         run: uv sync --frozen --no-dev
       - name: Compile Python sources
         run: uv run --no-sync python -m compileall -q server src
+      - name: Lint Python sources
+        run: uv run --no-sync ruff check server src .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
+      - name: Check repository contracts
+        run: |
+          uv run --no-sync python -m unittest discover -s test -p test_repository_guards.py
+          uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
+          uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
+          uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
+      - name: Check patch whitespace
+        run: git diff --check HEAD^ HEAD
 
   frontend:
     name: Frontend
@@ -42,5 +54,9 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install dependencies
         run: npm ci
+      - name: Lint frontend and validate lint rules
+        run: npm run lint && npm run test:lint
+      - name: Test frontend
+        run: npm test
       - name: Build frontend
         run: npm run build

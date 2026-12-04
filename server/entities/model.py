@@ -1,12 +1,10 @@
 """模型管理 HTTP 请求与响应 Schema。"""
 
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from src.model.utils import resolve_provider_api_key
-
-T = TypeVar("T")
 
 
 class ModelProvider(BaseModel):
@@ -59,7 +57,7 @@ class ProviderModelCatalog(BaseModel):
     models: list[ModelCatalogItem] = Field(default_factory=list)
 
 
-class ModelApiResponse(BaseModel, Generic[T]):
+class ModelApiResponse[T](BaseModel):
     status: Literal["success"] = "success"
     data: T
 

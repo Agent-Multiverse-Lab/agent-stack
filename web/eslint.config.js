@@ -3,6 +3,7 @@ import { globalIgnores } from "eslint/config"
 import globals from "globals"
 import tseslint from "typescript-eslint"
 import reactHooks from "eslint-plugin-react-hooks"
+import repository from "./lint/repository-rules.js"
 
 export default [
   globalIgnores(["**/dist/**", "**/coverage/**"]),
@@ -27,9 +28,12 @@ export default [
     }
   },
   {
-    files: ["src/**/*.{jsx,tsx}"],
-    ignores: ["src/components/ui/**/*.{jsx,tsx}"],
+    files: ["src/**/*.{js,jsx,ts,tsx}"],
+    ignores: ["src/components/ui/**/*.{js,jsx,ts,tsx}"],
+    plugins: { repository },
     rules: {
+      "repository/semantic-colors": "error",
+      "repository/icon-button-name": "error",
       "no-restricted-syntax": [
         "error",
         ...[
@@ -54,6 +58,11 @@ export default [
         }))
       ]
     }
+  },
+  {
+    files: ["src/components/ui/**/*.{ts,tsx}"],
+    plugins: { repository },
+    rules: { "repository/ui-boundary": "error" }
   },
   { plugins: { "react-hooks": reactHooks } }
 ]
