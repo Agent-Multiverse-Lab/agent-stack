@@ -38,10 +38,10 @@ class ResumeRepository:
         self.active_run = None
         self.create_arguments = None
 
-    async def get_by_id_for_user(self, **values):
+    async def get_user_run(self, **values):
         return self.parent if values["uid"] == self.parent.uid else None
 
-    async def get_for_resume_for_update(self, **_values):
+    async def lock_user_run(self, **_values):
         return self.parent
 
     async def get_resume_child(self, _created_by_run_id):

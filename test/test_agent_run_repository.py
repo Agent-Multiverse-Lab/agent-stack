@@ -54,15 +54,15 @@ class AgentRunTerminalTest(unittest.IsolatedAsyncioTestCase):
         }
 
         terminal_message = json.dumps(payload, ensure_ascii=False)
-        result, changed = await repository.set_agent_terminal(
+        terminal = await repository.set_agent_terminal(
             "run-1", worker_id="owner-1",
             status="interrupted",
             error=terminal_message,
             error_type="ask_user",
         )
 
-        self.assertIs(run, result)
-        self.assertTrue(changed)
+        self.assertIs(run, terminal.run)
+        self.assertTrue(terminal.changed)
         self.assertEqual("interrupted", run.agent_status)
         self.assertEqual("test-model", run.run_metadata["model"])
         self.assertEqual(payload, run.run_metadata["interrupt"])
@@ -91,15 +91,15 @@ class AgentRunTerminalTest(unittest.IsolatedAsyncioTestCase):
                 repository = AgentRunRepository(session)  # type: ignore[arg-type]
                 repository._lock_update = AsyncMock(return_value=run)
 
-                result, changed = await repository.set_agent_terminal(
+                terminal = await repository.set_agent_terminal(
                     "run-1", worker_id="owner-1",
                     status=status,
                     error=error,
                     error_type=error_type,
                 )
 
-                self.assertIs(run, result)
-                self.assertTrue(changed)
+                self.assertIs(run, terminal.run)
+                self.assertTrue(terminal.changed)
                 self.assertEqual(status, run.agent_status)
                 self.assertEqual(error, run.error)
                 self.assertEqual(error_type, run.error_type)
@@ -125,13 +125,13 @@ class AgentRunTerminalTest(unittest.IsolatedAsyncioTestCase):
                 repository = AgentRunRepository(session)  # type: ignore[arg-type]
                 repository._lock_update = AsyncMock(return_value=run)
 
-                result, changed = await repository.set_agent_terminal(
+                terminal = await repository.set_agent_terminal(
                     "run-1", worker_id="owner-1",
                     status=status,
                 )
 
-                self.assertIs(run, result)
-                self.assertFalse(changed)
+                self.assertIs(run, terminal.run)
+                self.assertFalse(terminal.changed)
                 self.assertEqual(current_status, run.agent_status)
                 self.assertIsNone(run.finished_at)
                 self.assertEqual(0, session.flush_count)
@@ -194,15 +194,15 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
         for token in ("worker-b:1", "worker-a:1", "worker-a:2"):
             self.assertIsNone(await self.repository.set_running("run-1", worker_id=token))
-        _, changed = await self.repository.set_agent_terminal(
+        terminal = await self.repository.set_agent_terminal(
             "run-1", worker_id="worker-b:1", status="failed",
         )
-        self.assertFalse(changed)
+        self.assertFalse(terminal.changed)
         self.assertEqual(self.run.agent_status, "running")
-        _, changed = await self.repository.set_agent_terminal(
+        terminal = await self.repository.set_agent_terminal(
             "run-1", worker_id="worker-a:1", status="completed",
         )
-        self.assertTrue(changed)
+        self.assertTrue(terminal.changed)
         self.assertEqual(self.run.agent_status, "completed")
 
     async def test_retry_reclaims_with_new_token_and_rejects_old_writes(self):
@@ -215,10 +215,10 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         await self.repository.set_running("run-1", worker_id="worker-a:2")
         self.db.commit()
 
-        _, changed = await self.repository.set_agent_terminal(
+        terminal = await self.repository.set_agent_terminal(
             "run-1", worker_id="worker-a:1", status="failed",
         )
-        self.assertFalse(changed)
+        self.assertFalse(terminal.changed)
         self.assertFalse(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
         with self.assertRaisesRegex(RuntimeError, "归属不匹配"):
             await self.repository.set_output_message(
@@ -236,14 +236,14 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.run.worker_id, "worker-a:1")
         self.assertIsNone(await self.repository.set_running("run-1", worker_id="worker-b:1"))
         for token in (None, "worker-b:1"):
-            _, changed = await self.repository.set_agent_terminal(
+            terminal = await self.repository.set_agent_terminal(
                 "run-1", worker_id=token, status="cancelled",
             )
-            self.assertFalse(changed)
-        _, changed = await self.repository.set_agent_terminal(
+            self.assertFalse(terminal.changed)
+        terminal = await self.repository.set_agent_terminal(
             "run-1", worker_id="worker-a:1", status="cancelled",
         )
-        self.assertTrue(changed)
+        self.assertTrue(terminal.changed)
 
     async def test_cancel_before_claim_and_retry_preserve_cancel_intent(self):
         await self.repository.request_cancel("run-1")
@@ -256,13 +256,13 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_queue_failure_without_token_cannot_modify_claimed_run(self):
         await self.repository.set_running("run-1", worker_id="worker-a:1")
-        _, changed = await self.repository.set_agent_terminal("run-1", status="failed")
-        self.assertFalse(changed)
+        terminal = await self.repository.set_agent_terminal("run-1", status="failed")
+        self.assertFalse(terminal.changed)
         self.assertEqual(self.run.agent_status, "running")
 
     async def test_queue_failure_can_finalize_unclaimed_run(self):
-        _, changed = await self.repository.set_agent_terminal("run-1", status="failed")
-        self.assertTrue(changed)
+        terminal = await self.repository.set_agent_terminal("run-1", status="failed")
+        self.assertTrue(terminal.changed)
         self.assertEqual(self.run.agent_status, "failed")
 
     async def test_subagent_claim_and_stop_check_respect_parent_terminal_status(self):
@@ -339,23 +339,23 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.db.add_all([sub_run, resumed_parent, other_conversation_parent])
         self.db.commit()
 
-        same_run_found = await self.repository.get_child_for_parent(
+        same_run_found = await self.repository.get_subagent_run_for_parent(
             run_id="sub-1",
-            created_by_run_id="run-1",
+            parent_run_id="run-1",
         )
         self.assertIsNotNone(same_run_found)
         self.assertEqual("sub-1", same_run_found.id)
 
-        resumed_found = await self.repository.get_child_for_parent(
+        resumed_found = await self.repository.get_subagent_run_for_parent(
             run_id="sub-1",
-            created_by_run_id="run-resume-1",
+            parent_run_id="run-resume-1",
         )
         self.assertIsNotNone(resumed_found)
         self.assertEqual("sub-1", resumed_found.id)
 
-        other_conv_found = await self.repository.get_child_for_parent(
+        other_conv_found = await self.repository.get_subagent_run_for_parent(
             run_id="sub-1",
-            created_by_run_id="run-other-conv",
+            parent_run_id="run-other-conv",
         )
         self.assertIsNone(other_conv_found)
 

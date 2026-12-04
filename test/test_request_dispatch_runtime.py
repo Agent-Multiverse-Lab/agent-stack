@@ -5,7 +5,7 @@ import json
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -15,6 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from server.service import thread_service
 from src.agents.middlewares import steer_stop_middleware as steer
+from src.database.repositories.agent_run_repository import RunTerminalResult
 
 
 @asynccontextmanager
@@ -95,24 +96,24 @@ class SteerBoundaryTest(unittest.IsolatedAsyncioTestCase):
             check_mock.assert_awaited_once_with("run-1")
 
     async def test_should_stop_for_steer_requires_running_chat_run(self):
-        run_repo = SimpleNamespace(get_by_id=AsyncMock())
+        run_repo = SimpleNamespace(get_run=AsyncMock())
         queue_repo = SimpleNamespace(has_queued_steer_for_thread=AsyncMock(return_value=True))
         with (
             patch.object(steer, "session_context", fake_session),
             patch.object(steer, "AgentRunRepository", return_value=run_repo),
             patch.object(steer, "AgentRunRequestQueueRepository", return_value=queue_repo),
         ):
-            run_repo.get_by_id.return_value = SimpleNamespace(
+            run_repo.get_run.return_value = SimpleNamespace(
                 thread_id="t1", agent_status="running", run_type="resume"
             )
             self.assertFalse(await steer.should_stop_for_steer("run-resume"))
 
-            run_repo.get_by_id.return_value = SimpleNamespace(
+            run_repo.get_run.return_value = SimpleNamespace(
                 thread_id="t1", agent_status="cancel_requested", run_type="chat"
             )
             self.assertFalse(await steer.should_stop_for_steer("run-cancelling"))
 
-            run_repo.get_by_id.return_value = SimpleNamespace(
+            run_repo.get_run.return_value = SimpleNamespace(
                 thread_id="t1", agent_status="running", run_type="chat"
             )
             self.assertTrue(await steer.should_stop_for_steer("run-chat"))
@@ -384,7 +385,10 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
         fake_repo = SimpleNamespace(
             reconcile_expired_leases=AsyncMock(
-                return_value=[SimpleNamespace(id="r1", thread_id="t1", agent_status="failed")]
+                return_value=(
+                    [SimpleNamespace(id="r1", thread_id="t1", agent_status="failed")],
+                    ["sub-expired"],
+                )
             ),
             recover_unclaimed_pending_runs=AsyncMock(
                 return_value=(
@@ -392,9 +396,12 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                     [SimpleNamespace(id="r2", thread_id="t1")],
                 )
             ),
-            last_cascaded_signal_run_ids=[],
             set_agent_terminal=AsyncMock(
-                return_value=(SimpleNamespace(id="r1", thread_id="t1", agent_status="completed"), True)
+                return_value=RunTerminalResult(
+                    run=SimpleNamespace(id="r1", thread_id="t1", agent_status="completed"),
+                    changed=True,
+                    cascaded_signal_run_ids=["sub-terminal"],
+                )
             ),
         )
         with (
@@ -405,11 +412,26 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(),
             ) as dispatch_mock,
             patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
+            patch.object(
+                worker_lease, "publish_agent_run_cancel_signal", AsyncMock()
+            ) as signal_mock,
         ):
-            await worker_lease.reconcile_expired_run_leases(terminate_active=True)
-            enqueue_mock.assert_awaited_once_with("r-pending")
+            reconciled_count = await worker_lease.reconcile_expired_run_leases(terminate_active=True)
+            self.assertEqual(1, reconciled_count)
+            enqueue_mock.assert_not_awaited()
+            signal_mock.assert_awaited_once_with("sub-expired")
             dispatch_mock.assert_not_awaited()
+
+            signal_mock.reset_mock()
+            timed_out_count = await worker_lease.recover_unclaimed_pending_runs()
+            self.assertEqual(1, timed_out_count)
+            enqueue_mock.assert_awaited_once_with("r-pending")
+            signal_mock.assert_not_awaited()
+            dispatch_mock.assert_not_awaited()
+
+            signal_mock.reset_mock()
             await worker_lease.set_run_terminal("r1", status="completed", worker_id="w1")
+            signal_mock.assert_awaited_once_with("sub-terminal")
             dispatch_mock.assert_not_awaited()
 
     async def test_lease_reaper_runs_ready_queue_recovery(self):
@@ -424,16 +446,24 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 raise asyncio.CancelledError
 
         reconcile_mock = AsyncMock()
-        recover_mock = AsyncMock()
+        recover_pending_mock = AsyncMock()
+        recover_ready_mock = AsyncMock()
+        calls = Mock()
+        calls.attach_mock(reconcile_mock, "reconcile")
+        calls.attach_mock(recover_pending_mock, "recover_pending")
+        calls.attach_mock(recover_ready_mock, "recover_ready")
         with (
             patch.object(worker_lifespan.asyncio, "sleep", side_effect=fake_sleep),
             patch.object(worker_lifespan, "reconcile_expired_run_leases", reconcile_mock),
-            patch.object(worker_lifespan, "recover_ready_queued_requests", recover_mock),
+            patch.object(worker_lifespan, "recover_unclaimed_pending_runs", recover_pending_mock),
+            patch.object(worker_lifespan, "recover_ready_queued_requests", recover_ready_mock),
         ):
             with self.assertRaises(asyncio.CancelledError):
                 await worker_lifespan._run_lease_reaper()
-        reconcile_mock.assert_awaited_once()
-        recover_mock.assert_awaited_once()
+        self.assertEqual(
+            [call.reconcile(), call.recover_pending(), call.recover_ready()],
+            calls.mock_calls,
+        )
 
     async def test_process_agent_run_dispatch_on_completed_and_redelivery(self):
         from server.worker.jobs import agent_run as worker_job

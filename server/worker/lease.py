@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -172,30 +173,9 @@ async def _renew_run_lease(run_id: str, worker_id: str) -> bool:
         )
 
 
-async def reconcile_expired_run_leases(*, terminate_active: bool = False) -> int:
-    """把租约过期或启动时残留的 Run 收敛为失败/取消终态，并补投未认领的 pending Run。"""
+async def _publish_cascaded_cancel_signals(signal_run_ids: Sequence[str]) -> None:
+    """去重并依次发布级联取消信号，单条失败不影响其余信号与后续收尾。"""
 
-    signal_run_ids: list[str] = []
-    async with postgres_manager.get_async_session_context() as db:
-        repo = AgentRunRepository(db)
-        runs = await repo.reconcile_expired_leases(
-            terminate_active=terminate_active
-        )
-        signal_run_ids.extend(repo.last_cascaded_signal_run_ids)
-        requeue_runs, timed_out_runs = await repo.recover_unclaimed_pending_runs()
-        if timed_out_runs:
-            signal_run_ids.extend(repo.last_cascaded_signal_run_ids)
-    for run in runs:
-        logger.warning(
-            "Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s",
-            run.id,
-            run.agent_status,
-        )
-    for run in timed_out_runs:
-        logger.warning(
-            "Agent Run 派发超时，已收敛为失败：run_id=%s",
-            run.id,
-        )
     for signal_run_id in sorted(set(signal_run_ids)):
         try:
             await publish_agent_run_cancel_signal(signal_run_id)
@@ -203,12 +183,43 @@ async def reconcile_expired_run_leases(*, terminate_active: bool = False) -> int
             logger.exception(
                 "级联取消子 Agent Run 信号发布失败：run_id=%s", signal_run_id
             )
+
+
+async def reconcile_expired_run_leases(*, terminate_active: bool = False) -> int:
+    """把租约过期或启动时残留的 Run 收敛为失败/取消终态，并级联取消子 Run。"""
+
+    async with postgres_manager.get_async_session_context() as db:
+        agent_run_repo = AgentRunRepository(db)
+        runs, signal_run_ids = await agent_run_repo.reconcile_expired_leases(
+            terminate_active=terminate_active
+        )
+    for run in runs:
+        logger.warning(
+            "Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s",
+            run.id,
+            run.agent_status,
+        )
+    await _publish_cascaded_cancel_signals(signal_run_ids)
+    return len(runs)
+
+
+async def recover_unclaimed_pending_runs() -> int:
+    """补投未认领的 pending Run，并将派发超时的 Run 收敛为 failed。"""
+
+    async with postgres_manager.get_async_session_context() as db:
+        agent_run_repo = AgentRunRepository(db)
+        requeue_runs, timed_out_runs = await agent_run_repo.recover_unclaimed_pending_runs()
+    for run in timed_out_runs:
+        logger.warning(
+            "Agent Run 派发超时，已收敛为失败：run_id=%s",
+            run.id,
+        )
     for run in requeue_runs:
         try:
             await enqueue_agent_run(str(run.id))
         except Exception:
             logger.exception("未认领的 pending Agent Run 重新入队失败：run_id=%s", run.id)
-    return len(runs) + len(timed_out_runs)
+    return len(timed_out_runs)
 
 
 async def release_run_for_retry(run_id: str, *, worker_id: str) -> bool:
@@ -230,25 +241,18 @@ async def set_run_terminal(
     signal_run_ids: list[str] = []
     async with postgres_manager.get_async_session_context() as db:
         agent_run_repo = AgentRunRepository(db)
-        run, changed = await agent_run_repo.set_agent_terminal(
+        terminal = await agent_run_repo.set_agent_terminal(
             run_id,
             status=status,
             worker_id=worker_id,
             error=error,
             error_type=error_type,
         )
-        if changed:
-            signal_run_ids = list(agent_run_repo.last_cascaded_signal_run_ids)
+        signal_run_ids = list(terminal.cascaded_signal_run_ids)
 
-        current_agent_status = str(run.agent_status) if run else None
-    for signal_run_id in signal_run_ids:
-        try:
-            await publish_agent_run_cancel_signal(signal_run_id)
-        except Exception:
-            logger.exception(
-                "级联取消子 Agent Run 信号发布失败：run_id=%s", signal_run_id
-            )
-    return current_agent_status, changed
+        current_agent_status = str(terminal.run.agent_status) if terminal.run else None
+    await _publish_cascaded_cancel_signals(signal_run_ids)
+    return current_agent_status, terminal.changed
 
 
 async def _check_run_stopped(run_id: str, worker_id: str):

@@ -142,7 +142,7 @@ class SubAgentRunService:
     async def get_parent_run(self, *, created_by_run_id: str) -> AgentRun:
         """按父 Agent context 中的 Run ID 查询父 Run。"""
 
-        parent_run = await self.run_repository.get_by_id(created_by_run_id)
+        parent_run = await self.run_repository.get_run(created_by_run_id)
 
         if parent_run is None:
             raise ValueError(f"父 Agent Run 不存在：{created_by_run_id}")
@@ -156,9 +156,9 @@ class SubAgentRunService:
     ) -> SubAgentRunStatus:
         """校验父子 Run 归属并返回子 Agent Run 的数据库生命周期状态。"""
 
-        run = await self.run_repository.get_child_for_parent(
+        run = await self.run_repository.get_subagent_run_for_parent(
             run_id=run_id,
-            created_by_run_id=created_by_run_id,
+            parent_run_id=created_by_run_id,
         )
 
         if run is None:
@@ -178,7 +178,7 @@ class SubAgentRunService:
         # TODO 需要再完善一下，因为目前来说，子 agent 落库的流程还没有梳理清楚， 2026-07-20
 
         try:
-            parent_run = await self.run_repository.get_by_id(created_by_run_id)
+            parent_run = await self.run_repository.get_run(created_by_run_id)
             if parent_run is None:
                 raise ValueError(f"父运行不存在：{created_by_run_id}")
 

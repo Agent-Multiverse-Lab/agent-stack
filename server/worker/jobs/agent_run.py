@@ -58,7 +58,7 @@ async def _get_agent_input_msg(message_id: int | None) -> Message | None:
 async def _get_agent_run(run_id: str):
     async with postgres_manager.get_async_session_context() as db:
         agent_run_repo = AgentRunRepository(db)
-        return await agent_run_repo.get_by_id(run_id)
+        return await agent_run_repo.get_run(run_id)
 
 
 async def finalize_run(

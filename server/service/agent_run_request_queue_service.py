@@ -51,7 +51,7 @@ def is_steerable_run(run: AgentRun | None) -> bool:
 async def should_end_run_for_steer(run_id: str) -> bool:
     """判断当前运行中的 chat Run 是否应在安全点让位给排队中的 steer 请求。"""
     async with session_context() as db:
-        run = await AgentRunRepository(db).get_by_id(run_id)
+        run = await AgentRunRepository(db).get_run(run_id)
         if not is_steerable_run(run):
             return False
         return await AgentRunRequestQueueRepository(db).has_queued_steer_for_thread(
@@ -232,14 +232,14 @@ async def enqueue_committed_run(
         await enqueue(str(run.id))
     except Exception as exc:
         logger.exception("Agent Run 入队失败：run_id=%s", run.id)
-        failed_run, _ = await AgentRunRepository(db).set_agent_terminal(
+        terminal = await AgentRunRepository(db).set_agent_terminal(
             str(run.id),
             status="failed",
             error=f"Agent Run 入队失败：{exc}",
             error_type=type(exc).__name__,
         )
         await db.commit()
-        return failed_run or run
+        return terminal.run or run
     return run
 
 

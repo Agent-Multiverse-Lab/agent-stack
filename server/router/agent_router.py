@@ -423,7 +423,7 @@ async def stream_run_event(
     db: AsyncSession = Depends(get_db),
 ):
     """读取当前用户 Agent Run 的 SSE 事件。"""
-    run = await AgentRunRepository(db).get_by_id_for_user_and_thread(
+    run = await AgentRunRepository(db).get_user_run(
         run_id=run_id,
         uid=current_user.uid,
         thread_id=thread_id,
