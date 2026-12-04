@@ -196,9 +196,10 @@ export function ArtifactCard({
       data-artifact-status={artifact.status}
     >
       <div className="flex min-w-0 items-center gap-1.5 pr-2">
-        <button
+        <Button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-accent/50 disabled:cursor-default disabled:hover:bg-transparent"
+          variant="ghost"
+          className="h-auto min-w-0 flex-1 justify-start gap-2.5 rounded-none border-0 px-3 py-2.5 text-left whitespace-normal hover:bg-accent/50 disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent"
           title={canAct ? `预览 ${artifact.name}` : artifact.name}
           aria-label={`预览 ${artifact.name}`}
           aria-expanded={previewOpen}
@@ -214,7 +215,7 @@ export function ArtifactCard({
               {meta}
             </span>
           </span>
-        </button>
+        </Button>
         <StatusBadge status={artifact.status} />
         <Button
           type="button"

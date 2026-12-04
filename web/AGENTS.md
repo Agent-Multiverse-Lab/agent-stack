@@ -1,24 +1,9 @@
 # Web 开发约定
 
-本目录是 `agent-stack` 的 React + TypeScript + Vite 前端。开发前先阅读根 [AGENTS.md](../AGENTS.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 与 [设计规范](../docs/develop-guides/design.md)。
+本目录是 React/TypeScript 前端，界面产品名为 `AM`（Agent Multiverse）。遵循根 [AGENTS.md](../AGENTS.md)，目录职责、视觉和交互取舍见[设计规范](../docs/develop-guides/design.md)。
 
-## 边界与规范
+- 按实际所有权组织代码：页面专用内容留在 `pages/<feature>/`，跨页面产品组件放在 `components/common/`；需要共享时再提取。
+- 优先组合已有 UI 组件，保持同类操作、主题、加载与错误状态的一致性。权限行为需核对后端契约。
+- 静态规则由 [ESLint 配置](eslint.config.js) 和 [规则实现](lint/repository-rules.js) 检查；交互变化仍需验证真实页面行为。
 
-- 代码按所有权放置：`api/` 负责 HTTP/SSE 请求与协议类型；`pages/<feature>/` 放页面专用组件、Hooks 与类型；`layouts/` 放布局专用组件；跨页面复用的产品组件放入 `components/common/`；`context/` 放跨页面状态。
-- 复用 `web/src/components/ui/` 的 shadcn/ui（Base UI）组件与 `web/src/styles/index.css` 语义主题 token；不把页面请求或领域逻辑放入 `components/ui/`。
-- 不在页面中硬编码品牌色值，也不用 `dark:` 重复维护两套颜色；界面产品名统一为 `AM`（`Agent Multiverse`）。
-- 权限校验由后端最终执行，前端路由与菜单可见性仅提供界面体验约束。
-
-## 验证命令
-
-修改前端代码后，在 `web/` 运行：
-
-```bash
-cd web
-npm run typecheck
-npm run lint
-npm test
-npm run build
-```
-
-路由或交互变化时同步验证对应页面行为，只报告实际执行过的检查结果。
+在 `web/` 运行 `npm run lint`、`npm run test:lint`、`npm test` 和 `npm run build`；构建包含 TypeScript 检查。开发启动见 [README.md](README.md)。

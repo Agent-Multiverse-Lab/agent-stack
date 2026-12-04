@@ -99,7 +99,7 @@ Compose 数据卷默认位于宿主机 `/var/lib/agent-stack/volume/`（通过 `
 
 ## 文档
 
-- [系统架构与代码地图](ARCHITECTURE.md)
+- [系统边界与架构不变量](ARCHITECTURE.md)
 - [开发与部署指南](docs/develop-guides/development.md)
 - [文档与决策规范](docs/develop-guides/documentation-guidelines.md)
 - [贡献规范](CONTRIBUTING.md)

@@ -23,7 +23,6 @@ from server.service.model_message_audit_service import ModelMessageAuditCollecto
 from server.service.tool_message_audit_service import ToolMessageAuditCollector
 from server.utils.auth import AuthenticatedUser
 from server.utils.interrupt_utils import AskHumanPayload, parse_interrupt_questions
-from src.model import get_enabled_model, load_chat_model
 from src.agents import AgentStateDTO, BaseAgent
 from src.agents.base_agent import unpack_data
 from src.database import (
@@ -48,6 +47,7 @@ from src.database.repositories import (
 from src.database.repositories.model_message_audit_repository import (
     ModelMessageAuditRepository,
 )
+from src.model import get_enabled_model, load_chat_model
 from src.storage import get_storage
 from src.storage.minio import ATTACHMENT_BUCKET_NAME
 from src.utils import logger

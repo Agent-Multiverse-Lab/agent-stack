@@ -133,9 +133,10 @@ export function ChunksPanel({ kbId }: { kbId: string }) {
             <ul className="divide-y divide-border">
               {files.map((file) => (
                 <li key={file.file_id}>
-                  <button
+                  <Button
                     type="button"
-                    className={`flex w-full min-w-0 items-start gap-2.5 px-3 py-3 text-left transition-colors hover:bg-accent/50 ${file.file_id === selectedId ? "bg-selection/60" : ""}`}
+                    variant="ghost"
+                    className={`h-auto w-full min-w-0 items-start justify-start gap-2.5 rounded-none border-0 px-3 py-3 text-left whitespace-normal hover:bg-accent/50 ${file.file_id === selectedId ? "bg-selection/60" : ""}`}
                     aria-pressed={file.file_id === selectedId}
                     onClick={() => setSelectedId(file.file_id)}
                   >
@@ -156,7 +157,7 @@ export function ChunksPanel({ kbId }: { kbId: string }) {
                         <span>{formatFileSize(file.file_size)}</span>
                       </span>
                     </span>
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>

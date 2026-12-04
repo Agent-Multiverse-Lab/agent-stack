@@ -19,11 +19,11 @@ def get_session_maker() -> async_sessionmaker[AsyncSession]:
 
 
 @asynccontextmanager
-async def session_context() -> AsyncGenerator[AsyncSession, None]:
+async def session_context() -> AsyncGenerator[AsyncSession]:
     async with postgres_manager.get_async_session_context() as session:
         yield session
 
 
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
+async def get_db() -> AsyncGenerator[AsyncSession]:
     async with session_context() as session:
         yield session
