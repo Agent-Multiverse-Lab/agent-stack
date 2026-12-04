@@ -15,7 +15,10 @@ export function AgentAvatar({ seed, alt = "", className, ...props }: AgentAvatar
     <img
       src={src}
       alt={alt}
-      className={cn("size-8 shrink-0 rounded-[7px] object-cover", className)}
+      className={cn(
+        "size-8 shrink-0 rounded-lg object-cover ring-1 ring-inset ring-foreground/10",
+        className
+      )}
       {...props}
     />
   )

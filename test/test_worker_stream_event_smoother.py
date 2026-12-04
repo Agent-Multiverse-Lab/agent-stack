@@ -6,13 +6,12 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
 from server.service.arq_queue_servcie import RUN_REDIS_TTL_SECONDS
-from server.worker import (
-    AgentRunController,
+from server.worker.jobs.agent_run import finalize_run, process_agent_run
+from server.worker.lease import AgentRunController
+from server.worker.stream import (
     StreamEventSmoother,
-    _cancellable_stream,
-    finalize_run,
+    cancellable_stream,
     map_stream_event,
-    process_agent_run,
     write_end_stream_event,
     write_stream_event,
 )
@@ -35,7 +34,7 @@ class AgentRunControllerTest(unittest.IsolatedAsyncioTestCase):
 
         run_controller = AgentRunController("run-1", worker_id="worker-test")
         with patch(
-            "server.worker.wait_agent_run_cancel_signal",
+            "server.worker.lease.wait_agent_run_cancel_signal",
             new_callable=AsyncMock,
             side_effect=wait_cancel_signal,
         ) as wait_signal:
@@ -43,7 +42,7 @@ class AgentRunControllerTest(unittest.IsolatedAsyncioTestCase):
             try:
                 next_chunk = asyncio.create_task(
                     anext(
-                        _cancellable_stream(
+                        cancellable_stream(
                             stream(),
                             run_controller=run_controller,
                         )
@@ -71,7 +70,7 @@ class AgentRunControllerTest(unittest.IsolatedAsyncioTestCase):
 
         run_controller = AgentRunController("run-1", worker_id="worker-test")
         with patch(
-            "server.worker.wait_agent_run_cancel_signal",
+            "server.worker.lease.wait_agent_run_cancel_signal",
             new_callable=AsyncMock,
             side_effect=wait_cancel_signal,
         ) as wait_signal:
@@ -119,11 +118,11 @@ class StreamEventSmootherTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.worker.StreamEventSmoother.calculate_character_count",
+                "server.worker.stream.StreamEventSmoother.calculate_character_count",
                 side_effect=(2, 1, 1, 1),
             ),
             patch(
-                "server.worker.write_stream_event",
+                "server.worker.stream.write_stream_event",
                 new_callable=AsyncMock,
             ) as write_event,
         ):
@@ -199,7 +198,7 @@ class StreamEventSmootherTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with patch(
-            "server.worker.write_stream_event",
+            "server.worker.stream.write_stream_event",
             new_callable=AsyncMock,
         ) as write_event:
             await smoother.append(chunk, "thread-1")
@@ -221,7 +220,7 @@ class StreamEventSmootherTest(unittest.IsolatedAsyncioTestCase):
         second = {"status": "loading", "response": "b"}
 
         with patch(
-            "server.worker.write_stream_event",
+            "server.worker.stream.write_stream_event",
             new_callable=AsyncMock,
         ) as write_event:
             await smoother.append(first, "thread-1")
@@ -240,7 +239,7 @@ class WorkerStreamWriterTest(unittest.IsolatedAsyncioTestCase):
     async def test_write_stream_event_forwards_payload(self) -> None:
         payload = {"status": "running"}
         with patch(
-            "server.worker.write_agent_run_stream_event",
+            "server.worker.stream.write_agent_run_stream_event",
             new_callable=AsyncMock,
             return_value="1-0",
         ) as write_event:
@@ -264,7 +263,7 @@ class WorkerStreamWriterTest(unittest.IsolatedAsyncioTestCase):
     async def test_write_end_stream_event_writes_same_payload(self) -> None:
         payload = {"status": "completed", "result": "done"}
         with patch(
-            "server.worker.write_stream_event",
+            "server.worker.stream.write_stream_event",
             new_callable=AsyncMock,
             return_value="2-0",
         ) as write_event:
@@ -305,11 +304,11 @@ class AgentRunFinalizationTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 side_effect=set_terminal,
             ),
-            patch("server.worker.write_stream_event", side_effect=write_event),
-            patch("server.worker.write_end_stream_event", side_effect=write_end),
+            patch("server.worker.jobs.agent_run.write_stream_event", side_effect=write_event),
+            patch("server.worker.jobs.agent_run.write_end_stream_event", side_effect=write_end),
         ):
             result = await finalize_run(
                 "parent-run", worker_id="owner-1",
@@ -334,16 +333,16 @@ class AgentRunFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_run_uses_unified_terminal_path(self) -> None:
         with (
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 new_callable=AsyncMock,
                 return_value=("failed", True),
             ) as set_terminal,
             patch(
-                "server.worker.write_end_stream_event",
+                "server.worker.jobs.agent_run.write_end_stream_event",
                 new_callable=AsyncMock,
             ) as write_end_event,
             patch(
-                "server.worker.clear_agent_run_cancel_signal",
+                "server.worker.jobs.agent_run.clear_agent_run_cancel_signal",
                 new_callable=AsyncMock,
             ) as clear_cancel,
         ):
@@ -375,16 +374,16 @@ class AgentRunFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_run_writes_end_and_clears_signal(self) -> None:
         with (
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 new_callable=AsyncMock,
                 return_value=("cancelled", True),
             ) as set_terminal,
             patch(
-                "server.worker.write_end_stream_event",
+                "server.worker.jobs.agent_run.write_end_stream_event",
                 new_callable=AsyncMock,
             ) as write_end_event,
             patch(
-                "server.worker.clear_agent_run_cancel_signal",
+                "server.worker.jobs.agent_run.clear_agent_run_cancel_signal",
                 new_callable=AsyncMock,
             ) as clear_cancel,
         ):
@@ -411,12 +410,12 @@ class AgentRunFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def test_unchanged_terminal_run_does_not_write_end(self) -> None:
         with (
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 new_callable=AsyncMock,
                 return_value=("completed", False),
             ),
             patch(
-                "server.worker.write_end_stream_event",
+                "server.worker.jobs.agent_run.write_end_stream_event",
                 new_callable=AsyncMock,
             ) as write_end_event,
         ):
@@ -433,7 +432,7 @@ class AgentRunFinalizationTest(unittest.IsolatedAsyncioTestCase):
 class AgentRunPreStreamFailureTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         claim = patch(
-            "server.worker.set_run_running",
+            "server.worker.jobs.agent_run.set_run_running",
             new_callable=AsyncMock,
             return_value=SimpleNamespace(agent_status="running"),
         )
@@ -465,25 +464,25 @@ class AgentRunPreStreamFailureTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.worker._get_agent_run",
+                "server.worker.jobs.agent_run._get_agent_run",
                 new_callable=AsyncMock,
                 return_value=agent_run,
             ),
             patch(
-                "server.worker._get_agent_input_msg",
+                "server.worker.jobs.agent_run._get_agent_input_msg",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 new_callable=AsyncMock,
             ) as set_terminal,
             patch(
-                "server.worker.finalize_run",
+                "server.worker.jobs.agent_run.finalize_run",
                 new_callable=AsyncMock,
             ) as finalizer,
             patch(
-                "server.worker.write_end_stream_event",
+                "server.worker.jobs.agent_run.write_end_stream_event",
                 new_callable=AsyncMock,
             ) as write_end,
         ):
@@ -502,25 +501,25 @@ class AgentRunPreStreamFailureTest(unittest.IsolatedAsyncioTestCase):
     async def test_missing_user_sets_failed_without_finalizer(self) -> None:
         with (
             patch(
-                "server.worker._get_agent_run",
+                "server.worker.jobs.agent_run._get_agent_run",
                 new_callable=AsyncMock,
                 return_value=self._agent_run(),
             ),
             patch(
-                "server.worker._get_user",
+                "server.worker.jobs.agent_run._get_user",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 new_callable=AsyncMock,
             ) as set_terminal,
             patch(
-                "server.worker.finalize_run",
+                "server.worker.jobs.agent_run.finalize_run",
                 new_callable=AsyncMock,
             ) as finalizer,
             patch(
-                "server.worker.write_end_stream_event",
+                "server.worker.jobs.agent_run.write_end_stream_event",
                 new_callable=AsyncMock,
             ) as write_end,
         ):
@@ -539,34 +538,34 @@ class AgentRunPreStreamFailureTest(unittest.IsolatedAsyncioTestCase):
     async def test_pre_stream_cancel_sets_terminal_without_end(self) -> None:
         with (
             patch(
-                "server.worker._get_agent_run",
+                "server.worker.jobs.agent_run._get_agent_run",
                 new_callable=AsyncMock,
                 return_value=self._agent_run(),
             ),
             patch(
-                "server.worker._get_user",
+                "server.worker.jobs.agent_run._get_user",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(uid="user-1"),
             ),
             patch(
-                "server.worker.set_run_running",
+                "server.worker.jobs.agent_run.set_run_running",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(agent_status="cancel_requested"),
             ),
             patch(
-                "server.worker.set_run_terminal",
+                "server.worker.jobs.agent_run.set_run_terminal",
                 new_callable=AsyncMock,
             ) as set_terminal,
             patch(
-                "server.worker.clear_agent_run_cancel_signal",
+                "server.worker.jobs.agent_run.clear_agent_run_cancel_signal",
                 new_callable=AsyncMock,
             ) as clear_cancel,
             patch(
-                "server.worker.finalize_run",
+                "server.worker.jobs.agent_run.finalize_run",
                 new_callable=AsyncMock,
             ) as finalizer,
             patch(
-                "server.worker.write_end_stream_event",
+                "server.worker.jobs.agent_run.write_end_stream_event",
                 new_callable=AsyncMock,
             ) as write_end,
         ):
@@ -644,64 +643,64 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.worker._get_agent_run",
+                "server.worker.jobs.agent_run._get_agent_run",
                 new_callable=AsyncMock,
                 return_value=agent_run,
             ),
             patch(
-                "server.worker._get_user",
+                "server.worker.jobs.agent_run._get_user",
                 new_callable=AsyncMock,
                 return_value=user,
             ),
             patch(
-                "server.worker.set_run_running",
+                "server.worker.jobs.agent_run.set_run_running",
                 new_callable=AsyncMock,
                 return_value=running_run,
             ),
             patch(
-                "server.worker.resume_agent_response",
+                "server.worker.jobs.agent_run.resume_agent_response",
                 side_effect=lambda **kwargs: stream_response(**kwargs),
             ),
-            patch("server.worker._cancellable_stream", new=passthrough_stream),
+            patch("server.worker.jobs.agent_run.cancellable_stream", new=passthrough_stream),
             patch(
-                "server.worker.postgres_manager.get_async_session_context",
+                "server.worker.jobs.agent_run.postgres_manager.get_async_session_context",
                 side_effect=session_context,
             ),
-            patch("server.worker.set_run_terminal", side_effect=set_terminal),
-            patch("server.worker.finalize_run", wraps=finalize_run) as finalizer,
-            patch("server.worker.write_stream_event", side_effect=write_event),
-            patch("server.worker.write_end_stream_event", side_effect=write_end),
+            patch("server.worker.jobs.agent_run.set_run_terminal", side_effect=set_terminal),
+            patch("server.worker.jobs.agent_run.finalize_run", wraps=finalize_run) as finalizer,
+            patch("server.worker.jobs.agent_run.write_stream_event", side_effect=write_event),
+            patch("server.worker.jobs.agent_run.write_end_stream_event", side_effect=write_end),
             patch(
-                "server.worker.dispatch_next_queued_request",
+                "server.worker.jobs.agent_run.dispatch_next_queued_request",
                 new_callable=AsyncMock,
             ),
             patch(
-                "server.worker.clear_agent_run_cancel_signal",
+                "server.worker.jobs.agent_run.clear_agent_run_cancel_signal",
                 new_callable=AsyncMock,
             ),
             patch(
-                "server.worker.has_agent_run_cancel_signal",
+                "server.worker.lease.has_agent_run_cancel_signal",
                 new_callable=AsyncMock,
                 return_value=False,
             ),
             patch(
-                "server.worker._check_run_stopped",
+                "server.worker.lease._check_run_stopped",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(stopped=False, reason=None),
             ),
-            patch("server.worker.AgentRunController.start"),
+            patch("server.worker.jobs.agent_run.AgentRunController.start"),
             patch(
-                "server.worker.AgentRunController.has_cancel_signal",
+                "server.worker.jobs.agent_run.AgentRunController.has_cancel_signal",
                 new_callable=AsyncMock,
                 return_value=has_cancel_signal,
             ),
             patch(
-                "server.worker.AgentRunController.is_cancelled",
+                "server.worker.jobs.agent_run.AgentRunController.is_cancelled",
                 new_callable=AsyncMock,
                 return_value=has_cancel_signal,
             ),
             patch(
-                "server.worker.AgentRunController.close",
+                "server.worker.jobs.agent_run.AgentRunController.close",
                 new_callable=AsyncMock,
             ),
         ):

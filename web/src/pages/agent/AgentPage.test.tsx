@@ -427,6 +427,10 @@ it("renders the top header with the Agent title, switches between Agents and Mod
   fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
   const providerDialog = await screen.findByRole("dialog", { name: "DeepSeek" })
   expect(within(providerDialog).getByLabelText("API Key")).toBeTruthy()
+  expect(within(providerDialog).getByRole("button", { name: "Test model connection" })).toBeTruthy()
+  expect(within(providerDialog).queryByLabelText("Embedding Base URL")).toBeNull()
+  fireEvent.click(within(providerDialog).getByRole("button", { name: "Advanced endpoints" }))
+  expect(await within(providerDialog).findByLabelText("Embedding Base URL")).toBeTruthy()
   fireEvent.click(within(providerDialog).getByRole("button", { name: "Cancel" }))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 
