@@ -4,7 +4,10 @@ import src.agents.buildin as agent
 from server.service.agent_run_request_queue_service import (
     recover_ready_queued_requests,
 )
-from server.worker.lease import reconcile_expired_run_leases
+from server.worker.lease import (
+    reconcile_expired_run_leases,
+    recover_unclaimed_pending_runs,
+)
 from src.agents.backends.sandbox import init_sandbox_provider, shutdown_sandbox_provider
 from src.agents.library.leader import LEADER_AGENT
 from src.agents.library.subagents import SUBAGENTS
@@ -57,6 +60,7 @@ async def worker_startup(ctx) -> None:
         await postgres_manager.setup_langgraph_persistence()
         await ensure_agents_exist()
         await reconcile_expired_run_leases(terminate_active=True)
+        await recover_unclaimed_pending_runs()
         await recover_ready_queued_requests()
         ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper())
     except Exception:
@@ -84,6 +88,7 @@ async def _run_lease_reaper() -> None:
         await asyncio.sleep(LEASE_REAPER_INTERVAL_SECONDS)
         try:
             await reconcile_expired_run_leases()
+            await recover_unclaimed_pending_runs()
             await recover_ready_queued_requests()
         except asyncio.CancelledError:
             raise

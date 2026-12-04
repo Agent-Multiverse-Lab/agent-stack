@@ -475,7 +475,7 @@ class AgentSubagentMigrationTest(unittest.TestCase):
 class AgentResultWaitTest(unittest.IsolatedAsyncioTestCase):
     async def test_wait_uses_sql_terminal_state_and_advances_event_cursor(self):
         repository = SimpleNamespace(
-            get_by_id_for_user=AsyncMock(
+            get_user_run=AsyncMock(
                 side_effect=[
                     SimpleNamespace(agent_status="running", error=None),
                     SimpleNamespace(agent_status="running", error=None),
@@ -492,10 +492,10 @@ class AgentResultWaitTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await agent_run_service.wait_agent_run_result("child-1", "user-1"), "verified result")
         self.assertEqual(events.await_args_list[1].kwargs["after_id"], "1-0")
         result.assert_awaited_once_with(current_uid="user-1", run_id="child-1")
-        self.assertEqual(repository.get_by_id_for_user.await_args.kwargs["uid"], "user-1")
+        self.assertEqual(repository.get_user_run.await_args.kwargs["uid"], "user-1")
 
     async def test_failure_timeout_and_cancellation_do_not_become_completed(self):
-        repository = SimpleNamespace(get_by_id_for_user=AsyncMock(return_value=SimpleNamespace(agent_status="failed", error="failed task")))
+        repository = SimpleNamespace(get_user_run=AsyncMock(return_value=SimpleNamespace(agent_status="failed", error="failed task")))
         with (
             patch.object(agent_run_service, "session_context", fake_session),
             patch.object(agent_run_service, "AgentRunRepository", return_value=repository),
@@ -503,7 +503,7 @@ class AgentResultWaitTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 await agent_run_service.wait_agent_run_result("child-1", "user-1")
-            repository.get_by_id_for_user.return_value = SimpleNamespace(agent_status="running", error=None)
+            repository.get_user_run.return_value = SimpleNamespace(agent_status="running", error=None)
             with self.assertRaises(AgentRunTimeOut):
                 await agent_run_service.wait_agent_run_result("child-1", "user-1", time_out=0)
             with self.assertRaises(asyncio.CancelledError):

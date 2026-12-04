@@ -98,7 +98,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
             agent_status="running",
         )
         repo = SimpleNamespace(
-            get_by_id_for_user=AsyncMock(return_value=sub_run),
+            get_user_run=AsyncMock(return_value=sub_run),
             cascade_cancel_descendants=AsyncMock(return_value=[]),
             request_cancel=AsyncMock(),
         )
@@ -137,7 +137,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
             agent_status="cancelled",
         )
         repo = SimpleNamespace(
-            get_by_id_for_user=AsyncMock(return_value=interrupted_run),
+            get_user_run=AsyncMock(return_value=interrupted_run),
             cascade_cancel_descendants=AsyncMock(return_value=[]),
             request_cancel=AsyncMock(return_value=cancelled_run),
         )

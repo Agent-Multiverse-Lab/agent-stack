@@ -222,7 +222,7 @@ async def get_thread_detail(
         }
     )
     run_repository = AgentRunRepository(db)
-    runs = await run_repository.get_by_ids_for_conversation(
+    runs = await run_repository.get_conversation_runs(
         run_ids=run_ids,
         conversation_id=int(conversation.id),
     )
@@ -999,10 +999,10 @@ async def save_partial_message(
                 worker_id=worker_id,
             )
             if interrupt_run:
-                terminal_run, changed = await run_repo.set_agent_terminal(
+                terminal = await run_repo.set_agent_terminal(
                     run_id, status="interrupted", worker_id=worker_id
                 )
-                if terminal_run is None or not changed:
+                if terminal.run is None or not terminal.changed:
                     raise ValueError(
                         "AgentRun 部分输出已写入但 interrupted 终态未能在同一事务提交"
                     )

@@ -22,7 +22,7 @@ def _last_message_has_tool_calls(state: object) -> bool:
 async def should_stop_for_steer(run_id: str) -> bool:
     """仅当当前 Run 是运行中的主会话 chat Run 且线程有待执行 steer 时返回 True。"""
     async with session_context() as db:
-        run = await AgentRunRepository(db).get_by_id(run_id)
+        run = await AgentRunRepository(db).get_run(run_id)
         if (
             run is None
             or str(run.agent_status) != "running"

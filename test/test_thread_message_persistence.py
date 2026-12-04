@@ -14,7 +14,10 @@ from sqlalchemy.orm import configure_mappers
 
 from server.entities.thread import ThreadMessageResponse
 from src.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall, User
-from src.database.repositories.agent_run_repository import AgentRunRepository
+from src.database.repositories.agent_run_repository import (
+    AgentRunRepository,
+    RunTerminalResult,
+)
 from src.database.repositories.conversation_repository import (
     ConversationRepository,
 )
@@ -182,7 +185,13 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         save_tool.assert_not_awaited()
         db.commit.assert_not_awaited()
 
-    def _partial_repository(self, message=None, *, lock_error=None, terminal=(None, False)):
+    def _partial_repository(
+        self,
+        message=None,
+        *,
+        lock_error=None,
+        terminal: RunTerminalResult | None = None,
+    ):
         run_repo = SimpleNamespace(
             lock_output_persistence=(
                 AsyncMock(side_effect=lock_error)
@@ -190,7 +199,9 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
                 else AsyncMock(return_value=SimpleNamespace(id="run-1"))
             ),
             set_output_message=AsyncMock(),
-            set_agent_terminal=AsyncMock(return_value=terminal),
+            set_agent_terminal=AsyncMock(
+                return_value=terminal or RunTerminalResult(None, False)
+            ),
         )
         conv_repo = SimpleNamespace(
             session=SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock()),
@@ -245,7 +256,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
     async def test_partial_message_interrupt_run_commits_terminal_in_same_transaction(self) -> None:
         message = SimpleNamespace(id=13)
         run_repo, conv_repo = self._partial_repository(
-            message, terminal=(SimpleNamespace(id="run-1"), True),
+            message, terminal=RunTerminalResult(SimpleNamespace(id="run-1"), True),
         )
         with patch.object(thread_service, "AgentRunRepository", return_value=run_repo):
             await thread_service.save_partial_message(
@@ -263,7 +274,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_partial_message_interrupt_run_requires_terminal_commit(self) -> None:
         run_repo, conv_repo = self._partial_repository(
-            SimpleNamespace(id=14), terminal=(SimpleNamespace(id="run-1"), False),
+            SimpleNamespace(id=14), terminal=RunTerminalResult(SimpleNamespace(id="run-1"), False),
         )
         with patch.object(thread_service, "AgentRunRepository", return_value=run_repo):
             with self.assertRaises(ValueError):
