@@ -38,10 +38,10 @@ class ResumeRepository:
         self.active_run = None
         self.create_arguments = None
 
-    async def get_by_id_for_user(self, **values):
+    async def get_user_run(self, **values):
         return self.parent if values["uid"] == self.parent.uid else None
 
-    async def get_for_resume_for_update(self, **_values):
+    async def lock_user_run(self, **_values):
         return self.parent
 
     async def get_resume_child(self, _created_by_run_id):
@@ -394,7 +394,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
 
 class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
     async def run_stream(self, chunks, cancelled=False):
-        from server import worker
+        from server.worker.jobs import agent_run as worker_job
 
         run = SimpleNamespace(agent_status="pending", uid="user-1", agent_id="LeaderAgent",
                               request_id="request-1", thread_id="thread-1", run_type="resume",
@@ -420,8 +420,8 @@ class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
             "AgentRunController": Mock(return_value=controller), "resume_agent_response": stream,
             "finalize_run": finalize, "write_stream_event": AsyncMock(), "write_end_stream_event": AsyncMock(),
         }
-        with patch.multiple(worker, **patches), patch.object(worker.postgres_manager, "get_async_session_context", session):
-            await worker.process_agent_run({"worker_id": "worker-test"}, "resume-run")
+        with patch.multiple(worker_job, **patches), patch.object(worker_job.postgres_manager, "get_async_session_context", session):
+            await worker_job.process_agent_run({"worker_id": "worker-test"}, "resume-run")
         controller.close.assert_awaited_once()
         return finalize, patches["write_end_stream_event"]
 

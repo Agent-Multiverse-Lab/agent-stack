@@ -63,7 +63,7 @@ async def create_resume_agent_run(
     run_metadata["request_id"] = request_id
 
     agent_run_repo = AgentRunRepository(db)
-    owned_parent = await agent_run_repo.get_by_id_for_user(
+    owned_parent = await agent_run_repo.get_user_run(
         run_id=interrupted_run_id,
         uid=str(current_user.uid),
     )
@@ -82,7 +82,7 @@ async def create_resume_agent_run(
     if conversation is None:
         raise LookupError("当前会话不存在或已删除")
 
-    parent = await agent_run_repo.get_for_resume_for_update(
+    parent = await agent_run_repo.lock_user_run(
         run_id=interrupted_run_id,
         uid=str(current_user.uid),
         thread_id=thread_id,
@@ -169,15 +169,15 @@ async def create_resume_agent_run(
         await enqueue_agent_run(str(resume_run.id))
     except Exception as exc:
         logger.exception("Resume Agent Run 入队失败：run_id=%s", resume_run.id)
-        failed_run, _ = await agent_run_repo.set_agent_terminal(
+        terminal = await agent_run_repo.set_agent_terminal(
             str(resume_run.id),
             status="failed",
             error=f"Resume Agent Run 入队失败：{exc}",
             error_type=type(exc).__name__,
         )
         await db.commit()
-        if failed_run is not None:
-            resume_run = failed_run
+        if terminal.run is not None:
+            resume_run = terminal.run
     return resume_run
 
 async def load_agent_run_result(run_id: str, uid: str):
@@ -190,7 +190,7 @@ async def wait_agent_run_result(run_id: str, uid: str, time_out: float = 600) ->
     after_id = "0-0"
     while True:
         async with session_context() as db:
-            run = await AgentRunRepository(db).get_by_id_for_user(run_id=run_id, uid=uid)
+            run = await AgentRunRepository(db).get_user_run(run_id=run_id, uid=uid)
             if run is None:
                 raise ValueError(f"Agent Run 不存在或不属于当前用户：{run_id}")
             status = str(run.agent_status)
@@ -286,7 +286,7 @@ async def get_agent_run_result(
     """按当前用户和 Run ID 从数据库读取最终 Agent 消息。"""
 
     async with session_context() as db:
-        run = await AgentRunRepository(db).get_by_id_for_user(
+        run = await AgentRunRepository(db).get_user_run(
             run_id=run_id,
             uid=current_uid,
         )
@@ -307,7 +307,7 @@ async def stream_agent_run_events(
     thread_id: str,
 ) -> AsyncIterator[str]:
     async with session_context() as db:
-        run = await AgentRunRepository(db).get_by_id_for_user_and_thread(
+        run = await AgentRunRepository(db).get_user_run(
             run_id=run_id,
             uid=current_uid,
             thread_id=thread_id,
@@ -329,7 +329,7 @@ async def stream_agent_run_events(
 
         # Redis Stream 可能尚未创建、已经过期，或漏掉了终态事件；此时以数据库为准收口 SSE。
         async with session_context() as db:
-            run = await AgentRunRepository(db).get_by_id_for_user_and_thread(
+            run = await AgentRunRepository(db).get_user_run(
                 run_id=run_id,
                 uid=current_uid,
                 thread_id=thread_id,
@@ -447,7 +447,7 @@ async def request_cancel_agent_run(
 
     signal_run_ids: list[str] = []
     run_repository = AgentRunRepository(db)
-    run = await run_repository.get_by_id_for_user(
+    run = await run_repository.get_user_run(
         run_id=run_id,
         uid=current_uid,
     )
@@ -456,23 +456,8 @@ async def request_cancel_agent_run(
     if not allow_subagent and str(getattr(run, "run_type", "chat")) == "subagent":
         raise AgentRunConflictError("子智能体运行不支持直接取消，请取消父智能体运行")
 
-    if hasattr(run_repository, "cascade_cancel_descendants"):
-        child_signal_ids = await run_repository.cascade_cancel_descendants(
-            [run_id]
-        )
-        signal_run_ids.extend(child_signal_ids)
-    else:
-        child_runs = await run_repository.list_active_child_runs(
-            created_by_run_id=run_id,
-            uid=current_uid,
-        )
-        for child_run in child_runs:
-            child_run = await run_repository.request_cancel(str(child_run.id))
-            if (
-                child_run is not None
-                and str(child_run.agent_status) == "cancel_requested"
-            ):
-                signal_run_ids.append(str(child_run.id))
+    child_signal_ids = await run_repository.cascade_cancel_descendants([run_id])
+    signal_run_ids.extend(child_signal_ids)
 
     run = await run_repository.request_cancel(run_id)
     if run is None:

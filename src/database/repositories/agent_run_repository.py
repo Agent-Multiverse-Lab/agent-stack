@@ -1,6 +1,6 @@
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select, update
@@ -38,6 +38,15 @@ class RunStopState:
     execution_id: str | None = None
 
 
+@dataclass(frozen=True)
+class RunTerminalResult:
+    """Agent Run 写入终态的结果，显式携带级联取消信号目标。"""
+
+    run: AgentRun | None
+    changed: bool
+    cascaded_signal_run_ids: list[str] = field(default_factory=list)
+
+
 def _as_utc(value: datetime) -> datetime:
     """把 SQLite 取出的 naive 时间按 UTC 处理，便于与 aware 时间比较。"""
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
@@ -56,9 +65,9 @@ class AgentRunRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
         self.agent_run_execution_repo = AgentRunExecutionRepository(session)
-        self.last_cascaded_signal_run_ids: list[str] = []
 
-    async def get_by_id(self, run_id: str) -> AgentRun | None:
+    async def get_run(self, run_id: str) -> AgentRun | None:
+        """按主键查询 Agent Run（仅供内部运行态使用，不校验用户归属与软删除）。"""
         result = await self.session.execute(
             select(AgentRun)
             .where(AgentRun.id == run_id)
@@ -90,13 +99,13 @@ class AgentRunRepository:
         await self.session.flush()
         return run
 
-    async def get_child_for_parent(
+    async def get_subagent_run_for_parent(
         self,
         *,
         run_id: str,
-        created_by_run_id: str,
+        parent_run_id: str,
     ) -> AgentRun | None:
-        """按父运行作用域查询子运行，并校验父子用户归属一致。"""
+        """按父 Run 同会话作用域（兼容 resume 后的新父 Run）查询子 Agent Run，并校验用户归属一致。"""
 
         creator_run = aliased(AgentRun)
         current_parent_run = aliased(AgentRun)
@@ -109,7 +118,7 @@ class AgentRunRepository:
             )
             .where(
                 AgentRun.id == run_id,
-                current_parent_run.id == created_by_run_id,
+                current_parent_run.id == parent_run_id,
                 AgentRun.uid == creator_run.uid,
                 creator_run.uid == current_parent_run.uid,
                 AgentRun.run_type == "subagent",
@@ -117,29 +126,6 @@ class AgentRunRepository:
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
-
-    async def list_active_child_runs(
-        self,
-        *,
-        created_by_run_id: str,
-        uid: str,
-    ) -> list[AgentRun]:
-        """列出当前用户指定主 Run 下尚未结束的直接子 Agent Run。"""
-
-        result = await self.session.execute(
-            select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
-            .where(
-                AgentRun.created_by_run_id == created_by_run_id,
-                AgentRun.uid == uid,
-                Conversation.uid == uid,
-                AgentRun.run_type == "subagent",
-                AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES),
-                Conversation.deleted_at.is_(None),
-            )
-            .execution_options(populate_existing=True)
-        )
-        return list(result.scalars().all())
 
     async def create_run(
         self,
@@ -174,51 +160,34 @@ class AgentRunRepository:
         await self.session.flush()
         return run
 
-    async def get_by_id_for_user(
+    async def get_user_run(
         self,
         *,
         run_id: str,
         uid: str,
+        thread_id: str | None = None,
     ) -> AgentRun | None:
-        """按运行 ID 和用户归属查询 Agent Run。"""
+        """按用户归属查询未软删会话中的 Agent Run；传入 thread_id 时同时校验会话一致。"""
 
+        conditions = [
+            AgentRun.id == run_id,
+            AgentRun.uid == uid,
+            Conversation.uid == uid,
+            Conversation.deleted_at.is_(None),
+        ]
+        if thread_id is not None:
+            conditions.extend(
+                [AgentRun.thread_id == thread_id, Conversation.thread_id == thread_id]
+            )
         result = await self.session.execute(
             select(AgentRun)
             .join(Conversation, Conversation.id == AgentRun.conversation_id)
-            .where(
-                AgentRun.id == run_id,
-                AgentRun.uid == uid,
-                Conversation.uid == uid,
-                Conversation.deleted_at.is_(None),
-            )
+            .where(*conditions)
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
-    async def get_by_id_for_user_and_thread(
-        self,
-        *,
-        run_id: str,
-        uid: str,
-        thread_id: str,
-    ) -> AgentRun | None:
-        """查询属于当前用户和会话的 Agent Run。"""
-        result = await self.session.execute(
-            select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
-            .where(
-                AgentRun.id == run_id,
-                AgentRun.uid == uid,
-                AgentRun.thread_id == thread_id,
-                Conversation.uid == uid,
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
-            )
-            .execution_options(populate_existing=True)
-        )
-        return result.scalar_one_or_none()
-
-    async def get_by_ids_for_conversation(
+    async def get_conversation_runs(
         self,
         *,
         run_ids: Sequence[str],
@@ -274,20 +243,6 @@ class AgentRunRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_open_execution(
-        self,
-        run_id: str,
-        *,
-        worker_id: str | None = None,
-        for_update: bool = False,
-    ):
-        """读取 Run 当前开放的 execution；供 worker/管理路径复用。"""
-        return await self.agent_run_execution_repo.open(
-            run_id,
-            worker_id=worker_id,
-            for_update=for_update,
-        )
-
     async def check_run_stopped(
         self,
         run_id: str,
@@ -305,7 +260,7 @@ class AgentRunRepository:
         if not worker_id.strip():
             raise ValueError("worker_id 不能为空")
         current_time = now or datetime.now(UTC)
-        run = await self.get_by_id(run_id)
+        run = await self.get_run(run_id)
         if run is None:
             return RunStopState(True, "not_found")
         if str(run.agent_status) in AGENT_RUN_TERMINAL_STATUSES:
@@ -322,7 +277,7 @@ class AgentRunRepository:
         if str(getattr(run, "run_type", "chat")) == "subagent":
             created_by_run_id = getattr(run, "created_by_run_id", None)
             parent_run = (
-                await self.get_by_id(str(created_by_run_id))
+                await self.get_run(str(created_by_run_id))
                 if created_by_run_id
                 else None
             )
@@ -332,28 +287,24 @@ class AgentRunRepository:
                 return RunStopState(True, "cancel_requested", execution.id)
         return RunStopState(False, None, execution.id)
 
-    async def is_run_stopped(
+    async def _lock_owned_run(
         self,
         run_id: str,
         *,
         worker_id: str,
-        now: datetime | None = None,
-    ) -> bool:
-        """`check_run_stopped` 的布尔便捷入口。"""
-        return (await self.check_run_stopped(run_id, worker_id=worker_id, now=now)).stopped
-
-    async def lock_for_output_update(
-        self, run_id: str, *, worker_id: str
-    ) -> AgentRun:
-        """在消息事务内锁定 Run，只允许仍持有效 execution 租约的 owner 保存输出。"""
+    ) -> AgentRun | None:
+        """通过 `_lock_update` 锁定 Run，并校验当前 worker 持有有效执行归属与租约。"""
         run = await self._lock_update(run_id)
         if run is None:
-            raise LookupError(f"Agent Run 不存在：{run_id}")
+            return None
         if run.worker_id != worker_id or str(run.agent_status) not in {
-            "running", "cancel_requested"
+            "running",
+            "cancel_requested",
         }:
             raise RuntimeError(f"Agent Run 当前执行归属不匹配：{run_id}")
-        execution = await self.agent_run_execution_repo.open(run_id, worker_id=worker_id, for_update=True)
+        execution = await self.agent_run_execution_repo.open(
+            run_id, worker_id=worker_id, for_update=True
+        )
         if execution is not None:
             if (
                 execution.lease_expires_at is None
@@ -366,6 +317,15 @@ class AgentRunRepository:
             lease = getattr(run, "lease_expires_at", None)
             if lease is not None and _as_utc(lease) <= _as_utc(datetime.now(UTC)):
                 raise RuntimeError(f"Agent Run 当前执行租约已过期：{run_id}")
+        return run
+
+    async def lock_for_output_update(
+        self, run_id: str, *, worker_id: str
+    ) -> AgentRun:
+        """在消息事务内锁定 Run，只允许仍持有效 execution 租约的 owner 保存输出。"""
+        run = await self._lock_owned_run(run_id, worker_id=worker_id)
+        if run is None:
+            raise LookupError(f"Agent Run 不存在：{run_id}")
         return run
 
     async def lock_output_persistence(
@@ -384,25 +344,9 @@ class AgentRunRepository:
         """
         if not worker_id.strip():
             raise ValueError("worker_id 不能为空")
-        run = await self._lock_update(run_id)
+        run = await self._lock_owned_run(run_id, worker_id=worker_id)
         if run is None:
             return None
-        if run.worker_id != worker_id or str(run.agent_status) not in {
-            "running",
-            "cancel_requested",
-        }:
-            raise RuntimeError(f"Agent Run 当前执行归属不匹配：{run_id}")
-        execution = await self.agent_run_execution_repo.open(run_id, worker_id=worker_id, for_update=True)
-        if execution is not None:
-            if (
-                execution.lease_expires_at is None
-                or _as_utc(execution.lease_expires_at) <= _as_utc(datetime.now(UTC))
-            ):
-                raise RuntimeError(f"Agent Run 当前执行租约已过期：{run_id}")
-        else:
-            lease = getattr(run, "lease_expires_at", None)
-            if lease is not None and _as_utc(lease) <= _as_utc(datetime.now(UTC)):
-                raise RuntimeError(f"Agent Run 当前执行租约已过期：{run_id}")
         if (
             run.uid != uid
             or run.thread_id != conversation_thread_id
@@ -448,13 +392,14 @@ class AgentRunRepository:
         )
         return int(result.rowcount or 0)
 
-    async def get_for_resume_for_update(
+    async def lock_user_run(
         self,
         *,
         run_id: str,
         uid: str,
         thread_id: str,
     ) -> AgentRun | None:
+        """在行锁内按用户与会话归属锁定未软删会话中的 Agent Run。"""
         result = await self.session.execute(
             select(AgentRun)
             .join(Conversation, Conversation.id == AgentRun.conversation_id)
@@ -596,7 +541,7 @@ class AgentRunRepository:
         if str(getattr(run, "run_type", "chat")) == "subagent":
             created_by_run_id = getattr(run, "created_by_run_id", None)
             parent_run = (
-                await self.get_by_id(str(created_by_run_id))
+                await self.get_run(str(created_by_run_id))
                 if created_by_run_id
                 else None
             )
@@ -742,7 +687,6 @@ class AgentRunRepository:
             {str(parent_id) for parent_id in created_by_run_ids if parent_id}
         )
         if not frontier:
-            self.last_cascaded_signal_run_ids = []
             return []
 
         child_ids: list[str] = []
@@ -780,7 +724,6 @@ class AgentRunRepository:
 
         if _flush and changed:
             await self.session.flush()
-        self.last_cascaded_signal_run_ids = list(signal_run_ids)
         return signal_run_ids
 
     async def reconcile_expired_leases(
@@ -788,7 +731,7 @@ class AgentRunRepository:
         *,
         now: datetime | None = None,
         terminate_active: bool = False,
-    ) -> list[AgentRun]:
+    ) -> tuple[list[AgentRun], list[str]]:
         """把租约过期的开放 execution / Run 收敛为失败或取消终态，并级联清理孤儿子 Run。
 
         `terminate_active=True` 用于 Worker 启动（重部署/重启），将所有仍在执行中的
@@ -796,7 +739,6 @@ class AgentRunRepository:
         """
 
         current_time = now or datetime.now(UTC)
-        self.last_cascaded_signal_run_ids = []
         if terminate_active:
             candidate_ids = set(await self.agent_run_execution_repo.list_open_run_ids())
             active = await self.session.execute(
@@ -932,10 +874,9 @@ class AgentRunRepository:
             if signal_id is not None:
                 signal_run_ids.append(signal_id)
 
-        self.last_cascaded_signal_run_ids = signal_run_ids
         if runs:
             await self.session.flush()
-        return runs
+        return runs, signal_run_ids
 
     async def recover_unclaimed_pending_runs(
         self,
@@ -972,7 +913,7 @@ class AgentRunRepository:
             if str(getattr(run, "run_type", "chat")) == "subagent":
                 created_by_run_id = getattr(run, "created_by_run_id", None)
                 parent_run = (
-                    await self.get_by_id(str(created_by_run_id))
+                    await self.get_run(str(created_by_run_id))
                     if created_by_run_id
                     else None
                 )
@@ -1003,12 +944,6 @@ class AgentRunRepository:
             else:
                 requeue_runs.append(run)
 
-        if timed_out_runs:
-            await self.cascade_cancel_descendants(
-                [str(run.id) for run in timed_out_runs],
-                now=current_time,
-                _flush=False,
-            )
         if dirty:
             await self.session.flush()
         return requeue_runs, timed_out_runs
@@ -1046,7 +981,7 @@ class AgentRunRepository:
         error: str | None = None,
         error_type: str | None = None,
         worker_id: str | None = None,
-    ) -> tuple[AgentRun | None, bool]:
+    ) -> RunTerminalResult:
         """写入 Run 终态，并关闭当前 execution。
 
         有 execution 时以 execution 的 owner 和租约作为 fencing；没有 execution 的
@@ -1059,7 +994,7 @@ class AgentRunRepository:
         current_time = datetime.now(UTC)
         run = await self._lock_update(run_id)
         if run is None:
-            return None, False
+            return RunTerminalResult(None, False)
         current_status = str(run.agent_status)
         if current_status in AGENT_RUN_TERMINAL_STATUSES:
             await self.agent_run_execution_repo.close_open(
@@ -1069,14 +1004,14 @@ class AgentRunRepository:
                 error_type="OrphanedExecution",
                 now=current_time,
             )
-            return run, False
+            return RunTerminalResult(run, False)
         if run.worker_id != worker_id:
-            return run, False
+            return RunTerminalResult(run, False)
         # 未认领的 Run 仅允许由入队失败路径写入失败终态。
         if worker_id is None and (
             current_status not in {"pending", "queued"} or status != "failed"
         ):
-            return run, False
+            return RunTerminalResult(run, False)
 
         execution = None
         if worker_id is not None:
@@ -1090,11 +1025,11 @@ class AgentRunRepository:
                     execution.lease_expires_at is None
                     or _as_utc(execution.lease_expires_at) <= _as_utc(current_time)
                 ):
-                    return run, False
+                    return RunTerminalResult(run, False)
             else:
                 lease = getattr(run, "lease_expires_at", None)
                 if lease is not None and _as_utc(lease) <= _as_utc(current_time):
-                    return run, False
+                    return RunTerminalResult(run, False)
 
         if status == "interrupted" and error is not None:
             interrupt_payload = json.loads(error)
@@ -1131,16 +1066,19 @@ class AgentRunRepository:
         await self.close_running_audit_messages(
             run_id, execution_status=_audit_terminal_status(status)
         )
+        cascaded_signal_run_ids: list[str] = []
         if str(getattr(run, "run_type", "chat")) != "subagent":
-            await self.cascade_cancel_descendants(
+            cascaded_signal_run_ids = await self.cascade_cancel_descendants(
                 [run_id],
                 now=current_time,
                 _flush=False,
             )
-        else:
-            self.last_cascaded_signal_run_ids = []
         await self.session.flush()
-        return run, True
+        return RunTerminalResult(
+            run=run,
+            changed=True,
+            cascaded_signal_run_ids=cascaded_signal_run_ids,
+        )
 
     async def request_cancel(self, run_id: str) -> AgentRun | None:
         run = await self._lock_update(run_id)

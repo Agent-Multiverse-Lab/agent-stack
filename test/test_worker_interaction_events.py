@@ -10,13 +10,6 @@ from unittest.mock import AsyncMock, Mock
 
 class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        path = Path(__file__).resolve().parents[1] / "server" / "worker.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        nodes = [
-            node for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in {"map_stream_event", "finalize_run"}
-        ]
         self.namespace = {
             "Any": Any,
             "json": json,
@@ -27,7 +20,19 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
             "clear_agent_run_cancel_signal": AsyncMock(),
             "logger": Mock(),
         }
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
+        worker_dir = Path(__file__).resolve().parents[1] / "server" / "worker"
+        sources = (
+            (worker_dir / "stream.py", {"map_stream_event"}),
+            (worker_dir / "jobs" / "agent_run.py", {"finalize_run"}),
+        )
+        for path, names in sources:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            nodes = [
+                node for node in tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name in names
+            ]
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
         self.map_event = self.namespace["map_stream_event"]
         self.finalize = self.namespace["finalize_run"]
         self.questions = [{

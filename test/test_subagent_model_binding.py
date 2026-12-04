@@ -18,7 +18,7 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
             conversation_id=1,
             run_metadata={"model_spec": "dashscope:qwen3.8-max"},
         )
-        self.runs = SimpleNamespace(get_by_id=AsyncMock(return_value=self.parent), create_run=AsyncMock())
+        self.runs = SimpleNamespace(get_run=AsyncMock(return_value=self.parent), create_run=AsyncMock())
         self.conversations = SimpleNamespace(
             get_conversation_by_id=AsyncMock(return_value=SimpleNamespace(id=1, uid="user-1")),
             create_conversation=AsyncMock(),

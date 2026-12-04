@@ -104,7 +104,7 @@ class FakeAgentRunRepository:
         self.pending_interaction_run = None
         self.latest_top_level_run = None
 
-    async def get_by_ids_for_conversation(self, **values):
+    async def get_conversation_runs(self, **values):
         """返回预设 Run 映射。"""
         return {
             run_id: self.runs[run_id]
