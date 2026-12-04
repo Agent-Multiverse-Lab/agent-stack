@@ -47,5 +47,6 @@ export interface ModelProvider {
   rerank_base_url: string
   is_enabled: boolean
   has_api_key: boolean
+  api_key_env: string
   models: SettingsModel[]
 }

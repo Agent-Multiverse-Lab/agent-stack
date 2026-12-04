@@ -72,6 +72,7 @@ beforeEach(() => {
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: true,
+      api_key_env: "",
       has_api_key: true,
       models: [],
     },
@@ -83,6 +84,7 @@ beforeEach(() => {
     embedding_base_url: "",
     rerank_base_url: "",
     is_enabled: true,
+    api_key_env: "",
     has_api_key: true,
     models: [],
   })

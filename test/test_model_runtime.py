@@ -203,10 +203,11 @@ class ModelLoaderTest(SQLiteModelTestCase):
             dotenv_config = Config(_env_file=dotenv_path)
             self.assertEqual(dotenv_config.dashscope_api_key, "sk-test-dotenv")
             cases = (
-                ("process", {"DASHSCOPE_API_KEY": "sk-test-process"}, preset.api_key, "sk-test-process"),
-                ("dotenv", {}, preset.api_key, "sk-test-dotenv"),
+                ("process", {"DASHSCOPE_API_KEY": "sk-test-process"}, "", "sk-test-process"),
+                ("dotenv", {}, "", "sk-test-dotenv"),
                 ("literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal", "sk-test-literal"),
                 ("uppercase-literal", {}, "UNKNOWN_LITERAL_TEST_KEY", "UNKNOWN_LITERAL_TEST_KEY"),
+                ("env-shaped-literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "DASHSCOPE_API_KEY", "DASHSCOPE_API_KEY"),
             )
             for source, environment, stored_key, expected_key in cases:
                 with (
@@ -215,7 +216,9 @@ class ModelLoaderTest(SQLiteModelTestCase):
                     patch.object(sys_config, "dashscope_api_key", dotenv_config.dashscope_api_key),
                     patch.object(chat_module, "ChatOpenAI", return_value=object()) as chat_cls,
                 ):
-                    await self.repository.update_model_provider("dashscope", api_key=stored_key)
+                    await self.repository.update_model_provider(
+                        "dashscope", api_key=stored_key, api_key_env=preset.api_key_env
+                    )
                     await self.db.commit()
 
                     await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)
@@ -232,6 +235,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
                     )
                     saved = await self.repository.get_model_provider_by_id("dashscope")
                     self.assertEqual(saved.api_key, stored_key)
+                    self.assertEqual(saved.api_key_env, preset.api_key_env)
                     self.assertFalse(self.session.dirty)
 
     async def test_load_chat_model_preserves_custom_model_id_for_openai_compatible(self):
@@ -291,13 +295,13 @@ class ModelLoaderTest(SQLiteModelTestCase):
             reranker = await load_reranker("custom:rerank", db=self.db)
         self.assertEqual(reranker.base_url, fallback_url)
 
-    async def test_require_and_load_three_categories_with_mismatch_guard(self):
-        await self.repository.require_model("dashscope:qwen3.8-max", category="chat")
-        await self.repository.require_model("dashscope:text-embedding-v4", category="embedding")
-        await self.repository.require_model("dashscope:qwen3-rerank", category="rerank")
+    async def test_get_config_and_load_three_categories_with_mismatch_guard(self):
+        await self.repository.get_model_config_by_spec("dashscope:qwen3.8-max", category="chat")
+        await self.repository.get_model_config_by_spec("dashscope:text-embedding-v4", category="embedding")
+        await self.repository.get_model_config_by_spec("dashscope:qwen3-rerank", category="rerank")
 
         with self.assertRaisesRegex(ValueError, "模型类型不匹配"):
-            await self.repository.require_model("dashscope:text-embedding-v4", category="chat")
+            await self.repository.get_model_config_by_spec("dashscope:text-embedding-v4", category="chat")
 
         with patch("src.model.model_provider.chat.ChatOpenAI", return_value=object()) as chat_cls:
             chat = await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)

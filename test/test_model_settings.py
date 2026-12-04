@@ -93,8 +93,8 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 base_url="http://localhost:11434/v1",
             )
 
-    async def test_response_has_api_key_resolves_environment_and_config_references(self):
-        stored = await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+    async def test_response_has_api_key_resolves_environment_and_config(self):
+        stored = await self.insert_provider("dashscope", api_key="", api_key_env="DASHSCOPE_API_KEY")
         for env_key, config_key, expected in (
             ("", "", False),
             ("fake-env-secret", "", True),
@@ -110,10 +110,11 @@ class ModelSettingsTest(SQLiteModelTestCase):
                 response = ModelProviderResponse.model_validate(stored)
                 self.assertIs(response.has_api_key, expected)
                 self.assertNotIn("api_key", response.model_dump())
-                self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+                self.assertEqual(stored.api_key, "")
+                self.assertEqual(response.api_key_env, "DASHSCOPE_API_KEY")
 
-    async def test_provider_http_resolves_key_reference_presence_without_leaking_secrets(self):
-        await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+    async def test_provider_http_returns_env_name_and_resolved_key_presence(self):
+        await self.insert_provider("dashscope", api_key="", api_key_env="DASHSCOPE_API_KEY")
         await self.db.commit()
         user = self.session.get(User, self.user_id)
         app = FastAPI()
@@ -148,13 +149,14 @@ class ModelSettingsTest(SQLiteModelTestCase):
                     self.assertEqual(listed.json()["data"], [provider])
                     self.assertIs(provider["has_api_key"], expected)
                     self.assertNotIn("api_key", provider)
-                    for secret in ("fake-env-secret", "fake-config-secret", "DASHSCOPE_API_KEY"):
+                    self.assertEqual(provider["api_key_env"], "DASHSCOPE_API_KEY")
+                    for secret in ("fake-env-secret", "fake-config-secret"):
                         self.assertNotIn(secret, listed.text)
                         self.assertNotIn(secret, detail.text)
 
     async def test_empty_key_reference_allows_url_changes_without_resubmitting_key(self):
         stored = await self.insert_provider(
-            "dashscope", api_key="DASHSCOPE_API_KEY", extra_headers={"X-Private": "private"},
+            "dashscope", api_key="", api_key_env="DASHSCOPE_API_KEY", extra_headers={"X-Private": "private"},
         )
         await self.db.commit()
         with patch.dict(os.environ, {"DASHSCOPE_API_KEY": ""}), patch.object(
@@ -176,11 +178,12 @@ class ModelSettingsTest(SQLiteModelTestCase):
         self.assertEqual(stored.base_url, "https://saved.example/v1")
         self.assertEqual(stored.embedding_base_url, "https://saved.example/v1/embeddings")
         self.assertEqual(stored.rerank_base_url, "https://saved.example/v1/reranks")
-        self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual(stored.api_key, "")
+        self.assertEqual(stored.api_key_env, "DASHSCOPE_API_KEY")
         self.assertEqual(stored.extra_headers, {})
 
     async def test_resolved_key_reference_requires_resubmission_when_urls_change(self):
-        stored = await self.insert_provider("dashscope", api_key="DASHSCOPE_API_KEY")
+        stored = await self.insert_provider("dashscope", api_key="", api_key_env="DASHSCOPE_API_KEY")
         await self.db.commit()
         original_urls = {
             "base_url": stored.base_url,
@@ -208,7 +211,8 @@ class ModelSettingsTest(SQLiteModelTestCase):
                     ):
                         await operation(self.db, "dashscope", base_url="https://changed.example/v1")
                 remote.assert_not_called()
-        self.assertEqual(stored.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual(stored.api_key, "")
+        self.assertEqual(stored.api_key_env, "DASHSCOPE_API_KEY")
         self.assertEqual({field: getattr(stored, field) for field in original_urls}, original_urls)
 
     async def test_discovery_uses_draft_without_saving_and_filters_non_chat(self):
@@ -356,7 +360,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
             for item in providers:
                 self.assertEqual(set(item), {
                     "provider_id", "name", "protocol", "base_url", "embedding_base_url",
-                    "rerank_base_url", "is_enabled", "has_api_key", "models",
+                    "rerank_base_url", "api_key_env", "is_enabled", "has_api_key", "models",
                 })
                 detail = await client.get(f"/api/models/providers/{item['provider_id']}")
                 self.assertEqual(detail.status_code, 200)
@@ -402,6 +406,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
             "embedding_base_url": "https://example.com/vectorize/?version=1",
             "rerank_base_url": "https://example.com/reorder/",
             "api_key": "saved-secret",
+            "api_key_env": "CUSTOM_PROVIDER_API_KEY",
             "is_enabled": True,
             "models": [{"model_id": "original", "capabilities": None, "metadata": "saved-only"}],
         }
@@ -411,6 +416,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
             stored = await self.repository.get_model_provider_by_id("custom")
             self.assertEqual(stored.enabled_models, payload["models"])
             self.assertEqual(stored.api_key, "saved-secret")
+            self.assertEqual(stored.api_key_env, "CUSTOM_PROVIDER_API_KEY")
 
             detail = await client.get("/api/models/providers/custom")
             self.assertEqual(detail.status_code, 200)
@@ -441,8 +447,14 @@ class ModelSettingsTest(SQLiteModelTestCase):
             self.assertEqual(stored.api_key, "saved-secret")
             self.assertEqual(stored.name, "Custom")
             self.assertEqual(stored.protocol, "openai_compatible")
+            self.assertEqual(detail.json()["data"]["api_key_env"], "CUSTOM_PROVIDER_API_KEY")
 
-            without_key = {key: value for key, value in payload.items() if key != "api_key"}
+            saved = await client.put("/api/models/providers/custom", json={**update, "api_key_env": ""})
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(stored.api_key_env, "")
+            self.assertEqual(stored.api_key, "saved-secret")
+
+            without_key = {key: value for key, value in payload.items() if key not in {"api_key", "api_key_env"}}
             without_key["provider_id"] = "without_key"
             created = await client.post("/api/models/providers", json=without_key)
             self.assertEqual(created.status_code, 201)
@@ -450,6 +462,7 @@ class ModelSettingsTest(SQLiteModelTestCase):
             self.assertEqual(detail.status_code, 200)
             self.assertFalse(detail.json()["data"]["has_api_key"])
             self.assertNotIn("api_key", detail.json()["data"])
+            self.assertEqual(detail.json()["data"]["api_key_env"], "")
             self.assertEqual((await self.repository.get_model_provider_by_id("without_key")).api_key, "")
 
             for extra in ({"enabled_models": []}, {"unexpected": True}):

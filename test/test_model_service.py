@@ -84,7 +84,7 @@ class ModelServiceTest(SQLiteModelTestCase):
         fetched = await service.get_model_provider(self.db, "custom")
         self.assertIsInstance(fetched, ModelProvider)
         self.assertEqual(fetched.api_key, "sk-plain-123")
-        provider, _ = await self.repository.require_model("custom:qwen3:8b")
+        provider, _ = await self.repository.get_model_config_by_spec("custom:qwen3:8b")
         self.assertIs(fetched, provider)
         resolved = await service.get_enabled_model(self.db, "custom:qwen3:8b", category="chat")
         self.assertEqual(resolved.model_ref, "custom:qwen3:8b")
@@ -214,21 +214,25 @@ class ModelServiceTest(SQLiteModelTestCase):
         await self.insert_provider("dashscope", base_url=preset.base_url)
         await self.db.commit()
         cases = (
-            ("saved-process", preset.api_key, {}, {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
-            ("saved-config", preset.api_key, {}, {}, "sk-test-config"),
-            ("saved-empty-process", preset.api_key, {}, {"DASHSCOPE_API_KEY": ""}, ""),
-            ("temporary-process", "sk-test-saved", {"api_key": preset.api_key, "api_key_provided": True},
+            ("saved-process", "", preset.api_key_env, {}, {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
+            ("saved-config", "", preset.api_key_env, {}, {}, "sk-test-config"),
+            ("saved-empty-process", "", preset.api_key_env, {}, {"DASHSCOPE_API_KEY": ""}, ""),
+            ("temporary-process", "sk-test-saved", "",
+             {"api_key": "", "api_key_provided": True, "api_key_env": preset.api_key_env},
              {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
-            ("temporary-config", "sk-test-saved", {"api_key": preset.api_key, "api_key_provided": True},
+            ("temporary-config", "sk-test-saved", "",
+             {"api_key": "", "api_key_provided": True, "api_key_env": preset.api_key_env},
              {}, "sk-test-config"),
-            ("saved-literal", "sk-test-literal", {}, {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
-            ("saved-uppercase-literal", "UNKNOWN_LITERAL_TEST_KEY", {}, {}, "UNKNOWN_LITERAL_TEST_KEY"),
-            ("temporary-literal", preset.api_key, {"api_key": "sk-test-literal", "api_key_provided": True},
+            ("saved-literal", "sk-test-literal", preset.api_key_env, {},
              {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
+            ("saved-env-shaped-literal", "DASHSCOPE_API_KEY", "", {}, {}, "DASHSCOPE_API_KEY"),
+            ("temporary-literal", "", preset.api_key_env, {"api_key": "sk-test-literal", "api_key_provided": True},
+             {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
+            ("temporary-clear-env", "", preset.api_key_env, {"api_key_env": ""}, {}, ""),
         )
-        for source, stored_key, override, environment, expected_key in cases:
+        for source, stored_key, stored_env, override, environment, expected_key in cases:
             with self.subTest(source=source):
-                await self.repository.update_model_provider("dashscope", api_key=stored_key)
+                await self.repository.update_model_provider("dashscope", api_key=stored_key, api_key_env=stored_env)
                 await self.db.commit()
                 captured = []
 
@@ -256,9 +260,11 @@ class ModelServiceTest(SQLiteModelTestCase):
                 )
                 saved = await self.repository.get_model_provider_by_id("dashscope")
                 self.assertEqual(saved.api_key, stored_key)
+                self.assertEqual(saved.api_key_env, stored_env)
                 self.assertFalse(self.session.dirty)
                 with Session(self.engine) as verifier:
                     self.assertEqual(verifier.get(ModelProvider, "dashscope").api_key, stored_key)
+                    self.assertEqual(verifier.get(ModelProvider, "dashscope").api_key_env, stored_env)
 
     async def test_discovery_supports_openai_anthropic_and_gemini(self):
         await self.insert_provider("local")

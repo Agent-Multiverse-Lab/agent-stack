@@ -360,7 +360,7 @@ async def load_reranker(
         base_url = sys_config.dashscope_rerank_url
     return build_reranker(
         model_id=model["model_id"],
-        api_key=resolve_provider_api_key(provider.api_key),
+        api_key=resolve_provider_api_key(provider.api_key, provider.api_key_env),
         base_url=base_url or provider.base_url,
         extra_headers=dict(provider.extra_headers or {}),
         request_timeout=sys_config.rerank_request_timeout_seconds,

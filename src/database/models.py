@@ -44,7 +44,10 @@ class ModelProvider(Base):
     protocol = Column(
         String(32), nullable=False, comment="模型协议类型（openai_compatible/anthropic/gemini）"
     )
-    api_key = Column(String, nullable=False, default="", comment="API 密钥或环境变量名")
+    api_key = Column(String, nullable=False, default="", comment="API 密钥")
+    api_key_env = Column(
+        String(128), nullable=False, default="", server_default="", comment="API 密钥环境变量名"
+    )
     extra_headers = Column(JSON, nullable=False, default=dict, comment="附加请求头配置")
     is_enabled = Column(
         Boolean, nullable=False, default=False, server_default=false(), comment="是否启用该供应商"

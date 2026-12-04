@@ -20,7 +20,7 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
         before = {
             key: getattr(existing, key) for key in (
                 "name", "base_url", "embedding_base_url", "rerank_base_url",
-                "protocol", "api_key", "extra_headers",
+                "protocol", "api_key", "api_key_env", "extra_headers",
                 "is_enabled", "enabled_models", "created_at", "updated_at",
             )
         }
@@ -34,7 +34,8 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
         self.assertEqual({key: getattr(after, key) for key in before}, before)
         qwen = await self.repository.get_model_provider_by_id("dashscope")
         self.assertFalse(qwen.is_enabled)
-        self.assertEqual(qwen.api_key, "DASHSCOPE_API_KEY")
+        self.assertEqual(qwen.api_key, "")
+        self.assertEqual(qwen.api_key_env, "DASHSCOPE_API_KEY")
         self.assertEqual(qwen.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings")
         self.assertEqual(qwen.rerank_base_url, "https://dashscope.aliyuncs.com/compatible-api/v1/reranks")
         self.assertEqual(qwen.extra_headers, {})
@@ -48,7 +49,7 @@ class ModelProviderPresetTest(SQLiteModelTestCase):
         gemini = await self.repository.get_model_provider_by_id("gemini")
         self.assertEqual(gemini.embedding_base_url, "https://generativelanguage.googleapis.com/v1beta/openai/embeddings")
         self.assertEqual(
-            [(preset.provider_id, preset.api_key) for preset in MODEL_PROVIDER_PRESETS],
+            [(preset.provider_id, preset.api_key_env) for preset in MODEL_PROVIDER_PRESETS],
             [
                 ("deepseek", "DEEPSEEK_API_KEY"),
                 ("dashscope", "DASHSCOPE_API_KEY"),

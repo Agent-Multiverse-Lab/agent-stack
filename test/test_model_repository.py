@@ -79,7 +79,7 @@ class ModelProviderRepositoryTest(SQLiteModelTestCase):
         self.assertIsNone(await self.repository.get_model_provider_by_id("local"))
         self.assertEqual(1, len(await self.repository.list_model_providers()))
 
-    async def test_require_model_validates_format_existence_enabled_and_category(self):
+    async def test_get_model_config_by_spec_validates_format_existence_enabled_and_category(self):
         await self.insert_provider(
             "local",
             enabled_models=[
@@ -94,28 +94,30 @@ class ModelProviderRepositoryTest(SQLiteModelTestCase):
         )
         await self.db.commit()
 
-        provider, model = await self.repository.require_model("local:org/qwen3:8b", category="chat")
+        provider, model = await self.repository.get_model_config_by_spec(
+            model_spec="local:org/qwen3:8b", category="chat"
+        )
         self.assertEqual(provider.provider_id, "local")
         self.assertEqual(model["model_id"], "org/qwen3:8b")
 
-        _, emb = await self.repository.require_model("local:bge-m3", category="embedding")
+        _, emb = await self.repository.get_model_config_by_spec("local:bge-m3", category="embedding")
         self.assertEqual(emb["category"], "embedding")
 
         for invalid in ("local", "local/model"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                await self.repository.require_model(invalid)
+                await self.repository.get_model_config_by_spec(invalid)
 
         for missing in ("unknown:model", "local:missing", ":model", "local:", " local:m"):
             with self.subTest(missing=missing), self.assertRaises(LookupError):
-                await self.repository.require_model(missing)
+                await self.repository.get_model_config_by_spec(missing)
 
         with self.assertRaisesRegex(ValueError, "停用"):
-            await self.repository.require_model("disabled:m1")
-        disabled_provider, _ = await self.repository.require_model("disabled:m1", require_enabled=False)
+            await self.repository.get_model_config_by_spec("disabled:m1")
+        disabled_provider, _ = await self.repository.get_model_config_by_spec("disabled:m1", require_enabled=False)
         self.assertEqual(disabled_provider.provider_id, "disabled")
 
         with self.assertRaisesRegex(ValueError, "模型类型不匹配"):
-            await self.repository.require_model("local:bge-m3", category="chat")
+            await self.repository.get_model_config_by_spec("local:bge-m3", category="chat")
 
     async def test_duplicate_provider_is_rejected_by_database(self):
         await self.insert_provider()
@@ -149,19 +151,28 @@ class ModelMigrationTest(unittest.TestCase):
         spec_0032 = importlib.util.spec_from_file_location("model_provider_urls", root / "0032_model_provider_category_urls.py")
         urls_migration = importlib.util.module_from_spec(spec_0032)
         spec_0032.loader.exec_module(urls_migration)
+        spec_0038 = importlib.util.spec_from_file_location("model_provider_api_key_env", root / "0038_model_provider_api_key_env.py")
+        env_migration = importlib.util.module_from_spec(spec_0038)
+        spec_0038.loader.exec_module(env_migration)
         engine = create_engine("sqlite://")
         try:
             with engine.begin() as connection:
                 operations = Operations(MigrationContext.configure(connection))
-                with patch.object(migration, "op", operations), patch.object(urls_migration, "op", operations):
+                with (
+                    patch.object(migration, "op", operations),
+                    patch.object(urls_migration, "op", operations),
+                    patch.object(env_migration, "op", operations),
+                ):
                     migration.upgrade()
                     urls_migration.upgrade()
+                    env_migration.upgrade()
                     actual = {c["name"]: c for c in inspect(connection).get_columns("model_provider")}
                     expected = {column.name: column for column in ModelProvider.__table__.columns if column.name != "user_id"}
                     self.assertEqual(set(actual), set(expected.keys()))
                     for column in expected.values():
                         self.assertEqual(actual[column.name]["nullable"], column.nullable)
                     self.assertEqual(inspect(connection).get_pk_constraint("model_provider")["constrained_columns"], ["provider_id"])
+                    env_migration.downgrade()
                     urls_migration.downgrade()
                     migration.downgrade()
                     self.assertFalse(inspect(connection).has_table("model_provider"))
