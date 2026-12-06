@@ -185,14 +185,12 @@ async def _publish_cascaded_cancel_signals(signal_run_ids: Sequence[str]) -> Non
             )
 
 
-async def reconcile_expired_run_leases(*, terminate_active: bool = False) -> int:
-    """把租约过期或启动时残留的 Run 收敛为失败/取消终态，并级联取消子 Run。"""
+async def reconcile_expired_run_leases() -> int:
+    """把租约过期或未认领取消的 Run 收敛为失败/取消终态，并级联取消子 Run。"""
 
     async with postgres_manager.get_async_session_context() as db:
         agent_run_repo = AgentRunRepository(db)
-        runs, signal_run_ids = await agent_run_repo.reconcile_expired_leases(
-            terminate_active=terminate_active
-        )
+        runs, signal_run_ids = await agent_run_repo.reconcile_expired_leases()
     for run in runs:
         logger.warning(
             "Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s",

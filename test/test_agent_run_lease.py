@@ -321,10 +321,10 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("failed", run.agent_status)
         self.assertEqual("DispatchTimeout", run.error_type)
 
-    async def test_startup_reconcile_terminates_active_runs_and_cascades_subagents(self):
+    async def test_reconcile_preserves_live_runs_and_cascades_subagents_after_parent_expires(self):
         now = datetime.now(UTC)
         await self.repository.set_running(
-            "run-1", worker_id="worker-a:1", lease_seconds=120, now=now,
+            "run-1", worker_id="worker-a:1", lease_seconds=30, now=now,
         )
         sub_running = AgentRun(
             id="sub-running",
@@ -354,12 +354,16 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.db.commit()
 
+        self.assertEqual(
+            ([], []),
+            await self.repository.reconcile_expired_leases(now=now + timedelta(seconds=5)),
+        )
+
         reconciled, signal_ids = await self.repository.reconcile_expired_leases(
-            now=now + timedelta(seconds=5),
-            terminate_active=True,
+            now=now + timedelta(seconds=31),
         )
         requeue, timed_out = await self.repository.recover_unclaimed_pending_runs(
-            now=now + timedelta(seconds=5),
+            now=now + timedelta(seconds=31),
         )
         self.db.commit()
 
@@ -367,12 +371,12 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
             {"run-1", "sub-running", "sub-pending"},
             {item.id for item in reconciled},
         )
-        self.assertEqual([], signal_ids)
+        self.assertEqual(["sub-running"], signal_ids)
         self.assertEqual([], requeue)
         self.assertEqual([], timed_out)
         self.assertEqual("failed", self._reload().agent_status)
         self.assertEqual(
-            "cancelled",
+            "cancel_requested",
             self.db.execute(select(AgentRun).where(AgentRun.id == "sub-running")).scalar_one().agent_status,
         )
         self.assertEqual(
@@ -488,3 +492,47 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
         self.assertEqual(["run-1"], [item.id for item in requeue])
         self.assertEqual(["run-timeout"], [item.id for item in timed_out])
+
+    async def test_reconcile_converges_orphaned_running_without_lease_while_keeping_live_run(self):
+        now = datetime.now(UTC)
+        await self.repository.set_running(
+            "run-1", worker_id="worker-a:1", lease_seconds=120, now=now,
+        )
+        orphan_running = AgentRun(
+            id="run-orphan-no-lease",
+            uid="user-1",
+            conversation_id=1,
+            thread_id="thread-orphan",
+            agent_id="agent",
+            agent_status="running",
+            worker_id=None,
+            lease_expires_at=None,
+        )
+        pending_run = AgentRun(
+            id="run-pending",
+            uid="user-1",
+            conversation_id=1,
+            thread_id="thread-pending",
+            agent_id="agent",
+            agent_status="pending",
+        )
+        self.db.add_all([orphan_running, pending_run])
+        self.db.commit()
+
+        reconciled, signal_ids = await self.repository.reconcile_expired_leases(
+            now=now + timedelta(seconds=10),
+        )
+        self.db.commit()
+
+        self.assertEqual(["run-orphan-no-lease"], [item.id for item in reconciled])
+        self.assertEqual([], signal_ids)
+        self.assertEqual("running", self._reload().agent_status)
+        reloaded_orphan = self.db.execute(
+            select(AgentRun).where(AgentRun.id == "run-orphan-no-lease")
+        ).scalar_one()
+        self.assertEqual("failed", reloaded_orphan.agent_status)
+        self.assertEqual("LeaseExpired", reloaded_orphan.error_type)
+        reloaded_pending = self.db.execute(
+            select(AgentRun).where(AgentRun.id == "run-pending")
+        ).scalar_one()
+        self.assertEqual("pending", reloaded_pending.agent_status)

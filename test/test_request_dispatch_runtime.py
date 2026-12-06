@@ -416,7 +416,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 worker_lease, "publish_agent_run_cancel_signal", AsyncMock()
             ) as signal_mock,
         ):
-            reconciled_count = await worker_lease.reconcile_expired_run_leases(terminate_active=True)
+            reconciled_count = await worker_lease.reconcile_expired_run_leases()
             self.assertEqual(1, reconciled_count)
             enqueue_mock.assert_not_awaited()
             signal_mock.assert_awaited_once_with("sub-expired")
@@ -460,6 +460,50 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(asyncio.CancelledError):
                 await worker_lifespan._run_lease_reaper()
+        self.assertEqual(
+            [call.reconcile(), call.recover_pending(), call.recover_ready()],
+            calls.mock_calls,
+        )
+
+    async def test_worker_startup_reconciles_only_expired_leases(self):
+        from server.worker import lifespan as worker_lifespan
+
+        stop_reaper = asyncio.Event()
+
+        async def fake_reaper():
+            await stop_reaper.wait()
+
+        reconcile_mock = AsyncMock()
+        recover_pending_mock = AsyncMock()
+        recover_ready_mock = AsyncMock()
+        calls = Mock()
+        calls.attach_mock(reconcile_mock, "reconcile")
+        calls.attach_mock(recover_pending_mock, "recover_pending")
+        calls.attach_mock(recover_ready_mock, "recover_ready")
+        ctx: dict = {}
+
+        with (
+            patch.object(worker_lifespan, "init_sandbox_provider"),
+            patch.object(worker_lifespan.postgres_manager, "initialize", AsyncMock()),
+            patch.object(worker_lifespan.postgres_manager, "ensure_tables_exist", AsyncMock()),
+            patch.object(worker_lifespan.postgres_manager, "setup_langgraph_persistence", AsyncMock()),
+            patch.object(worker_lifespan, "ensure_agents_exist", AsyncMock()),
+            patch.object(worker_lifespan, "reconcile_expired_run_leases", reconcile_mock),
+            patch.object(worker_lifespan, "recover_unclaimed_pending_runs", recover_pending_mock),
+            patch.object(worker_lifespan, "recover_ready_queued_requests", recover_ready_mock),
+            patch.object(worker_lifespan, "_run_lease_reaper", side_effect=fake_reaper),
+        ):
+            try:
+                await worker_lifespan.worker_startup(ctx)
+                reaper_task = ctx.get(worker_lifespan.LEASE_REAPER_CTX_KEY)
+                self.assertIsInstance(reaper_task, asyncio.Task)
+            finally:
+                stop_reaper.set()
+                reaper_task = ctx.get(worker_lifespan.LEASE_REAPER_CTX_KEY)
+                if isinstance(reaper_task, asyncio.Task):
+                    reaper_task.cancel()
+                    await asyncio.gather(reaper_task, return_exceptions=True)
+
         self.assertEqual(
             [call.reconcile(), call.recover_pending(), call.recover_ready()],
             calls.mock_calls,

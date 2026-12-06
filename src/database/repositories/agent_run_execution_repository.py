@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database.models import AgentRunExecution
@@ -25,7 +25,7 @@ class AgentRunExecutionRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def open(
+    async def get_active_execution(
         self,
         run_id: str,
         *,
@@ -50,7 +50,7 @@ class AgentRunExecutionRepository:
         result = await self.session.execute(statement)
         return result.scalar_one_or_none()
 
-    async def claim(
+    async def create_execution(
         self,
         run_id: str,
         *,
@@ -85,7 +85,7 @@ class AgentRunExecutionRepository:
         await self.session.flush()
         return execution
 
-    async def renew(
+    async def renew_execution(
         self,
         execution_id: str,
         *,
@@ -122,7 +122,7 @@ class AgentRunExecutionRepository:
         await self.session.flush()
         return True
 
-    async def close(
+    async def close_execution(
         self,
         execution: AgentRunExecution,
         *,
@@ -141,7 +141,7 @@ class AgentRunExecutionRepository:
             await self.session.flush()
         return execution
 
-    async def close_open(
+    async def close_open_executions(
         self,
         run_id: str,
         *,
@@ -162,7 +162,7 @@ class AgentRunExecutionRepository:
         result = await self.session.execute(statement.with_for_update())
         executions = list(result.scalars().all())
         for execution in executions:
-            await self.close(
+            await self.close_execution(
                 execution,
                 status=status,
                 error=error,
@@ -175,23 +175,16 @@ class AgentRunExecutionRepository:
         """列出存在过期开放 execution 的 Run；不锁 execution，锁序由调用方统一。"""
 
         current_time = now or datetime.now(UTC)
+        lease_missing_or_expired = or_(
+            AgentRunExecution.lease_expires_at.is_(None),
+            AgentRunExecution.lease_expires_at <= current_time,
+        )
         result = await self.session.execute(
             select(AgentRunExecution.run_id)
             .where(
                 AgentRunExecution.finished_at.is_(None),
-                AgentRunExecution.lease_expires_at.is_not(None),
-                AgentRunExecution.lease_expires_at <= current_time,
+                lease_missing_or_expired,
             )
-            .distinct()
-        )
-        return [str(run_id) for run_id in result.scalars().all()]
-
-    async def list_open_run_ids(self) -> list[str]:
-        """列出存在未结束开放 execution 的全部 Run。"""
-
-        result = await self.session.execute(
-            select(AgentRunExecution.run_id)
-            .where(AgentRunExecution.finished_at.is_(None))
             .distinct()
         )
         return [str(run_id) for run_id in result.scalars().all()]

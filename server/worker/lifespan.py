@@ -59,7 +59,7 @@ async def worker_startup(ctx) -> None:
         await postgres_manager.ensure_tables_exist()
         await postgres_manager.setup_langgraph_persistence()
         await ensure_agents_exist()
-        await reconcile_expired_run_leases(terminate_active=True)
+        await reconcile_expired_run_leases()
         await recover_unclaimed_pending_runs()
         await recover_ready_queued_requests()
         ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper())

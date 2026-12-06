@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -265,7 +265,7 @@ class AgentRunRepository:
             return RunStopState(True, "not_found")
         if str(run.agent_status) in AGENT_RUN_TERMINAL_STATUSES:
             return RunStopState(True, "terminal")
-        execution = await self.agent_run_execution_repo.open(run_id)
+        execution = await self.agent_run_execution_repo.get_active_execution(run_id)
         if execution is None:
             return RunStopState(True, "execution_missing")
         if run.worker_id != worker_id or execution.worker_id != worker_id:
@@ -302,7 +302,7 @@ class AgentRunRepository:
             "cancel_requested",
         }:
             raise RuntimeError(f"Agent Run 当前执行归属不匹配：{run_id}")
-        execution = await self.agent_run_execution_repo.open(
+        execution = await self.agent_run_execution_repo.get_active_execution(
             run_id, worker_id=worker_id, for_update=True
         )
         if execution is not None:
@@ -553,9 +553,9 @@ class AgentRunRepository:
 
         # 正常路径不应存在开放 execution；若存在，说明上次执行没有正常收口，
         # 先以 lease_expired 结束它，再创建新 execution。
-        stale = await self.agent_run_execution_repo.open(run_id, for_update=True)
+        stale = await self.agent_run_execution_repo.get_active_execution(run_id, for_update=True)
         if stale is not None:
-            await self.agent_run_execution_repo.close(
+            await self.agent_run_execution_repo.close_execution(
                 stale,
                 status="lease_expired",
                 error="Execution was still open when a new owner claimed the run",
@@ -563,7 +563,7 @@ class AgentRunRepository:
                 now=current_time,
             )
 
-        execution = await self.agent_run_execution_repo.claim(
+        execution = await self.agent_run_execution_repo.create_execution(
             run_id,
             worker_id=worker_id,
             lease_seconds=lease_seconds,
@@ -612,10 +612,10 @@ class AgentRunRepository:
         if _as_utc(run.lease_expires_at) <= _as_utc(current_time):
             return False
 
-        execution = await self.agent_run_execution_repo.open(run_id, worker_id=worker_id, for_update=True)
+        execution = await self.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id, for_update=True)
         if execution is None:
             return False
-        if not await self.agent_run_execution_repo.renew(
+        if not await self.agent_run_execution_repo.renew_execution(
             execution.id,
             worker_id=worker_id,
             lease_seconds=lease_seconds,
@@ -632,7 +632,6 @@ class AgentRunRepository:
         child_id: str,
         *,
         current_time: datetime,
-        terminate_claimed: bool,
     ) -> tuple[AgentRun | None, str | None]:
         """在行锁内收敛单个活跃 subagent 子 Run。"""
 
@@ -643,20 +642,18 @@ class AgentRunRepository:
         ):
             return None, None
 
-        has_live_owner = False
-        if not terminate_claimed:
-            open_execution = await self.agent_run_execution_repo.open(child_id, for_update=True)
-            has_live_owner = (
-                open_execution is not None
-                and open_execution.lease_expires_at is not None
-                and _as_utc(open_execution.lease_expires_at) > _as_utc(current_time)
-            )
+        open_execution = await self.agent_run_execution_repo.get_active_execution(child_id, for_update=True)
+        has_live_owner = (
+            open_execution is not None
+            and open_execution.lease_expires_at is not None
+            and _as_utc(open_execution.lease_expires_at) > _as_utc(current_time)
+        )
 
         if has_live_owner:
             child_run.agent_status = "cancel_requested"
             return child_run, str(child_run.id)
 
-        await self.agent_run_execution_repo.close_open(
+        await self.agent_run_execution_repo.close_open_executions(
             child_id,
             status="cancelled",
             now=current_time,
@@ -677,7 +674,6 @@ class AgentRunRepository:
         created_by_run_ids: Sequence[str],
         *,
         now: datetime | None = None,
-        terminate_claimed: bool = False,
         _flush: bool = True,
     ) -> list[str]:
         """顺着 created_by_run_id 向下级联取消未终止的 subagent 子 Run。"""
@@ -715,7 +711,6 @@ class AgentRunRepository:
             child_run, signal_id = await self._cancel_or_signal_subagent(
                 child_id,
                 current_time=current_time,
-                terminate_claimed=terminate_claimed,
             )
             if child_run is not None:
                 changed = True
@@ -730,45 +725,33 @@ class AgentRunRepository:
         self,
         *,
         now: datetime | None = None,
-        terminate_active: bool = False,
     ) -> tuple[list[AgentRun], list[str]]:
-        """把租约过期的开放 execution / Run 收敛为失败或取消终态，并级联清理孤儿子 Run。
-
-        `terminate_active=True` 用于 Worker 启动（重部署/重启），将所有仍在执行中的
-        主 Agent 及子 Agent 立即终止收口，不等待租约自然到期。
-        """
+        """把租约过期或无有效租约的开放 execution / Run 收敛为失败或取消终态，并级联清理孤儿子 Run。"""
 
         current_time = now or datetime.now(UTC)
-        if terminate_active:
-            candidate_ids = set(await self.agent_run_execution_repo.list_open_run_ids())
-            active = await self.session.execute(
-                select(AgentRun.id).where(
-                    AgentRun.agent_status.in_(tuple(AGENT_RUN_LEASED_STATUSES))
-                )
+        candidate_ids = set(
+            await self.agent_run_execution_repo.list_expired_run_ids(now=current_time)
+        )
+        lease_missing_or_expired = or_(
+            AgentRun.lease_expires_at.is_(None),
+            AgentRun.lease_expires_at <= current_time,
+        )
+        legacy = await self.session.execute(
+            select(AgentRun.id).where(
+                AgentRun.agent_status.in_(tuple(AGENT_RUN_LEASED_STATUSES)),
+                lease_missing_or_expired,
             )
-            candidate_ids.update(str(run_id) for run_id in active.scalars().all())
-        else:
-            candidate_ids = set(
-                await self.agent_run_execution_repo.list_expired_run_ids(now=current_time)
+        )
+        candidate_ids.update(str(run_id) for run_id in legacy.scalars().all())
+        unclaimed_cancelled = await self.session.execute(
+            select(AgentRun.id).where(
+                AgentRun.agent_status == "cancel_requested",
+                AgentRun.worker_id.is_(None),
             )
-            legacy = await self.session.execute(
-                select(AgentRun.id).where(
-                    AgentRun.agent_status.in_(tuple(AGENT_RUN_LEASED_STATUSES)),
-                    AgentRun.worker_id.is_not(None),
-                    AgentRun.lease_expires_at.is_not(None),
-                    AgentRun.lease_expires_at <= current_time,
-                )
-            )
-            candidate_ids.update(str(run_id) for run_id in legacy.scalars().all())
-            unclaimed_cancelled = await self.session.execute(
-                select(AgentRun.id).where(
-                    AgentRun.agent_status == "cancel_requested",
-                    AgentRun.worker_id.is_(None),
-                )
-            )
-            candidate_ids.update(
-                str(run_id) for run_id in unclaimed_cancelled.scalars().all()
-            )
+        )
+        candidate_ids.update(
+            str(run_id) for run_id in unclaimed_cancelled.scalars().all()
+        )
 
         runs: list[AgentRun] = []
         reconciled_ids: set[str] = set()
@@ -778,7 +761,7 @@ class AgentRunRepository:
                 continue
             current_status = str(run.agent_status)
             if current_status in AGENT_RUN_TERMINAL_STATUSES:
-                await self.agent_run_execution_repo.close_open(
+                await self.agent_run_execution_repo.close_open_executions(
                     run_id,
                     status="orphaned",
                     error="Run was already terminal while its execution was open",
@@ -787,39 +770,30 @@ class AgentRunRepository:
                 )
                 continue
 
-            open_execution = await self.agent_run_execution_repo.open(run_id)
-            if not terminate_active:
-                # 候选是锁外查询得到的；锁到 Run 后复查 execution/lease，避免把
-                # 刚续租成功的执行误判为过期。
-                if (
-                    open_execution is not None
-                    and open_execution.lease_expires_at is not None
-                    and _as_utc(open_execution.lease_expires_at) > _as_utc(current_time)
-                ):
-                    continue
-                if (
-                    open_execution is None
-                    and run.lease_expires_at is not None
-                    and _as_utc(run.lease_expires_at) > _as_utc(current_time)
-                ):
-                    continue
-                if (
-                    open_execution is None
-                    and run.worker_id is None
-                    and current_status != "cancel_requested"
-                ):
-                    continue
+            open_execution = await self.agent_run_execution_repo.get_active_execution(run_id)
+            # 候选是锁外查询得到的；锁到 Run 后复查 execution/lease，避免把
+            # 刚续租成功的执行误判为过期。
+            if (
+                open_execution is not None
+                and open_execution.lease_expires_at is not None
+                and _as_utc(open_execution.lease_expires_at) > _as_utc(current_time)
+            ):
+                continue
+            if (
+                open_execution is None
+                and run.lease_expires_at is not None
+                and _as_utc(run.lease_expires_at) > _as_utc(current_time)
+            ):
+                continue
+            if (
+                open_execution is None
+                and current_status not in AGENT_RUN_LEASED_STATUSES
+            ):
+                continue
 
-            is_subagent = str(getattr(run, "run_type", "chat")) == "subagent"
-            cancelled = current_status == "cancel_requested" or (
-                terminate_active and is_subagent
-            )
-            failure_reason = (
-                "Worker restarted before the run finished"
-                if terminate_active
-                else "Worker lease expired before the run finished"
-            )
-            await self.agent_run_execution_repo.close_open(
+            cancelled = current_status == "cancel_requested"
+            failure_reason = "Worker lease expired before the run finished"
+            await self.agent_run_execution_repo.close_open_executions(
                 run_id,
                 status="cancelled" if cancelled else "lease_expired",
                 error=None if cancelled else failure_reason,
@@ -866,7 +840,6 @@ class AgentRunRepository:
             child_run, signal_id = await self._cancel_or_signal_subagent(
                 child_id,
                 current_time=current_time,
-                terminate_claimed=terminate_active,
             )
             if child_run is not None and str(child_run.id) not in reconciled_ids:
                 runs.append(child_run)
@@ -906,7 +879,7 @@ class AgentRunRepository:
                 or run.worker_id is not None
             ):
                 continue
-            open_execution = await self.agent_run_execution_repo.open(run_id)
+            open_execution = await self.agent_run_execution_repo.get_active_execution(run_id)
             if open_execution is not None:
                 continue
 
@@ -958,9 +931,9 @@ class AgentRunRepository:
             return False
 
         current_time = datetime.now(UTC)
-        execution = await self.agent_run_execution_repo.open(run_id, worker_id=worker_id, for_update=True)
+        execution = await self.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id, for_update=True)
         if execution is not None:
-            await self.agent_run_execution_repo.close(
+            await self.agent_run_execution_repo.close_execution(
                 execution,
                 status="retry_released",
                 now=current_time,
@@ -997,7 +970,7 @@ class AgentRunRepository:
             return RunTerminalResult(None, False)
         current_status = str(run.agent_status)
         if current_status in AGENT_RUN_TERMINAL_STATUSES:
-            await self.agent_run_execution_repo.close_open(
+            await self.agent_run_execution_repo.close_open_executions(
                 run_id,
                 status="orphaned",
                 error="Run was already terminal while its execution was open",
@@ -1015,7 +988,7 @@ class AgentRunRepository:
 
         execution = None
         if worker_id is not None:
-            execution = await self.agent_run_execution_repo.open(
+            execution = await self.agent_run_execution_repo.get_active_execution(
                 run_id,
                 worker_id=worker_id,
                 for_update=True,
@@ -1047,7 +1020,7 @@ class AgentRunRepository:
         run.heartbeat_at = None  # ty: ignore[invalid-assignment]
         run.lease_expires_at = None  # ty: ignore[invalid-assignment]
         if execution is not None:
-            await self.agent_run_execution_repo.close(
+            await self.agent_run_execution_repo.close_execution(
                 execution,
                 status=status,
                 error=error,
@@ -1055,7 +1028,7 @@ class AgentRunRepository:
                 now=current_time,
             )
         else:
-            await self.agent_run_execution_repo.close_open(
+            await self.agent_run_execution_repo.close_open_executions(
                 run_id,
                 status=status,
                 error=error,
