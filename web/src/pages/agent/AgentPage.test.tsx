@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import { listAgents, getAgentContext, updateAgent } from "@/api/agent"
-import { createModelProvider, getModelProvider, listModelProviders } from "@/api/model"
+import { createModelProvider, discoverProviderModels, getModelProvider, listModelProviders, saveModelProvider, testProviderConnection } from "@/api/model"
 import AgentPage from "@/pages/agent/AgentPage"
 import { installBrowserStubs } from "@/test/browserStubs"
 import type { Agent } from "@/types/agent"
@@ -61,7 +61,7 @@ beforeEach(() => {
     tools: ["search"], mcps: ["documents"], skill_root: "/skills",
   })
   vi.mocked(createModelProvider).mockResolvedValue({
-    provider_id: "openai",
+    provider_id: "custom",
     cache_refreshed: true,
   })
   vi.mocked(listModelProviders).mockResolvedValue([
@@ -72,7 +72,7 @@ beforeEach(() => {
       embedding_base_url: "",
       rerank_base_url: "",
       is_enabled: true,
-      api_key_env: "",
+      api_key_env: "DEEPSEEK_API_KEY",
       has_api_key: true,
       models: [],
     },
@@ -429,6 +429,7 @@ it("renders the top header with the Agent title, switches between Agents and Mod
   fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
   const providerDialog = await screen.findByRole("dialog", { name: "DeepSeek" })
   expect(within(providerDialog).getByLabelText("API Key")).toBeTruthy()
+  expect(within(providerDialog).queryByLabelText("API Key Env")).toBeNull()
   expect(within(providerDialog).getByRole("button", { name: "Test model connection" })).toBeTruthy()
   expect(within(providerDialog).queryByLabelText("Embedding Base URL")).toBeNull()
   fireEvent.click(within(providerDialog).getByRole("button", { name: "Advanced endpoints" }))
@@ -450,10 +451,10 @@ it("allows creating a new model provider from the Models tab", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Add provider" }))
   const createDialog = await screen.findByRole("dialog", { name: "Add provider" })
   fireEvent.change(within(createDialog).getByLabelText("Provider ID"), {
-    target: { value: "openai" },
+    target: { value: "custom" },
   })
   fireEvent.change(within(createDialog).getByLabelText("Display name"), {
-    target: { value: "OpenAI" },
+    target: { value: "Custom" },
   })
   fireEvent.change(within(createDialog).getByLabelText("Base URL"), {
     target: { value: "https://api.openai.com/v1" },
@@ -465,8 +466,8 @@ it("allows creating a new model provider from the Models tab", async () => {
 
   await waitFor(() =>
     expect(createModelProvider).toHaveBeenCalledWith({
-      provider_id: "openai",
-      name: "OpenAI",
+      provider_id: "custom",
+      name: "Custom",
       protocol: "openai_compatible",
       base_url: "https://api.openai.com/v1",
       embedding_base_url: "",
@@ -476,4 +477,35 @@ it("allows creating a new model provider from the Models tab", async () => {
       models: [],
     })
   )
+})
+
+it("keeps builtin environment metadata out of provider save, test and discovery requests", async () => {
+  vi.mocked(testProviderConnection).mockResolvedValue({ success: true, elapsed_ms: 12, error: null, status_code: null })
+  vi.mocked(discoverProviderModels).mockResolvedValue([])
+  vi.mocked(saveModelProvider).mockResolvedValue({ provider_id: "deepseek", cache_refreshed: true })
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB coordinator" })
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+  fireEvent.click(await screen.findByRole("button", { name: "DeepSeek" }))
+  const dialog = within(await screen.findByRole("dialog", { name: "DeepSeek" }))
+  expect(dialog.queryByLabelText("API Key Env")).toBeNull()
+  fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "sk-draft" } })
+  const expected = {
+    base_url: "https://api.deepseek.com/v1",
+    embedding_base_url: "",
+    rerank_base_url: "",
+    is_enabled: true,
+    api_key: "sk-draft",
+    models: [],
+  }
+  fireEvent.click(dialog.getByRole("button", { name: "Test model connection" }))
+  await waitFor(() => expect(testProviderConnection).toHaveBeenCalledWith("deepseek", expected))
+  const discover = dialog.getByRole("button", { name: "Discover models" })
+  await waitFor(() => expect(discover.hasAttribute("disabled")).toBe(false))
+  fireEvent.click(discover)
+  await waitFor(() => expect(discoverProviderModels).toHaveBeenCalledWith("deepseek", expected))
+  const selection = within(await screen.findByRole("dialog", { name: "Select chat models" }))
+  fireEvent.click(selection.getByRole("button", { name: "Cancel" }))
+  fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(saveModelProvider).toHaveBeenCalledWith("deepseek", expected))
 })

@@ -109,8 +109,18 @@ MODEL_PROVIDER_PRESETS: tuple[ModelProviderPreset, ...] = (
     ),
 )
 
+
+def get_builtin_api_key_env(provider_id: str) -> str:
+    """按内置供应商标识读取固定配置名，自定义供应商不回退到环境配置。"""
+    return next(
+        (preset.api_key_env for preset in MODEL_PROVIDER_PRESETS if preset.provider_id == provider_id),
+        "",
+    )
+
+
 __all__ = [
     "MODEL_PROVIDER_PRESETS",
+    "get_builtin_api_key_env",
     "ModelProviderPreset",
     "PresetModel",
 ]

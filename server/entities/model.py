@@ -2,8 +2,9 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
+from src.model.presets import get_builtin_api_key_env
 from src.model.utils import resolve_provider_api_key
 
 
@@ -17,7 +18,6 @@ class ModelProvider(BaseModel):
     embedding_base_url: str = Field(default="", description="Embedding 完整请求地址，原样使用")
     rerank_base_url: str = Field(default="", description="Rerank 完整请求地址，原样使用")
     api_key: str | None = Field(default=None, exclude=True)
-    api_key_env: str = ""
     is_enabled: bool = Field(default=False, strict=True)
     has_api_key: bool = False
     models: list[dict[str, Any]] = Field(default_factory=list)
@@ -29,9 +29,17 @@ class ModelProviderResponse(ModelProvider):
     model_config = ConfigDict(from_attributes=True)
 
     has_api_key: bool = Field(
-        default_factory=lambda data: bool(resolve_provider_api_key(data["api_key"], data["api_key_env"]))
+        default_factory=lambda data: bool(resolve_provider_api_key(
+            data["api_key"], get_builtin_api_key_env(data["provider_id"]),
+        ))
     )
     models: Any = Field(default_factory=list, validation_alias="enabled_models")
+
+    @computed_field
+    @property
+    def api_key_env(self) -> str:
+        """只读返回预置配置名，不采用数据库中的可编辑历史值。"""
+        return get_builtin_api_key_env(self.provider_id)
 
     @field_serializer("models")
     def serialize_models(self, value: Any) -> list[dict[str, Any]]:

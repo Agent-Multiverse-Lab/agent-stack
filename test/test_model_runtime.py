@@ -205,6 +205,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
             cases = (
                 ("process", {"DASHSCOPE_API_KEY": "sk-test-process"}, "", "sk-test-process"),
                 ("dotenv", {}, "", "sk-test-dotenv"),
+                ("empty-process", {"DASHSCOPE_API_KEY": ""}, "", ""),
                 ("literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal", "sk-test-literal"),
                 ("uppercase-literal", {}, "UNKNOWN_LITERAL_TEST_KEY", "UNKNOWN_LITERAL_TEST_KEY"),
                 ("env-shaped-literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "DASHSCOPE_API_KEY", "DASHSCOPE_API_KEY"),
@@ -213,7 +214,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
                 with (
                     self.subTest(source=source),
                     patch.dict(os.environ, environment, clear=True),
-                    patch.object(sys_config, "dashscope_api_key", dotenv_config.dashscope_api_key),
+                    patch.object(sys_config, "dashscope_api_key", Config(_env_file=dotenv_path).dashscope_api_key),
                     patch.object(chat_module, "ChatOpenAI", return_value=object()) as chat_cls,
                 ):
                     await self.repository.update_model_provider(
@@ -223,20 +224,48 @@ class ModelLoaderTest(SQLiteModelTestCase):
 
                     await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)
                     embedding = await load_embedding_model("dashscope:text-embedding-v4", db=self.db)
-                    reranker = await load_reranker("dashscope:qwen3-rerank", db=self.db)
-
-                    self.assertEqual(
-                        {
-                            "chat": chat_cls.call_args.kwargs["api_key"],
-                            "embedding": embedding.api_key,
-                            "rerank": reranker.api_key,
-                        },
-                        dict.fromkeys(("chat", "embedding", "rerank"), expected_key),
-                    )
+                    self.assertEqual(chat_cls.call_args.kwargs["api_key"], expected_key)
+                    self.assertEqual(embedding.api_key, expected_key)
+                    if expected_key:
+                        reranker = await load_reranker("dashscope:qwen3-rerank", db=self.db)
+                        self.assertEqual(reranker.api_key, expected_key)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "未配置 Rerank API Key"):
+                            await load_reranker("dashscope:qwen3-rerank", db=self.db)
                     saved = await self.repository.get_model_provider_by_id("dashscope")
                     self.assertEqual(saved.api_key, stored_key)
                     self.assertEqual(saved.api_key_env, preset.api_key_env)
                     self.assertFalse(self.session.dirty)
+
+    async def test_loaders_ignore_saved_environment_names_for_builtin_and_custom_providers(self):
+        builtin = await self.repository.get_model_provider_by_id("dashscope")
+        await self.insert_provider("custom", enabled_models=list(builtin.enabled_models))
+        for provider_id, stored_key, expected in (
+            ("dashscope", "", "sk-builtin"),
+            ("custom", "", ""),
+            ("custom", "sk-custom", "sk-custom"),
+        ):
+            with (
+                self.subTest(provider_id=provider_id, stored_key=stored_key),
+                patch.object(sys_config, "dashscope_api_key", "sk-builtin"),
+                patch.object(sys_config, "openai_api_key", "sk-unrelated"),
+                patch.object(chat_module, "ChatOpenAI", return_value=object()) as chat_cls,
+            ):
+                await self.repository.update_model_provider(
+                    provider_id, api_key=stored_key, api_key_env="OPENAI_API_KEY",
+                )
+                await self.db.commit()
+                await load_chat_model(provider_id=provider_id, model_id="qwen3.8-max", db=self.db)
+                embedding = await load_embedding_model(f"{provider_id}:text-embedding-v4", db=self.db)
+                self.assertEqual(chat_cls.call_args.kwargs["api_key"], expected)
+                self.assertEqual(embedding.api_key, expected)
+                if expected:
+                    reranker = await load_reranker(f"{provider_id}:qwen3-rerank", db=self.db)
+                    self.assertEqual(reranker.api_key, expected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "未配置 Rerank API Key"):
+                        await load_reranker(f"{provider_id}:qwen3-rerank", db=self.db)
+                self.assertFalse(self.session.dirty)
 
     async def test_load_chat_model_preserves_custom_model_id_for_openai_compatible(self):
         await self.insert_provider(

@@ -14,7 +14,6 @@ export interface ModelSettingsRequest {
   embedding_base_url: string
   rerank_base_url: string
   api_key?: string
-  api_key_env?: string
   is_enabled: boolean
   models: SettingsModel[]
 }
