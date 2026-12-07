@@ -15,7 +15,7 @@ from src.database.models import ModelProvider
 from src.storage import get_async_redis_client
 from src.utils import logger
 
-from .presets import MODEL_PROVIDER_PRESETS
+from .presets import MODEL_PROVIDER_PRESETS, get_builtin_api_key_env
 from .repository import ModelProviderRepository
 from .utils import resolve_provider_api_key
 
@@ -278,11 +278,12 @@ async def create_model_provider(
     is_enabled: bool = False,
     models: Sequence[dict[str, Any]] = (),
     api_key: str = "",
-    api_key_env: str = "",
 ) -> dict[str, Any]:
     """创建平台模型供应商配置并刷新全局目录缓存。"""
     if not isinstance(is_enabled, bool):
         raise ValueError("is_enabled 必须是布尔值")
+    if any(preset.provider_id == provider_id for preset in MODEL_PROVIDER_PRESETS):
+        raise ModelProviderConflictError("内置供应商标识不可用于创建自定义供应商")
     record = {
         "provider_id": provider_id,
         "name": name,
@@ -291,7 +292,7 @@ async def create_model_provider(
         "embedding_base_url": embedding_base_url,
         "rerank_base_url": rerank_base_url,
         "api_key": api_key,
-        "api_key_env": api_key_env,
+        "api_key_env": "",
         "extra_headers": {},
         "is_enabled": is_enabled,
         "enabled_models": models,
@@ -354,6 +355,17 @@ def _explicit_non_chat(item: dict[str, Any]) -> bool:
     return False
 
 
+def _validate_url_change_credentials(
+    provider: ModelProvider, *, api_key: str | None, api_key_provided: bool,
+) -> None:
+    """地址变化时显式确认凭据，清空明文不能自动转发内置配置中的密钥。"""
+    env_name = get_builtin_api_key_env(provider.provider_id)
+    if not resolve_provider_api_key(provider.api_key, env_name):
+        return
+    if not api_key_provided or (not api_key and resolve_provider_api_key("", env_name)):
+        raise ValueError("更改服务地址后必须重新提供 API Key")
+
+
 async def _resolve_remote_config(
     db: AsyncSession,
     provider_id: str,
@@ -361,7 +373,6 @@ async def _resolve_remote_config(
     base_url: str,
     api_key: str | None = None,
     api_key_provided: bool = False,
-    api_key_env: str | None = None,
     protocol: str | None = None,
 ) -> dict[str, Any]:
     provider = await ModelProviderRepository(db).get_model_provider_by_id(provider_id)
@@ -371,8 +382,7 @@ async def _resolve_remote_config(
 
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if base_url != provider.base_url:
-        if resolve_provider_api_key(provider.api_key, provider.api_key_env) and not api_key_provided:
-            raise ValueError("更改服务地址后必须重新提供 API Key")
+        _validate_url_change_credentials(provider, api_key=api_key, api_key_provided=api_key_provided)
         extra_headers = {}
 
     return {
@@ -380,7 +390,7 @@ async def _resolve_remote_config(
         "base_url": base_url,
         "extra_headers": extra_headers,
         "api_key": api_key if api_key_provided else provider.api_key,
-        "api_key_env": api_key_env if api_key_env is not None else provider.api_key_env,
+        "api_key_env": get_builtin_api_key_env(provider.provider_id),
     }
 
 
@@ -395,7 +405,6 @@ async def update_model_provider(
     models: Sequence[dict[str, Any]] = (),
     api_key: str | None = None,
     api_key_provided: bool = False,
-    api_key_env: str | None = None,
     name: str | None = None,
     protocol: str | None = None,
 ) -> dict[str, Any]:
@@ -415,8 +424,7 @@ async def update_model_provider(
     )
     extra_headers = dict(getattr(provider, "extra_headers", None) or {})
     if urls_changed:
-        if resolve_provider_api_key(provider.api_key, provider.api_key_env) and not api_key_provided:
-            raise ValueError("更改服务地址后必须重新提供 API Key")
+        _validate_url_change_credentials(provider, api_key=api_key, api_key_provided=api_key_provided)
         extra_headers = {}
 
     update_fields: dict[str, Any] = {
@@ -428,11 +436,10 @@ async def update_model_provider(
         "extra_headers": extra_headers,
         "is_enabled": is_enabled,
         "enabled_models": models,
+        "api_key_env": get_builtin_api_key_env(provider.provider_id),
     }
     if api_key_provided:
         update_fields["api_key"] = api_key
-    if api_key_env is not None:
-        update_fields["api_key_env"] = api_key_env
     try:
         updated = await ModelProviderRepository(db).update_model_provider(provider_id, **update_fields)
         if updated is None:
@@ -470,7 +477,6 @@ async def discover_provider_models(
     base_url: str,
     api_key: str | None = None,
     api_key_provided: bool = False,
-    api_key_env: str | None = None,
     protocol: str | None = None,
 ) -> list[dict[str, Any]]:
     config = await _resolve_remote_config(
@@ -479,7 +485,6 @@ async def discover_provider_models(
         base_url=base_url,
         api_key=api_key,
         api_key_provided=api_key_provided,
-        api_key_env=api_key_env,
         protocol=protocol,
     )
     return await _discover_config_models(config)
@@ -552,7 +557,6 @@ async def test_provider_connection(
     base_url: str,
     api_key: str | None = None,
     api_key_provided: bool = False,
-    api_key_env: str | None = None,
     protocol: str | None = None,
 ) -> dict[str, Any]:
     config = await _resolve_remote_config(
@@ -561,7 +565,6 @@ async def test_provider_connection(
         base_url=base_url,
         api_key=api_key,
         api_key_provided=api_key_provided,
-        api_key_env=api_key_env,
         protocol=protocol,
     )
     started = perf_counter()

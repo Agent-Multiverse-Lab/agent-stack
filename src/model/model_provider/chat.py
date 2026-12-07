@@ -6,6 +6,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..presets import get_builtin_api_key_env
 from ..repository import fetch_model_config
 from ..utils import resolve_provider_api_key
 
@@ -58,7 +59,7 @@ async def load_chat_model(
     return build_chat_model(
         protocol=provider.protocol,
         model_id=model["model_id"],
-        api_key=resolve_provider_api_key(provider.api_key, provider.api_key_env),
+        api_key=resolve_provider_api_key(provider.api_key, get_builtin_api_key_env(provider.provider_id)),
         base_url=provider.base_url,
         extra_headers=dict(provider.extra_headers or {}),
     )

@@ -13,6 +13,6 @@
 
 - **Agent**：`LeaderAgent` 统一编排工具与子代理；子角色复用共享子代理执行图，经由 Run 系统委派与追踪，不直接读写业务数据库或队列。
 - **Run**：长耗时执行由独立 ARQ Worker 异步消费；同一时刻一个 Run 仅由单一有效租约 Worker 执行，终态单向收敛（`completed` / `failed` / `cancelled` / `interrupted`）。队列与 `steer` / `reject` / Request SSE 边界见 [请求分发与等待队列生命周期](docs/develop-guides/decisions/implemented/2026-11-29-request-dispatch-lifecycle.md)。
-- **Model**：显式使用 `provider_id:model_id` 选型并校验可用性，**不做静默降级**；请求接收时冻结运行配置快照供 Run 消费，详见 [请求配置与模型标识边界](docs/develop-guides/decisions/implemented/2026-11-27-request-model-config.md)。 明文密钥与环境变量名分别保存，取值规则见[供应商密钥来源](docs/develop-guides/decisions/implemented/2026-12-01-provider-api-key-env.md)。
+- **Model**：显式使用 `provider_id:model_id` 选型并校验可用性，**不做静默降级**；请求接收时冻结运行配置快照供 Run 消费，详见 [请求配置与模型标识边界](docs/develop-guides/decisions/implemented/2026-11-27-request-model-config.md)。 密钥优先使用明文，内置供应商可回退到固定部署配置，取值规则见[供应商密钥来源](docs/develop-guides/decisions/implemented/2026-12-01-provider-api-key-env.md)。
 - **Knowledge**：每个知识库显式绑定 Embedding 模型与维度；聊天附件与知识库文件分属独立边界。
 - **Auth**：邮箱密码登录与 JWT 身份识别；路由鉴权、资源归属与 `ADMIN_EMAILS` 管理权限在后端路由依赖和仓储查询处独立校验，前端守卫只负责界面体验。
