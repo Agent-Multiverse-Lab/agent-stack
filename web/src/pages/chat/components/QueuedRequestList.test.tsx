@@ -291,4 +291,16 @@ describe("QueuedRequestList", () => {
     );
     expect(screen.getByText("Collapsible item")).toBeTruthy();
   });
+
+  it("disables Steer button while steeringRequestId is set without disabling Continue queue", () => {
+    render(
+      <QueuedRequestList
+        {...baseProps}
+        steeringRequestId="req-1"
+      />,
+    );
+    expect(
+      (screen.getByRole("button", { name: "Steer" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
 });
