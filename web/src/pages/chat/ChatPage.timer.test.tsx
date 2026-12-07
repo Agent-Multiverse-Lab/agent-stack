@@ -953,3 +953,241 @@ it("resets Request SSE backoff after a stable connection", async () => {
     vi.useRealTimers();
   }
 });
+
+it("releases submitting state when Steer POST finishes after Request SSE run_created hands over", async () => {
+  const queuedItem = {
+    request_id: "req-steer-race",
+    dispatch_policy: "enqueue",
+    queue_seq: 1,
+    content: "Promote via steer",
+    created_at: start,
+  };
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    queued_requests: [queuedItem],
+  });
+  let finishSteer!: (value: unknown) => void;
+  mocks.steerQueued.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishSteer = resolve;
+    }),
+  );
+
+  renderChat();
+  await waitFor(() => expect(reqStreams).toHaveLength(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Steer" }));
+  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith(queuedItem.request_id));
+  expect(screen.getByLabelText("Message")).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", true);
+
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    active_run: { ...detail("A").active_run!, run_id: "steered-run" },
+    queued_requests: [],
+  });
+  await act(async () => {
+    await reqStreams[0].emit({
+      event: "run_created",
+      request_id: queuedItem.request_id,
+      thread_id: "A",
+      status: "dispatched",
+      run_id: "steered-run",
+      stream_url: "/runs/steered-run/events?thread=A",
+    });
+  });
+  await waitFor(() => expect(streams).toHaveLength(2));
+
+  await act(async () => {
+    finishSteer({
+      run_id: null,
+      thread_id: "A",
+      status: "queued",
+      dispatch_policy: "steer",
+      request_id: queuedItem.request_id,
+      queue_position: 1,
+      steering_run_id: "run-A",
+      stream_url: null,
+    });
+  });
+
+  await waitFor(() =>
+    expect(screen.getByLabelText("Message")).toHaveProperty("disabled", false),
+  );
+  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", false);
+  expect(streams[1].signal.aborted).toBe(false);
+});
+
+it("releases continuingQueue when Continue queue POST finishes after Request SSE run_created hands over", async () => {
+  const firstItem = {
+    request_id: "req-paused-1",
+    dispatch_policy: "enqueue",
+    queue_seq: 1,
+    content: "First paused request",
+    created_at: start,
+  };
+  const secondItem = {
+    request_id: "req-paused-2",
+    dispatch_policy: "enqueue",
+    queue_seq: 2,
+    content: "Second paused request",
+    created_at: start,
+  };
+  const pausedQueue: QueueStateResponse = {
+    status: "paused",
+    paused_reason: "failed",
+    blocking_run_id: "run-prev-fail",
+    can_continue: true,
+  };
+
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    active_run: null,
+    queued_requests: [firstItem, secondItem],
+    queue_state: pausedQueue,
+  });
+
+  let finishContinue!: (value: unknown) => void;
+  mocks.continueQueue.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishContinue = resolve;
+    }),
+  );
+
+  renderChat();
+  await waitFor(() => expect(reqStreams).toHaveLength(2));
+  const continueButton = await screen.findByRole("button", { name: "Continue queue" });
+  fireEvent.click(continueButton);
+  await waitFor(() => expect(mocks.continueQueue).toHaveBeenCalledWith("A"));
+  expect(continueButton).toHaveProperty("disabled", true);
+
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    active_run: { ...detail("A").active_run!, run_id: "continued-run" },
+    queued_requests: [secondItem],
+    queue_state: runningQueueState,
+  });
+  await act(async () => {
+    await reqStreams[0].emit({
+      event: "run_created",
+      request_id: firstItem.request_id,
+      thread_id: "A",
+      status: "dispatched",
+      run_id: "continued-run",
+      stream_url: "/runs/continued-run/events?thread=A",
+    });
+  });
+  await waitFor(() => expect(streams).toHaveLength(1));
+
+  await act(async () => {
+    finishContinue({
+      run_id: "continued-run",
+      thread_id: "A",
+      status: "pending",
+      request_id: firstItem.request_id,
+      model_spec: "model",
+      stream_url: "/runs/continued-run/events?thread=A",
+    });
+  });
+
+  // Next pause should render an enabled Continue queue button
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    active_run: null,
+    queued_requests: [secondItem],
+    queue_state: {
+      status: "paused",
+      paused_reason: "failed",
+      blocking_run_id: "continued-run",
+      can_continue: true,
+    },
+  });
+  await act(async () => streams[0].finish());
+
+  const nextContinueButton = await screen.findByRole("button", { name: "Continue queue" });
+  expect(nextContinueButton).toHaveProperty("disabled", false);
+});
+
+it("does not let a stale thread A steer or continue response clear thread B busy state", async () => {
+  const pausedQueue: QueueStateResponse = {
+    status: "paused",
+    paused_reason: "failed",
+    blocking_run_id: "run-fail",
+    can_continue: true,
+  };
+  const itemA = {
+    request_id: "req-a",
+    dispatch_policy: "enqueue",
+    queue_seq: 1,
+    content: "Thread A item",
+    created_at: start,
+  };
+  const itemB = {
+    request_id: "req-b",
+    dispatch_policy: "enqueue",
+    queue_seq: 1,
+    content: "Thread B item",
+    created_at: start,
+  };
+
+  mocks.getThreadDetail
+    .mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: null,
+      queued_requests: [itemA],
+      queue_state: pausedQueue,
+    })
+    .mockResolvedValueOnce({
+      ...detail("B"),
+      active_run: null,
+      queued_requests: [itemB],
+      queue_state: pausedQueue,
+    });
+
+  let finishContinueA!: (value: unknown) => void;
+  let finishContinueB!: (value: unknown) => void;
+  mocks.continueQueue
+    .mockReturnValueOnce(new Promise((resolve) => { finishContinueA = resolve; }))
+    .mockReturnValueOnce(new Promise((resolve) => { finishContinueB = resolve; }));
+
+  renderChat();
+  const btnA = await screen.findByRole("button", { name: "Continue queue" });
+  fireEvent.click(btnA);
+  await waitFor(() => expect(mocks.continueQueue).toHaveBeenCalledWith("A"));
+
+  fireEvent.click(screen.getByRole("button", { name: "B" }));
+  const btnB = await screen.findByRole("button", { name: "Continue queue" });
+  await waitFor(() => expect(btnB).toHaveProperty("disabled", false));
+  fireEvent.click(btnB);
+  await waitFor(() => expect(mocks.continueQueue).toHaveBeenCalledWith("B"));
+  expect(btnB).toHaveProperty("disabled", true);
+
+  await act(async () => {
+    finishContinueA({
+      run_id: "run-a-new",
+      thread_id: "A",
+      status: "pending",
+      request_id: itemA.request_id,
+      model_spec: "model",
+      stream_url: "/runs/run-a-new/events?thread=A",
+    });
+  });
+  expect(btnB).toHaveProperty("disabled", true);
+
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("B"),
+    active_run: { ...detail("B").active_run!, run_id: "run-b-new" },
+    queued_requests: [],
+    queue_state: runningQueueState,
+  });
+  await act(async () => {
+    finishContinueB({
+      run_id: "run-b-new",
+      thread_id: "B",
+      status: "pending",
+      request_id: itemB.request_id,
+      model_spec: "model",
+      stream_url: "/runs/run-b-new/events?thread=B",
+    });
+  });
+  await waitFor(() => expect(streams).toHaveLength(1));
+});
