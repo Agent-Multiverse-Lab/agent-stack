@@ -754,3 +754,129 @@ it("stops Request SSE retry on error event or when switching threads during back
     vi.useRealTimers();
   }
 });
+
+it("increases Request SSE backoff across repeated short queued connections", async () => {
+  vi.useFakeTimers();
+  try {
+    const queuedItem = {
+      request_id: "req-repeated-eof",
+      dispatch_policy: "enqueue",
+      queue_seq: 1,
+      content: "Repeated disconnect",
+      created_at: start,
+    };
+    const queuedEvent: AgentRunRequestStreamEvent = {
+      event: "queued",
+      request_id: queuedItem.request_id,
+      thread_id: "A",
+      status: "queued",
+      position: 1,
+    };
+    mocks.getThreadDetail.mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: null,
+      queued_requests: [queuedItem],
+      queue_state: {
+        status: "ready",
+        paused_reason: null,
+        blocking_run_id: null,
+        can_continue: false,
+      },
+    });
+    mocks.getRequest.mockResolvedValue(makeSnapshot([queuedItem]).requests[0]);
+
+    renderChat();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqStreams).toHaveLength(1);
+
+    await act(async () => {
+      await reqStreams[0].emit(queuedEvent);
+      reqStreams[0].eof(queuedEvent);
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+    expect(reqStreams).toHaveLength(2);
+
+    await act(async () => {
+      await reqStreams[1].emit(queuedEvent);
+      reqStreams[1].eof(queuedEvent);
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+    expect(reqStreams).toHaveLength(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledTimes(2);
+    expect(reqStreams).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("resets Request SSE backoff after a stable connection", async () => {
+  vi.useFakeTimers();
+  try {
+    const queuedItem = {
+      request_id: "req-stable-reset",
+      dispatch_policy: "enqueue",
+      queue_seq: 1,
+      content: "Stable reconnect",
+      created_at: start,
+    };
+    const queuedEvent: AgentRunRequestStreamEvent = {
+      event: "queued",
+      request_id: queuedItem.request_id,
+      thread_id: "A",
+      status: "queued",
+      position: 1,
+    };
+    mocks.getThreadDetail.mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: null,
+      queued_requests: [queuedItem],
+      queue_state: {
+        status: "ready",
+        paused_reason: null,
+        blocking_run_id: null,
+        can_continue: false,
+      },
+    });
+    mocks.getRequest.mockResolvedValue(makeSnapshot([queuedItem]).requests[0]);
+
+    renderChat();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqStreams).toHaveLength(1);
+
+    await act(async () => {
+      await reqStreams[0].emit(queuedEvent);
+      reqStreams[0].eof(queuedEvent);
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+    expect(reqStreams).toHaveLength(2);
+
+    await act(async () => {
+      await reqStreams[1].emit(queuedEvent);
+      await vi.advanceTimersByTimeAsync(30000);
+      reqStreams[1].eof(queuedEvent);
+      await vi.advanceTimersByTimeAsync(999);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledTimes(2);
+    expect(reqStreams).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

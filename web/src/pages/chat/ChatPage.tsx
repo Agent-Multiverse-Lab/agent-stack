@@ -47,6 +47,10 @@ const isPromotedConflictError = (caught: unknown) =>
 
 const REQUEST_SSE_RETRY_BASE_MS = 1000;
 const REQUEST_SSE_RETRY_MAX_MS = 15000;
+const REQUEST_SSE_STABLE_MS = 30000;
+const REQUEST_SSE_MAX_ATTEMPT = Math.ceil(
+  Math.log2(REQUEST_SSE_RETRY_MAX_MS / REQUEST_SSE_RETRY_BASE_MS),
+);
 const REQUEST_SSE_TERMINAL_EVENTS = new Set([
   "run_created",
   "failed",
@@ -164,16 +168,15 @@ export default function ChatPage() {
     try {
       while (isCurrent()) {
         let terminalHandled = false;
+        let firstEventAt: number | null = null;
         try {
           const lastEvent = await consumeAgentRunRequestStream(
             requestId,
             streamController.signal,
             async (reqEvent) => {
               if (!isCurrent()) return;
-              if (reqEvent.event === "queued") {
-                attempt = 0;
-                return;
-              }
+              firstEventAt ??= Date.now();
+              if (reqEvent.event === "queued") return;
               if (reqEvent.event === "run_created") {
                 terminalHandled = true;
                 handOverDispatchedRun(reqEvent.run_id ?? null);
@@ -202,11 +205,18 @@ export default function ChatPage() {
           console.warn("Request SSE error:", caught);
         }
 
+        // 每条新连接都会收到初始 queued；仅在连接稳定存活后重置退避，避免快速断流时始终按 1 秒重试。
+        if (
+          firstEventAt !== null &&
+          Date.now() - firstEventAt >= REQUEST_SSE_STABLE_MS
+        ) {
+          attempt = 0;
+        }
         const delayMs = Math.min(
           REQUEST_SSE_RETRY_BASE_MS * 2 ** attempt,
           REQUEST_SSE_RETRY_MAX_MS,
         );
-        attempt += 1;
+        attempt = Math.min(attempt + 1, REQUEST_SSE_MAX_ATTEMPT);
         const shouldContinue = await waitWithAbort(delayMs, streamController.signal);
         if (!shouldContinue || !isCurrent()) return;
 
