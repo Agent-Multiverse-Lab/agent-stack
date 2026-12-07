@@ -221,7 +221,10 @@ export default function ChatPage() {
         if (!shouldContinue || !isCurrent()) return;
 
         try {
-          const latest = await getAgentRunRequest(requestId);
+          const latest = await getAgentRunRequest(
+            requestId,
+            streamController.signal,
+          );
           if (!isCurrent()) return;
           if (latest.status === "dispatched") {
             handOverDispatchedRun(latest.run_id);

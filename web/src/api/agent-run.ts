@@ -428,12 +428,12 @@ export const continueThreadQueue = (threadId: string) =>
   )
 
 /**
- * 按 request_id 查询单条请求视图。
+ * 按 request_id 查询单条请求视图，可随所属监听流程一并取消。
  */
-export const getAgentRunRequest = (requestId: string) =>
+export const getAgentRunRequest = (requestId: string, signal?: AbortSignal) =>
   apiClient.apiGet<AgentRunRequestViewResponse>(
     `/api/agent/runs/requests/${encodeURIComponent(requestId)}`,
-    { requiresAuth: true }
+    { requiresAuth: true, ...(signal ? { signal } : {}) }
   )
 
 /**

@@ -617,7 +617,10 @@ it("reconnects Request SSE after non-terminal EOF and hands over when dispatched
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(mocks.getRequest).toHaveBeenCalledWith(queuedItem.request_id);
+    expect(mocks.getRequest).toHaveBeenCalledWith(
+      queuedItem.request_id,
+      expect.any(AbortSignal),
+    );
     expect(reqStreams).toHaveLength(2);
 
     mocks.getThreadDetail.mockResolvedValueOnce({
@@ -700,7 +703,10 @@ it("hands over directly when Request SSE fails and status check reports dispatch
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(mocks.getRequest).toHaveBeenCalledWith(queuedItem.request_id);
+    expect(mocks.getRequest).toHaveBeenCalledWith(
+      queuedItem.request_id,
+      expect.any(AbortSignal),
+    );
     expect(reqStreams).toHaveLength(1);
     expect(streams).toHaveLength(1);
     expect(mocks.consume.mock.calls[0][0]).toBe("/runs/dispatched-during-drop/events?thread=A");
@@ -749,6 +755,73 @@ it("stops Request SSE retry on error event or when switching threads during back
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(mocks.getRequest).not.toHaveBeenCalled();
+    expect(reqStreams).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("aborts an in-flight Request status check when switching threads", async () => {
+  vi.useFakeTimers();
+  try {
+    const queuedItem = {
+      request_id: "req-abort-status-check",
+      dispatch_policy: "enqueue",
+      queue_seq: 1,
+      content: "Abort status check",
+      created_at: start,
+    };
+    mocks.getThreadDetail
+      .mockResolvedValueOnce({
+        ...detail("A"),
+        active_run: null,
+        queued_requests: [queuedItem],
+        queue_state: {
+          status: "ready",
+          paused_reason: null,
+          blocking_run_id: null,
+          can_continue: false,
+        },
+      })
+      .mockResolvedValueOnce({
+        ...detail("B"),
+        active_run: null,
+        queued_requests: [],
+      });
+    mocks.getRequest.mockImplementationOnce(
+      (_requestId: string, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        }),
+    );
+
+    renderChat();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqStreams).toHaveLength(1);
+
+    await act(async () => {
+      reqStreams[0].eof(null);
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledWith(
+      queuedItem.request_id,
+      expect.any(AbortSignal),
+    );
+    const statusSignal = mocks.getRequest.mock.calls[0][1] as AbortSignal;
+    expect(statusSignal.aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(statusSignal.aborted).toBe(true);
     expect(reqStreams).toHaveLength(1);
   } finally {
     vi.useRealTimers();
