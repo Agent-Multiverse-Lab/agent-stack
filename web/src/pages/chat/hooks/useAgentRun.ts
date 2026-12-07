@@ -105,6 +105,8 @@ export function useAgentRun() {
   const [state, setState] = useState<RunState>(initialState);
   const current = useRef(state);
   const version = useRef(0);
+  const resumeOp = useRef(0);
+  const continueOp = useRef(0);
 
   /** 从 ref 读取最新状态，供异步流程判断响应是否仍属于当前 Run。 */
   const getState = useCallback(() => current.current, []);
@@ -161,6 +163,7 @@ export function useAgentRun() {
     request: AgentRunCreateRequest,
   ) {
     const expected = ++version.current;
+    const op = ++resumeOp.current;
     update((previous) => ({ ...previous, resuming: true }));
     try {
       const run = await resumeAgentRun(createdByRunId, request);
@@ -178,7 +181,7 @@ export function useAgentRun() {
       }
       return run;
     } finally {
-      if (version.current === expected)
+      if (resumeOp.current === op)
         update((previous) => ({ ...previous, resuming: false }));
     }
   }
@@ -336,6 +339,7 @@ export function useAgentRun() {
   /** 在 paused 状态下按队头顺序恢复派发。 */
   async function continueQueue(threadId: string) {
     const expected = ++version.current;
+    const op = ++continueOp.current;
     update((previous) => ({ ...previous, continuingQueue: true }));
     try {
       const result = await continueThreadQueue(threadId);
@@ -353,7 +357,7 @@ export function useAgentRun() {
       }
       return result;
     } finally {
-      if (version.current === expected) {
+      if (continueOp.current === op) {
         update((previous) => ({ ...previous, continuingQueue: false }));
       }
     }
@@ -362,6 +366,8 @@ export function useAgentRun() {
   /** 清空本地 Run 状态并使在途操作失效，后台执行是否停止由取消接口决定。 */
   function clearRun() {
     version.current += 1;
+    resumeOp.current += 1;
+    continueOp.current += 1;
     update(() => initialState());
   }
 

@@ -634,6 +634,7 @@ export default function ChatPage() {
     const isFirstMessage = thread.getState().messages.length === 0;
     const submission = beginSubmission();
     if (!submission) return;
+    const submittedThreadVersion = threadVersion.current;
     const expected = ++operation.current;
     abortStream();
     let runCreated = false;
@@ -683,7 +684,7 @@ export default function ChatPage() {
         if (!runCreated) rollbackSubmission(submission);
       }
     } finally {
-      if (operation.current === expected) {
+      if (threadVersion.current === submittedThreadVersion) {
         submissionInFlight.current = false;
         setSubmitting(false);
       }
@@ -732,16 +733,28 @@ export default function ChatPage() {
   async function steerQueuedRequest(requestId: string) {
     const currentThread = thread.getState().thread;
     if (!currentThread || submissionInFlight.current) return;
+    const submittedThreadVersion = threadVersion.current;
     const activeExpected = operation.current;
     submissionInFlight.current = true;
     setSubmitting(true);
     setError("");
     try {
       await run.steerQueuedRequest(requestId);
-      if (operation.current !== activeExpected) return;
+      if (
+        threadVersion.current !== submittedThreadVersion ||
+        operation.current !== activeExpected
+      ) {
+        return;
+      }
       await syncQueuedRequests(currentThread.thread_id, activeExpected);
     } catch (caught) {
-      if (operation.current !== activeExpected || isAbortError(caught)) return;
+      if (
+        threadVersion.current !== submittedThreadVersion ||
+        operation.current !== activeExpected ||
+        isAbortError(caught)
+      ) {
+        return;
+      }
       if (isPromotedConflictError(caught)) {
         try {
           await refreshAndMonitorThread(currentThread.thread_id);
@@ -759,7 +772,7 @@ export default function ChatPage() {
         // 同步失败时不覆盖已记录的业务错误提示。
       }
     } finally {
-      if (operation.current === activeExpected) {
+      if (threadVersion.current === submittedThreadVersion) {
         submissionInFlight.current = false;
         setSubmitting(false);
       }
