@@ -105,10 +105,11 @@ it("cancels and steers queued requests through dedicated waiting-area endpoints"
     { requiresAuth: true },
   )
 
-  await getAgentRunRequest("req-3")
+  const requestController = new AbortController()
+  await getAgentRunRequest("req-3", requestController.signal)
   expect(apiClient.apiGet).toHaveBeenCalledWith(
     "/api/agent/runs/requests/req-3",
-    { requiresAuth: true },
+    { requiresAuth: true, signal: requestController.signal },
   )
 })
 
