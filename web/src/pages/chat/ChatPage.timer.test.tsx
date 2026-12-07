@@ -17,6 +17,7 @@ import type { ThreadDetailResponse } from "@/api/thread";
 const mocks = vi.hoisted(() => ({
   getThreadDetail: vi.fn(),
   getQueueSnapshot: vi.fn(),
+  getRequest: vi.fn(),
   consume: vi.fn(),
   consumeRequest: vi.fn(),
   create: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock("@/api/agent-run", () => ({
   },
   consumeAgentRunStream: mocks.consume,
   consumeAgentRunRequestStream: mocks.consumeRequest,
+  getAgentRunRequest: mocks.getRequest,
   getThreadQueueSnapshot: mocks.getQueueSnapshot,
   continueThreadQueue: mocks.continueQueue,
   createAgentRun: mocks.create,
@@ -94,6 +96,8 @@ const reqStreams: {
   requestId: string;
   signal: AbortSignal;
   emit: (event: AgentRunRequestStreamEvent) => Promise<void>;
+  eof: (lastEvent?: AgentRunRequestStreamEvent | null) => void;
+  fail: (error: Error) => void;
 }[] = [];
 
 const runningQueueState: QueueStateResponse = {
@@ -183,6 +187,8 @@ beforeEach(() => {
             await onEvent?.(ev);
             if (ev.event !== "queued") resolve(ev);
           },
+          eof: (lastEvent = null) => resolve(lastEvent),
+          fail: (err) => reject(err),
         });
         signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       });
@@ -551,4 +557,200 @@ it("handles 409 already-promoted conflicts, paused Continue queue, and Request S
   await waitFor(() => expect(mocks.continueQueue).toHaveBeenCalledWith("A"));
   await waitFor(() => expect(streams).toHaveLength(2));
   expect(mocks.consume.mock.calls[consumeCallsBefore + 1][0]).toBe("/runs/manual-run/events?thread=A");
+});
+
+it("reconnects Request SSE after non-terminal EOF and hands over when dispatched", async () => {
+  vi.useFakeTimers();
+  try {
+    const queuedItem = {
+      request_id: "req-eof-reconnect",
+      dispatch_policy: "enqueue",
+      queue_seq: 1,
+      content: "Wait for worker",
+      created_at: start,
+    };
+    mocks.getThreadDetail.mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: null,
+      queued_requests: [queuedItem],
+      queue_state: { status: "ready", paused_reason: null, blocking_run_id: null, can_continue: false },
+    });
+
+    renderChat();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqStreams).toHaveLength(1);
+
+    const queuedEvent: AgentRunRequestStreamEvent = {
+      event: "queued",
+      request_id: queuedItem.request_id,
+      thread_id: "A",
+      status: "queued",
+      position: 1,
+    };
+    await act(async () => {
+      await reqStreams[0].emit(queuedEvent);
+      reqStreams[0].eof(queuedEvent);
+    });
+
+    mocks.getRequest.mockResolvedValueOnce({
+      request_id: queuedItem.request_id,
+      thread_id: "A",
+      agent_id: "LeaderAgent",
+      dispatch_policy: "enqueue",
+      status: "queued",
+      queue_seq: 1,
+      queue_position: 1,
+      model_spec: "model",
+      content: queuedItem.content,
+      run_id: null,
+      stream_url: null,
+      request_events_url: `/requests/${queuedItem.request_id}/events`,
+      error: null,
+      created_at: start,
+      dispatched_at: null,
+      updated_at: start,
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledWith(queuedItem.request_id);
+    expect(reqStreams).toHaveLength(2);
+
+    mocks.getThreadDetail.mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: { ...detail("A").active_run!, run_id: "resumed-after-eof" },
+      queued_requests: [],
+      queue_state: runningQueueState,
+    });
+    await act(async () => {
+      await reqStreams[1].emit({
+        event: "run_created",
+        request_id: queuedItem.request_id,
+        thread_id: "A",
+        status: "dispatched",
+        run_id: "resumed-after-eof",
+        stream_url: "/runs/resumed-after-eof/events?thread=A",
+      });
+    });
+    expect(streams).toHaveLength(1);
+    expect(mocks.consume.mock.calls[0][0]).toBe("/runs/resumed-after-eof/events?thread=A");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("hands over directly when Request SSE fails and status check reports dispatched", async () => {
+  vi.useFakeTimers();
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const queuedItem = {
+      request_id: "req-err-dispatched",
+      dispatch_policy: "enqueue",
+      queue_seq: 1,
+      content: "Dispatched during outage",
+      created_at: start,
+    };
+    mocks.getThreadDetail.mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: null,
+      queued_requests: [queuedItem],
+      queue_state: { status: "ready", paused_reason: null, blocking_run_id: null, can_continue: false },
+    });
+
+    renderChat();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqStreams).toHaveLength(1);
+
+    await act(async () => {
+      reqStreams[0].fail(new Error("network drop"));
+    });
+
+    mocks.getRequest.mockResolvedValueOnce({
+      request_id: queuedItem.request_id,
+      thread_id: "A",
+      agent_id: "LeaderAgent",
+      dispatch_policy: "enqueue",
+      status: "dispatched",
+      queue_seq: 1,
+      queue_position: null,
+      model_spec: "model",
+      content: queuedItem.content,
+      run_id: "dispatched-during-drop",
+      stream_url: "/runs/dispatched-during-drop/events?thread=A",
+      request_events_url: `/requests/${queuedItem.request_id}/events`,
+      error: null,
+      created_at: start,
+      dispatched_at: start,
+      updated_at: start,
+    });
+    mocks.getThreadDetail.mockResolvedValueOnce({
+      ...detail("A"),
+      active_run: { ...detail("A").active_run!, run_id: "dispatched-during-drop" },
+      queued_requests: [],
+      queue_state: runningQueueState,
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mocks.getRequest).toHaveBeenCalledWith(queuedItem.request_id);
+    expect(reqStreams).toHaveLength(1);
+    expect(streams).toHaveLength(1);
+    expect(mocks.consume.mock.calls[0][0]).toBe("/runs/dispatched-during-drop/events?thread=A");
+  } finally {
+    warnSpy.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("stops Request SSE retry on error event or when switching threads during backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const queuedItem = {
+      request_id: "req-cancel-backoff",
+      dispatch_policy: "enqueue",
+      queue_seq: 1,
+      content: "Backoff cancel test",
+      created_at: start,
+    };
+    mocks.getThreadDetail
+      .mockResolvedValueOnce({
+        ...detail("A"),
+        active_run: null,
+        queued_requests: [queuedItem],
+        queue_state: { status: "ready", paused_reason: null, blocking_run_id: null, can_continue: false },
+      })
+      .mockResolvedValueOnce({
+        ...detail("B"),
+        active_run: null,
+        queued_requests: [],
+      });
+
+    renderChat();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(reqStreams).toHaveLength(1);
+
+    await act(async () => {
+      reqStreams[0].eof(null);
+    });
+    // Switch to thread B before 1s backoff elapses
+    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(mocks.getRequest).not.toHaveBeenCalled();
+    expect(reqStreams).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

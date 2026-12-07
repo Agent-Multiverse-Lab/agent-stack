@@ -16,6 +16,7 @@ import type { UploadedAttachmentResponse } from "@/api/attachment";
 import { Input } from "@/components/ui/input";
 import {
   consumeAgentRunRequestStream,
+  getAgentRunRequest,
   getThreadQueueSnapshot,
   type AgentRunEndEvent,
 } from "@/api/agent-run";
@@ -43,6 +44,32 @@ const isPromotedConflictError = (caught: unknown) =>
   caught instanceof ApiError &&
   caught.status === 409 &&
   typeof caught.data?.run_id === "string";
+
+const REQUEST_SSE_RETRY_BASE_MS = 1000;
+const REQUEST_SSE_RETRY_MAX_MS = 15000;
+const REQUEST_SSE_TERMINAL_EVENTS = new Set([
+  "run_created",
+  "failed",
+  "cancelled",
+  "rejected",
+  "error",
+]);
+
+/** 可被 AbortSignal 立即中断的退避等待，避免切换会话或卸载后泄漏定时器。 */
+function waitWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 interface ChatSubmission {
   query: string;
@@ -98,6 +125,118 @@ export default function ChatPage() {
     }
   };
 
+  /** 持续订阅单条排队请求的 Request SSE；非终态断流或网络异常后退避查询状态并按需重连。 */
+  async function monitorQueuedRequest(
+    id: string,
+    requestId: string,
+    streamController: AbortController,
+  ) {
+    let attempt = 0;
+    const isCurrent = () =>
+      !streamController.signal.aborted &&
+      requestStreams.current.get(requestId) === streamController &&
+      requestStreamThread.current === id;
+
+    const handOverDispatchedRun = (runId: string | null) => {
+      streamController.abort();
+      requestStreams.current.delete(requestId);
+      run.setQueuedRequests((items) =>
+        items.filter((entry) => entry.request_id !== requestId),
+      );
+      if (runId && (run.getState().runId !== runId || !run.isActive())) {
+        void refreshAndMonitorThread(id);
+      }
+    };
+
+    const handleTerminalStatus = (errorMessage?: string | null) => {
+      streamController.abort();
+      requestStreams.current.delete(requestId);
+      if (errorMessage !== undefined) {
+        setError(errorMessage || t("Queued request failed"));
+      }
+      void syncQueuedRequests(id, operation.current).then((snapshot) => {
+        if (snapshot?.queue.status === "running" && !run.isActive()) {
+          void refreshAndMonitorThread(id);
+        }
+      });
+    };
+
+    try {
+      while (isCurrent()) {
+        let terminalHandled = false;
+        try {
+          const lastEvent = await consumeAgentRunRequestStream(
+            requestId,
+            streamController.signal,
+            async (reqEvent) => {
+              if (!isCurrent()) return;
+              if (reqEvent.event === "queued") {
+                attempt = 0;
+                return;
+              }
+              if (reqEvent.event === "run_created") {
+                terminalHandled = true;
+                handOverDispatchedRun(reqEvent.run_id ?? null);
+              } else if (reqEvent.event === "failed") {
+                terminalHandled = true;
+                handleTerminalStatus(reqEvent.error ?? null);
+              } else if (
+                reqEvent.event === "cancelled" ||
+                reqEvent.event === "rejected" ||
+                reqEvent.event === "error"
+              ) {
+                terminalHandled = true;
+                handleTerminalStatus();
+              }
+            },
+          );
+          if (
+            terminalHandled ||
+            !isCurrent() ||
+            (lastEvent && REQUEST_SSE_TERMINAL_EVENTS.has(lastEvent.event))
+          ) {
+            return;
+          }
+        } catch (caught) {
+          if (isAbortError(caught) || !isCurrent()) return;
+          console.warn("Request SSE error:", caught);
+        }
+
+        const delayMs = Math.min(
+          REQUEST_SSE_RETRY_BASE_MS * 2 ** attempt,
+          REQUEST_SSE_RETRY_MAX_MS,
+        );
+        attempt += 1;
+        const shouldContinue = await waitWithAbort(delayMs, streamController.signal);
+        if (!shouldContinue || !isCurrent()) return;
+
+        try {
+          const latest = await getAgentRunRequest(requestId);
+          if (!isCurrent()) return;
+          if (latest.status === "dispatched") {
+            handOverDispatchedRun(latest.run_id);
+            return;
+          }
+          if (latest.status !== "queued") {
+            handleTerminalStatus(latest.status === "failed" ? latest.error : undefined);
+            return;
+          }
+        } catch (statusError) {
+          if (isAbortError(statusError) || !isCurrent()) return;
+          if (statusError instanceof ApiError && statusError.status === 404) {
+            handleTerminalStatus();
+            return;
+          }
+          console.warn("Request status check error:", statusError);
+        }
+      }
+    } finally {
+      if (requestStreams.current.get(requestId) === streamController) {
+        requestStreams.current.delete(requestId);
+      }
+    }
+  }
+
   /** 为当前会话等待区中尚未订阅的请求建立 Request SSE，在派发或终态时自动同步页面。 */
   function subscribeQueuedRequests(id: string, requests: QueuedRunRequestItem[]) {
     if (requestStreamThread.current !== id) {
@@ -111,65 +250,7 @@ export default function ChatPage() {
       if (requestStreams.current.has(item.request_id)) continue;
       const streamController = new AbortController();
       requestStreams.current.set(item.request_id, streamController);
-      void consumeAgentRunRequestStream(
-        item.request_id,
-        streamController.signal,
-        async (reqEvent) => {
-          if (
-            requestStreams.current.get(item.request_id) !== streamController ||
-            requestStreamThread.current !== id
-          ) {
-            return;
-          }
-          if (reqEvent.event === "run_created") {
-            streamController.abort();
-            requestStreams.current.delete(item.request_id);
-            run.setQueuedRequests((items) =>
-              items.filter((entry) => entry.request_id !== item.request_id),
-            );
-            if (
-              reqEvent.run_id &&
-              (run.getState().runId !== reqEvent.run_id || !run.isActive())
-            ) {
-              void refreshAndMonitorThread(id);
-            }
-          } else if (reqEvent.event === "failed") {
-            streamController.abort();
-            requestStreams.current.delete(item.request_id);
-            setError(reqEvent.error || t("Queued request failed"));
-            void syncQueuedRequests(id, operation.current).then((snapshot) => {
-              if (snapshot?.queue.status === "running" && !run.isActive()) {
-                void refreshAndMonitorThread(id);
-              }
-            });
-          } else if (
-            reqEvent.event === "cancelled" ||
-            reqEvent.event === "rejected"
-          ) {
-            streamController.abort();
-            requestStreams.current.delete(item.request_id);
-            void syncQueuedRequests(id, operation.current).then((snapshot) => {
-              if (snapshot?.queue.status === "running" && !run.isActive()) {
-                void refreshAndMonitorThread(id);
-              }
-            });
-          }
-        },
-      )
-        .catch((caught) => {
-          if (isAbortError(caught)) return;
-          if (
-            requestStreams.current.get(item.request_id) === streamController &&
-            requestStreamThread.current === id
-          ) {
-            console.warn("Request SSE error:", caught);
-          }
-        })
-        .finally(() => {
-          if (requestStreams.current.get(item.request_id) === streamController) {
-            requestStreams.current.delete(item.request_id);
-          }
-        });
+      void monitorQueuedRequest(id, item.request_id, streamController);
     }
   }
 
