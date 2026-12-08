@@ -8,7 +8,6 @@ from server.worker.lease import (
     reconcile_expired_run_leases,
     recover_unclaimed_pending_runs,
 )
-from src.agents.backends.sandbox import init_sandbox_provider, shutdown_sandbox_provider
 from src.agents.library.leader import LEADER_AGENT
 from src.agents.library.subagents import SUBAGENTS
 from src.database import postgres_manager
@@ -53,7 +52,6 @@ async def ensure_agents_exist() -> None:
 async def worker_startup(ctx) -> None:
     """初始化 worker 数据库资源，并单点确保表和固定 Agent 注册。"""
 
-    init_sandbox_provider()
     try:
         await postgres_manager.initialize()
         await postgres_manager.ensure_tables_exist()
@@ -66,18 +64,16 @@ async def worker_startup(ctx) -> None:
     except Exception:
         logger.exception("Worker 启动资源初始化失败")
         await postgres_manager.dispose()
-        await shutdown_sandbox_provider()
         raise
 
 
 async def worker_shutdown(ctx) -> None:
-    """释放 Worker 自己持有的 PostgreSQL 和 Sandbox 资源。"""
+    """释放 Worker 自己持有的 PostgreSQL 资源。"""
 
     reaper = ctx.pop(LEASE_REAPER_CTX_KEY, None) if isinstance(ctx, dict) else None
     if reaper is not None:
         reaper.cancel()
         await asyncio.gather(reaper, return_exceptions=True)
-    await shutdown_sandbox_provider()
     await postgres_manager.dispose()
 
 

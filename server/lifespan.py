@@ -3,10 +3,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from server.utils.auth import verify_required_auth_settings
-from src.agents.backends.sandbox import (
-    init_sandbox_provider,
-    shutdown_sandbox_provider,
-)
 from src.database import postgres_manager
 from src.model.service import (
     ensure_builtin_model_providers,
@@ -30,11 +26,9 @@ async def lifespan(app: FastAPI):
                 raise_on_database_error=True,
             ):
                 logger.warning("Provider 已补齐，但启动时模型列表缓存预热失败。")
-        init_sandbox_provider()
         logger.info("FastAPI 服务已启动。")
         yield
     finally:
-        await shutdown_sandbox_provider()
         await close_async_redis_client()
         await postgres_manager.dispose()
         logger.info("FastAPI 服务已关闭。")

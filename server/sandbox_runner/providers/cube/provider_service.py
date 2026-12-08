@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,33 +13,15 @@ from cubesandbox import Config as CubeConfig
 from redis import Redis
 
 from src.configs import config
+from src.workspace.paths import ensure_workspace, validate_identity, workspace_paths
 
 from .cube_client import CubeClient
 
 
 def scope_identity(uid: str, thread_id: str) -> dict[str, str]:
     """校验调用者与会话路径段；VM 按用户发现。"""
-    for label, value in (("uid", uid), ("thread_id", thread_id)):
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
-            raise ValueError(f"Invalid sandbox {label}")
+    validate_identity(uid, thread_id)
     return {"app": "agent-stack", "scope": "user", "uid": uid}
-
-
-def workspace_paths(uid: str, thread_id: str, skill_root: str | Path | None = None) -> tuple[Path, Path]:
-    """让 Composite 与 Host Mount 使用相同目录，并拒绝路径替换。"""
-    scope_identity(uid, thread_id)
-    root = Path(config.save_dir).resolve()
-    workspace = root / "workspaces" / uid
-    skills = Path(skill_root).absolute() if skill_root else root / "skills"
-    if ".." in skills.parts or not skills.is_relative_to(root / "skills"):
-        raise ValueError("skill_root must be inside SAVE_DIR/skills")
-    for path in (workspace, skills):
-        for part in (path, *path.parents):
-            if part == root:
-                break
-            if part.is_symlink() or part.is_junction():
-                raise ValueError("Sandbox shared directories must not contain symlinks")
-    return workspace, skills
 
 
 def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
@@ -48,8 +29,7 @@ def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
     if not host_root.is_absolute() or ".." in host_root.parts or "\\" in str(host_root):
         raise ValueError("CUBE_HOST_SAVE_DIR must be an absolute Linux path")
     workspace, skills = workspace_paths(uid, thread_id, skill_root)
-    workspace.mkdir(parents=True, exist_ok=True)
-    (workspace / "outputs").mkdir(exist_ok=True)
+    ensure_workspace(uid, thread_id)
     skills.mkdir(parents=True, exist_ok=True)
     root = Path(config.save_dir).resolve()
     return json.dumps(
@@ -252,31 +232,3 @@ class SandboxProviderService:
 
     async def shutdown_async(self) -> None:
         await asyncio.to_thread(self.shutdown)
-
-
-_sandbox_provider_lock = Lock()
-_sandbox_provider: SandboxProviderService | None = None
-
-
-def init_sandbox_provider() -> SandboxProviderService:
-    global _sandbox_provider
-    with _sandbox_provider_lock:
-        if _sandbox_provider is None:
-            _sandbox_provider = SandboxProviderService()
-        return _sandbox_provider
-
-
-def get_sandbox_provider() -> SandboxProviderService:
-    with _sandbox_provider_lock:
-        if _sandbox_provider is None:
-            raise RuntimeError("沙箱服务尚未初始化。")
-        return _sandbox_provider
-
-
-async def shutdown_sandbox_provider() -> None:
-    global _sandbox_provider
-    with _sandbox_provider_lock:
-        provider = _sandbox_provider
-        _sandbox_provider = None
-    if provider is not None:
-        await provider.shutdown_async()

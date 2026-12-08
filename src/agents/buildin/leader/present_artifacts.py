@@ -38,8 +38,8 @@ PRESENT_ARTIFACTS_DESCRIPTION = """将已经生成好的结果文件展示给用
 
 
 def _resolve_workspace_root(uid: str, thread_id: str) -> Path:
-    """延迟导入宿主工作区映射，避免工具模块加载时引入沙箱依赖。"""
-    from src.agents.backends.sandbox.provider_service import workspace_paths
+    """文件登记与文件工具使用同一宿主工作区。"""
+    from src.workspace.paths import workspace_paths
 
     workspace_root, _ = workspace_paths(uid, thread_id)
     return workspace_root

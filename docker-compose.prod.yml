@@ -37,6 +37,10 @@ services:
       MINIO_ENDPOINT: rustfs:9000
       MINIO_SECURE: "false"
 
+  sandbox-runner:
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+
   milvus:
     ports: !override []
 

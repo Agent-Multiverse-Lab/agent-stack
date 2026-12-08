@@ -1,0 +1,186 @@
+"""宿主机工作区文件操作。调用方负责验证所属用户及会话。"""
+
+from __future__ import annotations
+
+import errno
+import io
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
+from uuid import uuid4
+
+WORKSPACE_PATH = "/workspace"
+MAX_ARTIFACT_DOWNLOAD_BYTES = 128 * 1024 * 1024
+MAX_FILE_PREVIEW_LINES = 2000
+MAX_FILE_PREVIEW_CHARS = 200_000
+
+
+def normalize_workspace_path(path: str) -> str:
+    virtual = PurePosixPath("/" + path.lstrip("/"))
+    if "\x00" in path or ".." in virtual.parts or not virtual.is_relative_to(WORKSPACE_PATH):
+        raise ValueError("path must be inside /workspace")
+    return str(virtual)
+
+
+def _filename(name: str) -> str:
+    if not name or name in {".", ".."} or any(char in name for char in "/\\\x00"):
+        raise ValueError("Enter a valid file name without path separators")
+    return name
+
+
+def _regular(parent: int, name: str) -> os.stat_result:
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Choose a regular file")
+    return info
+
+
+@contextmanager
+def _reader(parent: int, name: str) -> Iterator[BinaryIO]:
+    info = _regular(parent, name)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(fd, "rb") as source:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, info):
+            raise ValueError("File changed during access")
+        yield source
+        after = os.fstat(fd)
+        if (opened.st_size, opened.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise FileExistsError("File changed during access. Reopen it before saving")
+
+
+def _read_text(parent: int, name: str) -> str:
+    with _reader(parent, name) as source:
+        reader = io.TextIOWrapper(source, encoding="utf-8", newline="")
+        try:
+            content = reader.read(MAX_FILE_PREVIEW_CHARS + 1)
+        except UnicodeDecodeError as error:
+            raise ValueError("file is not UTF-8 text") from error
+        finally:
+            reader.detach()
+        if "\x00" in content:
+            raise ValueError("file is not UTF-8 text")
+        return content
+
+
+def _replace(parent: int, name: str, data: bytes, previous: os.stat_result | None) -> None:
+    # 临时文件也在已打开的目录下创建。上传和编辑都不跟随目标链接，不原地截断文件。
+    temp = f".agent-stack-{uuid4().hex}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if previous else 0o644, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as dest:
+            dest.write(data)
+            if previous is not None:
+                os.fchmod(fd, previous.st_mode & 0o777)
+        if previous is not None:
+            current = _regular(parent, name)
+            if not os.path.samestat(current, previous) or current.st_ctime_ns != previous.st_ctime_ns:
+                raise FileExistsError("File changed. Reopen it before saving")
+        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    finally:
+        try:
+            os.unlink(temp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+
+
+@dataclass(frozen=True)
+class WorkspaceFiles:
+    root: Path
+
+    @contextmanager
+    def _directory(self, path: str) -> Iterator[int]:
+        """逐层打开目录，后续操作只使用相对目录描述符，避免校验后被替换成链接。"""
+        if os.name != "posix":
+            raise RuntimeError("Workspace access requires Linux or WSL")
+        relative = PurePosixPath(normalize_workspace_path(path)).relative_to(WORKSPACE_PATH)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(self.root, flags)
+        try:
+            for part in relative.parts:
+                child = os.open(part, flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            yield directory
+        except OSError as error:
+            if error.errno in {errno.ELOOP, errno.ENOTDIR}:
+                raise ValueError("Choose a directory without symbolic links") from error
+            raise
+        finally:
+            os.close(directory)
+
+    @contextmanager
+    def _file(self, path: str) -> Iterator[tuple[int, str]]:
+        virtual = PurePosixPath(normalize_workspace_path(path))
+        if str(virtual) == WORKSPACE_PATH:
+            raise ValueError("path must point to a file inside /workspace")
+        with self._directory(str(virtual.parent)) as parent:
+            yield parent, virtual.name
+
+    def list_dir(self, path: str) -> list[tuple[str, os.stat_result]]:
+        entries = []
+        with self._directory(path) as parent:
+            for name in os.listdir(parent):
+                try:
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode):
+                    entries.append((name, info))
+        return entries
+
+    def read_text(self, path: str) -> str:
+        with self._file(path) as (parent, name):
+            return _read_text(parent, name)
+
+    def download(self, path: str) -> bytes:
+        with self._file(path) as (parent, name), _reader(parent, name) as source:
+            if os.fstat(source.fileno()).st_size > MAX_ARTIFACT_DOWNLOAD_BYTES:
+                raise ValueError("file is too large to download")
+            data = source.read(MAX_ARTIFACT_DOWNLOAD_BYTES + 1)
+            if len(data) > MAX_ARTIFACT_DOWNLOAD_BYTES:
+                raise ValueError("file is too large to download")
+            return data
+
+    def upload(self, directory: str, filename: str, content: bytes) -> None:
+        name = _filename(filename)
+        if len(content) > MAX_ARTIFACT_DOWNLOAD_BYTES:
+            raise ValueError("File exceeds maximum upload size")
+        with self._directory(directory) as parent:
+            try:
+                previous = _regular(parent, name)
+            except FileNotFoundError:
+                previous = None
+            _replace(parent, name, content, previous)
+
+    def save(self, path: str, content: str, previous_content: str) -> None:
+        if "\x00" in content or max(len(content), len(previous_content)) > MAX_FILE_PREVIEW_CHARS:
+            raise ValueError("Only complete UTF-8 text files can be edited")
+        with self._file(path) as (parent, name):
+            previous = _regular(parent, name)
+            original = _read_text(parent, name)
+            if len(original) > MAX_FILE_PREVIEW_CHARS:
+                raise ValueError("Only complete UTF-8 text files can be edited")
+            if original != previous_content:
+                raise FileExistsError("File changed. Reopen it before saving")
+            if "\r\n" in original and "\n" not in original.replace("\r\n", ""):
+                content = content.replace("\r\n", "\n").replace("\n", "\r\n")
+            _replace(parent, name, content.encode("utf-8"), previous)
+
+    def rename(self, path: str, target: str) -> str:
+        _filename(target)
+        with self._file(path) as (parent, name):
+            _regular(parent, name)
+            # 保留原来的同目录、不覆盖目标文件语义。
+            os.link(name, target, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            os.unlink(name, dir_fd=parent)
+        return str(PurePosixPath(path).with_name(target))
+
+    def delete(self, path: str) -> None:
+        with self._file(path) as (parent, name):
+            _regular(parent, name)
+            os.unlink(name, dir_fd=parent)

@@ -5,13 +5,24 @@ x-api-worker-env: &api-worker-env
   LANGGRAPH_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/multi_agent_s2c
   REDIS_URL: redis://redis:6379/0
   ENABLE_RUN_QUEUE: "true"
+  ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-agent-runs}
   ARQ_MAX_JOBS: "${ARQ_MAX_JOBS:-64}"
-  CUBE_API_URL: http://cube-api:3000
-  CUBE_MASTER_URL: http://cube-master:8089
-  CUBE_NODE_ID: ${CUBE_NODE_ID:-agent-stack-node}
-  CUBE_PROXY_NODE_IP: cube-proxy
-  CUBE_PROXY_PORT_HTTP: "80"
   SAVE_DIR: /app/save
+  # env_file 同时用于 Compose 插值。业务进程不继承 Cube 控制凭据。
+  CUBE_API_KEY: ""
+  CUBE_ADMIN_TOKEN: ""
+  CUBE_DB_PASSWORD: ""
+  CUBE_TEMPLATE_CALLBACK_TOKEN: ""
+
+x-sandbox-queue: &sandbox-queue
+  SANDBOX_QUEUE_NAME: ${SANDBOX_QUEUE_NAME:-arq:sandbox}
+  SANDBOX_RUNNER_SECRET: ${SANDBOX_RUNNER_SECRET:-}
+  SANDBOX_EXECUTE_TIMEOUT_SECONDS: "${SANDBOX_EXECUTE_TIMEOUT_SECONDS:-180}"
+
+x-application-volumes: &application-volumes
+  - ./logs:/app/logs
+  - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/workspaces:/app/save/workspaces
+  - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skills:/app/save/skills:ro
 
 x-cube-control: &cube-control
   restart: unless-stopped
@@ -21,7 +32,7 @@ x-cube-artifact-env: &cube-artifact-env
   CUBE_ARTIFACT_STORE_BACKEND: fs
   CUBE_ARTIFACT_STORE_FS_ROOT: /data/CubeMaster/storage
   CUBEMASTER_ROOTFS_ARTIFACT_STORE_DIR: /data/CubeMaster/storage
-  CUBE_TEMPLATE_CALLBACK_TOKEN: ${CUBE_TEMPLATE_CALLBACK_TOKEN:?Set CUBE_TEMPLATE_CALLBACK_TOKEN}
+  CUBE_TEMPLATE_CALLBACK_TOKEN: ${CUBE_TEMPLATE_CALLBACK_TOKEN:-}
 
 x-cube-node: &cube-node
   restart: unless-stopped
@@ -132,20 +143,12 @@ services:
       - ./.env
     environment:
       <<: *api-worker-env
-    volumes:
-      - ./logs:/app/logs
-      - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/workspaces:/app/save/workspaces
-      - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skills:/app/save/skills:ro
+      SANDBOX_RUNNER_SECRET: ""
+    volumes: *application-volumes
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      cube-api:
-        condition: service_healthy
-      cube-proxy:
-        condition: service_healthy
-      cube-egress-net:
         condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -169,11 +172,46 @@ services:
     env_file:
       - ./.env
     environment:
-      <<: *api-worker-env
-    volumes:
-      - ./logs:/app/logs
-      - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/workspaces:/app/save/workspaces
-      - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skills:/app/save/skills:ro
+      <<: [*api-worker-env, *sandbox-queue]
+    volumes: *application-volumes
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - agent-stack-network
+    restart: unless-stopped
+
+  sandbox-runner:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: agent-stack:${VERSION:-0.1.0}
+    command: [uv, run, --no-sync, python, -m, server.sandbox_runner.main]
+    environment:
+      <<: *sandbox-queue
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_s2c
+      REDIS_URL: redis://redis:6379/0
+      REDIS_POOL_MAX_CONNECTIONS: "${REDIS_POOL_MAX_CONNECTIONS:-20}"
+      SAVE_DIR: /app/save
+      ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-agent-runs}
+      SANDBOX_MAX_JOBS: "${SANDBOX_MAX_JOBS:-4}"
+      SANDBOX_IDLE_TIMEOUT_SECONDS: "${SANDBOX_IDLE_TIMEOUT_SECONDS:-600}"
+      CUBE_API_URL: http://cube-api:3000
+      CUBE_MASTER_URL: http://cube-master:8089
+      CUBE_API_KEY: ${CUBE_API_KEY:-}
+      CUBE_NODE_ID: ${CUBE_NODE_ID:-agent-stack-node}
+      CUBE_NODE_IP: ${CUBE_NODE_IP:-}
+      CUBE_TEMPLATE_ID: ${CUBE_TEMPLATE_ID:-}
+      CUBE_PROXY_NODE_IP: cube-proxy
+      CUBE_PROXY_PORT_HTTP: "80"
+      CUBE_SANDBOX_DOMAIN: ${CUBE_SANDBOX_DOMAIN:-cube.app}
+      CUBE_HOST_SAVE_DIR: ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}
+      CUBE_REQUEST_TIMEOUT_SECONDS: "${CUBE_REQUEST_TIMEOUT_SECONDS:-330}"
+    volumes: *application-volumes
     depends_on:
       postgres:
         condition: service_healthy
@@ -185,8 +223,6 @@ services:
         condition: service_healthy
       cube-egress-net:
         condition: service_healthy
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     networks:
       - agent-stack-network
     restart: unless-stopped
@@ -233,9 +269,10 @@ services:
       PGHOST: postgres
       PGUSER: ${POSTGRES_USER:-postgres}
       PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      CUBE_DB_PASSWORD: ${CUBE_DB_PASSWORD:?Set CUBE_DB_PASSWORD}
-      CUBE_ADMIN_TOKEN: ${CUBE_ADMIN_TOKEN:?Set CUBE_ADMIN_TOKEN}
-      CUBE_NODE_IP: ${CUBE_NODE_IP:?Set the Linux host IPv4 address}
+      CUBE_DB_PASSWORD: ${CUBE_DB_PASSWORD:-}
+      CUBE_ADMIN_TOKEN: ${CUBE_ADMIN_TOKEN:-}
+      CUBE_TEMPLATE_CALLBACK_TOKEN: ${CUBE_TEMPLATE_CALLBACK_TOKEN:-}
+      CUBE_NODE_IP: ${CUBE_NODE_IP:-}
       CUBE_HOST_SAVE_DIR: ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}
     depends_on:
       postgres: {condition: service_healthy}
@@ -253,7 +290,7 @@ services:
       CUBE_MASTER_CONFIG_PATH: /config/master.yaml
       CUBE_MASTER_ADDR: http://cube-master:8089
       CUBE_TEMPLATE_CENTER_ADDR: cube-templatecenter:8090
-      CUBE_NODE_IPS: ${CUBE_NODE_IP}
+      CUBE_NODE_IPS: ${CUBE_NODE_IP:-}
     ports: ["127.0.0.1:8089:8089"]
     volumes:
       - /data/cube-stack/config:/config:ro
@@ -284,7 +321,7 @@ services:
     <<: *cube-control
     image: ${CUBE_REGISTRY:-cube-sandbox-int.tencentcloudcr.com/cube-sandbox}/cube-ops:v0.7.2
     environment:
-      DATABASE_URL: postgresql://cube:${CUBE_DB_PASSWORD}@postgres:5432/cube?sslmode=disable
+      DATABASE_URL: postgresql://cube:${CUBE_DB_PASSWORD:-}@postgres:5432/cube?sslmode=disable
       CUBE_OPS_BIND: 0.0.0.0:3010
       CUBE_MASTER_ADDR: http://cube-master:8089
       CUBE_API_SANDBOX_DOMAIN: ${CUBE_SANDBOX_DOMAIN:-cube.app}
@@ -294,7 +331,7 @@ services:
       CUBE_OPS_STORE_BACKEND: fs
       CUBE_OPS_STORE_FS_ROOT: /var/lib/cubeops/blobs
       CUBE_OPS_STORE_FS_PUBLIC_URL: http://cube-ops:3010
-      CUBE_OPS_STORE_FS_SIGNING_KEY: ${CUBE_ADMIN_TOKEN}
+      CUBE_OPS_STORE_FS_SIGNING_KEY: ${CUBE_ADMIN_TOKEN:-}
       CUBE_OPS_STORE_FS_SHARED: "true"
       CUBE_OPS_WAREHOUSE_WORK_DIR: /var/lib/cubeops/work
       TMPDIR: /var/lib/cubeops/work
@@ -309,7 +346,7 @@ services:
     <<: *cube-control
     image: ${CUBE_REGISTRY:-cube-sandbox-int.tencentcloudcr.com/cube-sandbox}/cube-api:v0.7.2
     environment:
-      DATABASE_URL: postgresql://cube:${CUBE_DB_PASSWORD}@postgres:5432/cube?sslmode=disable
+      DATABASE_URL: postgresql://cube:${CUBE_DB_PASSWORD:-}@postgres:5432/cube?sslmode=disable
       CUBE_API_BIND: 0.0.0.0:3000
       CUBE_MASTER_ENDPOINT: cube-master:8089
       CUBE_MASTER_ADDR: http://cube-master:8089
@@ -331,7 +368,7 @@ services:
       CUBE_LCM_DEFAULT_IDLE_TIMEOUT: 10m
       CUBE_LCM_HEARTBEAT_TTL: 15s
       CUBE_LCM_DISCOVERY_REFRESH: 5s
-      CUBE_LCM_ADMIN_TOKEN: ${CUBE_ADMIN_TOKEN}
+      CUBE_LCM_ADMIN_TOKEN: ${CUBE_ADMIN_TOKEN:-}
     depends_on:
       cube-master: {condition: service_healthy}
 
@@ -351,7 +388,7 @@ services:
       CUBE_PROXY_HTTPS_LISTEN_PORT: "443"
       CUBE_PROXY_GRPC_LISTEN_PORT: "9090"
       CUBE_PROXY_ADMIN_LISTEN: 0.0.0.0
-      CUBE_PROXY_ADMIN_TOKEN: ${CUBE_ADMIN_TOKEN}
+      CUBE_PROXY_ADMIN_TOKEN: ${CUBE_ADMIN_TOKEN:-}
       CUBE_PROXY_RESOLVER_ADDRS: 127.0.0.11
       CUBE_PROXY_RESOLVER_VALID: 10s
       CUBE_PROXY_RESOLVER_TIMEOUT: 5s
@@ -435,7 +472,7 @@ services:
       CUBE_OPS_ENDPOINT: 127.0.0.1:3010
       CUBE_MASTER_HTTP_ADDR: 127.0.0.1:8089
       CUBE_SANDBOX_NODE_ID: ${CUBE_NODE_ID:-agent-stack-node}
-      CUBE_SANDBOX_ENDPOINT_IP: ${CUBE_NODE_IP}
+      CUBE_SANDBOX_ENDPOINT_IP: ${CUBE_NODE_IP:-}
       CUBE_PVM_ENABLE: "0"
       CUBE_SANDBOX_ETH_NAME: ${CUBE_SANDBOX_ETH_NAME:-}
       CUBE_SANDBOX_AUTO_DETECT_ETH: "true"

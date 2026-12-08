@@ -35,6 +35,7 @@ from src.database.repositories import AgentRunRepository
 from src.database.repositories.agent_run_repository import (
     AGENT_RUN_TERMINAL_STATUSES,
 )
+from src.sandbox.transport import run_owner
 from src.utils import logger
 
 
@@ -227,6 +228,7 @@ async def process_agent_run(ctx, run_id: str):
 
         run_controller = AgentRunController(run_id, worker_id=worker_id)
         run_controller.start()
+        owner_token = run_owner.set(worker_id)
         try:
             await write_stream_event(
                 run_id,
@@ -444,6 +446,7 @@ async def process_agent_run(ctx, run_id: str):
             logger.exception(f"Agent run 执行失败：{run_id}")
             raise
         finally:
+            run_owner.reset(owner_token)
             await run_controller.close()
     except RetryJob as exc:
         if agent_stream_started:

@@ -205,6 +205,9 @@ class Config(BaseSettings):
     document_parser_api_timeout_seconds: float = Field(default=120.0, description="Document parser API request timeout")
 
     # ---------- Sandbox ----------
+    sandbox_queue_name: str = Field(default="arq:sandbox", min_length=1)
+    sandbox_runner_secret: SecretStr = Field(default=SecretStr(""), repr=False)
+    sandbox_max_jobs: int = Field(default=4, gt=0)
     cube_api_url: str = Field(default="http://localhost:3000", description="CubeAPI 管理地址")
     cube_master_url: str = Field(default="http://localhost:8089", description="CubeMaster 严格节点查询地址")
     cube_node_id: str = Field(default="agent-stack-node", min_length=1, description="同机 Cubelet 的稳定节点 ID")

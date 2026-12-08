@@ -20,6 +20,25 @@ uv run --no-sync python -m server.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `server.worker.worker_main`。
 
+## Sandbox Runner
+
+文件面板通过 POSIX 目录文件描述符访问 Workspace，请在 Linux、WSL 或 Linux 容器中运行 API。
+Runner 使用 Redis 6.2 及以上版本的 `GETDEL` 领取一次性命令。使用 `execute` 时，另开一个进程消费沙箱命令。
+在同一份开发配置中为 Worker 和 Runner 设置 `SANDBOX_RUNNER_SECRET`，用
+`openssl rand -hex 32` 生成，至少 32 个字符。更换密钥后一起重启两个进程。
+`SANDBOX_QUEUE_NAME` 默认是 `arq:sandbox`，需与 `ARQ_QUEUE_NAME` 不同。
+`SANDBOX_MAX_JOBS` 单独控制命令并发，默认值为 4。
+
+```bash
+uv run --no-sync python -m server.sandbox_runner.main
+```
+
+源码部署时，API、Worker、Runner 的 `SAVE_DIR` 与 Cube 节点的 `CUBE_HOST_SAVE_DIR`
+须指向同一份文件，详见[本机 Cube 部署](../../docker/cube/HOST-DEPLOYMENT.md)。
+验证时先停用 Runner，确认仍能上传、预览和下载工作区文件。启动 Runner 后，
+在对话中批准执行 `pwd && printf runner-ok > /workspace/outputs/runner-check.txt`，
+确认命令返回 `/workspace`，且文件面板能读到 `runner-ok`。
+
 ## 网页搜索
 
 `web_search` 使用 Tavily，读取 `.env` 中的 `TAVILY_API_KEY`，每次返回最多 5 条搜索结果。
@@ -43,7 +62,7 @@ uv run --no-sync alembic downgrade -1
 
 ## 本地基础设施和服务
 
-本机使用官方 one-click/systemd Cube 节点时，安装、模板和验证步骤见[本机 Cube 部署](../../docker/cube/HOST-DEPLOYMENT.md)。该模式下 API/Worker 从源码启动，只用下面的 Compose 命令启动业务依赖，不启动根 Compose 中的 Cube 服务。
+本机使用官方 one-click/systemd Cube 节点时，安装、模板和验证步骤见[本机 Cube 部署](../../docker/cube/HOST-DEPLOYMENT.md)。该模式下 API、Worker 和 Runner 从源码启动，只用下面的 Compose 命令启动业务依赖，不启动根 Compose 中的 Cube 服务。
 
 在 WSL 中进行源码开发时，先只启动依赖服务：
 
@@ -51,12 +70,12 @@ uv run --no-sync alembic downgrade -1
 docker compose up -d postgres redis rustfs milvus neo4j
 ```
 
-API 和 Worker 可以从同机 Ubuntu 的 IDE/终端启动；执行隔离使用 CubeSandbox。完整主机预检、节点启动、模板构建与 smoke 命令见[CubeSandbox 部署指南](../../docker/cube/README.md)。先填写 Cube 主机地址与三个独立凭据，模板 READY 后填写 `CUBE_TEMPLATE_ID`。Windows 环境可做代码和单测验证，运行 VM 需要 Linux。
+API、Worker 和 Runner 可以从同机 Ubuntu 的 IDE/终端分别启动。完整主机预检、节点启动、模板构建与 smoke 命令见[CubeSandbox 部署指南](../../docker/cube/README.md)。先填写 Cube 主机地址、三个独立凭据和 Runner 签名密钥，模板 READY 后填写 `CUBE_TEMPLATE_ID`。Windows 环境可做代码和单测验证，运行 VM 需要 Linux。
 
 ```bash
 docker compose up -d --build cube-api cube-templatecenter cube-proxy cube-egress-net
 # 完成部署指南中的模板构建和 smoke 后启动应用
-docker compose up -d --build api worker
+docker compose up -d --build api worker sandbox-runner
 ```
 
 RustFS 是默认对象存储，在 `9000`（S3 API）和 `9001`（控制台）开放，数据写入 `/var/lib/agent-stack/volume/rustfs/data/`。应用继续通过 `MINIO_*` 环境变量配置 S3 客户端；Linux bind mount 目录需允许容器用户 UID/GID `10001:10001` 写入，新部署需提前准备目录权限（自定义 `AGENT_STACK_DATA_DIR` 时替换对应路径）：
@@ -68,13 +87,13 @@ sudo chown 10001:10001 /var/lib/agent-stack/volume/rustfs/data
 
 Compose 文件位于仓库根目录 `docker-compose.yml`，镜像构建文件仍在 `docker/`。应用基础设施数据卷默认写入宿主机 `/var/lib/agent-stack/volume/`，Compose 日志写入项目根目录的 `logs/`。通过 `.env`（生产使用 `.env.prod`）中的 `AGENT_STACK_DATA_DIR` 配置宿主机数据路径；有专用数据盘时可设置 `AGENT_STACK_DATA_DIR=/data/agent-stack`。Cube 使用 `/data/cube-stack`、`/data/cubelet` 等宿主机目录，工作文件位于 `CUBE_HOST_SAVE_DIR`。
 
-生产环境使用 `docker-compose.prod.yml` 覆盖配置。先从 `.env.template` 准备未提交的 `.env.prod`，填写生产凭据，至少设置 `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 以及应用所需的 `JWT_SECRET`、`MODEL_CREDENTIAL_KEY`。数据库密码会写入连接 URL，请使用 URL 安全字符。随后运行：
+生产环境使用 `docker-compose.prod.yml` 覆盖配置。先从 `.env.template` 准备未提交的 `.env.prod`，填写生产凭据，至少设置 `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 以及应用所需的 `JWT_SECRET`、`MODEL_CREDENTIAL_KEY`。启动完整服务时还需配置 Cube 节点和 `SANDBOX_RUNNER_SECRET`。数据库密码会写入连接 URL，请使用 URL 安全字符。随后运行：
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-此覆盖文件让 API/Worker 读取 `.env.prod`，仅将 API 的 `5050` 端口绑定到本机，Cube 控制/调试端口保留 loopback 绑定，计算节点使用 host network，其余基础设施端口关闭。同一主机上的开发和生产配置使用相同容器名与数据目录，因此应选择其中一套运行。
+此覆盖文件让 API/Worker 读取 `.env.prod`，Runner 只接收 Compose 显式传入的变量。仅将 API 的 `5050` 端口绑定到本机，Cube 控制/调试端口保留 loopback 绑定，计算节点使用 host network，其余基础设施端口关闭。同一主机上的开发和生产配置使用相同容器名与数据目录，因此应选择其中一套运行。
 
 ## 后端定向验证
 

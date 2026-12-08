@@ -1,0 +1,54 @@
+"""短期 ARQ 请求和回执。只有命令编号进入任务参数和 ARQ 日志。"""
+
+import base64
+import hashlib
+import json
+from contextvars import ContextVar
+
+from cryptography.fernet import Fernet
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.configs import config
+
+# 仅由领取 Run 的 Worker 设置，运行身份不来自 Agent 配置或模型参数。
+run_owner: ContextVar[str] = ContextVar("sandbox_run_owner", default="")
+QUEUE_SECONDS = 30
+SETUP_SECONDS = 90
+RESULT_SECONDS = 60
+MAX_OUTPUT_BYTES = 100_000
+
+
+class ExecutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    command_id: str = Field(pattern="^[a-f0-9]{32}$")
+    run_id: str = Field(min_length=1)
+    owner: str = Field(min_length=1)
+    uid: str
+    thread_id: str
+    command: str = Field(min_length=1)
+    timeout: int = Field(gt=0)
+    skill_dir: str
+
+
+def codec() -> Fernet:
+    secret = config.sandbox_runner_secret.get_secret_value()
+    if len(secret.strip()) < 32:
+        raise ValueError("SANDBOX_RUNNER_SECRET must contain at least 32 characters")
+    if not config.sandbox_queue_name.strip() or config.sandbox_queue_name == config.arq_queue_name:
+        raise ValueError("Sandbox Runner requires a dedicated ARQ queue")
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+
+def serialize(data: dict) -> bytes:
+    """使用带认证的 JSON，避免 Runner 从 Redis 反序列化任意 Python 对象。"""
+    if data.get("s") is False:
+        data = {**data, "r": "Sandbox job failed"}
+    return codec().encrypt(json.dumps(data, ensure_ascii=False).encode())
+
+
+def deserialize(payload: bytes) -> dict:
+    return json.loads(codec().decrypt(payload))
+
+
+def request_key(command_id: str) -> str:
+    return f"sandbox:request:{command_id}"

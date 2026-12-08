@@ -1,18 +1,15 @@
-"""
-基于 deepagents 后端和文件系统构建通往沙箱的路径。
-
-CompositeBackend 按虚拟路径前缀路由，各后端路径直接来自运行时上下文。
-"""
+"""Agent 文件工具使用宿主虚拟目录，只有 execute 调用独立 Runner。"""
 
 from __future__ import annotations
 
 from deepagents.backends import BackendProtocol, CompositeBackend, FilesystemBackend
+from deepagents.backends.protocol import PERMISSION_DENIED, EditResult, FileUploadResponse, WriteResult
 from deepagents.middleware.filesystem import FilesystemMiddleware
 
 from src.agents.backends.memories_backend import UserMemoriesBackend
-from src.agents.backends.sandbox import CubeSandboxBackend
-from src.agents.backends.sandbox.provider_service import workspace_paths
+from src.agents.backends.sandbox import RunnerBackend
 from src.agents.base_context import BaseContext
+from src.workspace.paths import ensure_workspace, workspace_paths
 
 EVICT_TOOL_EXEMPT = {"read_file"}  # 直接返回 read_file 的长结果，避免写入部分后端
 
@@ -22,23 +19,32 @@ ROUTE_MEMORY = "/memory/"
 ROUTE_WORKSPACE = "/workspace/"
 
 
-def create_composite_backend(context: BaseContext) -> CompositeBackend:
-    """为单次 Agent 运行构建隔离的 CompositeBackend。"""
-    workspace_root, skill_root = workspace_paths(context.uid, context.thread_id, context.skill_root)
+class _ReadOnlySkillBackend(FilesystemBackend):
+    """宿主文件工具遵循与 Runner 中 /skill 挂载相同的只读约束。"""
 
+    def write(self, file_path: str, content: str) -> WriteResult:
+        return WriteResult(error=PERMISSION_DENIED)
+
+    def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
+        return EditResult(error=PERMISSION_DENIED)
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        return [FileUploadResponse(path=path, error=PERMISSION_DENIED) for path, _ in files]
+
+
+def create_composite_backend(context: BaseContext, *, include_memory: bool = True) -> CompositeBackend:
+    """主、子 Agent 共用用户目录，只有主 Agent 装配长期记忆。"""
+    _, skill_root = workspace_paths(context.uid, context.thread_id, context.skill_root)
+    workspace_root = ensure_workspace(context.uid, context.thread_id)
+    routes: dict[str, BackendProtocol] = {
+        ROUTE_SKILL: _ReadOnlySkillBackend(root_dir=skill_root, virtual_mode=True),
+        ROUTE_WORKSPACE: FilesystemBackend(root_dir=workspace_root, virtual_mode=True),
+    }
+    if include_memory:
+        routes[ROUTE_MEMORY] = UserMemoriesBackend(uid=context.uid)
     return CompositeBackend(
-        default=CubeSandboxBackend(thread_id=context.thread_id, uid=context.uid, skill_root=context.skill_root),
-        routes={
-            ROUTE_SKILL: FilesystemBackend(
-                root_dir=str(skill_root),
-                virtual_mode=True,
-            ),
-            ROUTE_MEMORY: UserMemoriesBackend(uid=context.uid),
-            ROUTE_WORKSPACE: FilesystemBackend(
-                root_dir=str(workspace_root),
-                virtual_mode=True,
-            ),
-        },
+        default=RunnerBackend(context=context),
+        routes=routes,
         artifacts_root=f"{ROUTE_WORKSPACE.rstrip('/')}/outputs",
     )
 
@@ -74,8 +80,8 @@ def create_custom_filesystem_middleware(
     context: BaseContext,
     backend: BackendProtocol | None = None,
 ) -> CustomFilesystemMiddleware:
-    """为本次 Agent 运行构建按需连接的 Sandbox 文件系统中间件。"""
+    """子 Agent 未显式传入后端时，只装配工作区和只读技能。"""
     return CustomFilesystemMiddleware(
-        backend=backend or CubeSandboxBackend(thread_id=context.thread_id, uid=context.uid, skill_root=context.skill_root),
+        backend=backend if backend is not None else create_composite_backend(context, include_memory=False),
         tool_token_limit_before_evict=tool_token_limit_before_evict,
     )

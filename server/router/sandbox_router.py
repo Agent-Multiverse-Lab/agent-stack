@@ -14,26 +14,29 @@ from server.entities.sandbox import (
 from server.service import sandbox_service
 from server.utils.auth import AuthenticatedUser
 from src.database import get_db
+from src.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
 
 
 def _raise_sandbox_http_error(exc: Exception) -> None:
+    # 主机文件错误可能包含真实挂载路径，只向 API 暴露业务错误。
+    detail = exc.strerror if isinstance(exc, OSError) and exc.filename else str(exc)
     if isinstance(exc, FileExistsError):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from exc
     if isinstance(exc, (LookupError, FileNotFoundError)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
+            detail=detail,
         ) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
+            detail=detail,
         ) from exc
     raise HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
-        detail=str(exc),
+        detail=detail,
     ) from exc
 
 
@@ -51,7 +54,7 @@ async def list_workspace(
             thread_id=thread_id,
             path=path,
         )
-    except (LookupError, ValueError, RuntimeError) as exc:
+    except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)
 
 
@@ -156,7 +159,7 @@ async def upload_workspace_file(
     db: AsyncSession = Depends(get_db),
 ) -> SandboxWorkspaceEntry:
     try:
-        content = await file.read()
+        content = await file.read(MAX_ARTIFACT_DOWNLOAD_BYTES + 1)
         return await sandbox_service.upload_workspace_file(
             db,
             uid=current_user.uid,

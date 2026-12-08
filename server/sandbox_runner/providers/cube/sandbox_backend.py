@@ -51,11 +51,11 @@ class CubeSandboxBackend(BaseSandbox):
         self._operation_lock = RLock()
 
     def _connection(self):
-        from .provider_service import get_sandbox_provider
-
         if self._client is not None and self._provider is None:
             return nullcontext(self._client)
-        provider = self._provider or get_sandbox_provider()
+        provider = self._provider
+        if provider is None:
+            raise RuntimeError("Cube provider is required")
         return provider.borrow(
             self._uid,
             self._thread_id,
