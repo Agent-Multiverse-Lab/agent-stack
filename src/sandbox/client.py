@@ -14,6 +14,7 @@ from src.sandbox.transport import (
     ExecutionRequest,
     codec,
     deserialize,
+    discard_request,
     request_key,
     run_owner,
     serialize,
@@ -56,9 +57,4 @@ async def execute(context, command: str, timeout: int | None) -> dict:
                 raise RuntimeError("Mismatched command result")
             return result
         finally:
-            # 未领取的请求在调用方退出时撤销，Redis 不可用时由短 TTL 收口。
-            try:
-                async with asyncio.timeout(1):
-                    await redis.delete(key)
-            except Exception:
-                pass
+            await discard_request(redis, key)

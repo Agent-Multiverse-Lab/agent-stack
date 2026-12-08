@@ -35,9 +35,11 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.redis = MagicMock()
         self.redis.__aenter__.return_value = self.redis
         self.redis.exists = AsyncMock(return_value=True)
-        self.redis.set = AsyncMock()
-        self.redis.delete = AsyncMock()
-        self.redis.getdel = AsyncMock()
+        self.requests = {}
+        self.redis.set = AsyncMock(side_effect=lambda key, payload, **kw: self.requests.update({key: payload}))
+        self.redis.delete = AsyncMock(side_effect=lambda key: self.requests.pop(key, None))
+        self.redis.getex = AsyncMock(side_effect=lambda key, **kw: self.requests.get(key))
+        self.redis.getdel = AsyncMock(side_effect=lambda key: self.requests.pop(key, None))
         self.redis.enqueue_job = AsyncMock()
         self.redis.enqueue_job.return_value.result = AsyncMock(side_effect=self.consume)
         self.pool = self.enterContext(patch.object(client, "create_pool", AsyncMock(return_value=self.redis)))
@@ -51,7 +53,6 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.assertEqual(options["_queue_name"], config.sandbox_queue_name)
         self.ctx["job_id"] = options["_job_id"]
         self.assertEqual(self.redis.set.await_args.args[0], transport.request_key(args[1]))
-        self.redis.getdel.side_effect = [self.redis.set.await_args.args[1], None]
         return await worker.execute_command(self.ctx, args[1])
 
     async def test_only_id_queued_timeout_capped_and_replay_denied(self):
@@ -63,6 +64,9 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.provider.acquire_async.assert_awaited_once_with("u1", "t1", skill_root=self.root / "skills")
         self.provider.release.assert_called_once_with("vm1")
         self.assertEqual(self.auth.await_count, 2)
+        key = self.redis.set.await_args.args[0]
+        self.redis.getex.assert_awaited_once_with(key, ex=transport.SETUP_SECONDS)
+        self.redis.getdel.assert_awaited_once_with(key)
         self.assertEqual(self.auth.await_args.args[0].owner, "worker:attempt")
         replay = await worker.execute_command(self.ctx, self.redis.enqueue_job.await_args.args[1])
         self.assertEqual(replay["exit_code"], 1)
@@ -99,6 +103,78 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await self.backend.aexecute("queued")
         self.redis.delete.assert_awaited_once_with(self.redis.set.await_args.args[0])
+
+    async def cancel_during_setup(self, ready: asyncio.Event) -> asyncio.Task:
+        async def wait_for_result(**kwargs):
+            # ARQ 消费者是独立任务，调用方退出不会取消消费者协程。
+            nonlocal consumer
+            consumer = asyncio.create_task(self.consume())
+            return await asyncio.shield(consumer)
+
+        consumer = None
+        self.redis.enqueue_job.return_value.result.side_effect = wait_for_result
+        caller = asyncio.create_task(self.backend.aexecute("cancelled"))
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        caller.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await caller
+        self.assertFalse(self.requests)
+        assert consumer is not None
+        return consumer
+
+    async def test_caller_cancellation_during_vm_setup_prevents_execution(self):
+        acquiring = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def acquire(*args, **kwargs):
+            acquiring.set()
+            await resume.wait()
+            return "vm1"
+
+        self.provider.acquire_async.side_effect = acquire
+        consumer = await self.cancel_during_setup(acquiring)
+        resume.set()
+        reply = await asyncio.wait_for(consumer, timeout=2)
+        self.assertEqual(reply["exit_code"], 1)
+        self.assertEqual(self.auth.await_count, 2)
+        self.provider.release.assert_called_once_with("vm1")
+        self.execute.assert_not_called()
+
+    async def test_caller_cancellation_while_waiting_for_user_lock_prevents_execution(self):
+        loaded = asyncio.Event()
+
+        def load(key, **kwargs):
+            loaded.set()
+            return self.requests.get(key)
+
+        self.redis.getex.side_effect = load
+        lock = self.ctx["locks"]["u1"] = asyncio.Lock()
+        async with lock:
+            consumer = await self.cancel_during_setup(loaded)
+            self.provider.acquire_async.assert_not_called()
+        reply = await asyncio.wait_for(consumer, timeout=2)
+        self.assertEqual(reply["exit_code"], 1)
+        self.execute.assert_not_called()
+
+    async def test_claim_timeout_cleans_up_without_executing(self):
+        async def stall(key):
+            await asyncio.Event().wait()
+
+        self.redis.getdel.side_effect = stall
+        with patch.object(service, "SETUP_SECONDS", 0.05):
+            reply = await asyncio.wait_for(self.backend.aexecute("stalled"), timeout=2)
+        self.assertIn("TimeoutError", reply.output)
+        self.assertFalse(self.requests)
+        self.redis.getdel.assert_awaited_once()
+        self.provider.release.assert_called_once_with("vm1")
+        self.execute.assert_not_called()
+
+    async def test_changed_payload_fails_closed(self):
+        self.redis.getdel.side_effect = lambda key: b"changed"
+        reply = await self.backend.aexecute("replaced")
+        self.assertIn("PermissionError", reply.output)
+        self.provider.release.assert_called_once_with("vm1")
+        self.execute.assert_not_called()
 
     async def test_failure_releases_reference_without_retry(self):
         self.execute.side_effect = TimeoutError("lost")

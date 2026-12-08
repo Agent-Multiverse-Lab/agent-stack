@@ -1,5 +1,6 @@
 """短期 ARQ 请求和回执。只有命令编号进入任务参数和 ARQ 日志。"""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -52,3 +53,12 @@ def deserialize(payload: bytes) -> dict:
 
 def request_key(command_id: str) -> str:
     return f"sandbox:request:{command_id}"
+
+
+async def discard_request(redis, key: str) -> None:
+    """取消等待或准备失败时撤销尚未执行的请求。Redis 不可用时由 TTL 回收。"""
+    try:
+        async with asyncio.timeout(1):
+            await redis.delete(key)
+    except Exception:
+        pass

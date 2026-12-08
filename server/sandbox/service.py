@@ -1,6 +1,7 @@
 """校验 Run 租约并管理一次沙箱命令的执行。"""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from src.configs import config
@@ -21,7 +22,7 @@ async def _authorized(request: ExecutionRequest) -> bool:
         return not state.stopped
 
 
-async def execute(request: ExecutionRequest, *, provider, locks) -> dict:
+async def execute(request: ExecutionRequest, *, provider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
     root = Path(config.save_dir).resolve() / "skills"
     _, skills = workspace_paths(request.uid, request.thread_id, root / request.skill_dir)
     timeout = min(request.timeout, config.sandbox_execute_timeout_seconds)
@@ -34,9 +35,10 @@ async def execute(request: ExecutionRequest, *, provider, locks) -> dict:
         try:
             if not await _authorized(request):
                 raise PermissionError("Run expired while acquiring the VM")
-            # 准备期限包含同用户排队和 VM 唤醒。进程启动后由 VM 内的 timeout 管理。
-            setup.reschedule(None)
             backend = provider.get(sid)
+            # 取走请求后即提交执行。排队、VM 唤醒及领取都受准备期限限制。
+            await claim()
+            setup.reschedule(None)
             result = await asyncio.to_thread(backend.execute, request.command, timeout=timeout)
         finally:
             provider.release(sid)
