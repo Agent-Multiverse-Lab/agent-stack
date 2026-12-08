@@ -33,11 +33,35 @@ VS Code 调试配置的 `module` 使用 `server.worker.worker_main`。
 uv run --no-sync python -m server.sandbox.main
 ```
 
-源码部署时，API、Worker、沙箱服务的 `SAVE_DIR` 与 Cube 节点的 `CUBE_HOST_SAVE_DIR`
+默认使用 Cube。源码部署时，API、Worker、沙箱服务的 `SAVE_DIR` 与 Cube 节点的 `CUBE_HOST_SAVE_DIR`
 须指向同一份文件，详见[本机 Cube 部署](../../docker/cube/HOST-DEPLOYMENT.md)。
 验证时先停用沙箱服务，确认仍能上传、预览和下载工作区文件。启动沙箱服务后，
 在对话中批准执行 `pwd && printf sandbox-ok > /workspace/outputs/sandbox-check.txt`，
 确认命令返回 `/workspace`，且文件面板能读到 `sandbox-ok`。
+
+### Docker 执行后端
+
+本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像，沙箱服务运行命令时不会拉取镜像。默认镜像带有 Bash 和 GNU coreutils，自定义镜像也需提供 `/usr/bin/timeout`、`/bin/bash`、`head` 和 `cat`。
+
+源码启动时设置 `SANDBOX_PROVIDER=docker`，使用前面的沙箱服务启动命令。默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
+
+Compose 默认使用 Cube。使用支持 `!override` 的 Compose，显式加载 [Docker 覆盖文件](../../docker-compose.sandbox-docker.yml) 切换后端。先在 `.env` 填写共享密钥，再执行以下命令。
+
+```bash
+docker pull python:3.13-slim
+docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d --build api agent-worker sandbox-service
+```
+
+- 生产部署使用 `docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sandbox-docker.yml up -d --build api agent-worker sandbox-service`。切换前待原队列任务结束，同一队列只运行一个沙箱服务进程。
+- 覆盖文件默认沿用 `CUBE_HOST_SAVE_DIR` 共享目录。配置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 时三个应用进程一起切换目录。保持原路径可直接使用已有文件。请提前准备使用到的 `skills` 子目录，Compose 将其只读挂载。自定义 `SANDBOX_DOCKER_IMAGE` 时预先拉取对应镜像。
+- 只有沙箱服务连接 Docker 套接字，此权限可控制宿主机的 Docker Engine。请将服务部署在可信执行节点上。命令容器禁网、根文件系统只读，`/tmp` 为临时目录，`/skill` 只读，`/workspace` 的修改跨命令保留。容器使用沙箱服务的 UID 和 GID，请确认共享目录权限。
+- 每次调用结束后服务请求删除容器。若服务异常退出或守护进程不可达，使用 `docker ps -a --filter label=agent-stack.sandbox=command` 检查遗留容器，确认所属任务已经结束后再清理。
+
+本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试，检查工作区写入、技能目录只读和非零退出码。
+
+```bash
+RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/test_sandbox_docker.py -k real_engine
+```
 
 ### 从旧版 Compose 升级
 
@@ -95,7 +119,7 @@ sudo chown 10001:10001 /var/lib/agent-stack/volume/rustfs/data
 
 Compose 文件位于仓库根目录 `docker-compose.yml`，镜像构建文件仍在 `docker/`。应用基础设施数据卷默认写入宿主机 `/var/lib/agent-stack/volume/`，Compose 日志写入项目根目录的 `logs/`。通过 `.env`（生产使用 `.env.prod`）中的 `AGENT_STACK_DATA_DIR` 配置宿主机数据路径；有专用数据盘时可设置 `AGENT_STACK_DATA_DIR=/data/agent-stack`。Cube 使用 `/data/cube-stack`、`/data/cubelet` 等宿主机目录，工作文件位于 `CUBE_HOST_SAVE_DIR`。
 
-生产环境使用 `docker-compose.prod.yml` 覆盖配置。先从 `.env.template` 准备未提交的 `.env.prod`，填写生产凭据，至少设置 `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 以及应用所需的 `JWT_SECRET`、`MODEL_CREDENTIAL_KEY`。启动完整服务时还需配置 Cube 节点和 `SANDBOX_SERVICE_SECRET`。数据库密码会写入连接 URL，请使用 URL 安全字符。随后运行：
+生产环境使用 `docker-compose.prod.yml` 覆盖配置。先从 `.env.template` 准备未提交的 `.env.prod`，填写生产凭据，至少设置 `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 以及应用所需的 `JWT_SECRET`、`MODEL_CREDENTIAL_KEY`。运行沙箱服务时还需配置 `SANDBOX_SERVICE_SECRET`，并准备 Cube 节点或使用 [Docker 执行后端](#docker-执行后端)。数据库密码会写入连接 URL，请使用 URL 安全字符。随后运行：
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml up -d --build

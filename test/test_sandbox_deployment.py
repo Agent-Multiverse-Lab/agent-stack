@@ -16,6 +16,7 @@ class SandboxDeploymentTest(unittest.TestCase):
         services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
         sandbox = services["sandbox-service"]
         self.assertIn("server.sandbox.main", sandbox["command"])
+        self.assertEqual(sandbox["environment"]["SANDBOX_PROVIDER"], "cube")
         self.assertIn("cube-api", sandbox["depends_on"])
         self.assertNotIn("env_file", sandbox)
         self.assertNotIn("docker.sock", str(sandbox["volumes"]))
@@ -29,6 +30,30 @@ class SandboxDeploymentTest(unittest.TestCase):
         self.assertEqual(services["api"]["environment"]["SANDBOX_SERVICE_SECRET"], "")
         for key in ("SANDBOX_QUEUE_NAME", "SANDBOX_SERVICE_SECRET", "REDIS_URL"):
             self.assertEqual(services["agent-worker"]["environment"][key], sandbox["environment"][key])
+
+    def test_docker_overlay_limits_engine_access_and_disables_cube(self):
+        class OverlayLoader(yaml.SafeLoader):
+            pass
+
+        OverlayLoader.add_constructor("!override", OverlayLoader.construct_mapping)
+        base = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+        overlay = (ROOT / "docker-compose.sandbox-docker.yml").read_text(encoding="utf-8")
+        services = yaml.load(overlay, Loader=OverlayLoader)["services"]
+        sandbox = services["sandbox-service"]
+        self.assertIn("depends_on: !override", overlay)
+        self.assertEqual(set(sandbox["depends_on"]), {"postgres", "redis"})
+        self.assertEqual(sandbox["environment"]["SANDBOX_PROVIDER"], "docker")
+        self.assertEqual(sandbox["environment"]["CUBE_API_KEY"], "")
+        *shares, socket = sandbox["volumes"]
+        self.assertEqual(socket["target"], sandbox["environment"]["SANDBOX_DOCKER_SOCKET"])
+        self.assertFalse(socket["bind"]["create_host_path"])
+        root = sandbox["environment"]["SANDBOX_DOCKER_HOST_SAVE_DIR"]
+        self.assertEqual(shares, [f"{root}/workspaces:/app/save/workspaces", f"{root}/skills:/app/save/skills:ro"])
+        for name in ("api", "agent-worker"):
+            self.assertEqual(services[name]["volumes"], shares)
+        for name in base:
+            if name.startswith("cube"):
+                self.assertEqual(services[name]["profiles"], ["cube"], name)
 
     def test_cube_preparation_validates_credentials_before_side_effects(self):
         prepare = runpy.run_path(str(ROOT / "docker/cube/prepare.py"))["main"]

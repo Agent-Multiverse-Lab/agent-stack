@@ -4,16 +4,17 @@ import asyncio
 import hashlib
 import json
 import weakref
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from threading import Lock
 
 from cubesandbox import Config as CubeConfig
 from redis import Redis
 
+from server.sandbox.providers.base import host_paths
 from src.configs import config
-from src.workspace.paths import ensure_workspace, validate_identity, workspace_paths
+from src.workspace.paths import validate_identity
 
 from .cube_client import CubeClient
 
@@ -25,17 +26,11 @@ def scope_identity(uid: str, thread_id: str) -> dict[str, str]:
 
 
 def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
-    host_root = PurePosixPath(config.cube_host_save_dir)
-    if not host_root.is_absolute() or ".." in host_root.parts or "\\" in str(host_root):
-        raise ValueError("CUBE_HOST_SAVE_DIR must be an absolute Linux path")
-    workspace, skills = workspace_paths(uid, thread_id, skill_root)
-    ensure_workspace(uid, thread_id)
-    skills.mkdir(parents=True, exist_ok=True)
-    root = Path(config.save_dir).resolve()
+    workspace, skills = host_paths(config.cube_host_save_dir, uid, thread_id, skill_root)
     return json.dumps(
         [
-            {"hostPath": str(host_root.joinpath(*workspace.relative_to(root).parts)), "mountPath": "/workspace", "readOnly": False},
-            {"hostPath": str(host_root.joinpath(*skills.relative_to(root).parts)), "mountPath": "/skill", "readOnly": True},
+            {"hostPath": workspace, "mountPath": "/workspace", "readOnly": False},
+            {"hostPath": skills, "mountPath": "/skill", "readOnly": True},
         ],
         sort_keys=True,
     )
@@ -157,6 +152,19 @@ class SandboxProviderService:
 
             task.add_done_callback(cleanup)
             raise
+
+    @asynccontextmanager
+    async def prepare(self, uid: str, thread_id: str, *, skill_root: Path, command: str, timeout: int):
+        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root)
+        try:
+            backend = self.get(sid)
+
+            async def start():
+                return await asyncio.to_thread(backend.execute, command, timeout=timeout)
+
+            yield start
+        finally:
+            self.release(sid)
 
     def get(self, sandbox_id: str):
         with self._lock:

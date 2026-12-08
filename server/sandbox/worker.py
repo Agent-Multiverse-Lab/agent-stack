@@ -8,7 +8,7 @@ from arq.connections import RedisSettings
 from arq.worker import Worker
 
 from server.sandbox import service
-from server.sandbox.providers.cube.provider_service import SandboxProviderService
+from server.sandbox.providers.factory import create_provider
 from src.configs import config
 from src.database import postgres_manager
 from src.sandbox.transport import (
@@ -28,9 +28,9 @@ logger = logging.getLogger(__name__)
 
 async def startup(ctx: dict) -> None:
     codec()
-    if not config.cube_template_id or not config.database_url:
-        raise RuntimeError("Sandbox Service requires CUBE_TEMPLATE_ID and DATABASE_URL")
-    ctx["provider"] = SandboxProviderService()
+    if not config.database_url:
+        raise RuntimeError("Sandbox Service requires DATABASE_URL")
+    ctx["provider"] = create_provider()
     ctx["locks"] = WeakValueDictionary()
 
 

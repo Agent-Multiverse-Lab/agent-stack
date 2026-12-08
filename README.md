@@ -22,7 +22,7 @@ Web 端提供登录、会话和聊天界面。FastAPI 创建 Agent Run，Redis/A
 | `CitationAgent` | 核对回答声明与检索证据 |
 | `ImageProcessingAgent` | 装配已配置的图像处理 MCP 工具，并校验工具返回的内嵌单帧图像能否完整解码 |
 
-知识模块负责文件解析、切块、索引与检索；RustFS 保存文件和解析产物，Milvus 保存向量索引。工作区文件由 API 和 Agent Worker 直接访问。执行命令时，Agent Worker 通过独立 ARQ 队列交给 Sandbox Service，由该服务调用 CubeSandbox。MCP 服务需单独部署并在 `.env` 中配置，未配置时相应工具不可用。
+知识模块负责文件解析、切块、索引与检索；RustFS 保存文件和解析产物，Milvus 保存向量索引。工作区文件由 API 和 Agent Worker 直接访问。执行命令时，Agent Worker 通过独立 ARQ 队列交给 Sandbox Service，由该服务按部署配置调用 CubeSandbox 或 Docker。MCP 服务需单独部署并在 `.env` 中配置，未配置时相应工具不可用。
 
 ## 系统结构
 
@@ -57,6 +57,7 @@ flowchart TB
     Data --> Workspace[持久工作区]
     Data --> Sandbox[Sandbox Service]
     Sandbox --> Cube[CubeSandbox]
+    Sandbox --> Docker[Docker 临时容器]
     Data --> MCP[已配置的外部 MCP 服务]
 ```
 
@@ -85,7 +86,7 @@ uv run --no-sync alembic upgrade head
 docker compose up -d --build api agent-worker
 ```
 
-上面的服务可直接使用工作区。需要执行 Shell 命令时，按 [CubeSandbox 指南](docker/cube/README.md) 准备节点、模板和 `SANDBOX_SERVICE_SECRET`，再运行 `docker compose up -d --build agent-worker sandbox-service`。
+上面的服务可直接使用工作区。需要执行 Shell 命令时，先为 Worker 和沙箱服务设置相同的 `SANDBOX_SERVICE_SECRET`。默认按 [CubeSandbox 指南](docker/cube/README.md) 准备节点和模板，再运行 `docker compose up -d --build agent-worker sandbox-service`。使用本机 Docker 的步骤见 [Docker 执行后端](docs/develop-guides/development.md#docker-执行后端)。
 
 另开终端启动前端：
 

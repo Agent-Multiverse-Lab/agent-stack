@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from server.sandbox.providers.base import SandboxProvider
 from src.configs import config
 from src.database import get_session_maker
 from src.database.repositories import AgentRunRepository
@@ -12,7 +13,7 @@ from src.workspace.paths import workspace_paths
 
 
 async def _authorized(request: ExecutionRequest) -> bool:
-    # 只在检查时占用数据库连接，不把事务带入 VM 创建或命令执行。
+    # 只在检查时占用数据库连接，准备环境和执行命令时都已结束事务。
     async with get_session_maker()() as db:
         repo = AgentRunRepository(db)
         run = await repo.get_run(request.run_id)
@@ -22,26 +23,22 @@ async def _authorized(request: ExecutionRequest) -> bool:
         return not state.stopped
 
 
-async def execute(request: ExecutionRequest, *, provider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
+async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
     root = Path(config.save_dir).resolve() / "skills"
     _, skills = workspace_paths(request.uid, request.thread_id, root / request.skill_dir)
     timeout = min(request.timeout, config.sandbox_execute_timeout_seconds)
-    # 同一用户共享 Cube VM。串行化后再验租约，避免排队期间已取消的调用启动。
+    # 同一用户共享工作区。串行化后再验租约，避免排队期间已取消的调用启动。
     lock = locks.setdefault(request.uid, asyncio.Lock())
     async with asyncio.timeout(SETUP_SECONDS) as setup, lock:
         if not await _authorized(request):
             raise PermissionError("Inactive Run")
-        sid = await provider.acquire_async(request.uid, request.thread_id, skill_root=skills)
-        try:
+        async with provider.prepare(request.uid, request.thread_id, skill_root=skills, command=request.command, timeout=timeout) as start:
             if not await _authorized(request):
-                raise PermissionError("Run expired while acquiring the VM")
-            backend = provider.get(sid)
-            # 取走请求后即提交执行。排队、VM 唤醒及领取都受准备期限限制。
+                raise PermissionError("Run expired during sandbox preparation")
+            # 两种后端都必须等到原子领取成功才可以启动命令。
             await claim()
             setup.reschedule(None)
-            result = await asyncio.to_thread(backend.execute, request.command, timeout=timeout)
-        finally:
-            provider.release(sid)
+            result = await start()
     data = result.output.encode("utf-8")
     return {
         "command_id": request.command_id,

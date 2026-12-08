@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -205,6 +205,10 @@ class Config(BaseSettings):
     document_parser_api_timeout_seconds: float = Field(default=120.0, description="Document parser API request timeout")
 
     # ---------- Sandbox ----------
+    sandbox_provider: Literal["cube", "docker"] = "cube"
+    sandbox_docker_image: str = "python:3.13-slim"
+    sandbox_docker_socket: str = "/var/run/docker.sock"
+    sandbox_docker_host_save_dir: str = ""
     sandbox_queue_name: str = Field(default="arq:sandbox", min_length=1)
     sandbox_service_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     sandbox_max_jobs: int = Field(default=4, gt=0)

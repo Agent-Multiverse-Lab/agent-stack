@@ -12,6 +12,7 @@ from deepagents.backends.protocol import ExecuteResponse
 from pydantic import SecretStr
 
 from server.sandbox import service, worker
+from server.sandbox.providers.cube.provider_service import SandboxProviderService
 from src.agents.backends.sandbox import SandboxServiceBackend
 from src.agents.base_context import BaseContext
 from src.configs import config
@@ -28,7 +29,9 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         token = transport.run_owner.set("worker:attempt")
         self.addCleanup(transport.run_owner.reset, token)
         self.backend = SandboxServiceBackend(context=BaseContext(uid="u1", thread_id="t1", run_id="r1"))
-        self.provider = MagicMock()
+        self.provider = SandboxProviderService(client=MagicMock(), redis_client=MagicMock())
+        self.provider.get = MagicMock()
+        self.provider.release = MagicMock()
         self.provider.acquire_async = AsyncMock(return_value="vm1")
         self.execute = self.provider.get.return_value.execute
         self.execute.return_value = ExecuteResponse(output="ok", exit_code=7, truncated=False)
