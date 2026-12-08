@@ -28,7 +28,7 @@ services:
     ports: !override
       - "127.0.0.1:${API_PORT:-5050}:5050"
 
-  worker:
+  agent-worker:
     env_file: !override
       - ./.env.prod
     environment:
@@ -37,7 +37,7 @@ services:
       MINIO_ENDPOINT: rustfs:9000
       MINIO_SECURE: "false"
 
-  sandbox-runner:
+  sandbox-service:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
 

@@ -1,4 +1,4 @@
-"""独立 Runner、一次性领取和 Run 归属。无需实际连接 Cube。"""
+"""独立沙箱服务、一次性领取和 Run 归属。无需实际连接 Cube。"""
 
 import asyncio
 import tempfile
@@ -11,23 +11,23 @@ from cryptography.fernet import InvalidToken
 from deepagents.backends.protocol import ExecuteResponse
 from pydantic import SecretStr
 
-from server.sandbox_runner import main as runner
-from src.agents.backends.sandbox import RunnerBackend
+from server.sandbox import service, worker
+from src.agents.backends.sandbox import SandboxServiceBackend
 from src.agents.base_context import BaseContext
 from src.configs import config
 from src.sandbox import client, transport
 
 
-class SandboxRunnerTest(IsolatedAsyncioTestCase):
+class SandboxServiceTest(IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(self.root)))
-        self.enterContext(patch.object(config, "sandbox_runner_secret", SecretStr("s" * 32)))
+        self.enterContext(patch.object(config, "sandbox_service_secret", SecretStr("s" * 32)))
         self.enterContext(patch.object(config, "sandbox_queue_name", "arq:sandbox-test"))
         self.enterContext(patch.object(config, "sandbox_execute_timeout_seconds", 180))
         token = transport.run_owner.set("worker:attempt")
         self.addCleanup(transport.run_owner.reset, token)
-        self.backend = RunnerBackend(context=BaseContext(uid="u1", thread_id="t1", run_id="r1"))
+        self.backend = SandboxServiceBackend(context=BaseContext(uid="u1", thread_id="t1", run_id="r1"))
         self.provider = MagicMock()
         self.provider.acquire_async = AsyncMock(return_value="vm1")
         self.execute = self.provider.get.return_value.execute
@@ -41,7 +41,7 @@ class SandboxRunnerTest(IsolatedAsyncioTestCase):
         self.redis.enqueue_job = AsyncMock()
         self.redis.enqueue_job.return_value.result = AsyncMock(side_effect=self.consume)
         self.pool = self.enterContext(patch.object(client, "create_pool", AsyncMock(return_value=self.redis)))
-        self.auth = self.enterContext(patch.object(runner, "_authorized", AsyncMock(return_value=True)))
+        self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
         self.ctx = {"provider": self.provider, "locks": {}, "redis": self.redis}
 
     async def consume(self, **kwargs):
@@ -52,7 +52,7 @@ class SandboxRunnerTest(IsolatedAsyncioTestCase):
         self.ctx["job_id"] = options["_job_id"]
         self.assertEqual(self.redis.set.await_args.args[0], transport.request_key(args[1]))
         self.redis.getdel.side_effect = [self.redis.set.await_args.args[1], None]
-        return await runner.execute_command(self.ctx, args[1])
+        return await worker.execute_command(self.ctx, args[1])
 
     async def test_only_id_queued_timeout_capped_and_replay_denied(self):
         reply = await self.backend.aexecute("private-command", timeout=500)
@@ -64,17 +64,17 @@ class SandboxRunnerTest(IsolatedAsyncioTestCase):
         self.provider.release.assert_called_once_with("vm1")
         self.assertEqual(self.auth.await_count, 2)
         self.assertEqual(self.auth.await_args.args[0].owner, "worker:attempt")
-        replay = await runner.execute_command(self.ctx, self.redis.enqueue_job.await_args.args[1])
+        replay = await worker.execute_command(self.ctx, self.redis.enqueue_job.await_args.args[1])
         self.assertEqual(replay["exit_code"], 1)
         self.execute.assert_called_once()
 
-    async def test_no_dispatch_when_no_runner_or_unsafe_settings(self):
+    async def test_no_dispatch_when_no_service_or_unsafe_settings(self):
         self.redis.exists.return_value = False
         self.assertEqual((await self.backend.aexecute("pwd")).exit_code, 1)
         self.redis.enqueue_job.assert_not_called()
-        for key, value in [("sandbox_queue_name", config.arq_queue_name), ("sandbox_runner_secret", SecretStr(""))]:
+        for key, value in [("sandbox_queue_name", config.arq_queue_name), ("sandbox_service_secret", SecretStr(""))]:
             with self.subTest(key=key), patch.object(config, key, value), self.assertRaises(ValueError):
-                runner.build_worker()
+                worker.build_worker()
         self.assertEqual(self.pool.await_count, 1)
 
     async def test_denied_before_acquisition_or_while_vm_wakes(self):
@@ -88,7 +88,7 @@ class SandboxRunnerTest(IsolatedAsyncioTestCase):
     async def test_setup_timeout_includes_per_user_lock(self):
         lock = self.ctx["locks"]["u1"] = asyncio.Lock()
         async with lock:
-            with patch.object(runner, "SETUP_SECONDS", 0.005):
+            with patch.object(service, "SETUP_SECONDS", 0.005):
                 result = await asyncio.wait_for(self.backend.aexecute("late"), timeout=1)
         self.assertIn("TimeoutError", result.output)
         self.provider.acquire_async.assert_not_called()
@@ -119,12 +119,12 @@ class SandboxRunnerTest(IsolatedAsyncioTestCase):
         self.assertEqual(transport.deserialize(payload)["a"], ["id"])
         with self.assertRaises(InvalidToken):
             transport.deserialize(b"forged")
-        with patch.object(config, "sandbox_runner_secret", SecretStr("x" * 32)), self.assertRaises(InvalidToken):
+        with patch.object(config, "sandbox_service_secret", SecretStr("x" * 32)), self.assertRaises(InvalidToken):
             transport.deserialize(payload)
 
     async def test_run_owner_identity_and_status_are_checked(self):
         request = SimpleNamespace(run_id="r1", owner="owner", uid="u1", thread_id="t1")
-        with patch.object(runner, "get_session_maker"), patch.object(runner, "AgentRunRepository") as factory:
+        with patch.object(service, "get_session_maker"), patch.object(service, "AgentRunRepository") as factory:
             repo = factory.return_value
             repo.get_run = AsyncMock(return_value=SimpleNamespace(agent_status="running", uid="u1", thread_id="t1"))
             repo.check_run_stopped = AsyncMock(return_value=SimpleNamespace(stopped=False))
@@ -137,4 +137,4 @@ class SandboxRunnerTest(IsolatedAsyncioTestCase):
                 with self.subTest(attr=attr), patch.object(repo.get_run.return_value, attr, value):
                     self.assertFalse(await self.auth_original(request))
 
-    auth_original = staticmethod(runner._authorized)
+    auth_original = staticmethod(service._authorized)

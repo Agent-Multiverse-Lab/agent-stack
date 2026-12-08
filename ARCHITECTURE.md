@@ -8,7 +8,7 @@
 - **Redis / Redis Stream / ARQ**：仅作运行时通道与可重建缓存（ARQ 队列、取消信号、append-only 事件流、已启用脱敏模型目录缓存），不承接状态真相。
 - **RustFS / Milvus / Neo4j**：RustFS 存原始上传文件与解析产物；Milvus 存知识分块与实体向量；Neo4j 存知识图谱节点与关系。
 - **Workspace** 按用户持久保存文件。API 和 Agent 文件工具直接读写同一目录，文件生命周期独立于 Run 和 VM。
-- **Sandbox Runner** 通过独立 ARQ 队列接收命令，校验 Run 租约并管理 Cube MicroVM。API 和 Agent Worker 不管理 VM，也不持有 Docker Socket。业务库不保存实例 ID，执行故障通过工具结果返回。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-runner-separation.md)。
+- **Sandbox Service** 通过独立 ARQ 队列接收命令，校验 Run 租约并管理 Cube MicroVM。API 和 Agent Worker 不管理 VM，也不持有 Docker Socket。业务库不保存实例 ID，执行故障通过工具结果返回。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
 
 ## 核心域不变量
 

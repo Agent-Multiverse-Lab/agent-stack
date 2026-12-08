@@ -11,8 +11,8 @@ import httpx
 import pytest
 from cubesandbox import Config
 
-from server.sandbox_runner.providers.cube import provider_service as service
-from server.sandbox_runner.providers.cube.cube_client import CubeClient
+from server.sandbox.providers.cube import provider_service as service
+from server.sandbox.providers.cube.cube_client import CubeClient
 from src.workspace.paths import workspace_paths
 
 

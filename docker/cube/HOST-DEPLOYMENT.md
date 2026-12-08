@@ -23,7 +23,7 @@ VM 网段使用 `10.100.0.0/18`，避开本机 `192.168.0.0/24` 局域网和 Doc
 ## 本机源码接入
 
 安装成功后，在未提交的 `.env` 中设置以下值；`<主机IPv4>` 使用安装脚本打印的地址。
-切换前先停止正在运行的 API、Worker 和 Runner。用 `openssl rand -hex 32` 生成 Worker 与 Runner 的共享签名密钥，写入 `SANDBOX_RUNNER_SECRET`。
+切换前先停止正在运行的 API、Worker 和沙箱服务。用 `openssl rand -hex 32` 生成 Worker 与沙箱服务的共享签名密钥，写入 `SANDBOX_SERVICE_SECRET`。
 
 ```dotenv
 CUBE_API_URL=http://127.0.0.1:3000
@@ -53,9 +53,9 @@ systemctl is-enabled cube-sandbox-control.target
 systemctl is-active cube-sandbox-control.target
 ```
 
-按[开发指南](../../docs/develop-guides/development.md#sandbox-runner)分别从源码启动 API、Worker 和 Sandbox Runner。根 Compose 中原来的 `cube-*` 服务不能与官方节点同时启动；
+按[开发指南](../../docs/develop-guides/development.md#sandbox-service)分别从源码启动 API、Worker 和 Sandbox Service。根 Compose 中原来的 `cube-*` 服务不能与官方节点同时启动；
 需要基础设施时显式选择 postgres、redis、rustfs、milvus、neo4j。
-Compose 内的 Runner 使用容器网络中的 Cube 地址。
+Compose 内的沙箱服务使用容器网络中的 Cube 地址。
 
 ## 验收状态
 

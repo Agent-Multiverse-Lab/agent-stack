@@ -1,4 +1,4 @@
-"""Agent 路由在本地访问文件，只把命令投给独立 Runner。"""
+"""Agent 路由在本地访问文件，只把命令投给独立沙箱服务。"""
 
 import tempfile
 import unittest
@@ -15,7 +15,7 @@ from src.agents.backends.composite_backend import (
     create_composite_backend,
     create_custom_filesystem_middleware,
 )
-from src.agents.backends.sandbox import RunnerBackend
+from src.agents.backends.sandbox import SandboxServiceBackend
 from src.agents.base_context import BaseContext
 from src.configs import config
 
@@ -39,8 +39,8 @@ class CompositeBackendTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_files_are_shared_without_dispatching_commands_or_granting_child_memory(self):
         with (
-            patch.object(RunnerBackend, "execute", side_effect=AssertionError("unexpected sync command")),
-            patch.object(RunnerBackend, "aexecute", side_effect=AssertionError("unexpected async command")),
+            patch.object(SandboxServiceBackend, "execute", side_effect=AssertionError("unexpected sync command")),
+            patch.object(SandboxServiceBackend, "aexecute", side_effect=AssertionError("unexpected async command")),
         ):
             parent = create_composite_backend(self.context)
             child = create_custom_filesystem_middleware(

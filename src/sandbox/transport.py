@@ -31,16 +31,16 @@ class ExecutionRequest(BaseModel):
 
 
 def codec() -> Fernet:
-    secret = config.sandbox_runner_secret.get_secret_value()
+    secret = config.sandbox_service_secret.get_secret_value()
     if len(secret.strip()) < 32:
-        raise ValueError("SANDBOX_RUNNER_SECRET must contain at least 32 characters")
+        raise ValueError("SANDBOX_SERVICE_SECRET must contain at least 32 characters")
     if not config.sandbox_queue_name.strip() or config.sandbox_queue_name == config.arq_queue_name:
-        raise ValueError("Sandbox Runner requires a dedicated ARQ queue")
+        raise ValueError("Sandbox Service requires a dedicated ARQ queue")
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
 
 
 def serialize(data: dict) -> bytes:
-    """使用带认证的 JSON，避免 Runner 从 Redis 反序列化任意 Python 对象。"""
+    """使用带认证的 JSON，避免沙箱服务从 Redis 反序列化任意 Python 对象。"""
     if data.get("s") is False:
         data = {**data, "r": "Sandbox job failed"}
     return codec().encrypt(json.dumps(data, ensure_ascii=False).encode())

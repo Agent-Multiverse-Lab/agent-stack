@@ -206,7 +206,7 @@ class Config(BaseSettings):
 
     # ---------- Sandbox ----------
     sandbox_queue_name: str = Field(default="arq:sandbox", min_length=1)
-    sandbox_runner_secret: SecretStr = Field(default=SecretStr(""), repr=False)
+    sandbox_service_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     sandbox_max_jobs: int = Field(default=4, gt=0)
     cube_api_url: str = Field(default="http://localhost:3000", description="CubeAPI 管理地址")
     cube_master_url: str = Field(default="http://localhost:8089", description="CubeMaster 严格节点查询地址")

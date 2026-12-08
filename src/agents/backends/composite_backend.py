@@ -1,4 +1,4 @@
-"""Agent 文件工具使用宿主虚拟目录，只有 execute 调用独立 Runner。"""
+"""Agent 文件工具使用宿主虚拟目录，只有 execute 调用独立沙箱服务。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from deepagents.backends.protocol import PERMISSION_DENIED, EditResult, FileUplo
 from deepagents.middleware.filesystem import FilesystemMiddleware
 
 from src.agents.backends.memories_backend import UserMemoriesBackend
-from src.agents.backends.sandbox import RunnerBackend
+from src.agents.backends.sandbox import SandboxServiceBackend
 from src.agents.base_context import BaseContext
 from src.workspace.paths import ensure_workspace, workspace_paths
 
@@ -20,7 +20,7 @@ ROUTE_WORKSPACE = "/workspace/"
 
 
 class _ReadOnlySkillBackend(FilesystemBackend):
-    """宿主文件工具遵循与 Runner 中 /skill 挂载相同的只读约束。"""
+    """宿主文件工具遵循与沙箱服务中 /skill 挂载相同的只读约束。"""
 
     def write(self, file_path: str, content: str) -> WriteResult:
         return WriteResult(error=PERMISSION_DENIED)
@@ -43,7 +43,7 @@ def create_composite_backend(context: BaseContext, *, include_memory: bool = Tru
     if include_memory:
         routes[ROUTE_MEMORY] = UserMemoriesBackend(uid=context.uid)
     return CompositeBackend(
-        default=RunnerBackend(context=context),
+        default=SandboxServiceBackend(context=context),
         routes=routes,
         artifacts_root=f"{ROUTE_WORKSPACE.rstrip('/')}/outputs",
     )

@@ -1,3 +1,3 @@
-from .runner_backend import RunnerBackend
+from .service_backend import SandboxServiceBackend
 
-__all__ = ["RunnerBackend"]
+__all__ = ["SandboxServiceBackend"]

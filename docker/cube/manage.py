@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import httpx
 
-from server.sandbox_runner.providers.cube.provider_service import SandboxProviderService
+from server.sandbox.providers.cube.provider_service import SandboxProviderService
 from src.configs import config
 from src.workspace.paths import workspace_paths
 

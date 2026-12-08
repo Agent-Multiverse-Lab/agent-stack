@@ -20,7 +20,7 @@ from src.agents.base_context import BaseContext
 from src.sandbox import client
 
 
-class RunnerBackend(SandboxBackendProtocol):
+class SandboxServiceBackend(SandboxBackendProtocol):
     def __init__(self, *, context: BaseContext):
         self.context = context
 

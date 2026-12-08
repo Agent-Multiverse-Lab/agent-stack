@@ -1,4 +1,4 @@
-"""仅在 execute 时连接 Runner 队列，等待一次有界回执。"""
+"""仅在 execute 时连接沙箱服务队列，等待一次有界回执。"""
 
 import asyncio
 from pathlib import Path
@@ -45,7 +45,7 @@ async def execute(context, command: str, timeout: int | None) -> dict:
         try:
             async with asyncio.timeout(5):
                 if not await redis.exists(queue + health_check_key_suffix):
-                    raise ConnectionError("Sandbox Runner unavailable")
+                    raise ConnectionError("Sandbox Service unavailable")
                 await redis.set(key, payload, ex=QUEUE_SECONDS)
                 job = await redis.enqueue_job("execute_command", command_id, _job_id=f"sandbox:{command_id}", _queue_name=queue, _expires=QUEUE_SECONDS)
                 if job is None:
