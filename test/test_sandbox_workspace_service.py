@@ -1,5 +1,6 @@
 """工作区 HTTP 服务对真实用户目录的访问不依赖运行中的沙箱。"""
 
+import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -7,6 +8,8 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from server.service import sandbox_service as service
+from src.agents.backends.composite_backend import create_composite_backend
+from src.agents.base_context import BaseContext
 from src.configs import config
 from src.workspace import filesystem
 from src.workspace.paths import ensure_workspace
@@ -60,6 +63,40 @@ class SandboxWorkspaceServiceTest(IsolatedAsyncioTestCase):
         self.assertEqual(await service.download_workspace_file(**other_thread, path=result.path), (b'{"a":1}', "result.json"))
         with self.assertRaises(FileNotFoundError):
             await service.download_workspace_file(**(self.args | {"uid": "bob"}), path=result.path)
+
+    async def test_outputs_file_does_not_block_other_threads_or_its_own_repair(self) -> None:
+        outputs = self.root / "outputs"
+        outputs.rmdir()
+        outputs.write_bytes(b"keep me")
+        other = self.args | {"thread_id": "other"}
+        create_composite_backend(BaseContext(uid="alice", thread_id="other", run_id="run"))
+        listing = await service.list_workspace(**other, path="/workspace")
+        self.assertEqual([(e.name, e.kind) for e in listing.entries], [("outputs", "file")])
+        await service.mutate_workspace_file(**other, path="/workspace/outputs", operation="rename", name="saved.txt")
+        self.assertEqual((self.root / "saved.txt").read_bytes(), b"keep me")
+        # 多个会话同时进入时，只需其中一个成功创建目录。
+        roots = await asyncio.gather(*(asyncio.to_thread(ensure_workspace, "alice", f"t{i}") for i in range(8)))
+        self.assertEqual(roots, [self.root] * 8)
+        self.assertTrue(outputs.is_dir())
+
+    async def test_outputs_link_does_not_block_unrelated_files_or_expose_its_target(self) -> None:
+        outputs = self.root / "outputs"
+        outputs.rmdir()
+        outside = self.save / "private"
+        outside.mkdir()
+        (outside / "secret").write_bytes(b"private")
+        outputs.symlink_to(outside, target_is_directory=True)
+        self.report.write_bytes(b"normal")
+        create_composite_backend(BaseContext(uid="alice", thread_id="other", run_id="run"))
+        listing = await service.list_workspace(**self.args, path="/workspace")
+        self.assertEqual([e.name for e in listing.entries], ["report.txt"])
+        self.assertEqual(await service.download_workspace_file(**self.args, path=self.path), (b"normal", "report.txt"))
+        with self.assertRaises(ValueError):
+            await service.download_workspace_file(**self.args, path="/workspace/outputs/secret")
+        with self.assertRaises(ValueError):
+            await service.upload_workspace_file(**self.args, path="/workspace/outputs", filename="secret", content=b"changed")
+        self.assertTrue(outputs.is_symlink())
+        self.assertEqual((outside / "secret").read_bytes(), b"private")
 
     async def test_edit_preserves_crlf_permissions_and_detects_stale_content(self) -> None:
         self.report.write_bytes("原文\r\n".encode())

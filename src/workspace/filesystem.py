@@ -53,11 +53,11 @@ def _reader(parent: int, name: str) -> Iterator[BinaryIO]:
             raise FileExistsError("File changed during access. Reopen it before saving")
 
 
-def _read_text(parent: int, name: str) -> str:
+def _read_text(parent: int, name: str, limit: int = MAX_FILE_PREVIEW_CHARS) -> str:
     with _reader(parent, name) as source:
         reader = io.TextIOWrapper(source, encoding="utf-8", newline="")
         try:
-            content = reader.read(MAX_FILE_PREVIEW_CHARS + 1)
+            content = reader.read(limit + 1)
         except UnicodeDecodeError as error:
             raise ValueError("file is not UTF-8 text") from error
         finally:
@@ -93,7 +93,7 @@ class WorkspaceFiles:
     root: Path
 
     @contextmanager
-    def _directory(self, path: str) -> Iterator[int]:
+    def _directory(self, path: str, *, create: bool = False) -> Iterator[int]:
         """逐层打开目录，后续操作只使用相对目录描述符，避免校验后被替换成链接。"""
         if os.name != "posix":
             raise RuntimeError("Workspace access requires Linux or WSL")
@@ -102,6 +102,11 @@ class WorkspaceFiles:
         directory = os.open(self.root, flags)
         try:
             for part in relative.parts:
+                if create:
+                    try:
+                        os.mkdir(part, dir_fd=directory)
+                    except FileExistsError:
+                        pass
                 child = os.open(part, flags, dir_fd=directory)
                 os.close(directory)
                 directory = child
@@ -133,43 +138,61 @@ class WorkspaceFiles:
                     entries.append((name, info))
         return entries
 
+    def is_file(self, path: str) -> bool:
+        if normalize_workspace_path(path) == WORKSPACE_PATH:
+            return False
+        with self._file(path) as (parent, name):
+            return stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+
     def read_text(self, path: str) -> str:
         with self._file(path) as (parent, name):
             return _read_text(parent, name)
 
-    def download(self, path: str) -> bytes:
+    def download(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        limit = MAX_ARTIFACT_DOWNLOAD_BYTES if max_bytes is None else min(max_bytes, MAX_ARTIFACT_DOWNLOAD_BYTES)
         with self._file(path) as (parent, name), _reader(parent, name) as source:
-            if os.fstat(source.fileno()).st_size > MAX_ARTIFACT_DOWNLOAD_BYTES:
+            if os.fstat(source.fileno()).st_size > limit:
                 raise ValueError("file is too large to download")
-            data = source.read(MAX_ARTIFACT_DOWNLOAD_BYTES + 1)
-            if len(data) > MAX_ARTIFACT_DOWNLOAD_BYTES:
+            data = source.read(limit + 1)
+            if len(data) > limit:
                 raise ValueError("file is too large to download")
             return data
 
-    def upload(self, directory: str, filename: str, content: bytes) -> None:
+    def upload(
+        self, directory: str, filename: str, content: bytes, *, parents: bool = False, create_only: bool = False
+    ) -> None:
         name = _filename(filename)
         if len(content) > MAX_ARTIFACT_DOWNLOAD_BYTES:
             raise ValueError("File exceeds maximum upload size")
-        with self._directory(directory) as parent:
+        with self._directory(directory, create=parents) as parent:
+            if create_only:
+                # Agent 的 write 只能新建文件，在打开时原子判定目标是否存在。
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=parent)
+                with os.fdopen(fd, "wb") as dest:
+                    dest.write(content)
+                return
             try:
                 previous = _regular(parent, name)
             except FileNotFoundError:
                 previous = None
             _replace(parent, name, content, previous)
 
-    def save(self, path: str, content: str, previous_content: str) -> None:
-        if "\x00" in content or max(len(content), len(previous_content)) > MAX_FILE_PREVIEW_CHARS:
+    def save(self, path: str, content: str, previous_content: str, *, limit: int = MAX_FILE_PREVIEW_CHARS) -> None:
+        if "\x00" in content or max(len(content), len(previous_content)) > limit:
             raise ValueError("Only complete UTF-8 text files can be edited")
         with self._file(path) as (parent, name):
             previous = _regular(parent, name)
-            original = _read_text(parent, name)
-            if len(original) > MAX_FILE_PREVIEW_CHARS:
+            original = _read_text(parent, name, limit)
+            if len(original) > limit:
                 raise ValueError("Only complete UTF-8 text files can be edited")
             if original != previous_content:
                 raise FileExistsError("File changed. Reopen it before saving")
             if "\r\n" in original and "\n" not in original.replace("\r\n", ""):
                 content = content.replace("\r\n", "\n").replace("\n", "\r\n")
-            _replace(parent, name, content.encode("utf-8"), previous)
+            data = content.encode("utf-8")
+            if len(data) > MAX_ARTIFACT_DOWNLOAD_BYTES:
+                raise ValueError("File exceeds maximum upload size")
+            _replace(parent, name, data, previous)
 
     def rename(self, path: str, target: str) -> str:
         _filename(target)

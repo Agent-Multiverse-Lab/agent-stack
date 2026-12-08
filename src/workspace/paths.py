@@ -32,8 +32,9 @@ def workspace_paths(uid: str, thread_id: str, skill_root: str | Path | None = No
 def ensure_workspace(uid: str, thread_id: str) -> Path:
     workspace, _ = workspace_paths(uid, thread_id)
     workspace.mkdir(parents=True, exist_ok=True)
-    outputs = workspace / "outputs"
-    if outputs.is_symlink() or outputs.is_junction():
-        raise ValueError("Invalid workspace outputs directory")
-    outputs.mkdir(exist_ok=True)
+    # 仅尝试创建默认目录。若同名项已经存在，保留原样，避免跟随链接或阻断其他文件的访问。
+    try:
+        (workspace / "outputs").mkdir()
+    except FileExistsError:
+        pass
     return workspace

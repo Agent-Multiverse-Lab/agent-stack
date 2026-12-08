@@ -8,6 +8,7 @@ from deepagents.middleware.filesystem import FilesystemMiddleware
 
 from src.agents.backends.memories_backend import UserMemoriesBackend
 from src.agents.backends.sandbox import SandboxServiceBackend
+from src.agents.backends.workspace_backend import WorkspaceBackend
 from src.agents.base_context import BaseContext
 from src.workspace.paths import ensure_workspace, workspace_paths
 
@@ -38,7 +39,7 @@ def create_composite_backend(context: BaseContext, *, include_memory: bool = Tru
     workspace_root = ensure_workspace(context.uid, context.thread_id)
     routes: dict[str, BackendProtocol] = {
         ROUTE_SKILL: _ReadOnlySkillBackend(root_dir=skill_root, virtual_mode=True),
-        ROUTE_WORKSPACE: FilesystemBackend(root_dir=workspace_root, virtual_mode=True),
+        ROUTE_WORKSPACE: WorkspaceBackend(workspace_root),
     }
     if include_memory:
         routes[ROUTE_MEMORY] = UserMemoriesBackend(uid=context.uid)
