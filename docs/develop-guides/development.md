@@ -22,8 +22,8 @@ VS Code 调试配置的 `module` 使用 `server.worker.worker_main`。
 
 ## Sandbox Service
 
-文件面板通过 POSIX 目录文件描述符访问 Workspace，请在 Linux、WSL 或 Linux 容器中运行 API。
-沙箱服务使用 Redis 6.2 及以上版本的 `GETDEL` 领取一次性命令。使用 `execute` 时，另开一个进程消费沙箱命令。
+文件面板和 Agent 文件工具通过 POSIX 目录文件描述符访问 Workspace，请在 Linux、WSL 或 Linux 容器中运行 API 和 Agent Worker。
+沙箱服务使用 Redis 6.2 及以上版本的 `GETEX` 读取请求，执行前用 `GETDEL` 领取一次性命令。使用 `execute` 时，另开一个进程消费沙箱命令。
 在同一份开发配置中为 Worker 和沙箱服务设置 `SANDBOX_SERVICE_SECRET`，用
 `openssl rand -hex 32` 生成，至少 32 个字符。更换密钥后一起重启两个进程。
 `SANDBOX_QUEUE_NAME` 默认是 `arq:sandbox`，需与 `ARQ_QUEUE_NAME` 不同。
