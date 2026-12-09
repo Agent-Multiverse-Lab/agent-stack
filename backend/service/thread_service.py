@@ -1240,7 +1240,7 @@ def _build_ask_human_interrupt(
 ) -> AskHumanPayload:
     """构建关联会话与来源 Run 的提问载荷。"""
 
-    questions = parse_interrupt_questions(interrupt_payload.get("questions"))
+    questions = parse_interrupt_questions(interrupt_payload.get("questions", []))
 
     if not questions:
         questions = [
@@ -1280,9 +1280,6 @@ def _format_interrupt_payload(interrupt_value: Any) -> dict[str, Any]:
         # 这里暂时处理不处理HIL的打断
         return interrupt_payload
 
-    # 如果也没，直接手动构建，之前v2有这个问题
-    result: dict[str, Any] = {}
-
     # 多个工具下的样式为
     # 'questions': [
     #                         {
@@ -1303,12 +1300,7 @@ def _format_interrupt_payload(interrupt_value: Any) -> dict[str, Any]:
     #                                 }
     #                             ]
     #                         }
-    questions = getattr(interrupt_value, "questions", None)
-
-    if isinstance(questions, list):
-        result["questions"] = questions
-
-    return result
+    return {"questions": getattr(interrupt_value, "questions", [])}
 
 
 def build_agent_interrupt_message(

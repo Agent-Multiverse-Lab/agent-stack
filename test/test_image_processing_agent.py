@@ -10,7 +10,7 @@ class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
         module = "backend.agents.buildin.subagents.subagent_graph"
         context = SubAgentContext(uid="user-1", thread_id="thread-1")
         context.update_context(IMAGE_AGENT.context)
-        context.update_context({"mcps": ["image_server"], "model": "test/model"})
+        context.update_context({"mcps": ["image_server"], "provider_id": "test-provider", "model": "test/model"})
         agent = SubAgentGraph()
         with (
             patch(f"{module}.load_chat_model", AsyncMock(return_value=sentinel.model)) as load_model,
@@ -24,7 +24,7 @@ class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
             result = await agent.get_agent(context)
         self.assertIs(result, sentinel.graph)
         get_tools.assert_awaited_once_with(["image_server"])
-        load_model.assert_awaited_once_with("test/model")
+        load_model.assert_awaited_once_with(provider_id="test-provider", model_id="test/model")
         self.assertIs(create_agent.call_args.kwargs["model"], sentinel.model)
         self.assertIn(sentinel.image_tool, create_agent.call_args.kwargs["tools"])
         self.assertIs(create_agent.call_args.kwargs["checkpointer"], sentinel.checkpointer)

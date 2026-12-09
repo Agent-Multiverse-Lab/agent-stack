@@ -23,11 +23,13 @@ class _SQLiteStartupConnection:
     async def execute(self, statement):
         sql = str(statement)
         self.statements.append(sql)
-        if sql.startswith("ALTER TABLE agent_run ADD COLUMN IF NOT EXISTS"):
+        add_column_prefix = "ALTER TABLE agent_run ADD COLUMN IF NOT EXISTS "
+        if sql.startswith(add_column_prefix):
+            column_name = sql.removeprefix(add_column_prefix).split(maxsplit=1)[0]
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(agent_run)")}
-            if "run_type" in columns:
+            if column_name in columns:
                 return
-            sql = sql.replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN")
+            sql = sql.replace("ADD COLUMN IF NOT EXISTS", "ADD COLUMN", 1)
         return self.db.execute(sql)
 
 
@@ -50,7 +52,16 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
         self.manager = PostgreManger()
         self.manager.engine = Mock(begin=begin)
         self.manager.initialized = True
-        create_all_patch = patch.object(Base.metadata, "create_all")
+
+        def create_all(*, bind, checkfirst):
+            self.assertTrue(checkfirst)
+            bind.execute(
+                "CREATE TABLE IF NOT EXISTS agent_run "
+                "(id INTEGER PRIMARY KEY, agent_id TEXT, agent_status TEXT)"
+            )
+            bind.execute("CREATE TABLE IF NOT EXISTS message (agent_run_id TEXT, operation_id TEXT)")
+
+        create_all_patch = patch.object(Base.metadata, "create_all", side_effect=create_all)
         self.create_all = create_all_patch.start()
         self.addCleanup(create_all_patch.stop)
 
@@ -69,14 +80,15 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             )
         ]
         self.db.executemany("INSERT INTO agent_run VALUES (?, ?, ?, ?)", rows)
+        select_runs = "SELECT id, agent_id, run_type, agent_status FROM agent_run ORDER BY id"
         for _ in range(3):
             await self.manager.ensure_tables_exist()
-            self.assertEqual(self.db.execute("SELECT * FROM agent_run ORDER BY id").fetchall(), rows)
+            self.assertEqual(self.db.execute(select_runs).fetchall(), rows)
         # Agent 的角色后来变化，也不应追溯重写已有 Run。
         self.db.execute("UPDATE agent SET role = 'subagent' WHERE slug = 'leader'")
         self.db.execute("UPDATE agent SET role = 'leader' WHERE slug = 'child'")
         await self.manager.create_tables()
-        self.assertEqual(self.db.execute("SELECT * FROM agent_run ORDER BY id").fetchall(), rows)
+        self.assertEqual(self.db.execute(select_runs).fetchall(), rows)
         self.assertEqual(self.create_all.call_count, 4)
         for call in self.create_all.call_args_list:
             self.assertEqual(call.kwargs, {"bind": self.db, "checkfirst": True})
@@ -88,19 +100,21 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             await self.manager.ensure_tables_exist()
         self.assertEqual(
-            self.db.execute("SELECT id, agent_id, agent_status, run_type FROM agent_run").fetchall(),
-            [(1, "leader", "completed", "chat")],
+            self.db.execute(
+                "SELECT id, agent_id, agent_status, run_type, heartbeat_at, lease_expires_at FROM agent_run"
+            ).fetchall(),
+            [(1, "leader", "completed", "chat", None, None)],
         )
         index_names = {row[1] for row in self.db.execute("PRAGMA index_list(agent_run)")}
         self.assertIn("ix_agent_run_run_type", index_names)
+        self.assertEqual(
+            [row[2] for row in self.db.execute("PRAGMA index_info(ix_agent_run_lease)")],
+            ["agent_status", "lease_expires_at"],
+        )
 
     async def test_empty_database_still_invokes_create_all(self):
-        def create_all(*, bind, checkfirst):
-            self.assertTrue(checkfirst)
-            bind.execute("CREATE TABLE IF NOT EXISTS agent_run (id INTEGER PRIMARY KEY, agent_id TEXT)")
-
-        self.create_all.side_effect = create_all
         await self.manager.ensure_tables_exist()
+        self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)
         self.assertEqual(self.db.execute("SELECT count(*) FROM agent_run").fetchone()[0], 0)
         self.assertIn("run_type", {row[1] for row in self.db.execute("PRAGMA table_info(agent_run)")})
 
