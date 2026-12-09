@@ -10,9 +10,9 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 
-from src.configs import config
-from src.database.credential_types import encrypt_credential
-from src.database.models import ModelProvider, User
+from backend.configs import config
+from backend.database.credential_types import encrypt_credential
+from backend.database.models import ModelProvider, User
 from test.test_model_provider_global import migration
 
 

@@ -5,10 +5,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from server.entities.agent import AgentRunCreateRequest
-from server.service import agent_run_service
-from server.service.arq_queue_servcie import build_agent_chunk_envolope
-from server.utils.agent_run_utils import format_agent_run_sse
+from backend.api.entities.agent import AgentRunCreateRequest
+from backend.service import agent_run_service
+from backend.service.arq_queue_servcie import build_agent_chunk_envolope
+from backend.utils.agent_run_utils import format_agent_run_sse
 
 
 class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
@@ -78,7 +78,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         fields = {b"event": json.dumps(envelope).encode()}
 
         with patch(
-            "server.service.agent_run_service.read_recent_agent_run_stream_events",
+            "backend.service.agent_run_service.read_recent_agent_run_stream_events",
             return_value=[(b"1-0", fields)],
         ):
             progress = await agent_run_service.read_subagent_progress(run_id="r1")
@@ -104,7 +104,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
         db = SimpleNamespace(commit=AsyncMock())
         with patch(
-            "server.service.agent_run_service.AgentRunRepository",
+            "backend.service.agent_run_service.AgentRunRepository",
             return_value=repo,
         ):
             with self.assertRaisesRegex(
@@ -145,11 +145,11 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         publish_mock = AsyncMock()
         with (
             patch(
-                "server.service.agent_run_service.AgentRunRepository",
+                "backend.service.agent_run_service.AgentRunRepository",
                 return_value=repo,
             ),
             patch(
-                "server.service.agent_run_service.publish_agent_run_cancel_signal",
+                "backend.service.agent_run_service.publish_agent_run_cancel_signal",
                 publish_mock,
             ),
         ):

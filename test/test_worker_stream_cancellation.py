@@ -10,7 +10,7 @@ from typing import Any
 
 
 def load_cancellable_stream():
-    path = Path(__file__).resolve().parents[1] / "server" / "worker" / "stream.py"
+    path = Path(__file__).resolve().parents[1] / "backend" / "worker" / "stream.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     node = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
                 and n.name == "cancellable_stream")
@@ -213,7 +213,7 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
 
 class AgentRunControllerWaitCancelTest(unittest.IsolatedAsyncioTestCase):
     async def test_wait_cancel_signal_returns_immediately_when_event_set_even_if_listener_pending(self):
-        from server.worker.lease import AgentRunController
+        from backend.worker.lease import AgentRunController
 
         controller = AgentRunController(run_id="test-run", worker_id="test-worker")
         never_ending_event = asyncio.Event()

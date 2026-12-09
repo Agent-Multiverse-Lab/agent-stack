@@ -4,8 +4,8 @@ import runpy
 import unittest
 from pathlib import Path
 
-# 避免加载 server.utils 包时初始化无关的认证和 Worker 依赖。
-parse_interrupt_questions = runpy.run_path(str(Path(__file__).resolve().parents[1] / "server/utils/interrupt_utils.py"))["parse_interrupt_questions"]
+# 避免加载 backend.utils 包时初始化无关的认证和 Worker 依赖。
+parse_interrupt_questions = runpy.run_path(str(Path(__file__).resolve().parents[1] / "backend/utils/interrupt_utils.py"))["parse_interrupt_questions"]
 
 
 class InterruptQuestionsTest(unittest.TestCase):

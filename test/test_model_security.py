@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 from pydantic import SecretStr
 from sqlalchemy import text
 
-from src.configs import config
-from src.model import service
+from backend.configs import config
+from backend.model import service
 from test.test_model_repository import SQLiteModelTestCase
 
 

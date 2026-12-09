@@ -15,16 +15,16 @@ from sqlalchemy import create_engine, delete, func, inspect, select, text, updat
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from server.entities.agent import RejectedAgentRunResponse
-from server.exception import AgentRunConflictError
-from server.service import (
+from backend.api.entities.agent import RejectedAgentRunResponse
+from backend.exception import AgentRunConflictError
+from backend.service import (
     agent_run_request_queue_service,
     agent_run_request_service,
     attachment_service,
 )
-from src.configs import config
-from src.database.base import Base
-from src.database.models import (
+from backend.configs import config
+from backend.database.base import Base
+from backend.database.models import (
     Agent,
     AgentRun,
     AgentRunExecution,
@@ -37,7 +37,7 @@ from src.database.models import (
     ToolCall,
     User,
 )
-from src.database.repositories import (
+from backend.database.repositories import (
     AgentRunRepository,
     AgentRunRequestQueueRepository,
     AgentRunRequestRepository,

@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from server.entities.knowledge_workspace import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
-from server.service import knowledge_workspace_service as service
-from src.database.models import KnowledgeBase, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeTask, User
-from src.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.api.entities.knowledge_workspace import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
+from backend.service import knowledge_workspace_service as service
+from backend.database.models import KnowledgeBase, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeTask, User
+from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 
 
 class AsyncSessionAdapter:

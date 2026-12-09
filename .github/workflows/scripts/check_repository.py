@@ -12,11 +12,17 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
+APPLICATION_MODULES = (
+    "backend.api", "backend.service", "backend.worker", "backend.exception",
+    "backend.sandbox.main", "backend.sandbox.providers", "backend.sandbox.service", "backend.sandbox.worker",
+    "backend.utils.auth", "backend.utils.interrupt_utils", "backend.utils.agent_run_utils",
+)
 IMPORT_BOUNDARIES = {
-    "src/model/": ("server",),
-    "src/knowledge/file_parser/": (
-        "server", "src.database", "src.storage", "src.knowledge.store",
-        "src.knowledge.embedding_service", "src.knowledge.flow.chunker",
+    "backend/model/": APPLICATION_MODULES,
+    "backend/knowledge/file_parser/": (
+        *APPLICATION_MODULES,
+        "backend.database", "backend.storage", "backend.knowledge.store",
+        "backend.knowledge.embedding_service", "backend.knowledge.flow.chunker",
         "sqlalchemy", "redis", "arq", "pymilvus", "neo4j", "PyPDF2", "pyPdf",
     ),
 }

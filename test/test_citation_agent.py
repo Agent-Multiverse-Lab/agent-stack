@@ -2,7 +2,7 @@ import unittest
 
 from pydantic import ValidationError
 
-from src.agents.library.subagents.citation import CITATION_AGENT, CitationValidationItem, CitationValidationReport
+from backend.agents.library.subagents.citation import CITATION_AGENT, CitationValidationItem, CitationValidationReport
 
 
 class CitationAgentContractTest(unittest.TestCase):

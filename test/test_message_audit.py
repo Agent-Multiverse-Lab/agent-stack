@@ -10,14 +10,14 @@ from unittest import mock
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from server.service import (
+from backend.service import (
     model_message_audit_service,
     thread_service,
     tool_message_audit_service,
 )
-from server.service.model_message_audit_service import ModelMessageAuditCollector
-from server.service.tool_message_audit_service import ToolMessageAuditCollector
-from src.database.models import (
+from backend.service.model_message_audit_service import ModelMessageAuditCollector
+from backend.service.tool_message_audit_service import ToolMessageAuditCollector
+from backend.database.models import (
     MODEL_AUDIT_MESSAGE_TYPE,
     TOOL_AUDIT_MESSAGE_TYPE,
     AgentRun,
@@ -27,12 +27,12 @@ from src.database.models import (
     ToolCall,
     User,
 )
-from src.database.repositories.agent_run_repository import AgentRunRepository
-from src.database.repositories.conversation_repository import ConversationRepository
-from src.database.repositories.model_message_audit_repository import (
+from backend.database.repositories.agent_run_repository import AgentRunRepository
+from backend.database.repositories.conversation_repository import ConversationRepository
+from backend.database.repositories.model_message_audit_repository import (
     ModelMessageAuditRepository,
 )
-from src.database.repositories.tool_message_audit_repository import (
+from backend.database.repositories.tool_message_audit_repository import (
     ToolMessageAuditRepository,
 )
 
@@ -306,7 +306,7 @@ async def _collect_chunks(
     model_audit=None,
     tool_audit=None,
 ) -> list[dict]:
-    from server.service.thread_service import _stream_agent_event_chunks
+    from backend.service.thread_service import _stream_agent_event_chunks
 
     async def source():
         for event in events:

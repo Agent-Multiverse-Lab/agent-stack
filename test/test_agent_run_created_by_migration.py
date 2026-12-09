@@ -12,7 +12,7 @@ from alembic.operations import Operations
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from src.configs import config
+from backend.configs import config
 
 
 @unittest.skipUnless(os.environ.get("RUN_MIGRATION_TEST") == "1", "设置 RUN_MIGRATION_TEST=1 执行 PostgreSQL 迁移回归")

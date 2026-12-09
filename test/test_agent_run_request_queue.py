@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from server.exception import AgentRunConflictError
-from server.service import agent_run_request_queue_service
-from src.database.base import Base
-from src.database.models import (
+from backend.exception import AgentRunConflictError
+from backend.service import agent_run_request_queue_service
+from backend.database.base import Base
+from backend.database.models import (
     AgentRun,
     AgentRunRequest,
     Conversation,
@@ -21,7 +21,7 @@ from src.database.models import (
     Project,
     ToolCall,
 )
-from src.database.repositories import (
+from backend.database.repositories import (
     AgentRunRepository,
     AgentRunRequestQueueRepository,
     AgentRunRequestRepository,

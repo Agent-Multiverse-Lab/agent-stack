@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from src.agents.backends.sandbox.sandbox_backend import CubeSandboxBackend
+from backend.sandbox.providers.cube.sandbox_backend import CubeSandboxBackend
 
 
 @pytest.fixture

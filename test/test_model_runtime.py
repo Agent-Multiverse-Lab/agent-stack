@@ -10,15 +10,15 @@ from unittest.mock import patch
 
 import httpx
 
-from src.configs import config as sys_config
-from src.configs.config import Config
-from src.model.model_provider import chat as chat_module
-from src.model.model_provider import embedding as embedding_module
-from src.model.model_provider.chat import build_chat_model, load_chat_model
-from src.model.model_provider.embedding import HttpEmbeddings, build_embedding_model, load_embedding_model
-from src.model.model_provider.reranker import HttpReranker, load_reranker
-from src.model.presets import MODEL_PROVIDER_PRESETS
-from src.model.repository import session_context as _unused_session_context  # noqa: F401
+from backend.configs import config as sys_config
+from backend.configs.config import Config
+from backend.model.model_provider import chat as chat_module
+from backend.model.model_provider import embedding as embedding_module
+from backend.model.model_provider.chat import build_chat_model, load_chat_model
+from backend.model.model_provider.embedding import HttpEmbeddings, build_embedding_model, load_embedding_model
+from backend.model.model_provider.reranker import HttpReranker, load_reranker
+from backend.model.presets import MODEL_PROVIDER_PRESETS
+from backend.model.repository import session_context as _unused_session_context  # noqa: F401
 from test.test_model_repository import SQLiteModelTestCase
 
 
@@ -61,7 +61,7 @@ class ModelProtocolFactoryTest(unittest.TestCase):
                 gemini_cls.assert_not_called()
 
     def test_anthropic_and_gemini_keep_dedicated_chat_models(self):
-        with patch("src.model.model_provider.chat.ChatAnthropic", return_value=object()) as claude_cls:
+        with patch("backend.model.model_provider.chat.ChatAnthropic", return_value=object()) as claude_cls:
             res = build_chat_model(
                 protocol="anthropic",
                 model_id="claude-sonnet-4-6",
@@ -77,7 +77,7 @@ class ModelProtocolFactoryTest(unittest.TestCase):
                 default_headers={"X-Tenant": "t2"},
             )
 
-        with patch("src.model.model_provider.chat.ChatGoogleGenerativeAI", return_value=object()) as gemini_cls:
+        with patch("backend.model.model_provider.chat.ChatGoogleGenerativeAI", return_value=object()) as gemini_cls:
             res = build_chat_model(
                 protocol="gemini",
                 model_id="gemini-2.5-pro",
@@ -205,6 +205,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
             cases = (
                 ("process", {"DASHSCOPE_API_KEY": "sk-test-process"}, "", "sk-test-process"),
                 ("dotenv", {}, "", "sk-test-dotenv"),
+                ("empty-process", {"DASHSCOPE_API_KEY": ""}, "", ""),
                 ("literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal", "sk-test-literal"),
                 ("uppercase-literal", {}, "UNKNOWN_LITERAL_TEST_KEY", "UNKNOWN_LITERAL_TEST_KEY"),
                 ("env-shaped-literal", {"DASHSCOPE_API_KEY": "sk-test-process"}, "DASHSCOPE_API_KEY", "DASHSCOPE_API_KEY"),
@@ -213,7 +214,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
                 with (
                     self.subTest(source=source),
                     patch.dict(os.environ, environment, clear=True),
-                    patch.object(sys_config, "dashscope_api_key", dotenv_config.dashscope_api_key),
+                    patch.object(sys_config, "dashscope_api_key", Config(_env_file=dotenv_path).dashscope_api_key),
                     patch.object(chat_module, "ChatOpenAI", return_value=object()) as chat_cls,
                 ):
                     await self.repository.update_model_provider(
@@ -223,20 +224,48 @@ class ModelLoaderTest(SQLiteModelTestCase):
 
                     await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)
                     embedding = await load_embedding_model("dashscope:text-embedding-v4", db=self.db)
-                    reranker = await load_reranker("dashscope:qwen3-rerank", db=self.db)
-
-                    self.assertEqual(
-                        {
-                            "chat": chat_cls.call_args.kwargs["api_key"],
-                            "embedding": embedding.api_key,
-                            "rerank": reranker.api_key,
-                        },
-                        dict.fromkeys(("chat", "embedding", "rerank"), expected_key),
-                    )
+                    self.assertEqual(chat_cls.call_args.kwargs["api_key"], expected_key)
+                    self.assertEqual(embedding.api_key, expected_key)
+                    if expected_key:
+                        reranker = await load_reranker("dashscope:qwen3-rerank", db=self.db)
+                        self.assertEqual(reranker.api_key, expected_key)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "未配置 Rerank API Key"):
+                            await load_reranker("dashscope:qwen3-rerank", db=self.db)
                     saved = await self.repository.get_model_provider_by_id("dashscope")
                     self.assertEqual(saved.api_key, stored_key)
                     self.assertEqual(saved.api_key_env, preset.api_key_env)
                     self.assertFalse(self.session.dirty)
+
+    async def test_loaders_ignore_saved_environment_names_for_builtin_and_custom_providers(self):
+        builtin = await self.repository.get_model_provider_by_id("dashscope")
+        await self.insert_provider("custom", enabled_models=list(builtin.enabled_models))
+        for provider_id, stored_key, expected in (
+            ("dashscope", "", "sk-builtin"),
+            ("custom", "", ""),
+            ("custom", "sk-custom", "sk-custom"),
+        ):
+            with (
+                self.subTest(provider_id=provider_id, stored_key=stored_key),
+                patch.object(sys_config, "dashscope_api_key", "sk-builtin"),
+                patch.object(sys_config, "openai_api_key", "sk-unrelated"),
+                patch.object(chat_module, "ChatOpenAI", return_value=object()) as chat_cls,
+            ):
+                await self.repository.update_model_provider(
+                    provider_id, api_key=stored_key, api_key_env="OPENAI_API_KEY",
+                )
+                await self.db.commit()
+                await load_chat_model(provider_id=provider_id, model_id="qwen3.8-max", db=self.db)
+                embedding = await load_embedding_model(f"{provider_id}:text-embedding-v4", db=self.db)
+                self.assertEqual(chat_cls.call_args.kwargs["api_key"], expected)
+                self.assertEqual(embedding.api_key, expected)
+                if expected:
+                    reranker = await load_reranker(f"{provider_id}:qwen3-rerank", db=self.db)
+                    self.assertEqual(reranker.api_key, expected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "未配置 Rerank API Key"):
+                        await load_reranker(f"{provider_id}:qwen3-rerank", db=self.db)
+                self.assertFalse(self.session.dirty)
 
     async def test_load_chat_model_preserves_custom_model_id_for_openai_compatible(self):
         await self.insert_provider(
@@ -303,7 +332,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
         with self.assertRaisesRegex(ValueError, "模型类型不匹配"):
             await self.repository.get_model_config_by_spec("dashscope:text-embedding-v4", category="chat")
 
-        with patch("src.model.model_provider.chat.ChatOpenAI", return_value=object()) as chat_cls:
+        with patch("backend.model.model_provider.chat.ChatOpenAI", return_value=object()) as chat_cls:
             chat = await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max", db=self.db)
             self.assertIs(chat, chat_cls.return_value)
 
@@ -322,7 +351,7 @@ class ModelLoaderTest(SQLiteModelTestCase):
 
         model = object()
         with (
-            patch("src.model.repository.session_context", fake_session_context),
+            patch("backend.model.repository.session_context", fake_session_context),
             patch.object(chat_module, "build_chat_model", return_value=model) as create_model,
         ):
             self.assertIs(await load_chat_model(provider_id="dashscope", model_id="qwen3.8-max"), model)

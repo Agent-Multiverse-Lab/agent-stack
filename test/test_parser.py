@@ -6,21 +6,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from src.knowledge.extractor import ExtractorResult
-from src.knowledge.parser import (
+from backend.knowledge.file_parser import (
     DocParser,
     DocxParser,
+    ExcelParser,
     HtmlParser,
     ImageParser,
     MarkdownParser,
-    PdfParser,
+    PlainPdfParser,
     PptxParser,
-    TableParser,
     TextParser,
-    get_parser,
-    resolve_parser,
 )
-from src.knowledge.parser.pdf_parser import PdfParseError, PlainPdfParser
+from backend.knowledge.file_parser.pdf_parser import OcrPdfParser, PdfParseError
+from backend.knowledge.flow.extractor import BaseExtractor, Extractor, ExtractorResult
+from backend.knowledge.flow.parser import Parser
 
 
 def _small_text_pdf() -> bytes:
@@ -60,16 +59,19 @@ def _build_pdf(objects: list[bytes]) -> bytes:
 
 
 class ParserTest(unittest.IsolatedAsyncioTestCase):
-    def test_registry_routes_without_guessing(self) -> None:
-        self.assertIs(resolve_parser(filename="sample.pdf"), PdfParser)
-        self.assertIsInstance(get_parser(filename="sample.xlsx"), TableParser)
-        self.assertIs(resolve_parser(filename="sample.csv"), TableParser)
-        self.assertIs(resolve_parser(content_type="image/png"), ImageParser)
-        self.assertIs(resolve_parser(parser_type="markdown"), MarkdownParser)
-        with self.assertRaises(ValueError):
-            resolve_parser(filename="sample.pdf", parser_type="csv")
-        with self.assertRaises(ValueError):
-            resolve_parser()
+    async def test_parser_routes_by_filename(self) -> None:
+        parser = Parser()
+        for name, content, expected in (
+            ("sample.PDF", _small_text_pdf(), "PlainPdfParser"),
+            ("sample.csv", b"name,value\nA,1", "ExcelParser"),
+            ("sample.markdown", b"# Heading", "MarkdownParser"),
+        ):
+            with self.subTest(name=name):
+                document = await parser.parse(content, file_name=name)
+                self.assertEqual(expected, document.metadata["parser_class"])
+        for name in ("", "sample", "sample.unknown"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                await parser.parse(b"# Heading", file_name=name)
 
     async def test_text_csv_markdown_and_html(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -87,13 +89,14 @@ class ParserTest(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertIn("第一段", await TextParser().parse(text_path))
-            self.assertIn("| name | value |", await TableParser().parse(csv_path))
+            csv_parser = ExcelParser()
+            self.assertIn("| name | value |", await csv_parser.parse(csv_path, file_name=csv_path.name))
             self.assertEqual("# 标题\n\n正文", await MarkdownParser().parse(md_path))
             self.assertNotIn("script", await HtmlParser().parse(html_path))
 
+            json.dumps(await csv_parser.parse(csv_path, file_name=csv_path.name, as_json=True))
             for parser, path in (
                 (TextParser(), text_path),
-                (TableParser(), csv_path),
                 (MarkdownParser(), md_path),
                 (HtmlParser(), html_path),
             ):
@@ -130,111 +133,71 @@ class ParserTest(unittest.IsolatedAsyncioTestCase):
             presentation.save(pptx_path)
 
             self.assertIn("# 标题", await DocxParser().parse(docx_path))
-            self.assertIn("## 数据", await TableParser().parse(xlsx_path))
-            self.assertIn("幻灯片 1", await PptxParser().parse(pptx_path))
+            self.assertIn("## 数据", await ExcelParser().parse(xlsx_path, file_name=xlsx_path.name))
+            self.assertIn("幻灯片 1", await PptxParser().parse(pptx_path, file_name=pptx_path.name))
 
             json.dumps(
                 await DocxParser().parse(docx_path, as_json=True),
                 ensure_ascii=False,
             )
             json.dumps(
-                await TableParser().parse(xlsx_path, as_json=True),
+                await ExcelParser().parse(xlsx_path, file_name=xlsx_path.name, as_json=True),
                 ensure_ascii=False,
             )
             json.dumps(
-                await PptxParser().parse(pptx_path, as_json=True),
+                await PptxParser().parse(pptx_path, file_name=pptx_path.name, as_json=True),
                 ensure_ascii=False,
             )
 
-    async def test_pdf_ocr_falls_back_to_plain(self) -> None:
-        calls: list[str] = []
+    async def test_pdf_uses_configured_ocr_method(self) -> None:
+        content = _small_text_pdf()
+        with mock.patch.object(OcrPdfParser, "to_markdown", new_callable=mock.AsyncMock) as ocr:
+            ocr.return_value = "OCR text"
+            plain = await Parser().parse(content, file_name="sample.pdf")
+            self.assertIn("Hello PDF", plain.markdown)
+            ocr.assert_not_awaited()
 
-        class StubPdf:
-            def __init__(
-                self,
-                name: str,
-                result: str | dict[str, object] | None = None,
-                error: Exception | None = None,
-            ) -> None:
-                self.name = name
-                self.result = result
-                self.error = error
+            parser = Parser(parser_method="ocr")
+            document = await parser.parse(content, file_name="sample.pdf")
+            self.assertEqual("OCR text", document.markdown)
+            self.assertTrue(document.metadata["ocr"])
+            ocr.assert_awaited_once()
 
-            async def parse(self, *_: object, **__: object) -> object:
-                calls.append(self.name)
-                if self.error:
-                    raise self.error
-                return self.result
+            ocr.side_effect = PdfParseError("ocr unavailable")
+            with self.assertRaisesRegex(PdfParseError, "ocr unavailable"):
+                await parser.parse(content, file_name="sample.pdf")
 
-        plain_only = PdfParser(
-            plain=StubPdf("plain", "plain result"),  # type: ignore[arg-type]
-            ocr=StubPdf("ocr", error=AssertionError("OCR must not run")),  # type: ignore[arg-type]
-        )
-        self.assertEqual(
-            "plain result",
-            await plain_only.parse("sample.pdf", enable_ocr=False),
-        )
-        self.assertEqual(["plain"], calls)
-
-        calls.clear()
-        parser = PdfParser(
-            plain=StubPdf("plain", {"engine": "pdfreader"}),  # type: ignore[arg-type]
-            ocr=StubPdf("ocr", error=PdfParseError("ocr unavailable")),  # type: ignore[arg-type]
-        )
-        result = await parser.parse("sample.pdf", enable_ocr=True, as_json=True)
-
-        self.assertEqual(["ocr", "plain"], calls)
-        self.assertEqual("pdfreader", result["engine"])
-        self.assertTrue(result["fallback_used"])
-
-    async def test_plain_pdfreader_handles_small_pdf(self) -> None:
+    async def test_plain_parser_reads_pdf_text_and_outlines(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.pdf"
             path.write_bytes(_small_text_pdf())
             parser = PlainPdfParser()
-            result = await parser.parse(path)
-            outlines = await parser.extract_outlines(path)
+            result, outlines = await parser(path)
         self.assertIn("Hello PDF", result)
-        self.assertIsNone(outlines)
+        self.assertEqual([], outlines)
 
     async def test_image_and_doc_external_services_are_stubbed(self) -> None:
-        class StubExtractor:
-            def __init__(self, result: ExtractorResult) -> None:
-                self.result = result
-
-            async def extractor_file(self, *_: object, **__: object) -> ExtractorResult:
-                return self.result
-
-        class StubFactory:
-            extractors = (
-                StubExtractor(
-                    ExtractorResult(
-                        extractor="first",
-                        file_path="image.png",
-                        success=False,
-                        error="failed",
-                    )
-                ),
-                StubExtractor(
-                    ExtractorResult(
-                        extractor="second",
-                        file_path="image.png",
-                        content="识别文本",
-                    )
-                ),
-            )
-
-        image = await ImageParser(factory=StubFactory()).parse(  # type: ignore[arg-type]
-            "image.png",
-            as_json=True,
+        first = mock.create_autospec(BaseExtractor, instance=True)
+        first.service_name.return_value = "first"
+        first.is_supported.return_value = True
+        first.extractor_file.return_value = ExtractorResult("first", "image.png", success=False, error="failed")
+        second = mock.create_autospec(BaseExtractor, instance=True)
+        second.service_name.return_value = "second"
+        second.is_supported.return_value = True
+        second.extractor_file.return_value = ExtractorResult("second", "image.png", content="识别文本")
+        first.aliases = second.aliases = ()
+        image = await ImageParser(factory=Extractor([first, second])).parse(
+            b"image", file_name="image.png", as_json=True
         )
-        self.assertEqual("second", image["engine"])
+        self.assertEqual(["识别文本"], image["lines"])
+        first.extractor_file.assert_awaited_once()
+        second.extractor_file.assert_awaited_once()
 
         with tempfile.TemporaryDirectory() as directory:
             doc_path = Path(directory) / "sample.doc"
             doc_path.write_bytes(b"fake doc")
             with mock.patch(
-                "src.knowledge.parser.doc_parser._request_tika",
+                "backend.knowledge.file_parser.doc_parser._request_tika",
                 new=mock.AsyncMock(
                     return_value=(
                         "<html><body><p>正文</p></body></html>",
@@ -243,7 +206,7 @@ class ParserTest(unittest.IsolatedAsyncioTestCase):
                 ),
             ):
                 result = await DocParser().parse(doc_path, as_json=True)
-        self.assertIn("正文", result["markdown"])
+        self.assertIn("正文", result["text"])
 
 
 if __name__ == "__main__":

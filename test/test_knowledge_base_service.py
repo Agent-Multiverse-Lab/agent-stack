@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from server.service import knowledge_service
+from backend.service import knowledge_service
 
 
 class FakeSession:

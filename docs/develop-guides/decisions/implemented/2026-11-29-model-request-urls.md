@@ -6,8 +6,8 @@ Owner：模型供应商 HTTP 输入与运行时适配器
 
 ## 问题
 
-模型供应商的 [HTTP 实体](../../../../server/entities/model.py) 和
-[路由](../../../../server/router/model_provider_router.py) 提供按能力区分的地址字段。
+模型供应商的 [HTTP 实体](../../../../backend/api/entities/model.py) 和
+[路由](../../../../backend/api/router/model_provider_router.py) 提供按能力区分的地址字段。
 内部构造器另外接受 `endpoint`，并从 `base_url` 推导请求路径，造成配置值与请求地址含义不同。
 适配器只接收一个完整请求地址，直接发送请求。
 

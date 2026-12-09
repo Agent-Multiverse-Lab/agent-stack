@@ -1,7 +1,6 @@
 """模型服务的配置保留、缓存、三协议发现和连通性探测测试。"""
 
 import json
-import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -11,11 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from server.entities.model import ModelProvider as ModelProviderSchema
-from src.configs import config as sys_config
-from src.database.models import ModelProvider
-from src.model import service
-from src.model.presets import MODEL_PROVIDER_PRESETS
+from backend.api.entities.model import ModelProvider as ModelProviderSchema
+from backend.configs import config as sys_config
+from backend.database.models import ModelProvider
+from backend.model import service
+from backend.model.presets import MODEL_PROVIDER_PRESETS
 from test.test_model_repository import SQLiteModelTestCase
 
 _AsyncClient = httpx.AsyncClient
@@ -139,6 +138,23 @@ class ModelServiceTest(SQLiteModelTestCase):
         with self.assertRaises(LookupError):
             await service.delete_model_provider(self.db, "custom")
 
+    async def test_custom_provider_cannot_claim_a_builtin_identifier(self):
+        for preset in MODEL_PROVIDER_PRESETS:
+            with self.subTest(provider_id=preset.provider_id), self.assertRaises(service.ModelProviderConflictError):
+                await service.create_model_provider(
+                    self.db, provider_id=preset.provider_id, name="Custom", base_url="https://custom.example/v1",
+                )
+        self.assertEqual(await self.repository.list_model_providers(), [])
+
+    async def test_save_normalizes_historical_environment_names(self):
+        for provider_id, expected_env in (("dashscope", "DASHSCOPE_API_KEY"), ("custom", "")):
+            with self.subTest(provider_id=provider_id):
+                stored = await self.insert_provider(provider_id, api_key_env="OPENAI_API_KEY")
+                await self.db.commit()
+                await service.update_model_provider(self.db, provider_id, base_url=stored.base_url)
+                self.assertEqual(stored.api_key_env, expected_env)
+                self.assertEqual(stored.api_key, "secret-key")
+
     async def test_commit_failure_rolls_back_and_does_not_refresh_cache(self):
         await self.insert_provider("local")
         await self.db.commit()
@@ -212,27 +228,26 @@ class ModelServiceTest(SQLiteModelTestCase):
     async def test_discovery_and_connection_resolve_saved_and_temporary_api_keys(self):
         preset = next(item for item in MODEL_PROVIDER_PRESETS if item.provider_id == "dashscope")
         await self.insert_provider("dashscope", base_url=preset.base_url)
+        await self.insert_provider("custom", base_url=preset.base_url)
         await self.db.commit()
         cases = (
-            ("saved-process", "", preset.api_key_env, {}, {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
-            ("saved-config", "", preset.api_key_env, {}, {}, "sk-test-config"),
-            ("saved-empty-process", "", preset.api_key_env, {}, {"DASHSCOPE_API_KEY": ""}, ""),
-            ("temporary-process", "sk-test-saved", "",
-             {"api_key": "", "api_key_provided": True, "api_key_env": preset.api_key_env},
-             {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-process"),
-            ("temporary-config", "sk-test-saved", "",
-             {"api_key": "", "api_key_provided": True, "api_key_env": preset.api_key_env},
-             {}, "sk-test-config"),
-            ("saved-literal", "sk-test-literal", preset.api_key_env, {},
-             {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
-            ("saved-env-shaped-literal", "DASHSCOPE_API_KEY", "", {}, {}, "DASHSCOPE_API_KEY"),
-            ("temporary-literal", "", preset.api_key_env, {"api_key": "sk-test-literal", "api_key_provided": True},
-             {"DASHSCOPE_API_KEY": "sk-test-process"}, "sk-test-literal"),
-            ("temporary-clear-env", "", preset.api_key_env, {"api_key_env": ""}, {}, ""),
+            ("builtin-config", "dashscope", "", preset.api_key_env, {}, "sk-config", "sk-config"),
+            ("builtin-ignores-saved-env", "dashscope", "", "OPENAI_API_KEY", {}, "sk-config", "sk-config"),
+            ("builtin-clear-literal", "dashscope", "sk-saved", "",
+             {"api_key": "", "api_key_provided": True}, "sk-config", "sk-config"),
+            ("saved-literal", "dashscope", "sk-literal", preset.api_key_env, {}, "sk-config", "sk-literal"),
+            ("env-shaped-literal", "dashscope", "DASHSCOPE_API_KEY", "", {}, "sk-config", "DASHSCOPE_API_KEY"),
+            ("temporary-literal", "dashscope", "", preset.api_key_env,
+             {"api_key": "sk-draft", "api_key_provided": True}, "sk-config", "sk-draft"),
+            ("missing-config", "dashscope", "", preset.api_key_env, {}, "", ""),
+            ("custom-literal", "custom", "sk-custom", "DASHSCOPE_API_KEY", {}, "sk-config", "sk-custom"),
+            ("custom-ignores-saved-env", "custom", "", "DASHSCOPE_API_KEY", {}, "sk-config", ""),
+            ("custom-clear-literal", "custom", "sk-custom", "DASHSCOPE_API_KEY",
+             {"api_key": "", "api_key_provided": True}, "sk-config", ""),
         )
-        for source, stored_key, stored_env, override, environment, expected_key in cases:
+        for source, provider_id, stored_key, stored_env, override, config_key, expected_key in cases:
             with self.subTest(source=source):
-                await self.repository.update_model_provider("dashscope", api_key=stored_key, api_key_env=stored_env)
+                await self.repository.update_model_provider(provider_id, api_key=stored_key, api_key_env=stored_env)
                 await self.db.commit()
                 captured = []
 
@@ -241,15 +256,14 @@ class ModelServiceTest(SQLiteModelTestCase):
                     return httpx.Response(200, json={"data": [{"id": "qwen4-max"}]})
 
                 with (
-                    patch.dict(os.environ, environment, clear=True),
-                    patch.object(sys_config, "dashscope_api_key", "sk-test-config"),
+                    patch.object(sys_config, "dashscope_api_key", config_key),
                     self.http_mock(handler),
                 ):
                     discovered = await service.discover_provider_models(
-                        self.db, "dashscope", base_url=preset.base_url, **override,
+                        self.db, provider_id, base_url=preset.base_url, **override,
                     )
                     connected = await service.test_provider_connection(
-                        self.db, "dashscope", base_url=preset.base_url, **override,
+                        self.db, provider_id, base_url=preset.base_url, **override,
                     )
 
                 self.assertEqual([item["model_id"] for item in discovered], ["qwen4-max"])
@@ -258,13 +272,13 @@ class ModelServiceTest(SQLiteModelTestCase):
                     [request.headers.get("authorization") for request in captured],
                     [f"Bearer {expected_key}" if expected_key else None] * 2,
                 )
-                saved = await self.repository.get_model_provider_by_id("dashscope")
+                saved = await self.repository.get_model_provider_by_id(provider_id)
                 self.assertEqual(saved.api_key, stored_key)
                 self.assertEqual(saved.api_key_env, stored_env)
                 self.assertFalse(self.session.dirty)
                 with Session(self.engine) as verifier:
-                    self.assertEqual(verifier.get(ModelProvider, "dashscope").api_key, stored_key)
-                    self.assertEqual(verifier.get(ModelProvider, "dashscope").api_key_env, stored_env)
+                    self.assertEqual(verifier.get(ModelProvider, provider_id).api_key, stored_key)
+                    self.assertEqual(verifier.get(ModelProvider, provider_id).api_key_env, stored_env)
 
     async def test_discovery_supports_openai_anthropic_and_gemini(self):
         await self.insert_provider("local")

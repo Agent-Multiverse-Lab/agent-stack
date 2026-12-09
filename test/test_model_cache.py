@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from src.model import service
+from backend.model import service
 from test.test_model_repository import SQLiteModelTestCase
 
 

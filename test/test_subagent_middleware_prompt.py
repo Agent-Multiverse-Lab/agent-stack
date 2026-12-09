@@ -1,7 +1,7 @@
 import unittest
 
-from src.agents.base_context import BaseContext
-from src.agents.middlewares.subagent_middlware import SubAgentMiddleware
+from backend.agents.base_context import BaseContext
+from backend.agents.middlewares.subagent_middlware import SubAgentMiddleware
 
 
 class SubAgentMiddlewarePromptTest(unittest.TestCase):

@@ -6,7 +6,7 @@ select = ["E", "F", "I", "UP"]
 ignore = []
 
 [lint.isort]
-known-first-party = ["src", "server"]
+known-first-party = ["backend"]
 
 [format]
 quote-style = "double"

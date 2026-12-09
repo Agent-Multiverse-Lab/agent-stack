@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.model import service
-from src.model.presets import MODEL_PROVIDER_PRESETS, ModelProviderPreset, PresetModel
+from backend.model import service
+from backend.model.presets import MODEL_PROVIDER_PRESETS, ModelProviderPreset, PresetModel
 from test.test_model_repository import SQLiteModelTestCase
 
 

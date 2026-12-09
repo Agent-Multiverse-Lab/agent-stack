@@ -20,10 +20,10 @@ VM 网段使用 `10.100.0.0/18`，避开本机 `192.168.0.0/24` 局域网和 Doc
 官方安装器仍执行网段冲突检查。其他主机可在 `node.env` 中设置符合其网络布局的网段。
 官方安装器配置 Cube 网络、DNS、组件和 systemd 自启。旧开发 VM 不参与启动，磁盘不会自动删除。
 
-## 本机源码 API/Worker 接入
+## 本机源码接入
 
 安装成功后，在未提交的 `.env` 中设置以下值；`<主机IPv4>` 使用安装脚本打印的地址。
-切换前先停止正在运行的 API/Worker：
+切换前先停止正在运行的 API、Worker 和沙箱服务。用 `openssl rand -hex 32` 生成 Worker 与沙箱服务的共享签名密钥，写入 `SANDBOX_SERVICE_SECRET`。
 
 ```dotenv
 CUBE_API_URL=http://127.0.0.1:3000
@@ -53,9 +53,9 @@ systemctl is-enabled cube-sandbox-control.target
 systemctl is-active cube-sandbox-control.target
 ```
 
-API/Worker 从本机源码启动。根 Compose 中原来的 `cube-*` 服务不能与官方节点同时启动；
+按[开发指南](../../docs/develop-guides/development.md#sandbox-service)分别从源码启动 API、Worker 和 Sandbox Service。根 Compose 中原来的 `cube-*` 服务不能与官方节点同时启动；
 需要基础设施时显式选择 postgres、redis、rustfs、milvus、neo4j。
-容器 API/Worker 仍使用旧 Compose 内部 Cube 地址，尚未迁移到该外部节点。
+Compose 内的沙箱服务使用容器网络中的 Cube 地址。
 
 ## 验收状态
 
@@ -74,8 +74,8 @@ API/Worker 从本机源码启动。根 Compose 中原来的 `cube-*` 服务不�
 
 同一用户的所有聊天复用一个 VM，`/workspace` 对应
 `CUBE_HOST_SAVE_DIR/workspaces/<uid>`。旧会话文件保留在 `/workspace/<thread_id>`。
-空闲到期由 Cube 暂停，下一次工具调用恢复原 VM；显式销毁保留共享文件，但会清除 VM 内安装的依赖。
-更新后重启源码 API/Worker，使进程使用用户级发现逻辑；旧会话实例不再复用，按原生命周期回收。
+空闲到期由 Cube 暂停，下一次执行命令时恢复原 VM；显式销毁保留共享文件，但会清除 VM 内安装的依赖。
+旧会话实例按原生命周期回收。
 
 2026-11-07 用户级真实 smoke 通过：跨聊天/进程并发复用、空闲到期暂停、跨进程恢复原 ID、
 VM `/tmp` 文件和共享文件保留、销毁重建后共享文件保留。专用测试实例已销毁。

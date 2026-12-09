@@ -2,7 +2,7 @@
 
 import unittest
 
-from server.service.input_message_service import build_agent_input_msg
+from backend.service.input_message_service import build_agent_input_msg
 
 FILE_ID = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
 

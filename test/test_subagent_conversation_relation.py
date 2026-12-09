@@ -5,14 +5,14 @@ import unittest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from src.database.models import (
+from backend.database.models import (
     AgentRun,
     Conversation,
     Message,
     Project,
     SubAgentConversationRelation,
 )
-from src.database.repositories.conversation_repository import ConversationRepository
+from backend.database.repositories.conversation_repository import ConversationRepository
 
 
 class AsyncSessionAdapter:
