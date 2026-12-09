@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from server.service import subagent_service
+from backend.service import subagent_service
 
 
 class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):

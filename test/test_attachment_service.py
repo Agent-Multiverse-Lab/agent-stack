@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
-from server.service import attachment_service
-from src.database.repositories import MessageAttachmentRepository
+from backend.service import attachment_service
+from backend.database.repositories import MessageAttachmentRepository
 
 
 class FakeSession:
@@ -94,11 +94,11 @@ class AttachmentUploadTest(unittest.IsolatedAsyncioTestCase):
         self.storage = FakeStorage()
         self.repository = FakeAttachmentRepository()
         self.repository_patch = patch(
-            "server.service.attachment_service.AttachmentRepository",
+            "backend.service.attachment_service.AttachmentRepository",
             return_value=self.repository,
         )
         self.storage_patch = patch(
-            "server.service.attachment_service.get_storage",
+            "backend.service.attachment_service.get_storage",
             return_value=self.storage,
         )
         self.repository_patch.start()

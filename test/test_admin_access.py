@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from server.utils.auth import get_current_admin_user, is_admin_user
-from src.configs import config
+from backend.utils.auth import get_current_admin_user, is_admin_user
+from backend.configs import config
 
 
 class AdminAccessTest(unittest.IsolatedAsyncioTestCase):

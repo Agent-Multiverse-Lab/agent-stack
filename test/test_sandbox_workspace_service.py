@@ -7,12 +7,12 @@ from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from server.service import sandbox_service as service
-from src.agents.backends.composite_backend import create_composite_backend
-from src.agents.base_context import BaseContext
-from src.configs import config
-from src.workspace import filesystem
-from src.workspace.paths import ensure_workspace
+from backend.service import sandbox_service as service
+from backend.agents.backends.composite_backend import create_composite_backend
+from backend.agents.base_context import BaseContext
+from backend.configs import config
+from backend.workspace import filesystem
+from backend.workspace.paths import ensure_workspace
 
 
 @skipUnless(os.name == "posix", "Workspace requires POSIX directory descriptors")

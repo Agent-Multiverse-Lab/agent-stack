@@ -12,8 +12,8 @@ Owner：模型配置、HTTP 接口与供应商管理页面
 ## 决策
 
 - 非空 `api_key` 优先；它始终是明文，不按格式或大小写猜测环境变量名。
-- 明文为空时，内置供应商按 [预置定义](../../../../src/model/presets.py) 中的固定名称读取配置对象；自定义供应商返回空字符串。
-- [配置对象](../../../../src/configs/config.py) 统一加载进程环境和 `.env`，解析函数不再单独读取 `os.environ`。部署配置变更通过重启进程加载。
+- 明文为空时，内置供应商按 [预置定义](../../../../backend/model/presets.py) 中的固定名称读取配置对象；自定义供应商返回空字符串。
+- [配置对象](../../../../backend/configs/config.py) 统一加载进程环境和 `.env`，解析函数不再单独读取 `os.environ`。部署配置变更通过重启进程加载。
 - 新建、保存、模型发现和连接测试请求仅接收明文密钥，不接收 `api_key_env`；供应商管理表单移除环境变量名输入框。
 - 响应保留只读 `api_key_env`，内置供应商返回预置名称，自定义供应商返回空字符串。`has_api_key` 根据实际解析结果生成，响应不返回密钥。
 - 三类模型加载器和管理服务都按供应商 ID 查找预置名称，不使用数据库中历史保存的环境变量名。
@@ -36,5 +36,5 @@ Owner：模型配置、HTTP 接口与供应商管理页面
 
 - `test/test_model_service.py`、`test/test_model_settings.py`：明文优先、内置配置回退、历史环境变量名隔离、HTTP 请求拒绝环境变量字段、响应脱敏和地址变更凭据确认。
 - `test/test_model_runtime.py`：配置对象加载 `.env` 与进程环境，以及 Chat、Embedding、Rerank 加载器的一致取值。
-- `web/src/layouts/MainLayout/components/SettingsModels.test.tsx`、`web/src/pages/agent/AgentPage.test.tsx`：表单与保存、发现、测试请求仅提交明文密钥。
+- `frontend/src/layouts/MainLayout/components/SettingsModels.test.tsx`、`frontend/src/pages/agent/AgentPage.test.tsx`：表单与保存、发现、测试请求仅提交明文密钥。
 - 原有模型迁移测试继续验证双字段迁移与降级行为。

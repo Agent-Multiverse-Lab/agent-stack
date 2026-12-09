@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from server.router.thread_router import router
-from server.service import thread_service
+from backend.api.router.thread_router import router
+from backend.service import thread_service
 
 FILE_ID_1 = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
 FILE_ID_2 = "123e4567-e89b-42d3-a456-426614174000"
@@ -259,31 +259,31 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.resolve_model = AsyncMock(side_effect=_resolve)
         patches = (
             patch(
-                "server.service.thread_service.ConversationRepository",
+                "backend.service.thread_service.ConversationRepository",
                 return_value=self.conversations,
             ),
             patch(
-                "server.service.thread_service.AgentRunRepository",
+                "backend.service.thread_service.AgentRunRepository",
                 return_value=self.runs,
             ),
             patch(
-                "server.service.thread_service.AgentRunRequestQueueRepository",
+                "backend.service.thread_service.AgentRunRequestQueueRepository",
                 return_value=self.requests,
             ),
             patch(
-                "server.service.thread_service.MessageAttachmentRepository",
+                "backend.service.thread_service.MessageAttachmentRepository",
                 return_value=self.message_attachments,
             ),
             patch(
-                "server.service.thread_service.UserRepository",
+                "backend.service.thread_service.UserRepository",
                 return_value=self.users,
             ),
             patch(
-                "server.service.thread_service.AgentRepository",
+                "backend.service.thread_service.AgentRepository",
                 return_value=self.agents,
             ),
             patch(
-                "server.service.thread_service.get_storage",
+                "backend.service.thread_service.get_storage",
                 return_value=self.storage,
             ),
             patch.object(

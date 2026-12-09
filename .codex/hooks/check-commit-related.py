@@ -9,8 +9,8 @@ from pathlib import Path
 
 # 文件分组规则
 GROUPS = {
-    'frontend': ['web/', 'web/src/', '.vue', '.ts', '.tsx'],
-    'backend': ['src/', 'server/', '.py'],
+    'frontend': ['frontend/', '.vue', '.ts', '.tsx'],
+    'backend': ['backend/', '.py'],
     'config': ['.env', '.json', '.yaml', '.yml', '.toml'],
     'docs': ['README', 'CHANGELOG', 'docs/', '.md'],
     'git': ['.gitignore', 'gitignore'],

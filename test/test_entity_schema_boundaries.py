@@ -14,7 +14,7 @@ class EntitySchemaBoundaryTest(unittest.TestCase):
             "validator",
         }
         forbidden_methods = {"model_post_init", "__pydantic_post_init__"}
-        entities_dir = Path(__file__).parents[1] / "server" / "entities"
+        entities_dir = Path(__file__).parents[1] / "backend" / "api" / "entities"
 
         violations: list[str] = []
         for path in sorted(entities_dir.glob("*.py")):

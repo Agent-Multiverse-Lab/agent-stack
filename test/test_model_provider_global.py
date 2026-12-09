@@ -11,9 +11,9 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import create_engine, inspect, text
 
-from src.configs import config
-from src.database.models import ModelProvider, User
-from src.model.repository import ModelProviderRepository
+from backend.configs import config
+from backend.database.models import ModelProvider, User
+from backend.model.repository import ModelProviderRepository
 from test.test_model_repository import SQLiteModelTestCase
 
 

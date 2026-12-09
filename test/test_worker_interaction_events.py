@@ -20,7 +20,7 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
             "clear_agent_run_cancel_signal": AsyncMock(),
             "logger": Mock(),
         }
-        worker_dir = Path(__file__).resolve().parents[1] / "server" / "worker"
+        worker_dir = Path(__file__).resolve().parents[1] / "backend" / "worker"
         sources = (
             (worker_dir / "stream.py", {"map_stream_event"}),
             (worker_dir / "jobs" / "agent_run.py", {"finalize_run"}),

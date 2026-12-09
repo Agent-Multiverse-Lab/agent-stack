@@ -6,19 +6,19 @@
 
 ```bash
 uv sync
-python server/main.py
+uv run --no-sync python -m backend.api.main
 ```
 
 ## ARQ Worker
 
 ```bash
-uv run --no-sync python -m server.worker.worker_main
+uv run --no-sync python -m backend.worker.worker_main
 ```
 
-本地和 Docker Compose 使用同一个 [Python 启动入口](../../server/worker/worker_main.py)，
-由入口初始化 ARQ 日志并启动 [ArqWorker](../../server/worker/app.py)。Worker 从待启动
+本地和 Docker Compose 使用同一个 [Python 启动入口](../../backend/worker/worker_main.py)，
+由入口初始化 ARQ 日志并启动 [ArqWorker](../../backend/worker/app.py)。Worker 从待启动
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
-VS Code 调试配置的 `module` 使用 `server.worker.worker_main`。
+VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
 ## Sandbox Service
 
@@ -30,7 +30,7 @@ VS Code 调试配置的 `module` 使用 `server.worker.worker_main`。
 `SANDBOX_MAX_JOBS` 单独控制命令并发，默认值为 4。
 
 ```bash
-uv run --no-sync python -m server.sandbox.main
+uv run --no-sync python -m backend.sandbox.main
 ```
 
 默认使用 Cube。源码部署时，API、Worker、沙箱服务的 `SAVE_DIR` 与 Cube 节点的 `CUBE_HOST_SAVE_DIR`
@@ -130,7 +130,7 @@ docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod
 ## 后端定向验证
 
 ```bash
-uv run --no-sync python -m compileall server/router server/service server/worker src/agents src/database/repositories src/storage
+uv run --no-sync python -m compileall backend/api/router backend/service backend/worker backend/agents backend/database/repositories backend/storage
 git diff --check
 ```
 
@@ -144,14 +144,14 @@ GitHub Actions 对 `main` 的 Pull Request 和 push 执行以下核心检查：
 
 ```bash
 uv sync --frozen --no-dev
-uv run --no-sync python -m compileall -q server src
-uv run --no-sync ruff check server src .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
+uv run --no-sync python -m compileall -q backend
+uv run --no-sync ruff check backend .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
 uv run --no-sync python -m unittest discover -s test -p test_repository_guards.py
 uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
 uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
 uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
 
-cd web
+cd frontend
 npm ci
 npm run lint
 npm run test:lint

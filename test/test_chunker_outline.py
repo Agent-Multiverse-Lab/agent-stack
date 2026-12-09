@@ -13,28 +13,28 @@ def _load_chunkers():
     root = Path(__file__).resolve().parents[1]
     packages = {}
     for name in (
-        "src",
-        "src.knowledge",
-        "src.knowledge.flow",
-        "src.knowledge.flow.chunker",
-        "src.knowledge.flow.chunker.title_chunker",
+        "backend",
+        "backend.knowledge",
+        "backend.knowledge.flow",
+        "backend.knowledge.flow.chunker",
+        "backend.knowledge.flow.chunker.title_chunker",
     ):
         module = types.ModuleType(name)
         module.__path__ = [str(root.joinpath(*name.split(".")))]
         packages[name] = module
-    utils = types.ModuleType("src.utils")
+    utils = types.ModuleType("backend.utils")
     utils.logger = logging.getLogger("outline-tests")
-    packages["src.utils"] = utils
+    packages["backend.utils"] = utils
     # Skip application initializers while loading the real algorithms and models.
     with patch.dict(sys.modules):
         for name in list(sys.modules):
-            if name == "src" or name.startswith("src."):
+            if name == "backend" or name.startswith("backend."):
                 del sys.modules[name]
         sys.modules.update(packages)
-        flow = importlib.import_module("src.knowledge.flow.types")
-        common = importlib.import_module("src.knowledge.flow.chunker.title_chunker.common")
-        group = importlib.import_module("src.knowledge.flow.chunker.title_chunker.group_chunker")
-        hierarchy = importlib.import_module("src.knowledge.flow.chunker.title_chunker.hierarchy_chunker")
+        flow = importlib.import_module("backend.knowledge.flow.types")
+        common = importlib.import_module("backend.knowledge.flow.chunker.title_chunker.common")
+        group = importlib.import_module("backend.knowledge.flow.chunker.title_chunker.group_chunker")
+        hierarchy = importlib.import_module("backend.knowledge.flow.chunker.title_chunker.hierarchy_chunker")
         return flow, common, group.GroupTitleChunker, hierarchy.HierarchyTitleChunker
 
 

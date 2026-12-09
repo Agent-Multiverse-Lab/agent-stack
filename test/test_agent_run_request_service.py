@@ -10,15 +10,15 @@ from uuid import uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from server.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
-from server.exception import AgentRunConflictError
-from server.service import (
+from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
+from backend.exception import AgentRunConflictError
+from backend.service import (
     agent_run_request_queue_service,
     agent_run_request_service,
     attachment_service,
 )
-from src.database.base import Base
-from src.database.models import (
+from backend.database.base import Base
+from backend.database.models import (
     Agent,
     AgentRun,
     AgentRunExecution,
@@ -31,7 +31,7 @@ from src.database.models import (
     ToolCall,
     User,
 )
-from src.database.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.database.repositories import AgentRunRepository, AgentRunRequestRepository
 
 
 def _sqlite_async_adapter(db: Session):
