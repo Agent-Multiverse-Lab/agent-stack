@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.messages import AIMessage
 
-from server.service import thread_service as service
+from backend.service import thread_service as service
 
 
 class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):

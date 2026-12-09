@@ -15,9 +15,9 @@ from alembic.operations import Operations
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import configure_mappers
 
-from src.database import AgentRunExecution
-from src.database.base import Base
-from src.database.models import AgentRun, Conversation, Message, Project, User
+from backend.database import AgentRunExecution
+from backend.database.base import Base
+from backend.database.models import AgentRun, Conversation, Message, Project, User
 
 POSTGRES_URL = os.environ.get("AGENT_STACK_SCHEMA_TEST_POSTGRES_URL")
 MIGRATION_PATH = (

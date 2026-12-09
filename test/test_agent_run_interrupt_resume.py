@@ -13,9 +13,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from server.entities.agent import AgentRunCreateRequest
-from server.entities.thread import InteractionRequired
-from server.service import agent_run_service
+from backend.api.entities.agent import AgentRunCreateRequest
+from backend.api.entities.thread import InteractionRequired
+from backend.service import agent_run_service
 from test.test_ask_user_tool import ask_user
 
 QUESTIONS = [
@@ -236,7 +236,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         return graph
 
     async def asyncSetUp(self):
-        from server.service import thread_service
+        from backend.service import thread_service
 
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
         self.saved = AsyncMock(return_value=None)
@@ -249,7 +249,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
 
     async def consume(self, agent, **overrides):
-        from server.service import thread_service
+        from backend.service import thread_service
 
         values = dict(resume_input=ANSWERS, thread_id="thread-1",
                       runtime_metadata={"uid": "user-1", "thread_id": "thread-1", "model_spec": "dashscope:qwen3.8-max", "worker_id": "owner-1", "run_id": "resume-run", "request_id": "request-1"},
@@ -311,7 +311,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
                                       error_type="resume_error")])
 
     async def test_save_failure_reports_output_persistence_error(self):
-        from server.service import thread_service
+        from backend.service import thread_service
 
         graph = await self.graph()
         self.saved.side_effect = RuntimeError("checkpoint save failed")
@@ -331,7 +331,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
 
 class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def consume(self, interrupted, save_error=None):
-        from server.service import thread_service
+        from backend.service import thread_service
 
         order = []
         async def events(*_args, **_kwargs):
@@ -394,7 +394,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
 
 class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
     async def run_stream(self, chunks, cancelled=False):
-        from server.worker.jobs import agent_run as worker_job
+        from backend.worker.jobs import agent_run as worker_job
 
         run = SimpleNamespace(agent_status="pending", uid="user-1", agent_id="LeaderAgent",
                               request_id="request-1", thread_id="thread-1", run_type="resume",

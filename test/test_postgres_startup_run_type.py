@@ -9,7 +9,7 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import Mock, patch
 
-from src.database.manger import Base, PostgreManger
+from backend.database.manger import Base, PostgreManger
 
 
 class _SQLiteStartupConnection:

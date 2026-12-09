@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, patch
 from langchain.messages import HumanMessage
 from langgraph.types import Command
 
-from server.service import thread_service
-from server.service.langfuse_service import with_langfuse_config
-from src.agents.base_agent import BaseAgent
+from backend.service import thread_service
+from backend.service.langfuse_service import with_langfuse_config
+from backend.agents.base_agent import BaseAgent
 
 
 class _EventStream:
@@ -119,7 +119,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
 
     def test_disabled_langfuse_keeps_metadata_without_callbacks(self):
         with patch(
-            "server.service.langfuse_service.get_langfuse_handler",
+            "backend.service.langfuse_service.get_langfuse_handler",
             return_value=None,
         ):
             config = with_langfuse_config(

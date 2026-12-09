@@ -4,7 +4,7 @@ import unittest
 
 from langchain_core.embeddings import Embeddings
 
-from src.knowledge.embedding_service import EmbeddingService
+from backend.knowledge.embedding_service import EmbeddingService
 
 
 class FakeEmbeddings(Embeddings):

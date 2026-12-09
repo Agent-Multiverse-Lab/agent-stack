@@ -11,12 +11,12 @@ from cryptography.fernet import InvalidToken
 from deepagents.backends.protocol import ExecuteResponse
 from pydantic import SecretStr
 
-from server.sandbox import service, worker
-from server.sandbox.providers.cube.provider_service import SandboxProviderService
-from src.agents.backends.sandbox import SandboxServiceBackend
-from src.agents.base_context import BaseContext
-from src.configs import config
-from src.sandbox import client, transport
+from backend.sandbox import service, worker
+from backend.sandbox.providers.cube.provider_service import SandboxProviderService
+from backend.agents.backends.sandbox import SandboxServiceBackend
+from backend.agents.base_context import BaseContext
+from backend.configs import config
+from backend.sandbox import client, transport
 
 
 class SandboxServiceTest(IsolatedAsyncioTestCase):

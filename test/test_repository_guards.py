@@ -16,29 +16,29 @@ class RepositoryGuardsTest(unittest.TestCase):
         self.assertEqual([], check(Path(__file__).resolve().parents[1]))
 
     def test_parser_storage_imports_are_rejected_with_aliases(self):
-        for source in ("import src.database as db", "from src import storage", "from ...database import models", "import PyPDF2", "from redis.asyncio import Redis"):
+        for source in ("import backend.database as db", "from backend import storage", "from ...database import models", "import PyPDF2", "from redis.asyncio import Redis"):
             with self.subTest(source=source):
-                self.assertTrue(check_imports("src/knowledge/file_parser/new_parser.py", source))
+                self.assertTrue(check_imports("backend/knowledge/file_parser/new_parser.py", source))
 
     def test_model_http_dependency_is_rejected(self):
-        self.assertTrue(check_imports("src/model/mapper.py", "from server.entities.model import ModelProviderResponse"))
+        self.assertTrue(check_imports("backend/model/mapper.py", "from backend.api.entities.model import ModelProviderResponse"))
 
     def test_literal_dynamic_imports_are_checked(self):
         for source in (
-            'import importlib\nimportlib.import_module("server.entities.model")',
-            'from importlib import import_module as load\nload("server")',
-            '__import__("server.entities")',
-            'import importlib as lib\nlib.import_module("..database", package="src.knowledge")',
+            'import importlib\nimportlib.import_module("backend.api.entities.model")',
+            'from importlib import import_module as load\nload("backend.api")',
+            '__import__("backend.api.entities")',
+            'import importlib as lib\nlib.import_module("..database", package="backend.knowledge")',
         ):
             with self.subTest(source=source):
-                path = "src/knowledge/file_parser/new.py" if "database" in source else "src/model/mapper.py"
+                path = "backend/knowledge/file_parser/new.py" if "database" in source else "backend/model/mapper.py"
                 self.assertTrue(check_imports(path, source))
 
     def test_parser_can_reuse_ocr_and_pypdf(self):
-        self.assertEqual([], check_imports("src/knowledge/file_parser/pdf_parser.py", "from src.knowledge.flow.extractor import Extractor\nfrom pypdf import PdfReader"))
+        self.assertEqual([], check_imports("backend/knowledge/file_parser/pdf_parser.py", "from backend.knowledge.flow.extractor import Extractor\nfrom pypdf import PdfReader"))
 
     def test_subagent_adapter_may_call_run_services(self):
-        self.assertEqual([], check_imports("src/agents/middlewares/subagent_middlware.py", "from server.service.agent_run_service import create_run"))
+        self.assertEqual([], check_imports("backend/agents/middlewares/subagent_middlware.py", "from backend.service.agent_run_service import create_run"))
 
     def test_links_and_anchors(self):
         with tempfile.TemporaryDirectory() as directory:

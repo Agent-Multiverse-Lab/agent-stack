@@ -15,7 +15,7 @@ class SandboxDeploymentTest(unittest.TestCase):
     def test_workspace_and_service_boundaries(self):
         services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
         sandbox = services["sandbox-service"]
-        self.assertIn("server.sandbox.main", sandbox["command"])
+        self.assertIn("backend.sandbox.main", sandbox["command"])
         self.assertEqual(sandbox["environment"]["SANDBOX_PROVIDER"], "cube")
         self.assertIn("cube-api", sandbox["depends_on"])
         self.assertNotIn("env_file", sandbox)

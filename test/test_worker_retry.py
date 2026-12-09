@@ -77,7 +77,7 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             "finalize_run": AsyncMock(side_effect=finalize),
         }
         # 加载生产函数的原始 AST，避免导入应用时加载 .env 或连接基础设施。
-        worker_dir = Path(__file__).resolve().parents[1] / "server" / "worker"
+        worker_dir = Path(__file__).resolve().parents[1] / "backend" / "worker"
         sources = (
             (worker_dir / "lease.py", {"init_worker_id", "create_run_owner"}),
             (worker_dir / "jobs" / "agent_run.py", {"RetryableWorkerError", "process_agent_run"}),

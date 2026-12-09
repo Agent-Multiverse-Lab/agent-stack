@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="web/src/assets/logo.svg" alt="agent-stack logo" width="64">
+<img src="frontend/src/assets/logo.svg" alt="agent-stack logo" width="64">
 
 # agent-stack
 
@@ -63,14 +63,16 @@ flowchart TB
 
 | 目录 | 职责 |
 | --- | --- |
-| `server/` | FastAPI 路由、业务服务和 ARQ Worker |
-| `server/sandbox/` | 沙箱命令消费与执行 |
-| `src/workspace/` | 工作区路径与文件操作 |
-| `src/agents/` | LeaderAgent、子智能体、工具与中间件 |
-| `src/knowledge/` | 文件处理和知识检索 |
-| `src/database/`、`src/storage/` | 数据库仓储与基础设施适配 |
+| `backend/api/` | FastAPI 入口、接口模型、路由与中间件 |
+| `backend/service/` | 后端业务服务 |
+| `backend/worker/` | ARQ Worker 与任务入口 |
+| `backend/sandbox/` | 沙箱命令消费与执行 |
+| `backend/workspace/` | 工作区路径与文件操作 |
+| `backend/agents/` | LeaderAgent、子智能体、工具与中间件 |
+| `backend/knowledge/` | 文件处理和知识检索 |
+| `backend/database/`、`backend/storage/` | 数据库仓储与基础设施适配 |
 | `docker/cube/` | CubeSandbox 部署、预检和运行验收 |
-| `web/` | React 前端 |
+| `frontend/` | React 前端 |
 | `migrate/` | Alembic 数据库迁移 |
 | `docker-compose.yml`、`docker/` | 服务编排与镜像配置 |
 
@@ -91,7 +93,7 @@ docker compose up -d --build api agent-worker
 另开终端启动前端：
 
 ```powershell
-cd web
+cd frontend
 npm ci
 npm run dev
 ```

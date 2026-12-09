@@ -11,9 +11,9 @@ import httpx
 import pytest
 from cubesandbox import Config
 
-from server.sandbox.providers.cube import provider_service as service
-from server.sandbox.providers.cube.cube_client import CubeClient
-from src.workspace.paths import workspace_paths
+from backend.sandbox.providers.cube import provider_service as service
+from backend.sandbox.providers.cube.cube_client import CubeClient
+from backend.workspace.paths import workspace_paths
 
 
 class FakeRedis:

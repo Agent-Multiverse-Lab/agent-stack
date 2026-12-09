@@ -13,9 +13,9 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from server.service import thread_service
-from src.agents.middlewares import steer_stop_middleware as steer
-from src.database.repositories.agent_run_repository import RunTerminalResult
+from backend.service import thread_service
+from backend.agents.middlewares import steer_stop_middleware as steer
+from backend.database.repositories.agent_run_repository import RunTerminalResult
 
 
 @asynccontextmanager
@@ -189,7 +189,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         from fastapi import Depends, HTTPException, status
         from fastapi.responses import JSONResponse, StreamingResponse
 
-        from server.entities.agent import (
+        from backend.api.entities.agent import (
             AgentRunCreateRequest,
             AgentRunRequestViewResponse,
             QueuedAgentRunResponse,
@@ -197,10 +197,10 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
             RejectedAgentRunResponse,
             ThreadQueueSnapshotResponse,
         )
-        from server.exception import AgentRunConflictError
-        from server.service.agent_run_request_service import SubmitAgentRunRequestInput
+        from backend.exception import AgentRunConflictError
+        from backend.service.agent_run_request_service import SubmitAgentRunRequestInput
 
-        tree = ast.parse(Path("server/router/agent_router.py").read_text())
+        tree = ast.parse(Path("backend/api/router/agent_router.py").read_text())
         target_names = {
             "create_agent_run",
             "_conflict_response",
@@ -381,7 +381,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
 
 class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_and_set_run_terminal_do_not_dispatch_queue_directly(self):
-        from server.worker import lease as worker_lease
+        from backend.worker import lease as worker_lease
 
         fake_repo = SimpleNamespace(
             reconcile_expired_leases=AsyncMock(
@@ -408,7 +408,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
             patch.object(worker_lease.postgres_manager, "get_async_session_context", fake_session),
             patch.object(worker_lease, "AgentRunRepository", return_value=fake_repo),
             patch(
-                "server.service.agent_run_request_queue_service.dispatch_next_queued_request",
+                "backend.service.agent_run_request_queue_service.dispatch_next_queued_request",
                 AsyncMock(),
             ) as dispatch_mock,
             patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
@@ -435,7 +435,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
             dispatch_mock.assert_not_awaited()
 
     async def test_lease_reaper_runs_ready_queue_recovery(self):
-        from server.worker import lifespan as worker_lifespan
+        from backend.worker import lifespan as worker_lifespan
 
         sleep_calls = 0
 
@@ -466,7 +466,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_process_agent_run_dispatch_on_completed_and_redelivery(self):
-        from server.worker.jobs import agent_run as worker_job
+        from backend.worker.jobs import agent_run as worker_job
 
         async def run_case(
             *,

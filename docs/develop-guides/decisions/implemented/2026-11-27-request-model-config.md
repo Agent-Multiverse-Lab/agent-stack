@@ -36,4 +36,4 @@ Owner：请求 Service、数据库模型、Agent Context 与模型构造
 已执行 Python 源码语法解析、`git diff --check` 和本地开发库迁移前后数据核对。
 本地开发库已应用 `0036_request_model_spec`；会话、Run、消息和附件总数保持不变。
 配套测试覆盖请求配置冻结、排队派发、恢复与子 Agent 模型继承，以及前端请求字段与模型展示。
-验证入口：[请求接收](../../../../test/test_agent_run_request_service.py)、[运行时派发](../../../../test/test_request_dispatch_runtime.py)、[Agent 构造](../../../../test/test_agent_construction.py)、[前端请求](../../../../web/src/api/agent-run.test.ts)。
+验证入口：[请求接收](../../../../test/test_agent_run_request_service.py)、[运行时派发](../../../../test/test_request_dispatch_runtime.py)、[Agent 构造](../../../../test/test_agent_construction.py)、[前端请求](../../../../frontend/src/api/agent-run.test.ts)。

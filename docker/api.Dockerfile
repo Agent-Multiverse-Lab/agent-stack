@@ -12,12 +12,11 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-COPY server ./server
-COPY src ./src
+COPY backend ./backend
 COPY README.md ./
 
 RUN mkdir -p save
 
 EXPOSE 5050
 
-CMD ["uv", "run", "--no-sync", "uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "5050"]
+CMD ["uv", "run", "--no-sync", "uvicorn", "backend.api.main:app", "--host", "0.0.0.0", "--port", "5050"]

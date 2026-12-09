@@ -5,7 +5,7 @@ import json
 import sqlalchemy as sa
 from alembic import op
 
-from src.database.credential_types import decrypt_credential, encrypt_credential
+from backend.database.credential_types import decrypt_credential, encrypt_credential
 
 revision = "0010_model_credentials"
 down_revision = "0009_model_provider_user"

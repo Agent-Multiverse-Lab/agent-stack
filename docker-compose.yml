@@ -168,7 +168,7 @@ services:
       - --no-sync
       - python
       - -m
-      - server.worker.worker_main
+      - backend.worker.worker_main
     env_file:
       - ./.env
     environment:
@@ -190,7 +190,7 @@ services:
       context: .
       dockerfile: docker/api.Dockerfile
     image: agent-stack:${VERSION:-0.1.0}
-    command: [uv, run, --no-sync, python, -m, server.sandbox.main]
+    command: [uv, run, --no-sync, python, -m, backend.sandbox.main]
     environment:
       <<: *sandbox-queue
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_s2c

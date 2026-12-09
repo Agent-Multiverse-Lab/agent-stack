@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 from sqlalchemy.dialects import postgresql
 
-from server.router.library_router import router
-from server.service import library_service
-from src.database.repositories import AttachmentRepository
+from backend.api.router.library_router import router
+from backend.service import library_service
+from backend.database.repositories import AttachmentRepository
 
 NOW = datetime(2026, 8, 4, 10, 0, tzinfo=UTC)
 FILE_ID_1 = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
@@ -142,11 +142,11 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
         self.repository = FakeAttachmentRepository()
         self.storage = FakeStorage()
         self.repository_patch = patch(
-            "server.service.library_service.AttachmentRepository",
+            "backend.service.library_service.AttachmentRepository",
             return_value=self.repository,
         )
         self.storage_patch = patch(
-            "server.service.library_service.get_storage",
+            "backend.service.library_service.get_storage",
             return_value=self.storage,
         )
         self.repository_patch.start()

@@ -13,12 +13,12 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from pydantic import SecretStr
 
-from server.sandbox import service, worker
-from server.sandbox.providers.docker.client import DockerClient, _read_logs
-from server.sandbox.providers.docker.provider import DockerProvider
-from server.sandbox.providers.factory import create_provider
-from src.configs import config
-from src.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
+from backend.sandbox import service, worker
+from backend.sandbox.providers.docker.client import DockerClient, _read_logs
+from backend.sandbox.providers.docker.provider import DockerProvider
+from backend.sandbox.providers.factory import create_provider
+from backend.configs import config
+from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
 
 CID = "a" * 64
 
@@ -201,7 +201,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         with patch.object(config, "sandbox_provider", "unknown"), self.assertRaises(ValueError):
             create_provider()
         with patch.object(worker, "build_worker") as build, patch("logging.config.dictConfig") as configure:
-            runpy.run_module("server.sandbox.main", run_name="__main__")
+            runpy.run_module("backend.sandbox.main", run_name="__main__")
             configure.assert_called_once()
             build.return_value.run.assert_called_once()
 

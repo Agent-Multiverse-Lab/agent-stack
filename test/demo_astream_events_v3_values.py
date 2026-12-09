@@ -15,8 +15,8 @@ def add_numbers(a: int, b: int) -> int:
 
 
 async def main() -> None:
-    from src.database import postgres_manager
-    from src.model import load_chat_model
+    from backend.database import postgres_manager
+    from backend.model import load_chat_model
 
     await postgres_manager.initialize()
     try:
