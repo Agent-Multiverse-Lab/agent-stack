@@ -12,8 +12,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from src.database.models import ModelProvider, User
-from src.model.repository import ModelProviderRepository
+from backend.database.models import ModelProvider, User
+from backend.model.repository import ModelProviderRepository
 
 
 class SQLiteModelTestCase(unittest.IsolatedAsyncioTestCase):

@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 
-from server.entities.model import ModelProviderResponse
-from server.router.model_provider_router import router
-from server.utils.auth import get_current_user, is_admin_user
-from src.configs import config
-from src.database import User, get_db
-from src.model import service
+from backend.api.entities.model import ModelProviderResponse
+from backend.api.router.model_provider_router import router
+from backend.utils.auth import get_current_user, is_admin_user
+from backend.configs import config
+from backend.database import User, get_db
+from backend.model import service
 from test.test_model_repository import SQLiteModelTestCase
 
 

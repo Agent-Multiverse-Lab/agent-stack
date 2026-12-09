@@ -8,11 +8,11 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from server.router.agent_router import agent_router
-from server.utils.auth import get_current_user
-from src.database import get_db
-from src.database.models import Agent
-from src.database.repositories.agent_repository import AgentRepository
+from backend.api.router.agent_router import agent_router
+from backend.utils.auth import get_current_user
+from backend.database import get_db
+from backend.database.models import Agent
+from backend.database.repositories.agent_repository import AgentRepository
 
 
 class SessionAdapter:

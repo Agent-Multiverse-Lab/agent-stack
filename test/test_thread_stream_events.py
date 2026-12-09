@@ -9,8 +9,8 @@ from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.types import Command
 
-from server.service import thread_service
-from src.agents.buildin.subagents import SubAgentContext
+from backend.service import thread_service
+from backend.agents.buildin.subagents import SubAgentContext
 
 
 async def no_interrupt(**kwargs):
@@ -90,11 +90,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.service.thread_service.ConversationRepository",
+                "backend.service.thread_service.ConversationRepository",
                 return_value=conversation_repository,
             ),
             patch(
-                "server.service.thread_service.AgentRepository",
+                "backend.service.thread_service.AgentRepository",
                 return_value=agent_repository,
             ),
             patch.object(
@@ -146,25 +146,25 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.service.thread_service._build_agent_runtime",
+                "backend.service.thread_service._build_agent_runtime",
                 new_callable=AsyncMock,
                 return_value=(agent_item, agent, model_spec),
             ),
             patch(
-                "server.service.thread_service.ConversationRepository",
+                "backend.service.thread_service.ConversationRepository",
                 return_value=object(),
             ),
             patch(
-                "server.service.thread_service._check_conv_status",
+                "backend.service.thread_service._check_conv_status",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(conversation_metadata=conversation_metadata or {}),
             ),
             patch(
-                "server.service.thread_service.save_message_from_langgraph_state",
+                "backend.service.thread_service.save_message_from_langgraph_state",
                 new=save_messages,
             ),
             patch(
-                "server.service.thread_service.check_agent_interrupt_handler",
+                "backend.service.thread_service.check_agent_interrupt_handler",
                 new=no_interrupt,
             ),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
@@ -506,21 +506,21 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.service.thread_service._build_agent_runtime",
+                "backend.service.thread_service._build_agent_runtime",
                 new_callable=AsyncMock,
                 return_value=(agent_item, agent, "dashscope:qwen3.8-max"),
             ),
             patch(
-                "server.service.thread_service._check_conv_status",
+                "backend.service.thread_service._check_conv_status",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(conversation_metadata={}),
             ),
             patch(
-                "server.service.thread_service.save_message_from_langgraph_state",
+                "backend.service.thread_service.save_message_from_langgraph_state",
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "server.service.thread_service.check_agent_interrupt_handler",
+                "backend.service.thread_service.check_agent_interrupt_handler",
                 new=no_interrupt,
             ),
             patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "deepseek:deepseek-v4-flash"}))),
@@ -555,12 +555,12 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "server.service.thread_service._build_agent_runtime",
+                "backend.service.thread_service._build_agent_runtime",
                 new_callable=AsyncMock,
                 return_value=(agent_item, agent, "dashscope:qwen3.8-max"),
             ),
             patch(
-                "server.service.thread_service._check_conv_status",
+                "backend.service.thread_service._check_conv_status",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(conversation_metadata={}),
             ),

@@ -12,20 +12,20 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import configure_mappers
 
-from server.entities.thread import ThreadMessageResponse
-from src.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall, User
-from src.database.repositories.agent_run_repository import (
+from backend.api.entities.thread import ThreadMessageResponse
+from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall, User
+from backend.database.repositories.agent_run_repository import (
     AgentRunRepository,
     RunTerminalResult,
 )
-from src.database.repositories.conversation_repository import (
+from backend.database.repositories.conversation_repository import (
     ConversationRepository,
 )
 
 
 def load_message_persistence():
     """直接加载消息保存函数，隔离 Agent 注册和基础设施启动。"""
-    path = Path(__file__).resolve().parents[1] / "server/service/thread_service.py"
+    path = Path(__file__).resolve().parents[1] / "backend/service/thread_service.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     module = ModuleType("isolated_message_persistence")
     module.__dict__.update(

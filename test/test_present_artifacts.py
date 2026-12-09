@@ -7,11 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-NAMESPACE = runpy.run_path(str(PROJECT_ROOT / "src/agents/buildin/leader/present_artifacts.py"))
+NAMESPACE = runpy.run_path(str(PROJECT_ROOT / "backend/agents/buildin/leader/present_artifacts.py"))
 present_artifacts = NAMESPACE["present_artifacts"]
 normalize_artifact_paths = NAMESPACE["normalize_artifact_paths"]
 merge_artifacts = runpy.run_path(
-    str(PROJECT_ROOT / "src/agents/base_state.py")
+    str(PROJECT_ROOT / "backend/agents/base_state.py")
 )["merge_artifacts"]
 
 

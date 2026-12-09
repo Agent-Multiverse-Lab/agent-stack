@@ -11,8 +11,9 @@ import httpx
 import pytest
 from cubesandbox import Config
 
-from src.agents.backends.sandbox import provider_service as service
-from src.agents.backends.sandbox.cube_client import CubeClient
+from backend.sandbox.providers.cube import provider_service as service
+from backend.sandbox.providers.cube.cube_client import CubeClient
+from backend.workspace.paths import workspace_paths
 
 
 class FakeRedis:
@@ -188,9 +189,9 @@ def test_shared_workspace_and_old_conversation_files(deployment, tmp_path):
     provider = new()
     sid = provider.acquire("alice", "first")
     assert provider.acquire("alice", "second") == sid
-    first, _ = service.workspace_paths("alice", "first")
-    second, _ = service.workspace_paths("alice", "second")
-    other, _ = service.workspace_paths("bob", "first")
+    first, _ = workspace_paths("alice", "first")
+    second, _ = workspace_paths("alice", "second")
+    other, _ = workspace_paths("bob", "first")
     assert first == second and other != first
     assert (first / "old-thread/result.txt").read_text() == "existing"
     with pytest.raises(RuntimeError, match="identity mismatch"):

@@ -6,7 +6,7 @@ from collections import defaultdict
 import sqlalchemy as sa
 from alembic import context, op
 
-from src.database.credential_types import decrypt_credential
+from backend.database.credential_types import decrypt_credential
 
 revision = "0015_model_provider_global"
 down_revision = "0014_agent_is_subagent"

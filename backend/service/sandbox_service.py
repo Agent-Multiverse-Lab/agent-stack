@@ -1,0 +1,206 @@
+"""会话工作区 API 的鉴权和响应适配，文件由宿主 Workspace 持有。"""
+
+from __future__ import annotations
+
+import asyncio
+import posixpath
+import stat
+from datetime import UTC, datetime
+from pathlib import PurePosixPath
+from typing import Literal
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.api.entities.sandbox import (
+    SandboxFileContentResponse,
+    SandboxWorkspaceEntry,
+    SandboxWorkspaceResponse,
+)
+from backend.database.repositories import ConversationRepository
+from backend.workspace.filesystem import (
+    MAX_FILE_PREVIEW_CHARS,
+    MAX_FILE_PREVIEW_LINES,
+    WorkspaceFiles,
+    normalize_workspace_path,
+)
+from backend.workspace.paths import ensure_workspace
+
+_CODE_EXTENSIONS = {
+    ".c",
+    ".cpp",
+    ".css",
+    ".go",
+    ".html",
+    ".java",
+    ".js",
+    ".jsx",
+    ".py",
+    ".rs",
+    ".sh",
+    ".sql",
+    ".ts",
+    ".tsx",
+    ".vue",
+}
+_DATA_EXTENSIONS = {
+    ".csv",
+    ".json",
+    ".jsonl",
+    ".parquet",
+    ".toml",
+    ".xml",
+    ".yaml",
+    ".yml",
+}
+_IMAGE_EXTENSIONS = {
+    ".avif",
+    ".bmp",
+    ".gif",
+    ".jpeg",
+    ".jpg",
+    ".png",
+    ".svg",
+    ".webp",
+}
+
+
+def _file_type(path: str) -> str | None:
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix in _CODE_EXTENSIONS:
+        return "code"
+    if suffix in _DATA_EXTENSIONS:
+        return "data"
+    if suffix in _IMAGE_EXTENSIONS:
+        return "image"
+    return "document" if suffix else None
+
+
+async def _owned_workspace(db: AsyncSession, uid: str, thread_id: str) -> WorkspaceFiles:
+    conversation = await ConversationRepository(db).get_conversation_by_thread_id_for_user(thread_id, uid)
+    if conversation is None:
+        raise LookupError("Conversation not found")
+    root = await asyncio.to_thread(ensure_workspace, uid, thread_id)
+    return WorkspaceFiles(root)
+
+
+async def list_workspace(
+    db: AsyncSession,
+    *,
+    uid: str,
+    thread_id: str,
+    path: str,
+) -> SandboxWorkspaceResponse:
+    workspace_path = normalize_workspace_path(path)
+    thread_id = thread_id.strip()
+    files = await _owned_workspace(db, uid, thread_id)
+    entries = []
+    for name, info in await asyncio.to_thread(files.list_dir, workspace_path):
+        item_path = posixpath.join(workspace_path, name)
+        is_directory = stat.S_ISDIR(info.st_mode)
+        entries.append(
+            SandboxWorkspaceEntry(
+                name=name,
+                path=item_path,
+                kind="directory" if is_directory else "file",
+                size=None if is_directory else info.st_size,
+                modified_at=datetime.fromtimestamp(info.st_mtime, UTC).isoformat(),
+                file_type=None if is_directory else _file_type(item_path),
+            )
+        )
+
+    entries.sort(key=lambda entry: (entry.kind != "directory", entry.name.lower()))
+    return SandboxWorkspaceResponse(
+        thread_id=thread_id,
+        # 兼容前端现有字段，标识持久工作区，访问文件无需创建运行实例。
+        sandbox_id=f"workspace:{uid}",
+        path=workspace_path,
+        entries=entries,
+    )
+
+
+async def read_workspace_file(
+    db: AsyncSession,
+    *,
+    uid: str,
+    thread_id: str,
+    path: str,
+    editable: bool = False,
+) -> SandboxFileContentResponse:
+    workspace_path = normalize_workspace_path(path)
+    thread_id = thread_id.strip()
+    files = await _owned_workspace(db, uid, thread_id)
+    content = await asyncio.to_thread(files.read_text, workspace_path)
+    lines = content.splitlines(keepends=True)
+    truncated = len(lines) > MAX_FILE_PREVIEW_LINES or len(content) > MAX_FILE_PREVIEW_CHARS
+    if not editable and len(lines) > MAX_FILE_PREVIEW_LINES:
+        content = "".join(lines[:MAX_FILE_PREVIEW_LINES])
+    return SandboxFileContentResponse(
+        thread_id=thread_id,
+        sandbox_id=f"workspace:{uid}",
+        path=workspace_path,
+        content=content[:MAX_FILE_PREVIEW_CHARS],
+        truncated=truncated,
+    )
+
+
+async def download_workspace_file(
+    db: AsyncSession,
+    *,
+    uid: str,
+    thread_id: str,
+    path: str,
+) -> tuple[bytes, str]:
+    workspace_path = normalize_workspace_path(path)
+    files = await _owned_workspace(db, uid, thread_id.strip())
+    content = await asyncio.to_thread(files.download, workspace_path)
+    return content, posixpath.basename(workspace_path)
+
+
+async def mutate_workspace_file(
+    db: AsyncSession,
+    *,
+    uid: str,
+    thread_id: str,
+    path: str,
+    operation: Literal["rename", "write", "delete"],
+    name: str | None = None,
+    content: str | None = None,
+    previous_content: str | None = None,
+) -> str:
+    workspace_path = normalize_workspace_path(path)
+    files = await _owned_workspace(db, uid, thread_id.strip())
+    if operation == "rename":
+        return await asyncio.to_thread(files.rename, workspace_path, name or "")
+    if operation == "write":
+        if content is None or previous_content is None:
+            raise ValueError("Only complete UTF-8 text files can be edited")
+        await asyncio.to_thread(files.save, workspace_path, content, previous_content)
+    elif operation == "delete":
+        await asyncio.to_thread(files.delete, workspace_path)
+    else:
+        raise ValueError("Unknown file operation")
+    return workspace_path
+
+
+async def upload_workspace_file(
+    db: AsyncSession,
+    *,
+    uid: str,
+    thread_id: str,
+    path: str,
+    filename: str,
+    content: bytes,
+) -> SandboxWorkspaceEntry:
+    target_dir = normalize_workspace_path(path)
+    clean_filename = filename.strip()
+    files = await _owned_workspace(db, uid, thread_id.strip())
+    await asyncio.to_thread(files.upload, target_dir, clean_filename, content)
+    destination_path = posixpath.join(target_dir, clean_filename)
+    return SandboxWorkspaceEntry(
+        name=clean_filename,
+        path=destination_path,
+        kind="file",
+        size=len(content),
+        modified_at=datetime.now(UTC).isoformat(),
+        file_type=_file_type(destination_path),
+    )

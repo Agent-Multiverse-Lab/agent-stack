@@ -7,9 +7,9 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import src.database.models  # noqa: F401
-from src.configs import config as app_config
-from src.database.base import Base
+import backend.database.models  # noqa: F401
+from backend.configs import config as app_config
+from backend.database.base import Base
 
 target_metadata = Base.metadata
 

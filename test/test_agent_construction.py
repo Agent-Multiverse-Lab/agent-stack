@@ -16,24 +16,24 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-import src.agents.buildin as agent
-from server.exception import AgentRunTimeOut
-from server.service import agent_run_service, thread_service
-from server.worker import lifespan as worker_lifespan
-from src.agents.base_agent import BaseAgent
-from src.agents.base_context import BaseContext
-from src.agents.buildin.leader.agent import LeaderAgent
-from src.agents.buildin.leader.context import LeaderAgentContext
-from src.agents.buildin.subagents import SubAgentContext, SubAgentGraph
-from src.agents.library import AgentLibrary
-from src.agents.library.leader import LEADER_AGENT
-from src.agents.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
-from src.agents.middlewares.subagent_middlware import (
+import backend.agents.buildin as agent
+from backend.exception import AgentRunTimeOut
+from backend.service import agent_run_service, thread_service
+from backend.worker import lifespan as worker_lifespan
+from backend.agents.base_agent import BaseAgent
+from backend.agents.base_context import BaseContext
+from backend.agents.buildin.leader.agent import LeaderAgent
+from backend.agents.buildin.leader.context import LeaderAgentContext
+from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
+from backend.agents.library import AgentLibrary
+from backend.agents.library.leader import LEADER_AGENT
+from backend.agents.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
+from backend.agents.middlewares.subagent_middlware import (
     SubAgentMiddleware,
     create_subagent_middleware,
 )
-from src.database.models import Agent
-from src.database.repositories.agent_repository import AgentRepository
+from backend.database.models import Agent
+from backend.database.repositories.agent_repository import AgentRepository
 
 
 class SessionAdapter:
@@ -94,7 +94,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         async def session_context():
             yield self.db
 
-        with patch("src.agents.middlewares.subagent_middlware.session_context", session_context):
+        with patch("backend.agents.middlewares.subagent_middlware.session_context", session_context):
             return await create_subagent_middleware(parent_context=SubAgentContext())
 
     async def test_worker_creates_missing_agents_and_preserves_all_existing_fields(self):
@@ -325,8 +325,8 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             )
             context.update_context(record.agent_config)
             with (
-                patch("src.agents.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])),
-                patch("src.agents.buildin.subagents.subagent_graph.load_chat_model", AsyncMock(return_value=model)) as load_model,
+                patch("backend.agents.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])),
+                patch("backend.agents.buildin.subagents.subagent_graph.load_chat_model", AsyncMock(return_value=model)) as load_model,
                 patch.object(agent, "get_checkpointer", return_value=checkpointer),
                 patch.object(agent, "get_store", return_value=store),
             ):
@@ -342,7 +342,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
     async def test_leader_loads_context_model_for_graph_and_summary(self):
         _, leader = await self.runtime(LEADER_AGENT.slug, "chat")
         model = object()
-        module = "src.agents.buildin.leader.agent"
+        module = "backend.agents.buildin.leader.agent"
         for model_id in ("first/model", "second/model"):
             context = LeaderAgentContext(provider_id="provider", model=model_id)
             with (
@@ -378,7 +378,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         runtime = SimpleNamespace(tool_call_id="call-1")
-        module = "src.agents.middlewares.subagent_middlware"
+        module = "backend.agents.middlewares.subagent_middlware"
         with (
             patch(f"{module}.session_context", fake_session),
             patch(f"{module}._subagent_run_service", return_value=service),
@@ -404,7 +404,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             ]
         )
         runtime = SimpleNamespace(tool_call_id="call-subagent", state={"messages": [ai_message]})
-        module = "src.agents.middlewares.subagent_middlware"
+        module = "backend.agents.middlewares.subagent_middlware"
         with (
             patch(f"{module}.session_context", fake_session),
             patch(f"{module}._subagent_run_service", return_value=service),

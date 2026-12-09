@@ -5,7 +5,7 @@ from unittest import mock
 
 import numpy as np
 
-from src.knowledge.flow import (
+from backend.knowledge.flow import (
     DocumentBlock,
     DocumentChunk,
     ParsedDocument,
@@ -97,7 +97,7 @@ class KnowledgeFlowTest(unittest.IsolatedAsyncioTestCase):
                 )
 
     @mock.patch(
-        "src.knowledge.flow.post_processor.umap.UMAP.fit_transform"
+        "backend.knowledge.flow.post_processor.umap.UMAP.fit_transform"
     )
     async def test_raptor_post_processor_uses_gmm_clusters(
         self,

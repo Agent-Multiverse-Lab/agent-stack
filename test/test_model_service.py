@@ -10,11 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from server.entities.model import ModelProvider as ModelProviderSchema
-from src.configs import config as sys_config
-from src.database.models import ModelProvider
-from src.model import service
-from src.model.presets import MODEL_PROVIDER_PRESETS
+from backend.api.entities.model import ModelProvider as ModelProviderSchema
+from backend.configs import config as sys_config
+from backend.database.models import ModelProvider
+from backend.model import service
+from backend.model.presets import MODEL_PROVIDER_PRESETS
 from test.test_model_repository import SQLiteModelTestCase
 
 _AsyncClient = httpx.AsyncClient

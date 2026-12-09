@@ -4,6 +4,7 @@ import ast
 import asyncio
 import unittest
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
@@ -48,6 +49,7 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             return status, True
 
         self.namespace = {
+            "run_owner": ContextVar("test_run_owner", default=""),
             "func": lambda task, **kwargs: task,
             "process_knowledge_task": AsyncMock(),
             "dispatch_next_queued_request": AsyncMock(),
@@ -76,20 +78,28 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             "map_stream_event": Mock(return_value=("status", {})),
             "finalize_run": AsyncMock(side_effect=finalize),
         }
-        # 加载生产函数的原始 AST，避免导入应用时加载 .env 或连接基础设施。
-        worker_dir = Path(__file__).resolve().parents[1] / "server" / "worker"
+        # 按源码顺序加载选定的常量、函数和类，避免初始化应用或连接外部服务。
+        worker_dir = Path(__file__).resolve().parents[1] / "backend" / "worker"
         sources = (
             (worker_dir / "lease.py", {"init_worker_id", "create_run_owner"}),
             (worker_dir / "jobs" / "agent_run.py", {"RetryableWorkerError", "process_agent_run"}),
-            (worker_dir / "app.py", {"WorkerSettings"}),
+            (worker_dir / "app.py", {
+                "ARQ_QUEUE_NAME", "ARQ_JOB_TIMEOUT_SECONDS", "ARQ_KEEP_RESULT_SECONDS",
+                "WorkerSettings",
+            }),
         )
         for path, names in sources:
             source = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            nodes = [
-                node for node in source.body
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and node.name in names
-            ]
+            nodes = []
+            for node in source.body:
+                match node:
+                    case (
+                        ast.FunctionDef(name=name)
+                        | ast.AsyncFunctionDef(name=name)
+                        | ast.ClassDef(name=name)
+                        | ast.Assign(targets=[ast.Name(id=name)])
+                    ) if name in names:
+                        nodes.append(node)
             exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
         self.process = self.namespace["process_agent_run"]
         self.retryable_error = self.namespace["RetryableWorkerError"]

@@ -14,13 +14,13 @@ from alembic.operations import Operations
 from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
-from server.router.project_router import router as project_router
-from server.router.thread_router import router as thread_router
-from server.service import project_service, thread_service
-from server.utils.auth import get_current_user
-from src.database import get_db
-from src.database.models import AgentRun, Conversation, Message, Project, SubAgentConversationRelation
-from src.database.repositories import ConversationRepository, ProjectRepository
+from backend.api.router.project_router import router as project_router
+from backend.api.router.thread_router import router as thread_router
+from backend.service import project_service, thread_service
+from backend.utils.auth import get_current_user
+from backend.database import get_db
+from backend.database.models import AgentRun, Conversation, Message, Project, SubAgentConversationRelation
+from backend.database.repositories import ConversationRepository, ProjectRepository
 from test.test_subagent_conversation_relation import AsyncSessionAdapter
 
 

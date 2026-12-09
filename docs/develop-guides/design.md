@@ -1,20 +1,20 @@
 # Web 前端设计与开发规范
 
-本文档是 `web/` 的前端设计基准，适用于页面、布局、组件、Hooks、样式与交互变更。具体接口协议、页面实现与样式变量值以真实源码为准。
+本文档是 `frontend/` 的前端设计基准，适用于页面、布局、组件、Hooks、样式与交互变更。具体接口协议、页面实现与样式变量值以真实源码为准。
 
 ## 1. 技术与权威来源
 
 - 应用使用 React、TypeScript、Vite、React Router 和 React Context。
 - 界面使用 Tailwind CSS v4、shadcn/ui（Base UI）和 Lucide 图标。
-- 依赖与脚本以 [`web/package.json`](../../web/package.json) 和锁文件为准。
-- shadcn/ui 生成方式与路径别名以 [`web/components.json`](../../web/components.json) 为准。
-- 主题变量与全局样式以 [`web/src/styles/index.css`](../../web/src/styles/index.css) 为准。
-- 共享组件的变体和状态以 `web/src/components/ui/` 内对应组件实现为准。
+- 依赖与脚本以 [`frontend/package.json`](../../frontend/package.json) 和锁文件为准。
+- shadcn/ui 生成方式与路径别名以 [`frontend/components.json`](../../frontend/components.json) 为准。
+- 主题变量与全局样式以 [`frontend/src/styles/index.css`](../../frontend/src/styles/index.css) 为准。
+- 共享组件的变体和状态以 `frontend/src/components/ui/` 内对应组件实现为准。
 
 ## 2. 目录与职责
 
 ```text
-web/
+frontend/
 ├── public/                  直接提供的静态文件
 ├── src/
 │   ├── api/                 后端请求、响应类型与协议处理
@@ -61,13 +61,13 @@ web/
 - 优先组合现有 `components/ui/` 中的 shadcn/ui 原语；缺失基础组件时先按 `components.json` 引入，再考虑自建。
 - 操作图标使用 Lucide，同类操作跨页面保持一致语义；文件夹与文件类型图标复用 `assets/folder.svg` 与 `components/common/FileTypeIcon.tsx`。
 - 页面面向桌面浏览器，采用扁平布局，依靠背景层级、留白与排版区分结构，不堆砌装饰性分割线或阴影。
-- 页面级 Tailwind class 负责布局与尺寸，颜色与交互状态统一消费 `web/src/styles/index.css` 语义 token（如 `background`/`foreground`、`card`、`popover`、`primary`、`secondary`、`accent`、`muted`、`selection`、`destructive` 等，成对使用 surface 与 `*-foreground`），不硬编码品牌色值，不用 `dark:` 重复维护两套页面配色。
-- 按钮外观通过共享 `Button` variant（默认、`outline`、`secondary`、`ghost`、`destructive`）选择，需要调整所有同类按钮外观时修改 `web/src/components/ui/button.tsx`。
-- 活跃 Web 界面的产品名统一为 `AM`（全称 `Agent Multiverse`，品牌句 `A universe for agents.`）；`web/src/assets/logo.svg` 是前端 Logo 唯一源文件。
+- 页面级 Tailwind class 负责布局与尺寸，颜色与交互状态统一消费 `frontend/src/styles/index.css` 语义 token（如 `background`/`foreground`、`card`、`popover`、`primary`、`secondary`、`accent`、`muted`、`selection`、`destructive` 等，成对使用 surface 与 `*-foreground`），不硬编码品牌色值，不用 `dark:` 重复维护两套页面配色。
+- 按钮外观通过共享 `Button` variant（默认、`outline`、`secondary`、`ghost`、`destructive`）选择，需要调整所有同类按钮外观时修改 `frontend/src/components/ui/button.tsx`。
+- 活跃 Web 界面的产品名统一为 `AM`（全称 `Agent Multiverse`，品牌句 `A universe for agents.`）；`frontend/src/assets/logo.svg` 是前端 Logo 唯一源文件。
 
 ## 5. 交互、可访问性与验证
 
 - 图标按钮必须提供可访问名称（如 `aria-label`），Tooltip 只作补充。
 - 共享控件保留可见键盘焦点；加载、空状态、错误与禁用状态在原位呈现，避免主布局跳动；动效遵守 `prefers-reduced-motion`。
 - 不可逆危险操作使用危险样式并按产品语义提供确认。
-- 修改前端代码后，在 `web/` 运行 `npm run typecheck`、`npm run lint`、`npm test` 和 `npm run build`（详见 [web/AGENTS.md](../../web/AGENTS.md)）。
+- 修改前端代码后，在 `frontend/` 运行 `npm run typecheck`、`npm run lint`、`npm test` 和 `npm run build`（详见 [frontend/AGENTS.md](../../frontend/AGENTS.md)）。

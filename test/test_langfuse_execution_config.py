@@ -5,9 +5,11 @@ from unittest.mock import AsyncMock, patch
 from langchain.messages import HumanMessage
 from langgraph.types import Command
 
-from server.service import thread_service
-from server.service.langfuse_service import with_langfuse_config
-from src.agents.base_agent import BaseAgent
+from backend.agents.base_agent import BaseAgent
+from backend.service import thread_service
+from backend.service.langfuse_service import with_langfuse_config
+
+MODEL_SPEC = "test-provider:test-model"
 
 
 class _EventStream:
@@ -27,6 +29,7 @@ class _EventStream:
 class _Graph:
     def __init__(self) -> None:
         self.calls = []
+        self.aget_state = AsyncMock(return_value=SimpleNamespace())
 
     async def astream_events(self, *args, **kwargs):
         self.calls.append((args, kwargs))
@@ -86,6 +89,9 @@ class _ThreadAgent:
 
 
 class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.conversation = SimpleNamespace(uid="user-1", thread_id="thread-1", deleted_at=None)
+
     async def test_chat_and_resume_put_trace_values_in_runnable_config(self):
         callbacks = [object()]
         metadata = {"run_id": "run-1"}
@@ -116,10 +122,11 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(callbacks, config["callbacks"])
                 self.assertEqual(metadata, config["metadata"])
                 self.assertEqual(tags, config["tags"])
+                graph.aget_state.assert_awaited_once_with(config)
 
     def test_disabled_langfuse_keeps_metadata_without_callbacks(self):
         with patch(
-            "server.service.langfuse_service.get_langfuse_handler",
+            "backend.service.langfuse_service.get_langfuse_handler",
             return_value=None,
         ):
             config = with_langfuse_config(
@@ -156,9 +163,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 thread_service,
                 "_build_agent_runtime",
-                AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope/qwen3.8-max")),
+                AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, MODEL_SPEC)),
             ),
-            patch.object(thread_service, "_check_conv_status", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))),
+            patch.object(thread_service, "_check_conv_status", AsyncMock(return_value=self.conversation)),
             patch.object(
                 thread_service,
                 "with_langfuse_config",
@@ -172,6 +179,8 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                     "run_id": "run-1",
                     "request_id": "request-1",
                     "trigger_message_id": "42",
+                    "model_spec": MODEL_SPEC,
+                    "worker_id": "worker-1",
                 },
                 thread_input_message=input_message,
                 current_user=SimpleNamespace(uid="user-1"),
@@ -208,8 +217,8 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))),
-            patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope/qwen3.8-max"))),
+            patch.object(thread_service, "_require_thread", AsyncMock(return_value=self.conversation)),
+            patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, MODEL_SPEC))),
             patch.object(thread_service, "_reslove_agent_interrupt", return_value=object()),
             patch.object(
                 thread_service,
@@ -224,6 +233,10 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                     "run_id": "resume-run",
                     "request_id": "resume-request",
                     "agent_slug": "LeaderAgent",
+                    "model_spec": MODEL_SPEC,
+                    "worker_id": "worker-1",
+                    "uid": "user-1",
+                    "thread_id": "thread-1",
                 },
                 current_user=SimpleNamespace(uid="user-1"),
                 db=SimpleNamespace(),

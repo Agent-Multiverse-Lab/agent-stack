@@ -1,6 +1,6 @@
 # CubeSandbox 单机部署
 
-应用已改为 CubeSandbox SDK；`docker-compose.yml` 是统一部署入口。组件固定为 `v0.7.2`，
+独立的 `sandbox-service` 通过 CubeSandbox SDK 执行命令。`docker-compose.yml` 是统一部署入口。组件固定为 `v0.7.2`，
 Python SDK 固定为 `0.7.0`。这些配置依据官方源码提交
 `2bbaf74ba7565992ec2a3dbc9928ed5b720639a2`；仍需在目标 Ubuntu 上验收镜像与运行行为。
 
@@ -8,7 +8,7 @@ Python SDK 固定为 `0.7.0`。这些配置依据官方源码提交
 
 需要 Linux amd64、Docker Engine、Compose 2.24.4+、可访问的 `/dev/kvm`、cgroup v2，
 以及位于 XFS（`reflink=1`）上的 `/data/cubelet`。32GB 内存和 200GB SSD 本身不能证明这些
-条件满足。请为应用、数据库、Milvus 和镜像构建保留空间；首轮可将 `ARQ_MAX_JOBS` 设为 4。
+条件满足。请为应用、数据库、Milvus 和镜像构建保留空间；沙箱命令并发由 `SANDBOX_MAX_JOBS` 单独控制，默认值为 4。
 
 首次准备 `/data/cubelet` 的文件系统需要按实际磁盘布局单独操作。本仓库不会格式化磁盘、
 安装 PVM 内核或重启宿主机。预检只读：
@@ -21,6 +21,7 @@ sudo env CUBE_NODE_IP=192.168.1.20 bash docker/cube/preflight.sh
 
 | 配置 | 含义 |
 | --- | --- |
+| `SANDBOX_SERVICE_SECRET` | Worker 与沙箱服务的共享签名密钥，至少 32 个字符 |
 | `CUBE_NODE_IP` | 宿主机真实 IPv4，控制容器必须能够回连此 IP 的 9999 端口 |
 | `CUBE_SANDBOX_ETH_NAME` | 可选；显式指定宿主机上联网卡，有代理/TUN 时填写实际网卡名 |
 | `CUBE_DB_PASSWORD` | Cube 独立数据库密码，16–128 个 URL 安全字符 |
@@ -29,7 +30,8 @@ sudo env CUBE_NODE_IP=192.168.1.20 bash docker/cube/preflight.sh
 | `CUBE_HOST_SAVE_DIR` | 默认 `/data/shared/agent-stack`，宿主机共享目录 |
 | `CUBE_TEMPLATE_ID` | 模板构建完成后填写 |
 
-三个密码/token 分别使用 `openssl rand -hex 24` 生成。国内可设置
+三个 Cube 密码/token 分别使用 `openssl rand -hex 24` 生成，沙箱服务签名密钥使用独立的 `openssl rand -hex 32`。
+`cube-prepare` 在准备节点时检查 Cube 必填项。仅启动 `api agent-worker` 和基础存储服务可留空上述配置。国内可设置
 `CUBE_REGISTRY=cube-sandbox-cn.tencentcloudcr.com/cube-sandbox`。
 既有业务数据库无需 Alembic 迁移；`cube-prepare` 在现有 PostgreSQL 中补建独立的 `cube` 库和
 角色，Cube 组件自行迁移自己的表。不要将 `cube` 数据库给其他应用共用。
@@ -49,7 +51,7 @@ Cube 服务容器使配置生效。指定网卡只解决节点网络初始化，
 
 ```bash
 docker compose config -q
-docker compose build api
+docker compose build sandbox-service
 docker compose up -d --build cube-api cube-templatecenter cube-proxy cube-egress-net
 docker compose ps -a
 ```
@@ -57,7 +59,7 @@ docker compose ps -a
 依赖顺序为数据库准备 → Master/Ops → 节点检查 → 四个组件安装容器 → Cubelet → 出站代理。
 安装容器成功后保持运行，通过 `.staged-*` 标记判断就绪。生命周期管理器负责有限空闲 TTL。
 TemplateCenter 需要权限构建 ext4；计算节点需要 host network、host PID、设备和 mount propagation。
-API/Worker 不挂载 Docker Socket。
+API、Worker 和沙箱服务均不挂载 Docker Socket。
 
 首次成功后可以重复 `up`。`down` 不会删除绑定目录；停止 Cubelet 不能当成“已销毁全部 VM”，
 维护时先停止提交新任务并显式清理实例。不要通过删除宿主机目录来清理正在运行的 VM。
@@ -73,7 +75,7 @@ docker image inspect --format '{{index .RepoDigests 0}}' \
   cube-sandbox-cn.tencentcloudcr.com/cube-sandbox/sandbox-code:latest
 
 docker compose run --rm --no-deps -e PYTHONPATH=/app \
-  -v "$PWD/docker/cube:/cube:ro" api \
+  -v "$PWD/docker/cube:/cube:ro" sandbox-service \
   uv run --no-sync python /cube/manage.py template \
   --image 'cube-sandbox-cn.tencentcloudcr.com/cube-sandbox/sandbox-code@sha256:替换为实际摘要'
 ```
@@ -83,7 +85,7 @@ docker compose run --rm --no-deps -e PYTHONPATH=/app \
 
 ```bash
 docker compose run --rm --no-deps -e PYTHONPATH=/app \
-  -v "$PWD/docker/cube:/cube:ro" api uv run --no-sync python /cube/manage.py smoke
+  -v "$PWD/docker/cube:/cube:ro" sandbox-service uv run --no-sync python /cube/manage.py smoke
 docker compose up -d --build
 ```
 
@@ -95,10 +97,11 @@ smoke 检查跨进程并发创建/复用、命令退出码和超时、大二进�
 
 | 调用方 | 管理地址 | 节点查询地址 | 命令/文件入口 |
 | --- | --- | --- | --- |
-| Compose API/Worker | `http://cube-api:3000` | `http://cube-master:8089` | `cube-proxy:80` |
-| 同机源码进程 | `http://localhost:3000` | `http://localhost:8089` | `localhost:8081` |
+| Compose 沙箱服务 | `http://cube-api:3000` | `http://cube-master:8089` | `cube-proxy:80` |
+| 同机源码启动的沙箱服务 | `http://localhost:3000` | `http://localhost:8089` | `localhost:8081` |
 | 浏览器 | 项目 API | 项目 API | 项目工作区接口 |
 
+API 与 Worker 直接访问持久工作区。Worker 通过独立的 ARQ 队列投递命令，启动命令和配置见[开发指南](../../docs/develop-guides/development.md#sandbox-service)。
 同机源码进程需令 `SAVE_DIR` 与 `CUBE_HOST_SAVE_DIR` 指向同一目录。容器内配置由 Compose 覆盖，
 `SAVE_DIR=/app/save`；只挂载 `workspaces` 和只读 `skills` 子目录。
 

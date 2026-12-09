@@ -1,0 +1,47 @@
+# 仅在显式加载此覆盖文件时向 sandbox-service 提供 Docker Engine 控制权。
+# Docker 守护进程和三个应用进程必须使用相同的宿主目录。
+x-docker-volumes: &docker-volumes
+  - &workspaces ${SANDBOX_DOCKER_HOST_SAVE_DIR:-${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}}/workspaces:/app/save/workspaces
+  - &skills ${SANDBOX_DOCKER_HOST_SAVE_DIR:-${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}}/skills:/app/save/skills:ro
+
+services:
+  api:
+    volumes: *docker-volumes
+  agent-worker:
+    volumes: *docker-volumes
+  sandbox-service:
+    environment:
+      SANDBOX_PROVIDER: docker
+      SANDBOX_DOCKER_IMAGE: ${SANDBOX_DOCKER_IMAGE:-python:3.13-slim}
+      SANDBOX_DOCKER_HOST_SAVE_DIR: ${SANDBOX_DOCKER_HOST_SAVE_DIR:-${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}}
+      SANDBOX_DOCKER_SOCKET: /var/run/docker.sock
+      CUBE_API_KEY: ""
+      CUBE_TEMPLATE_ID: ""
+    volumes:
+      - *workspaces
+      - *skills
+      - type: bind
+        source: ${SANDBOX_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  # 即使执行不带服务名的 compose up，也不启动 Cube 节点和控制面。
+  cube-prepare: &cube-only {profiles: [cube]}
+  cube-master: *cube-only
+  cube-templatecenter: *cube-only
+  cube-ops: *cube-only
+  cube-api: *cube-only
+  cube-lifecycle-manager: *cube-only
+  cube-proxy: *cube-only
+  cube-node-init: *cube-only
+  cube-shim-install: *cube-only
+  cube-kernel-install: *cube-only
+  cube-guest-install: *cube-only
+  cube-agent-install: *cube-only
+  cubelet: *cube-only
+  cube-egress: *cube-only
+  cube-egress-net: *cube-only

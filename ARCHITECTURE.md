@@ -7,7 +7,8 @@
 - **PostgreSQL**：业务状态唯一真相（用户、会话、消息、Run 与租约、模型配置、知识元数据），状态转移与终态收敛以数据库事务为准。
 - **Redis / Redis Stream / ARQ**：仅作运行时通道与可重建缓存（ARQ 队列、取消信号、append-only 事件流、已启用脱敏模型目录缓存），不承接状态真相。
 - **RustFS / Milvus / Neo4j**：RustFS 存原始上传文件与解析产物；Milvus 存知识分块与实体向量；Neo4j 存知识图谱节点与关系。
-- **CubeSandbox**：独立 MicroVM 执行面；API/Worker 不持有 Docker Socket，业务库不持久化沙箱实例 ID，沙箱故障以标准错误返回，不污染 Run 状态机。
+- **Workspace** 按用户持久保存文件。API 和 Agent 文件工具直接读写同一目录，文件生命周期独立于 Run 和 VM。
+- **Sandbox Service** 通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。部署时选择 Cube MicroVM 或每条命令独立的 Docker 容器。API 和 Agent Worker 不管理执行实例，也不持有 Docker Socket。业务库不保存实例 ID，执行故障通过工具结果返回。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
 
 ## 核心域不变量
 

@@ -16,6 +16,10 @@ def write_json(path: Path, value):
 
 
 def main():
+    # 仅启用 Cube 时校验必填项，使纯文件服务可独立运行。
+    for key in ("CUBE_ADMIN_TOKEN", "CUBE_TEMPLATE_CALLBACK_TOKEN"):
+        if not os.environ.get(key, "").strip():
+            raise ValueError(f"Set {key} before starting Cube")
     node_ip = ipaddress.ip_address(os.environ["CUBE_NODE_IP"])
     if node_ip.version != 4 or node_ip.is_loopback or node_ip.is_unspecified:
         raise ValueError("CUBE_NODE_IP must be this host's reachable IPv4 address")
