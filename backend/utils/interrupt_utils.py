@@ -26,6 +26,6 @@ def parse_interrupt_questions(questions: Any) -> list[Any]:
     """列表原样返回，单个问题字典包装为列表，其他类型报错。"""
     if isinstance(questions, list):
         return questions
-    if not isinstance(questions, dict):
-        return []
+    if isinstance(questions, dict):
+        return [questions]
     raise ValueError("questions 必须是列表或单个问题字典")
