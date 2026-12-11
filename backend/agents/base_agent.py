@@ -14,7 +14,7 @@ from backend.utils.logger import logger
 from .base_context import BaseContext
 
 
-def _build_event_input_config(
+def build_agent_input_config(
     context: BaseContext,
     *,
     callbacks: list[Any] | None = None,
@@ -130,68 +130,68 @@ class BaseAgent:
     async def get_agent(self, context: BaseContext) -> CompiledStateGraph:
         pass
 
-    async def stream_messages(
-        self, messages: list[str], runtime_context=None, **kwargs
-    ):
-        """纯异步流失输出之用，测试
+    def _resolve_context(self, runtime_context: BaseContext | dict | None) -> BaseContext:
+        if isinstance(runtime_context, self.agent_context):
+            return runtime_context
+        if runtime_context is not None and not isinstance(runtime_context, dict):
+            raise TypeError(f"runtime_context 必须是 {self.agent_context.__name__} 或字典")
+        context = self.agent_context()
+        if runtime_context:
+            context.update_context(runtime_context)
+        return context
 
-        Args:
-            messages (list[str]): 输入的对话内容
-            runtime_context (_type_, optional): 当前agent执行的上下文
-
-        Yields:
-            _type_: _description_
-        """
-
-        context: BaseContext = self.agent_context()
-        context.update_context(runtime_context or {})
-        agent: CompiledStateGraph = await self.get_agent(context)
-        async for mode, chunk in agent.astream(
+    async def stream_messages(self, messages: list[str], runtime_context=None, **kwargs):
+        """以 messages 模式流式执行，使用相同的运行身份和 Graph Context。"""
+        context = self._resolve_context(runtime_context)
+        config = build_agent_input_config(context)
+        if isinstance(runtime_context, dict):
+            # 旧入口同时接受 RunnableConfig，保留调用方选中的 checkpoint 和跟踪选项。
+            configurable = {**config["configurable"], **(runtime_context.get("configurable") or {})}
+            context.thread_id = configurable["thread_id"]
+            context.uid = configurable["uid"]
+            config = {**runtime_context, "configurable": configurable}
+        graph = await self.get_agent(context)
+        async for mode, chunk in graph.astream(
             messages,
-            config=runtime_context,
+            config=config,
+            context=context,
             stream_mode=["messages"],
             **kwargs,
         ):
-            if mode == "messages":
-                yield mode, chunk[0]
-            else:
-                yield mode, chunk
+            yield mode, chunk[0] if mode == "messages" else chunk
 
-    async def stream_messages_with_event(
+    def stream_messages_with_event(self, messages, runtime_context=None, **kwargs):
+        """以 LangGraph v3 事件流执行新消息。"""
+        return self._stream_events({"messages": messages}, runtime_context, **kwargs)
+
+    def stream_message_by_resume(self, resume_input: Command, runtime_context=None, **kwargs):
+        """从现有 checkpoint 恢复，并返回相同的事件协议。"""
+        return self._stream_events(resume_input, runtime_context, **kwargs)
+
+    async def _stream_events(
         self,
-        messages: list[str],
-        runtime_context=None,
+        graph_input,
+        runtime_context: BaseContext | dict | None,
         *,
+        graph: CompiledStateGraph | None = None,
+        include_checkpoint: bool = True,
         callbacks: list[Any] | None = None,
         metadata: dict[str, Any] | None = None,
         tags: list[str] | None = None,
         **kwargs,
     ):
-        """使用lanchain 的stream as event 方法输出内容，以便形成可观测的输出模式
-
-        Args:
-            messages (list[str]): 输入消息
-            runtime_context (_type_, optional): 当前运行所需的上下文， 可能包含agent的仍和配置
-
-        """
-
-        # 配置上下文
-        context: BaseContext = self.agent_context()
-        context.update_context(runtime_context or {})
-        agent: CompiledStateGraph = await self.get_agent(context)
-        logger.info(f"智能体：{agent} 初始化成功")
-
-        # 配置运行中的 configuarable 参数， 具体可看 agent 的stream方法
-        input_config = _build_event_input_config(
+        context = self._resolve_context(runtime_context)
+        if graph is None:
+            graph = await self.get_agent(context)
+        logger.info("开始 Agent 事件流：run_id=%s thread_id=%s", context.run_id, context.thread_id)
+        input_config = build_agent_input_config(
             context,
             callbacks=callbacks,
             metadata=metadata,
             tags=tags,
         )
-
-        # 以 v3 的形式返回，主要是看看效果啥样
-        async with await agent.astream_events(
-            input={"messages": messages},
+        async with await graph.astream_events(
+            input=graph_input,
             config=input_config,
             version="v3",
             context=context,
@@ -200,40 +200,8 @@ class BaseAgent:
             async for event in self._stream_agent_events(stream_events, context=context):
                 yield event
 
-        yield "agent_checkpoint", await agent.aget_state(input_config)
-
-    async def stream_message_by_resume(
-        self,
-        resume_input: Command,
-        runtime_context=None,
-        *,
-        callbacks: list[Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-        tags: list[str] | None = None,
-        **kwargs,
-    ):
-        context: BaseContext = self.agent_context()
-        context.update_context(runtime_context or {})
-        agent: CompiledStateGraph = await self.get_agent(context)
-        logger.info(f"智能体：{agent} Resume 初始化成功")
-        input_config = _build_event_input_config(
-            context,
-            callbacks=callbacks,
-            metadata=metadata,
-            tags=tags,
-        )
-
-        async with await agent.astream_events(
-            input=resume_input,
-            config=input_config,
-            version="v3",
-            context=context,
-            **kwargs,
-        ) as stream_events:
-            async for event in self._stream_agent_events(stream_events, context=context):
-                yield event
-
-        yield "agent_checkpoint", await agent.aget_state(input_config)
+        if include_checkpoint:
+            yield "agent_checkpoint", await graph.aget_state(input_config)
 
     async def _stream_agent_events(self, stream_events, *, context: BaseContext | None = None):
         """统一转换 LangGraph v3 输出事件。"""

@@ -29,7 +29,7 @@ def load_message_persistence():
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     module = ModuleType("isolated_message_persistence")
     module.__dict__.update(
-        Any=Any, AsyncSession=Any, BaseAgent=Any, Message=Message, AgentRun=AgentRun,
+        Any=Any, AsyncSession=Any, StateSnapshot=Any, Message=Message, AgentRun=AgentRun,
         AgentStateDTO=Any, AsyncIterator=AsyncIterator, Callable=Callable,
         ModelMessageAuditCollector=Any, ToolMessageAuditCollector=Any,
         _persist_agent_state=AsyncMock(),
@@ -47,16 +47,6 @@ def load_message_persistence():
 
 
 thread_service = load_message_persistence()
-
-
-class FakeContext:
-    uid = ""
-    run_id = ""
-    thread_id = ""
-
-    def update_context(self, values: dict) -> None:
-        for key, value in values.items():
-            setattr(self, key, value)
 
 
 class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
@@ -138,9 +128,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["tool_calls"][0]["error"], "denied")
 
     async def test_interrupt_terminal_is_saved_before_commit(self):
-        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(
-            values={"messages": []},
-        )))
+        checkpoint = SimpleNamespace(values={"messages": []})
         repository = SimpleNamespace(
             lock_for_output_update=AsyncMock(), set_agent_terminal=AsyncMock(),
         )
@@ -153,7 +141,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             await thread_service.save_message_from_langgraph_state(
                 thread_id="thread-1", run_id="run-1", worker_id="owner-1",
                 context=SimpleNamespace(uid="user-1"),
-                agent_instance=SimpleNamespace(get_agent=AsyncMock(return_value=graph)),
+                checkpoint=checkpoint,
                 db=db, interrupt_chunks=[json.dumps({"pending_interrupt": payload}).encode()],
             )
         self.assertEqual(calls.mock_calls, [
@@ -163,9 +151,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_foreign_owner_is_rejected_before_saving_any_checkpoint_messages(self):
-        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(
-            values={"messages": [AIMessage(content="foreign output")]},
-        )))
+        checkpoint = SimpleNamespace(values={"messages": [AIMessage(content="foreign output")]})
         repository = SimpleNamespace(lock_for_output_update=AsyncMock(
             side_effect=RuntimeError("owner mismatch"),
         ))
@@ -179,7 +165,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
                 await thread_service.save_message_from_langgraph_state(
                     thread_id="thread-1", run_id="run-1", worker_id="foreign-owner",
                     context=SimpleNamespace(uid="user-1"),
-                    agent_instance=SimpleNamespace(get_agent=AsyncMock(return_value=graph)), db=db,
+                    checkpoint=checkpoint, db=db,
                 )
         save_ai.assert_not_awaited()
         save_tool.assert_not_awaited()
@@ -331,11 +317,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             ),
             AIMessage(content=[{"index": 0, "text": "42", "type": "text"}]),
         ]
-        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(values={"messages": messages})))
-        agent = SimpleNamespace(
-            agent_context=FakeContext,
-            get_agent=AsyncMock(return_value=graph),
-        )
+        checkpoint = SimpleNamespace(values={"messages": messages})
         conversations = SimpleNamespace(
             get_conversation_by_thread_id_for_user=AsyncMock(return_value=SimpleNamespace(id=7)),
             get_message_by_langgraph_id=AsyncMock(return_value=None),
@@ -353,8 +335,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             set_output_message=AsyncMock(),
         )
         db = SimpleNamespace(commit=AsyncMock())
-        context = FakeContext()
-        context.update_context({"uid": "user-1", "thread_id": "thread-1"})
+        context = SimpleNamespace(uid="user-1", thread_id="thread-1")
 
         with (
             patch.object(
@@ -369,7 +350,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             await thread_service.save_message_from_langgraph_state(
-                agent_instance=agent,
+                checkpoint=checkpoint,
                 context=context,
                 thread_id="thread-1",
                 run_id="run-1",
@@ -377,14 +358,6 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
                 db=db,
             )
 
-        graph.aget_state.assert_awaited_once_with(
-            {
-                "configurable": {
-                    "thread_id": "thread-1",
-                    "uid": "user-1",
-                }
-            },
-        )
         conversations.add_message_by_thread_id.assert_has_awaits(
             [
                 call(

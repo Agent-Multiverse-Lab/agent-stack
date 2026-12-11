@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
+from backend.agents.base_context import BaseContext
 from backend.api.entities.agent import AgentRunCreateRequest
 from backend.api.entities.thread import InteractionRequired
 from backend.service import agent_run_service
@@ -218,13 +219,8 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
         self.enqueue.assert_not_awaited()
 
 
-class FixtureContext(SimpleNamespace):
-    def update_context(self, values):
-        self.__dict__.update(values)
-
-
 class FixtureAgent:
-    agent_context = FixtureContext
+    agent_context = BaseContext
 
     def __init__(self, graph):
         self.graph = graph
@@ -236,7 +232,7 @@ class FixtureAgent:
     async def stream_message_by_resume(self, command, runtime_context, **_kwargs):
         self.command = command
         await self.graph.ainvoke(command, {"configurable": {
-            "thread_id": runtime_context["thread_id"], "uid": runtime_context["uid"]}})
+            "thread_id": runtime_context.thread_id, "uid": runtime_context.uid}})
         yield "messages", ({"event": "message-start", "id": "resume-output"}, {})
         yield "messages", ({"event": "content-block-delta", "delta": {"type": "text-delta", "text": "已继续"}}, {})
 
@@ -265,21 +261,25 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
 
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
         self.saved = AsyncMock(return_value=None)
-        self.require = AsyncMock(return_value=SimpleNamespace(
+        self.conversation = SimpleNamespace(
             conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
-        ))
-        for name, value in (("save_message_from_langgraph_state", self.saved), ("_require_thread", self.require)):
-            p = patch.object(thread_service, name, value)
-            p.start()
-            self.addCleanup(p.stop)
+        )
+        p = patch.object(thread_service, "save_message_from_langgraph_state", self.saved)
+        p.start()
+        self.addCleanup(p.stop)
 
-    async def consume(self, agent, **overrides):
+    async def consume(self, agent, *, build_error=None, **overrides):
         from backend.service import thread_service
 
         values = dict(resume_input=ANSWERS, thread_id="thread-1",
                       runtime_metadata={"uid": "user-1", "thread_id": "thread-1", "model_spec": "dashscope:qwen3.8-max", "worker_id": "owner-1", "run_id": "resume-run", "request_id": "request-1"},
                       current_user=SimpleNamespace(uid="user-1"), db=SimpleNamespace())
         values.update(overrides)
+        runtime = values["runtime_metadata"]
+        context = BaseContext.from_run(
+            uid=values["current_user"].uid, thread_id=values["thread_id"],
+            model_spec=runtime["model_spec"], run_id=runtime["run_id"], request_id=runtime["request_id"],
+        )
         @asynccontextmanager
         async def session():
             yield SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
@@ -287,7 +287,10 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 thread_service, "_build_agent_runtime",
-                AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope:qwen3.8-max")),
+                AsyncMock(
+                    return_value=(self.conversation, SimpleNamespace(slug="LeaderAgent"), agent, context),
+                    side_effect=build_error,
+                ),
             ) as get_agent,
             patch.object(thread_service.postgres_manager, "get_async_session_context", session),
         ):
@@ -328,8 +331,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         self.saved.assert_awaited_once()
 
     async def test_initialization_failure_uses_error_chunk(self):
-        self.require.side_effect = LookupError("thread missing")
-        chunks = await self.consume(None)
+        chunks = await self.consume(None, build_error=LookupError("thread missing"))
         self.assertEqual(chunks, [dict(request_id="request-1", response=None, thread_id="thread-1",
                                       status="error",
                                       error="Error during resume: thread missing",
@@ -372,11 +374,22 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
             order.append("save")
             if save_error:
                 raise save_error
-        agent = SimpleNamespace(agent_context=FixtureContext, stream_messages_with_event=events)
-        with patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope:qwen3.8-max"))), patch.object(
-            thread_service, "_check_conv_status", AsyncMock(return_value=SimpleNamespace(
-                conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
-            ))
+        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace()))
+        agent = SimpleNamespace(
+            agent_context=BaseContext,
+            get_agent=AsyncMock(return_value=graph),
+            stream_messages_with_event=events,
+        )
+        conversation = SimpleNamespace(
+            conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
+        )
+        context = BaseContext.from_run(
+            uid="user-1", thread_id="thread-1", run_id="parent-run", request_id="request-1",
+            model_spec="dashscope:qwen3.8-max",
+        )
+        with patch.object(
+            thread_service, "_build_agent_runtime",
+            AsyncMock(return_value=(conversation, SimpleNamespace(slug="LeaderAgent"), agent, context)),
         ), patch.object(thread_service, "check_agent_interrupt_handler", handler), patch.object(
             thread_service, "save_message_from_langgraph_state", side_effect=save
         ) as saved, patch.object(thread_service, "_reslove_interrupt_state", wraps=thread_service._reslove_interrupt_state) as resolve:

@@ -1,11 +1,13 @@
+import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 from langchain.messages import HumanMessage
 from langgraph.types import Command
 
 from backend.agents.base_agent import BaseAgent
+from backend.agents.base_context import BaseContext
 from backend.service import thread_service
 from backend.service.langfuse_service import with_langfuse_config
 
@@ -31,66 +33,57 @@ class _Graph:
         self.calls = []
         self.aget_state = AsyncMock(return_value=SimpleNamespace())
 
+    async def astream(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        yield "messages", ("ok", {})
+
     async def astream_events(self, *args, **kwargs):
         self.calls.append((args, kwargs))
         return _EventStream()
 
 
-class _Context(SimpleNamespace):
-    def __init__(self):
-        super().__init__(thread_id="", uid="")
-
-    def update_context(self, values):
-        self.__dict__.update(values)
-
-
 class _Agent(BaseAgent):
-    agent_context = _Context
-
     def __init__(self, graph):
-        self.graph = graph
-
-    async def get_agent(self, _context):
-        return self.graph
-
-
-class _ThreadAgent:
-    definition = SimpleNamespace(context={})
-    agent_context = _Context
-
-    def __init__(self) -> None:
-        self.stream_kwargs = None
-        self.resume_kwargs = None
-
-    async def get_agent(self, _context):
-        return SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace()))
-
-    async def stream_messages_with_event(self, *_args, **kwargs):
-        self.stream_kwargs = kwargs
-        yield "messages", (
-            {
-                "event": "content-block-delta",
-                "index": 0,
-                "delta": {"type": "text-delta", "text": "ok"},
-            },
-            {"run_id": "model-run"},
-        )
-
-    async def stream_message_by_resume(self, *_args, **kwargs):
-        self.resume_kwargs = kwargs
-        yield "messages", (
-            {
-                "event": "content-block-delta",
-                "index": 0,
-                "delta": {"type": "text-delta", "text": "resumed"},
-            },
-            {"run_id": "model-run"},
-        )
+        self.get_agent = AsyncMock(return_value=graph)
 
 
 class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.conversation = SimpleNamespace(uid="user-1", thread_id="thread-1", deleted_at=None)
+        self.conversation = SimpleNamespace(uid="user-1", thread_id="thread-1", agent_id="LeaderAgent", deleted_at=None)
+        self.agent_record = SimpleNamespace(slug="LeaderAgent", agent_config={})
+
+    async def test_stream_messages_uses_typed_context_and_checkpoint_identity(self):
+        graph = _Graph()
+        agent = _Agent(graph)
+        context = BaseContext(thread_id="thread-1", uid="user-1", system_prompt="custom")
+
+        chunks = [event async for event in agent.stream_messages(["hello"], runtime_context=context)]
+
+        self.assertEqual(chunks, [("messages", "ok")])
+        agent.get_agent.assert_awaited_once_with(context)
+        self.assertIs(agent.get_agent.await_args.args[0], context)
+        [(args, kwargs)] = graph.calls
+        self.assertEqual(args, (["hello"],))
+        self.assertIs(kwargs["context"], context)
+        self.assertEqual(kwargs["config"], {"configurable": {"thread_id": "thread-1", "uid": "user-1"}})
+
+    async def test_plain_stream_preserves_legacy_runnable_config(self):
+        graph = _Graph()
+        agent = _Agent(graph)
+        config = {
+            "configurable": {"thread_id": "existing", "uid": "user-1", "checkpoint_id": "checkpoint-3"},
+            "callbacks": [object()],
+            "tags": ["manual"],
+            "recursion_limit": 42,
+        }
+
+        _ = [event async for event in agent.stream_messages(["hello"], runtime_context=config)]
+
+        [(_, kwargs)] = graph.calls
+        self.assertEqual(kwargs["config"], config)
+        context = kwargs["context"]
+        self.assertEqual((context.thread_id, context.uid), ("existing", "user-1"))
+        agent.get_agent.assert_awaited_once_with(context)
 
     async def test_chat_and_resume_put_trace_values_in_runnable_config(self):
         callbacks = [object()]
@@ -145,7 +138,11 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["chat", "LeaderAgent"], config["tags"])
 
     async def test_thread_service_passes_langfuse_config_to_chat_stream(self):
-        agent = _ThreadAgent()
+        context = BaseContext.from_run(
+            uid="user-1", thread_id="thread-1", run_id="run-1", request_id="request-1", model_spec=MODEL_SPEC,
+        )
+        graph = _Graph()
+        agent = _Agent(graph)
         langfuse_config = {
             "callbacks": [object()],
             "metadata": {"run_id": "run-1"},
@@ -163,9 +160,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 thread_service,
                 "_build_agent_runtime",
-                AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, MODEL_SPEC)),
+                AsyncMock(return_value=(self.conversation, self.agent_record, agent, context)),
             ),
-            patch.object(thread_service, "_check_conv_status", AsyncMock(return_value=self.conversation)),
+            patch.object(thread_service, "save_message_from_langgraph_state", AsyncMock(return_value=None)) as persist,
             patch.object(
                 thread_service,
                 "with_langfuse_config",
@@ -186,14 +183,20 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                 current_user=SimpleNamespace(uid="user-1"),
                 db=SimpleNamespace(),
             )
-            try:
-                await anext(stream)
-            finally:
-                await stream.aclose()
+            events = [json.loads(chunk) async for chunk in stream]
 
+        self.assertEqual(events[-1]["status"], "finished")
+        agent.get_agent.assert_awaited_once()
+        self.assertIs(context, agent.get_agent.await_args.args[0])
+        self.assertIs(context, graph.calls[0][1]["context"])
         self.assertEqual(langfuse_config, {
-            key: agent.stream_kwargs[key] for key in langfuse_config
+            key: graph.calls[0][1]["config"][key] for key in langfuse_config
         })
+        checkpoint_config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
+        graph.aget_state.assert_awaited_once_with(checkpoint_config)
+        persist.assert_awaited_once()
+        self.assertIs(context, persist.await_args.kwargs["context"])
+        self.assertIs(graph.aget_state.return_value, persist.await_args.kwargs["checkpoint"])
         build_config.assert_called_once_with(
             user_id="user-1",
             conversation_id="thread-1",
@@ -209,7 +212,14 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_thread_service_passes_langfuse_config_to_resume_stream(self):
-        agent = _ThreadAgent()
+        context = BaseContext.from_run(
+            uid="user-1", thread_id="thread-1", run_id="resume-run", request_id="resume-request", model_spec=MODEL_SPEC,
+        )
+        graph = _Graph()
+        interrupted = SimpleNamespace(tasks=[SimpleNamespace(interrupts=[object()])])
+        completed = SimpleNamespace(tasks=[])
+        graph.aget_state.side_effect = [interrupted, completed]
+        agent = _Agent(graph)
         langfuse_config = {
             "callbacks": [object()],
             "metadata": {"run_id": "resume-run"},
@@ -217,9 +227,11 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=self.conversation)),
-            patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, MODEL_SPEC))),
-            patch.object(thread_service, "_reslove_agent_interrupt", return_value=object()),
+            patch.object(
+                thread_service, "_build_agent_runtime",
+                AsyncMock(return_value=(self.conversation, self.agent_record, agent, context)),
+            ),
+            patch.object(thread_service, "save_message_from_langgraph_state", AsyncMock(return_value=None)) as persist,
             patch.object(
                 thread_service,
                 "with_langfuse_config",
@@ -241,14 +253,20 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                 current_user=SimpleNamespace(uid="user-1"),
                 db=SimpleNamespace(),
             )
-            try:
-                await anext(stream)
-            finally:
-                await stream.aclose()
+            events = [json.loads(chunk) async for chunk in stream]
 
+        self.assertEqual(events[-1]["status"], "finished")
+        agent.get_agent.assert_awaited_once()
+        self.assertIs(context, agent.get_agent.await_args.args[0])
+        self.assertIs(context, graph.calls[0][1]["context"])
         self.assertEqual(langfuse_config, {
-            key: agent.resume_kwargs[key] for key in langfuse_config
+            key: graph.calls[0][1]["config"][key] for key in langfuse_config
         })
+        checkpoint_config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
+        self.assertEqual(graph.aget_state.await_args_list, [call(checkpoint_config), call(checkpoint_config)])
+        persist.assert_awaited_once()
+        self.assertIs(context, persist.await_args.kwargs["context"])
+        self.assertIs(completed, persist.await_args.kwargs["checkpoint"])
         build_config.assert_called_once_with(
             user_id="user-1",
             conversation_id="thread-1",

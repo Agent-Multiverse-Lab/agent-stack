@@ -1,13 +1,12 @@
 """Agent 属性模型及启动时用于补齐数据库记录的角色预设。"""
 
-import json
 from copy import deepcopy
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from importlib import import_module
 from pkgutil import walk_packages
 from typing import Any
 
-from backend.agents.base_context import BaseContext
+from backend.agents.base_context import BaseContext, validate_agent_config
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -23,20 +22,11 @@ class AgentLibrary:
             raise ValueError("Agent slug 和名称不能为空")
         if self.backend_id not in {"LeaderAgent", "SubAgentGraph"}:
             raise ValueError(f"未知 Agent backend：{self.backend_id}")
-        if not isinstance(self.context, dict):
-            raise ValueError("Agent Context 配置必须是字典")
-        if {"uid", "run_id", "thread_id", "request_id", "created_by_run_id", "parent_thread_id"} & self.context.keys():
-            raise ValueError("Agent 预设配置不能包含 Run 身份")
-        json.dumps(self.context, allow_nan=False)
+        validate_agent_config(self.context)
         object.__setattr__(self, "context", deepcopy(self.context))
 
     def validate_context(self, context_class: type[BaseContext]) -> None:
-        config_fields = (
-            {item.name for item in fields(context_class)} - {"model", "provider_id"}
-        ) | {"model_spec"}
-        unknown_fields = self.context.keys() - config_fields
-        if unknown_fields:
-            raise ValueError(f"未知 Agent Context 参数：{', '.join(sorted(unknown_fields))}")
+        validate_agent_config(self.context, context_class)
 
 
 def discover_agents() -> dict[str, AgentLibrary]:

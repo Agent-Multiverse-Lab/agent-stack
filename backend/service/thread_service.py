@@ -1,23 +1,22 @@
 import asyncio
 import base64
 import binascii
-import copy
 import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import fields
 from datetime import datetime
 from typing import Any
 
 from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
-from langgraph.types import Command
+from langgraph.types import Command, StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import backend.agents.buildin as agent
 from backend.agents import AgentStateDTO, BaseAgent
-from backend.agents.base_agent import unpack_data
+from backend.agents.base_agent import build_agent_input_config, unpack_data
+from backend.agents.base_context import BaseContext
 from backend.database import (
     Agent,
     AgentRun,
@@ -87,6 +86,24 @@ async def generate_thread_title(
         return text[:30]
 
 
+async def _normalize_thread_metadata(
+    db: AsyncSession, metadata: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """复制会话元数据并校验可选的模型绑定。"""
+    result = dict(metadata or {})
+    if "model" in result:
+        raise ValueError("会话模型必须使用 metadata.model_spec")
+    model = result.get("model_spec")
+    if model is None or model == "":
+        result.pop("model_spec", None)
+    elif not isinstance(model, str):
+        raise ValueError("所选模型必须是字符串")
+    else:
+        resolved = await get_enabled_model(db, model, category="chat")
+        result["model_spec"] = resolved.model_ref
+    return result
+
+
 async def create_thread(
     db: AsyncSession,
     *,
@@ -111,16 +128,8 @@ async def create_thread(
         raise LookupError("智能体不存在")
 
     title_text = (title or "").strip() or "新对话"
-    thread_metadata = dict(metadata or {})
-    if "model" in thread_metadata:
-        raise ValueError("会话模型必须使用 metadata.model_spec")
+    thread_metadata = await _normalize_thread_metadata(db, metadata)
     thread_metadata["backend_id"] = str(agent.backend_id)
-    requested_model = thread_metadata.get("model_spec")
-    if requested_model is None or requested_model == "":
-        thread_metadata.pop("model_spec", None)
-    else:
-        resolved = await get_enabled_model(db, requested_model, category="chat")
-        thread_metadata["model_spec"] = resolved.model_ref
 
     return await ConversationRepository(db).create_conversation(
         uid=uid,
@@ -397,17 +406,7 @@ async def update_thread(
     if "metadata" in fields:
         if metadata is None:
             raise ValueError("对话 metadata 必须是对象")
-        thread_metadata = dict(metadata)
-        if "model" in thread_metadata:
-            raise ValueError("会话模型必须使用 metadata.model_spec")
-        model = thread_metadata.get("model_spec")
-        if model is None or model == "":
-            thread_metadata.pop("model_spec", None)
-        elif not isinstance(model, str):
-            raise ValueError("所选模型必须是字符串")
-        else:
-            resolved = await get_enabled_model(db, model, category="chat")
-            thread_metadata["model_spec"] = resolved.model_ref
+        thread_metadata = await _normalize_thread_metadata(db, metadata)
         for key in _SYSTEM_THREAD_METADATA_KEYS:
             if key in existing_metadata:
                 thread_metadata[key] = existing_metadata[key]
@@ -598,13 +597,16 @@ def _decode_cursor(cursor: str) -> tuple[datetime, int, datetime | None]:
 
 
 async def _build_agent_runtime(
-    agent_slug: str,
+    agent_slug: str | None,
     user: User,
     thread_id: str | None,
     db: AsyncSession,
+    run_id: str,
+    request_id: str,
     model_spec: str,
+    created_by_run_id: str | None = None,
     run_type: str = "chat",
-) -> tuple[Agent, BaseAgent, str]:
+) -> tuple[Conversation, Agent, BaseAgent, BaseContext]:
     """按角色 slug 读取数据库属性，并为本次 Run 创建执行实例。"""
     agent_repo = AgentRepository(db)
     conv_repo = ConversationRepository(db)
@@ -612,16 +614,20 @@ async def _build_agent_runtime(
     if not thread_id:
         raise ValueError("当前会话不存在")
 
-    current_thread = await conv_repo.get_conversation_by_thread_id_for_user(
-        thread_id=thread_id,
-        user_id=str(user.uid),
-    )
-
-    if not current_thread:
-        raise ValueError("当前会话不存在")
-
+    if run_type == "resume":
+        current_thread = await _require_thread(conv_repo, str(user.uid), thread_id)
+    else:
+        current_thread = await conv_repo.get_conversation_by_thread_id_for_user(
+            thread_id=thread_id, user_id=str(user.uid),
+        )
+        if current_thread is None:
+            raise ValueError("当前会话不存在")
+    if agent_slug is None and run_type == "resume":
+        agent_slug = str(current_thread.agent_id)
     if not agent_slug:
         raise ValueError("未配置agent")
+    if current_thread.agent_id != agent_slug:
+        raise ValueError(f"当前会话未绑定智能体：{agent_slug}")
 
     agent_record = await agent_repo.get_by_slug_for_run_type(
         slug=agent_slug, run_type=run_type
@@ -638,71 +644,16 @@ async def _build_agent_runtime(
     if agent_record.role != expected_role or agent_record.backend_id != expected_backend:
         raise ValueError(f"Agent 角色或 backend 配置不一致：{agent_record.slug}")
 
-    context_config = agent_record.agent_config if agent_record.agent_config is not None else {}
-    if not isinstance(context_config, dict):
-        raise ValueError("Agent Context 配置必须是字典")
-    if {"uid", "run_id", "thread_id", "request_id", "created_by_run_id", "parent_thread_id"} & context_config.keys():
-        raise ValueError("Agent 预设配置不能包含 Run 身份")
-    json.dumps(context_config, allow_nan=False)
-    config_fields = (
-        {item.name for item in fields(agent_class.agent_context)} - {"model", "provider_id"}
-    ) | {"model_spec"}
-    unknown_fields = context_config.keys() - config_fields
-    if unknown_fields:
-        raise ValueError(f"未知 Agent Context 参数：{', '.join(sorted(unknown_fields))}")
-
-    if not isinstance(model_spec, str) or not model_spec:
-        raise ValueError("当前运行未指定模型")
-    agent_instance = agent_class()
-
-    return agent_record, agent_instance, model_spec
-
-
-async def _build_agent_runtime_context(
-    uid: str,
-    run_id: str,
-    thread_id: str,
-    request_id: str,
-    model_spec: str,
-    defaults: dict[str, Any] | None = None,
-    created_by_run_id: str | None = None,
-):
-    """复制 SQL 默认配置，仅将 Run 模型快照拆为供应商和纯模型 ID。"""
-    agent_runtime_context = copy.deepcopy(dict(defaults)) if defaults else {}
-    agent_runtime_context.pop("model_spec", None)
-    provider_id, model_id = model_spec.split(":", 1)
-
-    # 根据当前用户的传递内容填填充上下文
-    agent_runtime_context.update(
-        {
-            "uid": uid,
-            "run_id": run_id,
-            "thread_id": thread_id,
-            "request_id": request_id,
-            "provider_id": provider_id,
-            "model": model_id,
-        }
-    )
-    if created_by_run_id:
-        agent_runtime_context["created_by_run_id"] = created_by_run_id
-    return agent_runtime_context
-
-
-async def _check_conv_status(
-    *, conv_repo: ConversationRepository, thread_id: str, uid: str, agent_item: Agent
-) -> Conversation:
-    """确保当前的conv存在"""
-    # FIXME: run 只能使用已经创建且属于当前用户的 Conversation。
-    current_conv = await conv_repo.get_conversation_by_thread_id_for_user(
+    context = agent_class.agent_context.from_run(
+        uid=str(user.uid),
         thread_id=thread_id,
-        user_id=uid,
+        run_id=run_id,
+        request_id=request_id,
+        model_spec=model_spec,
+        defaults=agent_record.agent_config,
+        created_by_run_id=created_by_run_id,
     )
-    if not current_conv:
-        raise ValueError(f"当前会话不存在：{thread_id}")
-    if current_conv.agent_id != agent_item.slug:
-        raise ValueError(f"当前会话未绑定智能体：{agent_item.slug}")
-
-    return current_conv
+    return current_thread, agent_record, agent_class(), context
 
 
 def _make_stream_msg_key(
@@ -1172,22 +1123,11 @@ async def save_message_from_langgraph_state(
     run_id: str,
     worker_id: str,
     context,
-    agent_instance: BaseAgent,
+    checkpoint: StateSnapshot,
     db: AsyncSession,
     interrupt_chunks: list[bytes] | None = None,
 ) -> str | None:
-    """读取当前 checkpoint，并按 Message type 持久化运行结果。"""
-
-    # 获取上下文
-    graph = await agent_instance.get_agent(context)
-    checkpoint = await graph.aget_state(
-        {
-            "configurable": {
-                "thread_id": thread_id,
-                "uid": context.uid,
-            }
-        }
-    )
+    """按本次执行的 checkpoint 持久化消息和中断。"""
 
     agent_run_repo = AgentRunRepository(db)
     await agent_run_repo.lock_for_output_update(run_id, worker_id=worker_id)
@@ -1328,23 +1268,12 @@ def _reslove_agent_interrupt(agent_state) -> Any | None:
 # FIXEME: interrupt 只从 checkpoint StateSnapshot.interrupts 判断。
 async def check_agent_interrupt_handler(
     *,
-    agent_instance: BaseAgent,
+    checkpoint: StateSnapshot,
     runtime_metadata,
     chunk_iterator,
     context,
 ) -> AsyncIterator[bytes]:
-
-    # 此处封装下state的获取逻辑，可能涉及到多个interrupt工具
-    graph = await agent_instance.get_agent(context)
-    agent_state = await graph.aget_state(
-        {
-            "configurable": {
-                "thread_id": context.thread_id,
-                "uid": context.uid,
-            }
-        }
-    )
-    if interrupt_value := _reslove_agent_interrupt(agent_state):
+    if interrupt_value := _reslove_agent_interrupt(checkpoint):
         pending_interrupt = build_agent_interrupt_message(
             interrupt_value,
             thread_id=context.thread_id,
@@ -1546,12 +1475,8 @@ async def stream_agent_response(
     执行期间不重新读取或热更新 Agent 配置。
     """
 
-    if not thread_id:
-        thread_id = str(uuid.uuid4())
-    runtime_metadata = dict(runtime_metadata or {})
-    run_id = str(runtime_metadata["run_id"])
-    if not runtime_metadata.get("request_id"):
-        runtime_metadata["request_id"] = str(uuid.uuid4())
+    runtime_metadata = dict(runtime_metadata)
+    run_id = runtime_metadata["run_id"]
 
     def make_agent_stream_event(
         status: str | None = None,
@@ -1582,12 +1507,15 @@ async def stream_agent_response(
     image_content = thread_input_message.image_content
     human_msg: HumanMessage = thread_input_message.langchain_msg
     async with _scoped_session(db) as session:
-        agent_item, agent_instance, model_spec = await _build_agent_runtime(
+        conversation, agent_item, agent_instance, agent_context = await _build_agent_runtime(
             agent_slug=agent_slug,
             user=current_user,
             thread_id=thread_id,
             db=session,
             run_type=runtime_metadata.get("run_type", "chat"),
+            run_id=run_id,
+            request_id=runtime_metadata["request_id"],
+            created_by_run_id=runtime_metadata.get("created_by_run_id"),
             model_spec=runtime_metadata["model_spec"],
         )
         runtime_metadata.update(
@@ -1599,23 +1527,6 @@ async def stream_agent_response(
                 "has_image": bool(image_content),
             }
         )
-        conversation = await _check_conv_status(
-            conv_repo=ConversationRepository(session),
-            thread_id=thread_id,
-            uid=current_user.uid,
-            agent_item=agent_item,
-        )
-    agent_runtime_context = await _build_agent_runtime_context(
-        uid=current_user.uid,  # ty:ignore[invalid-argument-type]
-        run_id=run_id,
-        thread_id=thread_id,
-        request_id=runtime_metadata["request_id"],
-        model_spec=model_spec,
-        defaults=agent_item.agent_config,
-        created_by_run_id=runtime_metadata.get("created_by_run_id"),
-    )
-    agent_context = agent_instance.agent_context()
-    agent_context.update_context(agent_runtime_context)
     accumulated_msg: list[str] = []
     # 执行期间每条消息/lifecycle 边界独立提交审计短事务。
     model_audit = _build_model_message_audit_collector(
@@ -1626,7 +1537,9 @@ async def stream_agent_response(
     )
     tool_audit = _build_tool_message_audit_collector(model_audit)
 
+    graph = None
     try:
+        graph = await agent_instance.get_agent(agent_context)
         attachment_file_ids = thread_input_message.msg_metadata.get(
             "attachment_file_ids", []
         )
@@ -1648,7 +1561,9 @@ async def stream_agent_response(
         )
         stream_events = agent_instance.stream_messages_with_event(
             [human_msg],
-            runtime_context=agent_runtime_context,
+            runtime_context=agent_context,
+            graph=graph,
+            include_checkpoint=False,
             **langfuse_config,
         )
         async for chunk in _stream_agent_event_chunks(
@@ -1663,10 +1578,10 @@ async def stream_agent_response(
         ):
             yield chunk
 
-        # 打断系统，interrupt 隶属于 正常的异常
+        checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
         interrupt_chunks: list[bytes] = []
         async for interrupt_chunk in check_agent_interrupt_handler(
-            agent_instance=agent_instance,
+            checkpoint=checkpoint,
             runtime_metadata=runtime_metadata,
             chunk_iterator=make_agent_stream_event,
             context=agent_context,
@@ -1681,7 +1596,7 @@ async def stream_agent_response(
                     run_id=runtime_metadata.get("run_id"),
                     worker_id=runtime_metadata["worker_id"],
                     context=agent_context,
-                    agent_instance=agent_instance,
+                    checkpoint=checkpoint,
                     db=session,
                     interrupt_chunks=interrupt_chunks,
                 )
@@ -1709,10 +1624,11 @@ async def stream_agent_response(
         logger.warning("Agent stream 已取消：保存部分输出")
         full_msg = AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None
         async with postgres_manager.get_async_session_context() as new_db:
-            if agent_instance is not None and agent_context is not None:
+            if graph is not None:
+                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
                 await save_message_from_langgraph_state(
                     thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, agent_instance=agent_instance, db=new_db,
+                    context=agent_context, checkpoint=checkpoint, db=new_db,
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
@@ -1736,10 +1652,11 @@ async def stream_agent_response(
         full_msg = AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None
 
         async with postgres_manager.get_async_session_context() as new_db:
-            if agent_instance is not None and agent_context is not None:
+            if graph is not None:
+                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
                 await save_message_from_langgraph_state(
                     thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, agent_instance=agent_instance, db=new_db,
+                    context=agent_context, checkpoint=checkpoint, db=new_db,
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
@@ -1773,7 +1690,7 @@ async def resume_agent_response(
     runtime_metadata = dict(runtime_metadata or {})
     run_id = runtime_metadata.get("run_id")
     accumulated_msg: list[str] = []
-    agent_instance = agent_context = model_audit = None
+    graph = agent_context = model_audit = None
 
     def make_agent_resume_event(
         status: str | None = None,
@@ -1805,17 +1722,14 @@ async def resume_agent_response(
         if not isinstance(resume_input, dict) or not resume_input:
             raise ValueError("Resume Run 缺少回答字典")
         async with _scoped_session(db) as session:
-            conversation = await _require_thread(
-                conversations=ConversationRepository(session),
-                thread_id=thread_id,
-                uid=current_user.uid,
-            )
-            agent_item, agent_instance, model_spec = await _build_agent_runtime(
-                agent_slug=runtime_metadata.get("agent_slug") or "LeaderAgent",
+            conversation, agent_item, agent_instance, agent_context = await _build_agent_runtime(
+                agent_slug=runtime_metadata.get("agent_slug"),
                 user=current_user,
                 thread_id=thread_id,
                 db=session,
                 run_type="resume",
+                run_id=run_id,
+                request_id=runtime_metadata["request_id"],
                 model_spec=runtime_metadata["model_spec"],
             )
         model_audit = _build_model_message_audit_collector(
@@ -1826,26 +1740,14 @@ async def resume_agent_response(
         )
         tool_audit = _build_tool_message_audit_collector(model_audit)
         runtime_metadata.update({"thread_id": thread_id, "uid": current_user.uid})
-        agent_runtime_context = await _build_agent_runtime_context(
-            uid=current_user.uid,
-            run_id=run_id,
-            thread_id=thread_id,
-            request_id=runtime_metadata["request_id"],
-            model_spec=model_spec,
-            defaults=agent_item.agent_config,
-        )
-        agent_context = agent_instance.agent_context()
-        agent_context.update_context(agent_runtime_context)
         graph = await agent_instance.get_agent(agent_context)
-        checkpoint = await graph.aget_state(
-            {"configurable": {"thread_id": thread_id, "uid": current_user.uid}}
-        )
+        checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
         if _reslove_agent_interrupt(checkpoint) is None:
             raise ValueError("当前 checkpoint 没有待恢复中断")
         langfuse_config = with_langfuse_config(
             user_id=str(current_user.uid),
             conversation_id=thread_id,
-            agent_id=str(runtime_metadata.get("agent_slug") or "LeaderAgent"),
+            agent_id=str(agent_item.slug),
             user_message_id=str(runtime_metadata["request_id"]),
             message_type="resume",
             attachment_count=0,
@@ -1857,7 +1759,9 @@ async def resume_agent_response(
         )
         stream_events = agent_instance.stream_message_by_resume(
             Command(resume=resume_input),
-            runtime_context=agent_runtime_context,
+            runtime_context=agent_context,
+            graph=graph,
+            include_checkpoint=False,
             **langfuse_config,
         )
         async for chunk in _stream_agent_event_chunks(
@@ -1872,10 +1776,11 @@ async def resume_agent_response(
         ):
             yield chunk
 
+        checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
         interrupt_chunks = [
             chunk
             async for chunk in check_agent_interrupt_handler(
-                agent_instance=agent_instance,
+                checkpoint=checkpoint,
                 runtime_metadata=runtime_metadata,
                 chunk_iterator=make_agent_resume_event,
                 context=agent_context,
@@ -1888,7 +1793,7 @@ async def resume_agent_response(
                     run_id=run_id,
                     worker_id=runtime_metadata["worker_id"],
                     context=agent_context,
-                    agent_instance=agent_instance,
+                    checkpoint=checkpoint,
                     db=session,
                     interrupt_chunks=interrupt_chunks,
                 )
@@ -1913,10 +1818,11 @@ async def resume_agent_response(
     except asyncio.CancelledError:
         logger.warning("Agent Resume stream 已取消：保存部分输出")
         async with postgres_manager.get_async_session_context() as new_db:
-            if agent_instance is not None and agent_context is not None:
+            if graph is not None:
+                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
                 await save_message_from_langgraph_state(
                     thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, agent_instance=agent_instance, db=new_db,
+                    context=agent_context, checkpoint=checkpoint, db=new_db,
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
@@ -1936,10 +1842,11 @@ async def resume_agent_response(
         logger.exception(f"Error during resume: {exc}")
 
         async with postgres_manager.get_async_session_context() as new_db:
-            if agent_instance is not None and agent_context is not None:
+            if graph is not None:
+                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
                 await save_message_from_langgraph_state(
                     thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, agent_instance=agent_instance, db=new_db,
+                    context=agent_context, checkpoint=checkpoint, db=new_db,
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
