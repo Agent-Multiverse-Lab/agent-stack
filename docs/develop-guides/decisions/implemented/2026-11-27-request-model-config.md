@@ -19,6 +19,8 @@ Owner：请求 Service、数据库模型、Agent Context 与模型构造
 - Worker 开始执行时读取 SQL 角色配置，将它与 Run 身份、模型快照合成该角色的 Context。
   同一次执行的流输出、中断检查和消息持久化共用这份 Context 和同一张图，
   首次接收请求时冻结的配置范围仍是模型。
+- 聊天和恢复事件流以 `("agent_checkpoint", snapshot)` 结束。Thread 服务使用这个快照判断中断并保存消息。
+  流在发送结束标志前异常退出或被取消时，服务读取最近的 checkpoint 保存部分输出。
 - Context 保留 `model`，值为模型 ID；独立 `provider_id` 参与供应商查询和模型构造。
 - 旧 JSON 模型键一次性迁移。无新配置的旧 Request 清理，关联的未执行排队输入取消；
   会话、Run 和历史执行消息保留。运行时只读取新字段。

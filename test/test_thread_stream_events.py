@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
-from langgraph.types import Command
+from langgraph.types import Command, StateSnapshot
 
 from backend.service import thread_service
 from backend.agents.base_context import BaseContext
@@ -30,6 +30,10 @@ class FakeAgent:
     def __init__(self, events=(), error: Exception | None = None) -> None:
         self.events = events
         self.error = error
+        self.final_snapshot = StateSnapshot(
+            values={}, next=(), config={}, metadata=None, created_at=None,
+            parent_config=None, tasks=(), interrupts=(),
+        )
 
     async def stream_messages_with_event(self, *_args, **_kwargs):
         self.runtime_context = _kwargs["runtime_context"]
@@ -37,6 +41,7 @@ class FakeAgent:
             raise self.error
         for event in self.events:
             yield event
+        yield "agent_checkpoint", self.final_snapshot
 
     async def stream_message_by_resume(self, resume_input, **_kwargs):
         self.resume_input = resume_input
@@ -45,6 +50,7 @@ class FakeAgent:
             raise self.error
         for event in self.events:
             yield event
+        yield "agent_checkpoint", self.final_snapshot
 
     async def get_agent(self, context):
         return SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(tasks=(SimpleNamespace(interrupts=(object(),)),))))
@@ -177,7 +183,10 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("dashscope", context.provider_id)
         self.assertEqual("qwen3.8-max", context.model)
 
-    async def collect_events(self, agent: FakeAgent, *, conversation_metadata=None, model_spec="dashscope:qwen3.8-max") -> list[dict]:
+    async def collect_events(
+        self, agent: FakeAgent, *, conversation_metadata=None,
+        model_spec="dashscope:qwen3.8-max", interrupt_handler=no_interrupt,
+    ) -> list[dict]:
         input_message = SimpleNamespace(
             content="hello",
             image_content=None,
@@ -197,7 +206,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch(
                 "backend.service.thread_service.check_agent_interrupt_handler",
-                new=no_interrupt,
+                new=interrupt_handler,
             ),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
             patch.object(thread_service, "save_partial_message", AsyncMock()),
@@ -488,6 +497,30 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         output = events[0]["event"]["stream_data"]["output"]
         self.assertEqual(output["update"]["messages"][0]["content"], "child result")
         self.assertEqual(events[-1]["status"], "finished")
+
+    async def test_stream_without_checkpoint_does_not_finish(self):
+        class IncompleteAgent(FakeAgent):
+            async def stream_messages_with_event(self, *_args, **_kwargs):
+                yield "messages", (AIMessageChunk(content="部分输出"), {})
+
+        events = await self.collect_events(IncompleteAgent())
+        self.assertEqual([event["status"] for event in events], ["loading", "error"])
+        self.assertIn("agent_checkpoint", events[-1]["error"])
+
+    async def test_error_after_checkpoint_saves_emitted_snapshot_without_another_read(self):
+        agent = FakeAgent()
+        graph = SimpleNamespace(aget_state=AsyncMock())
+        agent.get_agent = AsyncMock(return_value=graph)
+        interrupt_handler = Mock(side_effect=RuntimeError("interrupt check failed"))
+
+        events = await self.collect_events(agent, interrupt_handler=interrupt_handler)
+
+        self.assertEqual([event["status"] for event in events], ["error"])
+        self.assertIn("interrupt check failed", events[-1]["error"])
+        self.assertIs(interrupt_handler.call_args.kwargs["checkpoint"], agent.final_snapshot)
+        self.save_messages.assert_awaited_once()
+        self.assertIs(self.save_messages.await_args.kwargs["checkpoint"], agent.final_snapshot)
+        graph.aget_state.assert_not_awaited()
 
     async def test_agent_stream_error_yields_error_chunk(self) -> None:
         events = await self.collect_events(FakeAgent(error=RuntimeError("model failed")))

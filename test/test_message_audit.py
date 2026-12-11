@@ -306,20 +306,19 @@ async def _collect_chunks(
     model_audit=None,
     tool_audit=None,
 ) -> list[dict]:
-    from backend.service.thread_service import _stream_agent_event_chunks
-
     async def source():
         for event in events:
             yield event
+        yield "agent_checkpoint", SimpleNamespace(values={})
 
     chunks = []
-    async for chunk in _stream_agent_event_chunks(
+    async for chunk in thread_service._stream_agent_event_chunks(
         stream_events=source(),
         thread_id="thread-1",
         make_event=lambda status=None, content=None, **kwargs: json.dumps(
             {"status": status, "content": content}
         ).encode(),
-        accumulated_msg=[],
+        result=thread_service._AgentStreamResult(),
         model_audit=model_audit,
         tool_audit=tool_audit,
     ):

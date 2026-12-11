@@ -174,7 +174,6 @@ class BaseAgent:
         runtime_context: BaseContext | dict | None,
         *,
         graph: CompiledStateGraph | None = None,
-        include_checkpoint: bool = True,
         callbacks: list[Any] | None = None,
         metadata: dict[str, Any] | None = None,
         tags: list[str] | None = None,
@@ -200,8 +199,7 @@ class BaseAgent:
             async for event in self._stream_agent_events(stream_events, context=context):
                 yield event
 
-        if include_checkpoint:
-            yield "agent_checkpoint", await graph.aget_state(input_config)
+        yield "agent_checkpoint", await graph.aget_state(input_config)
 
     async def _stream_agent_events(self, stream_events, *, context: BaseContext | None = None):
         """统一转换 LangGraph v3 输出事件。"""

@@ -5,11 +5,13 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1372,12 +1374,41 @@ async def _persist_agent_state(run_id: str, worker_id: str, state: AgentStateDTO
         await session.commit()
 
 
+@dataclass
+class _AgentStreamResult:
+    text_parts: list[str] = field(default_factory=list)
+    checkpoint: StateSnapshot | None = None
+
+    def final_checkpoint(self) -> StateSnapshot:
+        if self.checkpoint is None:
+            raise RuntimeError("Agent 输出流缺少 agent_checkpoint 结束事件或快照")
+        return self.checkpoint
+
+
+async def _save_partial_stream_checkpoint(
+    *,
+    db: AsyncSession,
+    graph: CompiledStateGraph,
+    context: BaseContext,
+    result: _AgentStreamResult,
+    worker_id: str,
+) -> None:
+    """流异常或取消时，优先使用已收到的快照保存部分输出。"""
+    checkpoint = result.checkpoint
+    if checkpoint is None:
+        checkpoint = await graph.aget_state(build_agent_input_config(context))
+    await save_message_from_langgraph_state(
+        thread_id=context.thread_id, run_id=context.run_id, worker_id=worker_id,
+        context=context, checkpoint=checkpoint, db=db,
+    )
+
+
 async def _stream_agent_event_chunks(
     *,
     stream_events: AsyncIterator[Any],
     thread_id: str,
     make_event: Callable[..., bytes],
-    accumulated_msg: list[str],
+    result: _AgentStreamResult,
     model_audit: ModelMessageAuditCollector | None = None,
     tool_audit: ToolMessageAuditCollector | None = None,
     run_id: str | None = None,
@@ -1387,6 +1418,10 @@ async def _stream_agent_event_chunks(
     message_ids: dict[tuple[str, str], str] = {}
 
     async for method, payload in stream_events:
+        if method == "agent_checkpoint":
+            result.checkpoint = payload
+            return
+
         if method == "values":
             agent_state = _reslove_agent_state(payload)
             current_agent_state = _serialize_agent_state(agent_state)
@@ -1423,7 +1458,7 @@ async def _stream_agent_event_chunks(
 
         agent_msg, agent_metadata = payload
         if isinstance(agent_msg, dict) and agent_msg.get("event") == "message-start":
-            accumulated_msg.clear()
+            result.text_parts.clear()
         if model_audit is not None and _has_audit_stream_event(agent_metadata):
             await model_audit.consume(agent_msg, agent_metadata)
         standard_stream_events = _make_lc_message_to_standard(
@@ -1439,7 +1474,7 @@ async def _stream_agent_event_chunks(
                 else ""
             )
             if content:
-                accumulated_msg.append(content)
+                result.text_parts.append(content)
             yield make_event(
                 status="loading",
                 content=content,
@@ -1527,7 +1562,7 @@ async def stream_agent_response(
                 "has_image": bool(image_content),
             }
         )
-    accumulated_msg: list[str] = []
+    result = _AgentStreamResult()
     # 执行期间每条消息/lifecycle 边界独立提交审计短事务。
     model_audit = _build_model_message_audit_collector(
         runtime_metadata,
@@ -1563,14 +1598,13 @@ async def stream_agent_response(
             [human_msg],
             runtime_context=agent_context,
             graph=graph,
-            include_checkpoint=False,
             **langfuse_config,
         )
         async for chunk in _stream_agent_event_chunks(
             stream_events=stream_events,
             thread_id=thread_id,
             make_event=make_agent_stream_event,
-            accumulated_msg=accumulated_msg,
+            result=result,
             model_audit=model_audit,
             tool_audit=tool_audit,
             run_id=run_id,
@@ -1578,7 +1612,7 @@ async def stream_agent_response(
         ):
             yield chunk
 
-        checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
+        checkpoint = result.final_checkpoint()
         interrupt_chunks: list[bytes] = []
         async for interrupt_chunk in check_agent_interrupt_handler(
             checkpoint=checkpoint,
@@ -1622,13 +1656,12 @@ async def stream_agent_response(
     except asyncio.CancelledError:
         # 取消由 Worker 收敛终态，这里先把已经流出的部分输出落库。
         logger.warning("Agent stream 已取消：保存部分输出")
-        full_msg = AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None
+        full_msg = AIMessage(content="".join(result.text_parts)) if result.text_parts else None
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
-                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
-                await save_message_from_langgraph_state(
-                    thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, checkpoint=checkpoint, db=new_db,
+                await _save_partial_stream_checkpoint(
+                    db=new_db, graph=graph, context=agent_context, result=result,
+                    worker_id=runtime_metadata["worker_id"],
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
@@ -1649,14 +1682,13 @@ async def stream_agent_response(
 
         error_msg = f"Error streaming messages: {e}"
         error_type = "unexpected_error"
-        full_msg = AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None
+        full_msg = AIMessage(content="".join(result.text_parts)) if result.text_parts else None
 
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
-                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
-                await save_message_from_langgraph_state(
-                    thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, checkpoint=checkpoint, db=new_db,
+                await _save_partial_stream_checkpoint(
+                    db=new_db, graph=graph, context=agent_context, result=result,
+                    worker_id=runtime_metadata["worker_id"],
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
@@ -1689,7 +1721,7 @@ async def resume_agent_response(
 ) -> AsyncIterator[bytes]:
     runtime_metadata = dict(runtime_metadata or {})
     run_id = runtime_metadata.get("run_id")
-    accumulated_msg: list[str] = []
+    result = _AgentStreamResult()
     graph = agent_context = model_audit = None
 
     def make_agent_resume_event(
@@ -1761,14 +1793,13 @@ async def resume_agent_response(
             Command(resume=resume_input),
             runtime_context=agent_context,
             graph=graph,
-            include_checkpoint=False,
             **langfuse_config,
         )
         async for chunk in _stream_agent_event_chunks(
             stream_events=stream_events,
             thread_id=thread_id,
             make_event=make_agent_resume_event,
-            accumulated_msg=accumulated_msg,
+            result=result,
             model_audit=model_audit,
             tool_audit=tool_audit,
             run_id=run_id,
@@ -1776,7 +1807,7 @@ async def resume_agent_response(
         ):
             yield chunk
 
-        checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
+        checkpoint = result.final_checkpoint()
         interrupt_chunks = [
             chunk
             async for chunk in check_agent_interrupt_handler(
@@ -1819,16 +1850,15 @@ async def resume_agent_response(
         logger.warning("Agent Resume stream 已取消：保存部分输出")
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
-                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
-                await save_message_from_langgraph_state(
-                    thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, checkpoint=checkpoint, db=new_db,
+                await _save_partial_stream_checkpoint(
+                    db=new_db, graph=graph, context=agent_context, result=result,
+                    worker_id=runtime_metadata["worker_id"],
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
-                full_msg=AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None,
+                full_msg=AIMessage(content="".join(result.text_parts)) if result.text_parts else None,
                 operation_id=model_audit.last_operation_id if model_audit else None,
                 error_message="对话恢复已中断",
                 error_type="interrupted",
@@ -1843,16 +1873,15 @@ async def resume_agent_response(
 
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
-                checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
-                await save_message_from_langgraph_state(
-                    thread_id=thread_id, run_id=run_id, worker_id=runtime_metadata["worker_id"],
-                    context=agent_context, checkpoint=checkpoint, db=new_db,
+                await _save_partial_stream_checkpoint(
+                    db=new_db, graph=graph, context=agent_context, result=result,
+                    worker_id=runtime_metadata["worker_id"],
                 )
             await save_partial_message(
                 ConversationRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
-                full_msg=AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None,
+                full_msg=AIMessage(content="".join(result.text_parts)) if result.text_parts else None,
                 operation_id=model_audit.last_operation_id if model_audit else None,
                 error_message=f"Error during resume: {exc}",
                 error_type="resume_error",

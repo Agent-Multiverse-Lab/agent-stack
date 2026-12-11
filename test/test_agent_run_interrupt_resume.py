@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.types import StateSnapshot
 
 from backend.agents.base_context import BaseContext
 from backend.api.entities.agent import AgentRunCreateRequest
@@ -231,10 +232,12 @@ class FixtureAgent:
 
     async def stream_message_by_resume(self, command, runtime_context, **_kwargs):
         self.command = command
-        await self.graph.ainvoke(command, {"configurable": {
-            "thread_id": runtime_context.thread_id, "uid": runtime_context.uid}})
+        config = {"configurable": {"thread_id": runtime_context.thread_id, "uid": runtime_context.uid}}
+        await self.graph.ainvoke(command, config)
         yield "messages", ({"event": "message-start", "id": "resume-output"}, {})
         yield "messages", ({"event": "content-block-delta", "delta": {"type": "text-delta", "text": "已继续"}}, {})
+        self.final_snapshot = await self.graph.aget_state(config)
+        yield "agent_checkpoint", self.final_snapshot
 
 
 class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
@@ -305,7 +308,8 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         chunks = await self.consume(agent)
         self.assertEqual(chunks[-1]["status"], "finished")
         self.assertIs(agent.command.resume, ANSWERS)
-        state = await graph.aget_state(self.config)
+        state = agent.final_snapshot
+        self.assertIs(self.saved.await_args.kwargs["checkpoint"], state)
         self.assertFalse(state.interrupts)
         result = next(message for message in state.values["messages"] if isinstance(message, ToolMessage))
         self.assertEqual(result.tool_call_id, "ask-1")
@@ -361,10 +365,16 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
         from backend.service import thread_service
 
         order = []
+        snapshot = StateSnapshot(
+            values={}, next=(), config={}, metadata=None, created_at=None,
+            parent_config=None, tasks=(), interrupts=(),
+        )
+
         async def events(*_args, **_kwargs):
-            return
-            yield
+            yield "agent_checkpoint", snapshot
+
         async def handler(**kwargs):
+            self.assertIs(kwargs["checkpoint"], snapshot)
             order.append("detect")
             if interrupted:
                 yield kwargs["chunk_iterator"](
@@ -409,6 +419,8 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
                 chunks.append(json.loads(chunk))
                 order.append(chunks[-1]["status"])
         saved.assert_awaited_once()
+        self.assertIs(saved.await_args.kwargs["checkpoint"], snapshot)
+        graph.aget_state.assert_not_awaited()
         self.assertEqual(resolve.call_count, 0)
         self.assertEqual(len(saved.await_args.kwargs["interrupt_chunks"]), int(interrupted))
         return chunks, order

@@ -15,21 +15,23 @@ MODEL_SPEC = "test-provider:test-model"
 
 
 class _EventStream:
+    def __init__(self, events):
+        self.events = events
+
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *_args):
         return None
 
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        raise StopAsyncIteration
+    async def __aiter__(self):
+        for event in self.events:
+            yield event
 
 
 class _Graph:
-    def __init__(self) -> None:
+    def __init__(self, events=()) -> None:
+        self.events = events
         self.calls = []
         self.aget_state = AsyncMock(return_value=SimpleNamespace())
 
@@ -39,7 +41,7 @@ class _Graph:
 
     async def astream_events(self, *args, **kwargs):
         self.calls.append((args, kwargs))
-        return _EventStream()
+        return _EventStream(self.events)
 
 
 class _Agent(BaseAgent):
@@ -85,7 +87,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((context.thread_id, context.uid), ("existing", "user-1"))
         agent.get_agent.assert_awaited_once_with(context)
 
-    async def test_chat_and_resume_put_trace_values_in_runnable_config(self):
+    async def test_chat_and_resume_end_with_checkpoint_from_trace_config(self):
         callbacks = [object()]
         metadata = {"run_id": "run-1"}
         tags = ["chat", "LeaderAgent"]
@@ -95,7 +97,8 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             ("stream_message_by_resume", Command(resume={"answer": "yes"})),
         ):
             with self.subTest(method=method):
-                graph = _Graph()
+                values = {"messages": []}
+                graph = _Graph([{"method": "values", "params": {"data": values}}])
                 agent = _Agent(graph)
                 stream = getattr(agent, method)(
                     graph_input,
@@ -104,8 +107,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                     metadata=metadata,
                     tags=tags,
                 )
-                async for _ in stream:
-                    pass
+                events = [event async for event in stream]
+                self.assertEqual([kind for kind, _ in events], ["values", "agent_checkpoint"])
+                self.assertIs(events[-1][1], graph.aget_state.return_value)
 
                 config = graph.calls[0][1]["config"]
                 self.assertEqual(
@@ -164,6 +168,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(thread_service, "save_message_from_langgraph_state", AsyncMock(return_value=None)) as persist,
             patch.object(
+                thread_service, "_reslove_agent_interrupt", wraps=thread_service._reslove_agent_interrupt,
+            ) as interrupt,
+            patch.object(
                 thread_service,
                 "with_langfuse_config",
                 return_value=langfuse_config,
@@ -192,8 +199,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(langfuse_config, {
             key: graph.calls[0][1]["config"][key] for key in langfuse_config
         })
-        checkpoint_config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
-        graph.aget_state.assert_awaited_once_with(checkpoint_config)
+        graph.aget_state.assert_awaited_once_with(graph.calls[0][1]["config"])
+        interrupt.assert_called_once()
+        self.assertIs(interrupt.call_args.args[0], graph.aget_state.return_value)
         persist.assert_awaited_once()
         self.assertIs(context, persist.await_args.kwargs["context"])
         self.assertIs(graph.aget_state.return_value, persist.await_args.kwargs["checkpoint"])
@@ -233,6 +241,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(thread_service, "save_message_from_langgraph_state", AsyncMock(return_value=None)) as persist,
             patch.object(
+                thread_service, "_reslove_agent_interrupt", wraps=thread_service._reslove_agent_interrupt,
+            ) as interrupt,
+            patch.object(
                 thread_service,
                 "with_langfuse_config",
                 return_value=langfuse_config,
@@ -263,7 +274,13 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             key: graph.calls[0][1]["config"][key] for key in langfuse_config
         })
         checkpoint_config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
-        self.assertEqual(graph.aget_state.await_args_list, [call(checkpoint_config), call(checkpoint_config)])
+        self.assertEqual(
+            graph.aget_state.await_args_list,
+            [call(checkpoint_config), call(graph.calls[0][1]["config"])],
+        )
+        self.assertEqual(interrupt.call_count, 2)
+        self.assertIs(interrupt.call_args_list[0].args[0], interrupted)
+        self.assertIs(interrupt.call_args_list[1].args[0], completed)
         persist.assert_awaited_once()
         self.assertIs(context, persist.await_args.kwargs["context"])
         self.assertIs(completed, persist.await_args.kwargs["checkpoint"])
