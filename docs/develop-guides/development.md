@@ -41,9 +41,9 @@ uv run --no-sync python -m backend.sandbox.main
 
 ### Docker 执行后端
 
-本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像，沙箱服务运行命令时不会拉取镜像。默认镜像带有 Bash 和 GNU coreutils，自定义镜像也需提供 `/usr/bin/timeout`、`/bin/bash`、`head` 和 `cat`。
+本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像。默认镜像带有 Bash 和 GNU coreutils，自定义镜像也需提供 `/bin/sleep infinity`、`/usr/bin/timeout`、`/bin/bash`、`head` 和 `cat`。
 
-源码启动时设置 `SANDBOX_PROVIDER=docker`，使用前面的沙箱服务启动命令。默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
+源码启动时为 Agent Worker 和沙箱服务设置 `SANDBOX_PROVIDER=docker`。沙箱服务默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
 
 Compose 默认使用 Cube。使用支持 `!override` 的 Compose，显式加载 [Docker 覆盖文件](../../docker-compose.sandbox-docker.yml) 切换后端。先在 `.env` 填写共享密钥，再执行以下命令。
 
@@ -55,12 +55,13 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d 
 - 生产部署使用 `docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sandbox-docker.yml up -d --build api agent-worker sandbox-service`。切换前待原队列任务结束，同一队列只运行一个沙箱服务进程。
 - 覆盖文件默认沿用 `CUBE_HOST_SAVE_DIR` 共享目录。配置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 时三个应用进程一起切换目录。保持原路径可直接使用已有文件。请提前准备使用到的 `skills` 子目录，Compose 将其只读挂载。自定义 `SANDBOX_DOCKER_IMAGE` 时预先拉取对应镜像。
 - 只有沙箱服务连接 Docker 套接字，此权限可控制宿主机的 Docker Engine。请将服务部署在可信执行节点上。命令容器禁网、根文件系统只读，`/tmp` 为临时目录，`/skill` 只读，`/workspace` 的修改跨命令保留。容器使用沙箱服务的 UID 和 GID，请确认共享目录权限。
-- 每次调用结束后服务请求删除容器。若服务异常退出或守护进程不可达，使用 `docker ps -a --filter label=agent-stack.sandbox=command` 检查遗留容器，确认所属任务已经结束后再清理。
+- 在同一 Run 的两次 `execute` 中，先写入 `/tmp/data.csv`，再读回或复制到 `/workspace/outputs`。下一次 Run 拥有独立的 `/tmp`，仍能读取已经保存的产物。
+- Run 提交终态后，Worker 经沙箱队列发出回收通知。遗漏通知时，沙箱服务在启动时和之后每 30 秒巡检一次，核对数据库终态后回收容器。可使用 `docker ps -a --filter label=agent-stack.run_id=<run_id>` 查询对应容器。升级前已有的旧容器可以用 `docker ps -a --filter label=agent-stack.sandbox=command` 单独检查。
 
-本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试，检查工作区写入、技能目录只读和非零退出码。
+本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试。将 `SANDBOX_TEST_POSTGRES_URL` 设为测试 PostgreSQL 的 SQLAlchemy asyncpg 连接串后，还会运行 Worker 在提交终态后崩溃的测试。该测试在独立的临时 schema 中运行。
 
 ```bash
-RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/test_sandbox_docker.py -k real_engine
+RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m unittest discover -s test -p test_sandbox_docker.py
 ```
 
 ### 从旧版 Compose 升级

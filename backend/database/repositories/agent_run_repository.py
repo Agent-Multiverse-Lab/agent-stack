@@ -75,6 +75,12 @@ class AgentRunRepository:
         )
         return result.scalar_one_or_none()
 
+    async def terminal_run_ids(self, run_ids: Sequence[str]) -> set[str]:
+        result = await self.session.scalars(
+            select(AgentRun.id).where(AgentRun.id.in_(run_ids), AgentRun.agent_status.in_(AGENT_RUN_TERMINAL_STATUSES))
+        )
+        return set(result)
+
     async def get_run_by_request_id(self, request_id: str) -> AgentRun | None:
         """按 request_id 查询已有 Agent Run，用于创建幂等校验。"""
         if not request_id:

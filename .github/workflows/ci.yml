@@ -17,6 +17,14 @@ jobs:
   backend:
     name: Backend
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: sandbox-test
+        ports:
+          - 5432/tcp
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -36,6 +44,13 @@ jobs:
           uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
           uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
           uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
+      - name: Test Docker sandbox lifecycle
+        env:
+          RUN_DOCKER_SANDBOX_TEST: '1'
+          SANDBOX_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          docker pull python:3.13-slim
+          uv run --no-sync python -m unittest discover -s test -p test_sandbox_docker.py
       - name: Check patch whitespace
         run: git diff --check HEAD^ HEAD
 

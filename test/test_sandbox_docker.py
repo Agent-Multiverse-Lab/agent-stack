@@ -1,7 +1,8 @@
-"""通过 Docker Engine 的 HTTP 边界验证命令生命周期，无需本机守护进程。"""
+"""以 Docker Engine HTTP 接口验证 Run 容器的创建、执行和回收。"""
 
 import asyncio
 import json
+import multiprocessing
 import os
 import runpy
 import struct
@@ -9,193 +10,301 @@ import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.schema import CreateSchema, DropSchema
 
+from backend.configs import config
+from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall
+from backend.database.repositories import AgentRunRepository
 from backend.sandbox import service, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
-from backend.sandbox.providers.docker.provider import DockerProvider
+from backend.sandbox.providers.docker.provider import RUN_LABEL, SCOPE_LABEL, DockerProvider
 from backend.sandbox.providers.factory import create_provider
-from backend.configs import config
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
 
-CID = "a" * 64
+
+def finish_run_and_crash(url, schema, run_id, owner):
+    """子进程提交真实事务，刚进入投递函数便退出。"""
+    from backend.worker import lease
+
+    async def crash_before_enqueue(_run_id):
+        os._exit(73)
+
+    async def finish():
+        engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        with patch.object(lease.postgres_manager, "get_async_session_context", sessions.begin), patch.object(
+            lease, "enqueue_sandbox_release", crash_before_enqueue
+        ):
+            await lease.set_run_terminal(run_id, status="completed", worker_id=owner)
+
+    asyncio.run(finish())
 
 
 def frame(data, stream=1):
     return struct.pack(">B3xI", stream, len(data)) + data
 
 
+class Engine:
+    def __init__(self):
+        self.containers = {}
+        self.commands = {}
+        self.next_id = 1
+        self.calls = []
+        self.logs = frame(b"out\n") + frame(b"err", 2)
+
+    def new_id(self):
+        result = f"{self.next_id:064x}"
+        self.next_id += 1
+        return result
+
+    def create(self, name, spec):
+        cid = self.new_id()
+        self.containers[cid] = {
+            "Id": cid, "Name": f"/{name}", "Config": spec, "State": {"Status": "created"},
+            "Mounts": [
+                {"Destination": m["Target"], "Source": m["Source"], "RW": not m["ReadOnly"], "Type": m["Type"]}
+                for m in spec["HostConfig"]["Mounts"]
+            ],
+        }
+        return cid
+
+    async def handle(self, request):
+        path = request.url.path.removeprefix("/v1.45/").split("/")
+        self.calls.append((request.method, "/".join(path)))
+        if path == ["containers", "create"]:
+            name = request.url.params["name"]
+            if any(c["Name"] == f"/{name}" for c in self.containers.values()):
+                return httpx.Response(409)
+            return httpx.Response(201, json={"Id": self.create(name, json.loads(request.content))})
+        if path == ["containers", "json"]:
+            assert request.url.params["all"] == "1"
+            filters = json.loads(request.url.params["filters"])["label"]
+            summaries = []
+            for c in self.containers.values():
+                labels = c["Config"]["Labels"]
+                values = set(labels) | {f"{k}={v}" for k, v in labels.items()}
+                if set(filters) <= values:
+                    summaries.append({"Id": c["Id"], "Names": [c["Name"]], "Labels": labels})
+            return httpx.Response(200, json=summaries)
+        if path[0] == "exec":
+            cmd = self.commands[path[1]]
+            if path[2] == "start":
+                assert json.loads(request.content) == {"Detach": False, "Tty": False}
+                cmd["started"] = True
+                return httpx.Response(200, content=self.logs)
+            assert path[2] == "json" and cmd["started"]
+            return httpx.Response(200, json={"Running": False, "ExitCode": 7})
+        assert path[0] == "containers"
+        c = next((c for c in self.containers.values() if path[1] in {c["Id"], c["Name"][1:]}), None)
+        if c is None:
+            return httpx.Response(404)
+        if request.method == "DELETE":
+            assert request.url.params["force"] == "1"
+            del self.containers[c["Id"]]
+            return httpx.Response(204)
+        if path[2] == "json":
+            return httpx.Response(200, json=c)
+        if path[2] == "start":
+            c["State"]["Status"] = "running"
+            return httpx.Response(204)
+        assert path[2] == "exec" and c["State"]["Status"] == "running"
+        eid = self.new_id()
+        self.commands[eid] = {"container": c["Id"], "spec": json.loads(request.content), "started": False}
+        return httpx.Response(201, json={"Id": eid})
+
+
 class DockerSandboxTest(IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for key, value in {
-            "save_dir": str(self.root),
-            "sandbox_provider": "docker",
-            "sandbox_docker_host_save_dir": "/host/shared",
-            "sandbox_docker_image": "python:3.13-slim",
-            "sandbox_docker_socket": "/var/run/docker.sock",
-            "sandbox_execute_timeout_seconds": 12,
-            "cube_template_id": "",
+            "save_dir": str(self.root), "sandbox_provider": "docker",
+            "sandbox_docker_host_save_dir": "/host/shared", "sandbox_docker_image": "python:3.13-slim",
+            "sandbox_execute_timeout_seconds": 12, "cube_template_id": "",
         }.items():
             self.enterContext(patch.object(config, key, value))
-        self.calls = []
-        self.status = 201
-        self.cid = CID
-        self.fail_wait = False
-        self.started = asyncio.Event()
-        self.resume = asyncio.Event()
-        self.resume.set()
-        self.logs = frame(b"out\n") + frame(b"err", 2)
-        self.client = DockerClient(config.sandbox_docker_socket, transport=httpx.MockTransport(self.handle))
-        self.addAsyncCleanup(self.client.close)
+        self.engine = Engine()
+        self.client = DockerClient("/test.sock", transport=httpx.MockTransport(self.engine.handle))
         self.provider = DockerProvider(client=self.client)
-        self.req = ExecutionRequest(command_id="a" * 32, run_id="run", owner="worker", uid="alice", thread_id="t1", skill_dir="tool", command="echo '$USER'", timeout=99)
+        self.addAsyncCleanup(self.provider.shutdown_async)
+        self.req = ExecutionRequest(command_id="a" * 32, run_id="r1", owner="worker", uid="alice", thread_id="t1",
+                                    skill_dir="tool", command="echo '$USER'", timeout=99)
+        self.authorize_from_db = service._authorized
         self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
-        self.claim = AsyncMock(side_effect=lambda: self.calls.append("claim"))
-
-    async def handle(self, request):
-        path = request.url.path
-        if path.endswith("/create"):
-            self.calls.append("create")
-            self.name = request.url.params["name"]
-            self.spec = json.loads(request.content)
-            self.started.set()
-            await self.resume.wait()
-            if self.status == 0:
-                raise httpx.ReadError("lost")
-            return httpx.Response(self.status, json={"Id": self.cid})
-        if request.method == "DELETE":
-            self.calls.append("remove")
-            self.removed = path.split("/")[-1]
-            self.assertEqual(dict(request.url.params), {"force": "1", "v": "1"})
-            return httpx.Response(204)
-        self.assertTrue(path.startswith(f"/v1.45/containers/{CID}/"))
-        action = path.split("/")[-1]
-        self.calls.append(action)
-        if action == "start":
-            return httpx.Response(204)
-        if action == "wait":
-            if self.fail_wait:
-                raise httpx.ReadTimeout("lost")
-            return httpx.Response(200, json={"StatusCode": 7})
-        self.assertEqual(action, "logs")
-        return httpx.Response(200, content=self.logs)
+        self.claim = AsyncMock()
+        self.locks = {}
 
     async def execute(self):
-        return await service.execute(self.req, provider=self.provider, locks={}, claim=self.claim)
+        return await service.execute(self.req, provider=self.provider, locks=self.locks, claim=self.claim)
 
-    async def test_prepare_claim_run_and_remove(self):
-        result = await self.execute()
-        self.assertEqual(self.calls, ["create", "claim", "start", "wait", "logs", "remove"])
-        self.assertEqual(self.removed, CID)
-        self.assertEqual(self.auth.await_count, 2)
-        self.assertEqual(result, dict(command_id=self.req.command_id, output="out\nerr", exit_code=7, truncated=False))
-        self.assertEqual(self.spec["Cmd"][-1], self.req.command)
-        self.assertIn("12s", self.spec["Cmd"])
-        self.assertEqual(self.spec["WorkingDir"], "/workspace")
-        host = self.spec["HostConfig"]
+    def use_real_engine(self, *run_ids):
+        with patch.object(config, "sandbox_docker_host_save_dir", str(self.root)), patch.object(
+            config, "sandbox_docker_socket", os.getenv("SANDBOX_DOCKER_SOCKET", "/var/run/docker.sock")
+        ):
+            self.provider = DockerProvider()
+        self.addAsyncCleanup(self.provider.shutdown_async)
+
+        async def cleanup():
+            for rid in run_ids:
+                for cid in (await self.provider.run_containers(rid)).values():
+                    await self.provider.client.remove(cid)
+        self.addAsyncCleanup(cleanup)
+
+    async def test_two_execs_one_container_next_run_new_container(self):
+        first = await self.execute()
+        self.req.command_id = "b" * 32
+        self.req.command = "pwd"
+        await self.execute()
+        self.req.run_id = "r2"
+        await self.execute()
+        c1, c2 = self.engine.containers
+        self.assertEqual([c["container"] for c in self.engine.commands.values()], [c1, c1, c2])
+        calls = [c["spec"] for c in self.engine.commands.values()]
+        self.assertEqual([x["Cmd"][-1] for x in calls], ["echo '$USER'", "pwd", "pwd"])
+        self.assertIn("12s", calls[0]["Cmd"])
+        self.assertEqual(self.auth.await_count, 6)
+        self.assertEqual(self.claim.await_count, 3)
+        self.assertEqual(first, dict(command_id="a" * 32, output="out\nerr", exit_code=7, truncated=False))
+        c = self.engine.containers[c1]
+        self.assertEqual(c["Name"], "/agent-stack-run-r1")
+        self.assertEqual(c["Config"]["Labels"], {SCOPE_LABEL: "run", RUN_LABEL: "r1"})
+        self.assertEqual(c["Config"]["WorkingDir"], "/workspace")
+        host = c["Config"]["HostConfig"]
         self.assertEqual(host["NetworkMode"], "none")
         self.assertTrue(host["ReadonlyRootfs"])
         self.assertEqual(host["CapDrop"], ["ALL"])
-        self.assertEqual(
-            [(m["Source"], m["Target"], m["ReadOnly"]) for m in host["Mounts"]],
-            [
-                ("/host/shared/workspaces/alice", "/workspace", False),
-                ("/host/shared/skills/tool", "/skill", True),
-            ],
-        )
-        self.assertNotIn("docker.sock", str(self.spec))
-        self.assertNotIn("SANDBOX_SERVICE_SECRET", str(self.spec))
+        self.assertEqual([(m["Source"], m["Target"], m["ReadOnly"]) for m in host["Mounts"]],
+                         [("/host/shared/workspaces/alice", "/workspace", False), ("/host/shared/skills/tool", "/skill", True)])
+        self.assertNotIn("docker.sock", str(host))
         self.assertTrue((self.root / "workspaces/alice/outputs").is_dir())
-        name = self.name
-        await self.execute()
-        self.assertNotEqual(name, self.name)
 
-    async def test_revoked_lease_or_claim_never_starts_container(self):
-        self.auth.side_effect = [True, False, True, True]
+    async def test_revocation_and_failed_claim_never_start_user_command(self):
+        self.auth.side_effect = [False, True, False, True, True]
+        with self.assertRaises(PermissionError):
+            await self.execute()
+        self.assertFalse(self.engine.calls)
         with self.assertRaises(PermissionError):
             await self.execute()
         self.claim.side_effect = PermissionError
         with self.assertRaises(PermissionError):
             await self.execute()
-        self.assertEqual(self.calls, ["create", "remove"] * 2)
+        (c,) = self.engine.containers.values()
+        self.assertEqual(c["State"]["Status"], "created")
+        self.assertFalse(self.engine.commands)
 
-    async def test_cancellation_during_create_waits_for_id_and_preserves_conflict(self):
-        for status in (201, 409, 0):
-            with self.subTest(status=status):
-                self.calls.clear()
-                self.started.clear()
-                self.resume.clear()
-                self.status = status
-                task = asyncio.create_task(self.execute())
-                await asyncio.wait_for(self.started.wait(), timeout=2)
-                task.cancel()
-                self.resume.set()
-                with self.assertRaises(asyncio.CancelledError):
-                    await task
-                self.assertEqual(self.calls, ["create", "remove"] if status != 409 else ["create"])
+    async def test_cancelled_creator_is_rediscovered(self):
+        created = asyncio.Event()
+        create = self.client.create
 
-    async def test_cancel_running_container_removes_once(self):
-        waiting = asyncio.Event()
-
-        async def wait(*args):
-            waiting.set()
+        async def lose_reply(*args):
+            await create(*args)
+            created.set()
             await asyncio.Event().wait()
 
-        with patch.object(self.client, "run", side_effect=wait):
+        with patch.object(self.client, "create", side_effect=lose_reply):
             task = asyncio.create_task(self.execute())
-            await asyncio.wait_for(waiting.wait(), timeout=2)
+            await asyncio.wait_for(created.wait(), timeout=2)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
-        self.assertEqual(self.calls, ["create", "claim", "remove"])
+        cid, = self.engine.containers
+        await self.execute()
+        self.assertEqual(await self.provider.run_containers(), {"r1": cid})
 
-    async def test_unknown_create_result_cleans_by_unique_name(self):
-        self.cid = ""
+    async def test_racing_first_creation_rediscovers_winner(self):
+        inspect = self.client.inspect
+        barrier = asyncio.Barrier(2)
+
+        async def simultaneous_lookup(name):
+            result = await inspect(name)
+            if result is None:
+                await barrier.wait()
+            return result
+
+        with patch.object(self.client, "inspect", side_effect=simultaneous_lookup):
+            # 模拟两个服务消费者各自持有独立的进程内锁。
+            await asyncio.gather(self.execute(), service.execute(self.req, provider=self.provider, locks={}, claim=self.claim))
+        self.assertEqual(len(self.engine.containers), 1)
+        self.assertEqual(len(self.engine.commands), 2)
+
+    async def test_refuses_foreign_container_changed_mounts_and_stopped_container(self):
+        await self.execute()
+        c, = self.engine.containers.values()
+        for obj, change in [(c["Config"]["Labels"], {RUN_LABEL: "other"}), (c["Mounts"][1], {"RW": True}),
+                            (c["State"], {"Status": "exited"})]:
+            with self.subTest(change=change), patch.dict(obj, change), self.assertRaises(RuntimeError):
+                await self.execute()
+        self.assertEqual(len(self.engine.commands), 1)
+        self.assertEqual(len(self.engine.containers), 1)
+
+    async def test_failed_stream_never_replays_or_deletes_shared_container(self):
+        self.engine.logs = frame(b"broken")[:-1]
         with self.assertRaises(ValueError):
             await self.execute()
-        self.assertEqual(self.calls, ["create", "remove"])
-        self.assertEqual(self.removed, self.name)
-
-    async def test_timeout_and_malformed_output_release_without_restarting(self):
-        self.fail_wait = True
-        with self.assertRaises(httpx.ReadTimeout):
-            await self.execute()
-        self.assertEqual(self.calls, ["create", "claim", "start", "wait", "remove"])
-        self.fail_wait = False
-        self.logs = frame(b"broken")[:-1]
-        with self.assertRaises(ValueError):
-            await self.execute()
-        self.assertEqual(self.calls[-1], "remove")
+        self.assertEqual(len(self.engine.commands), 1)
+        self.assertEqual(len(self.engine.containers), 1)
 
     async def test_logs_split_across_frames_and_utf8_budget(self):
         async def chunks():
             for byte in frame("文".encode()) + frame(b"!", 2):
                 yield bytes([byte])
-
         self.assertEqual(await _read_logs(chunks()), ("文!", False))
-        self.logs = frame("文".encode() * (MAX_OUTPUT_BYTES // 3 + 1))
+        self.engine.logs = frame("文".encode() * (MAX_OUTPUT_BYTES // 3 + 1)) + frame(b"discard")
         result = await self.execute()
         self.assertTrue(result["truncated"])
         self.assertEqual(result["output"], "文" * (MAX_OUTPUT_BYTES // 3))
 
     async def test_invalid_paths_rejected_before_daemon(self):
-        for field, value in (("uid", "a/b"), ("skill_dir", "../other")):
+        for field, value in (("uid", "a/b"), ("run_id", "../other"), ("skill_dir", "../other")):
             with patch.object(self.req, field, value), self.assertRaises(ValueError):
                 await self.execute()
         self.provider.host_dir = "relative"
         with self.assertRaises(ValueError):
             await self.execute()
-        self.assertFalse(self.calls)
+        self.assertFalse(self.engine.calls)
 
-    async def test_worker_uses_only_selected_provider_and_real_entrypoint(self):
+    async def test_reaper_checks_terminal_state_and_handles_duplicate_and_late_messages(self):
+        await self.execute()
+        self.req.run_id = "r2"
+        await self.execute()
+        c1, c2 = self.engine.containers
+        getdb = self.enterContext(patch.object(service, "get_session_maker"))
+        repo = self.enterContext(patch.object(service, "AgentRunRepository")).return_value
+        repo.terminal_run_ids = AsyncMock(side_effect=lambda ids: set(ids) & {"r1"})
+        ctx = {"job_id": "sandbox-release:r2", "provider": self.provider}
+        await worker.release_sandbox(ctx, "r2")
+        self.assertEqual(set(self.engine.containers), {c1, c2})
+        # r1 的回收通知丢失。巡检仅使用 Docker 标签和数据库终态。
+        await service.release_finished_sandboxes(self.provider)
+        repo.terminal_run_ids.assert_awaited_with(["r1", "r2"])
+        self.assertEqual(set(self.engine.containers), {c2})
+        ctx["job_id"] = "sandbox-release:r1"
+        getdb.reset_mock()
+        await worker.release_sandbox(ctx, "r1")
+        getdb.assert_not_called()
+        self.assertEqual(set(self.engine.containers), {c2})
+        self.req.run_id = "r1"
+        self.auth.return_value = False
+        with self.assertRaises(PermissionError):
+            await self.execute()
+        self.assertEqual(set(self.engine.containers), {c2})
+
+    async def test_worker_starts_and_stops_its_own_sweep(self):
+        called = asyncio.Event()
+        async def sweep(provider):
+            self.assertIsInstance(provider, DockerProvider)
+            called.set()
         ctx = {}
-        with patch.object(config, "sandbox_service_secret", SecretStr("s" * 32)), patch.object(config, "database_url", "postgres://test"):
+        with patch.object(config, "sandbox_service_secret", SecretStr("s" * 32)), patch.object(config, "database_url", "postgres://test"), patch.object(service, "release_finished_sandboxes", sweep):
             await worker.startup(ctx)
-            self.assertIsInstance(ctx["provider"], DockerProvider)
-            await ctx["provider"].shutdown_async()
+            await asyncio.wait_for(called.wait(), timeout=2)
+            reaper = ctx["reaper"]
+            await worker.shutdown(ctx)
+            self.assertTrue(reaper.cancelled())
         with patch.object(config, "sandbox_provider", "cube"), self.assertRaisesRegex(RuntimeError, "CUBE_TEMPLATE_ID"):
             create_provider()
         with patch.object(config, "sandbox_provider", "unknown"), self.assertRaises(ValueError):
@@ -205,16 +314,114 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             configure.assert_called_once()
             build.return_value.run.assert_called_once()
 
+    async def test_sweep_retries_failed_removal_and_preserves_foreign_container(self):
+        await self.execute()
+        cid, = self.engine.containers
+        foreign = self.engine.create("different-app", self.engine.containers[cid]["Config"])
+        self.enterContext(patch.object(service, "get_session_maker"))
+        repo = self.enterContext(patch.object(service, "AgentRunRepository")).return_value
+        repo.terminal_run_ids = AsyncMock(return_value={"r1"})
+        with patch.object(self.client, "remove", side_effect=httpx.ConnectError("unavailable")), self.assertLogs(
+            service.logger, level="ERROR"
+        ):
+            await service.release_finished_sandboxes(self.provider)
+        self.assertEqual(set(self.engine.containers), {cid, foreign})
+        await service.release_finished_sandboxes(self.provider)
+        self.assertEqual(set(self.engine.containers), {foreign})
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_worker_crash_after_commit_before_release(self):
+        url = os.environ["SANDBOX_TEST_POSTGRES_URL"]
+        schema = f"sandbox_{uuid4().hex}"
+        admin = create_async_engine(url)
+        self.addAsyncCleanup(admin.dispose)
+        async with admin.begin() as db:
+            await db.execute(CreateSchema(schema))
+
+        async def drop_schema():
+            async with admin.begin() as db:
+                await db.execute(DropSchema(schema, cascade=True))
+        self.addAsyncCleanup(drop_schema)
+
+        db_engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+        self.addAsyncCleanup(db_engine.dispose)
+        sessions = async_sessionmaker(db_engine, expire_on_commit=False)
+        tables = [m.__table__ for m in (Project, Conversation, Message, ToolCall, AgentRun, AgentRunExecution)]
+        async with db_engine.begin() as conn:
+            await conn.run_sync(AgentRun.metadata.create_all, tables=tables)
+        rid = self.req.run_id = uuid4().hex
+        async with sessions.begin() as db:
+            db.add(Conversation(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
+            await db.flush()
+            db.add(AgentRun(id=rid, conversation_id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test"))
+            await db.flush()
+            await AgentRunRepository(db).set_running(rid, worker_id=self.req.owner)
+        self.enterContext(patch.object(service, "get_session_maker", return_value=sessions))
+        self.enterContext(patch.object(service, "_authorized", self.authorize_from_db))
+        real_engine = os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1"
+        if real_engine:
+            self.use_real_engine(rid)
+        self.req.command = "printf saved > outputs/report.csv"
+        result = await self.execute()
+        if real_engine:
+            self.assertEqual(result["exit_code"], 0, result)
+        before = await self.provider.run_containers(rid)
+        self.assertIn(rid, before)
+
+        child = multiprocessing.get_context("spawn").Process(
+            target=finish_run_and_crash, args=(url, schema, rid, self.req.owner)
+        )
+        child.start()
+        try:
+            await asyncio.to_thread(child.join, 45)
+            self.assertEqual(child.exitcode, 73)
+        finally:
+            if child.is_alive():
+                child.kill()
+                await asyncio.to_thread(child.join)
+            child.close()
+
+        async with sessions() as db:
+            self.assertEqual((await db.get(AgentRun, rid)).agent_status, "completed")
+        self.assertEqual(await self.provider.run_containers(rid), before)
+        sweep = asyncio.create_task(worker._reap_sandboxes(self.provider))
+        try:
+            async with asyncio.timeout(15):
+                while await self.provider.run_containers(rid):
+                    await asyncio.sleep(0.05)
+        finally:
+            sweep.cancel()
+            await asyncio.gather(sweep, return_exceptions=True)
+        self.assertEqual(await self.provider.run_containers(rid), {})
+        with self.assertRaises(PermissionError):
+            await self.execute()
+        self.assertEqual(await self.provider.run_containers(rid), {})
+        if real_engine:
+            self.assertEqual((self.root / "workspaces/alice/outputs/report.csv").read_text(), "saved")
+
     @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1", "requires local Docker and pre-pulled python:3.13-slim")
     async def test_real_engine_workspace_and_exit(self):
         (self.root / "skills/tool").mkdir(parents=True)
         (self.root / "skills/tool/in").write_text("ok")
-        with patch.object(config, "sandbox_docker_host_save_dir", str(self.root)), patch.object(config, "sandbox_docker_socket", os.getenv("SANDBOX_DOCKER_SOCKET", "/var/run/docker.sock")):
-            provider = DockerProvider()
-            self.addAsyncCleanup(provider.shutdown_async)
-            self.req.command = "cat /skill/in > outputs/check && ! touch /skill/new && pwd && exit 7"
-            result = await service.execute(self.req, provider=provider, locks={}, claim=self.claim)
-            self.assertEqual(result["exit_code"], 7, result)
-            self.assertIn("/workspace", result["output"])
-            self.assertEqual((self.root / "workspaces/alice/outputs/check").read_text(), "ok")
-            self.assertFalse((self.root / "skills/tool/new").exists())
+        r1, r2 = uuid4().hex, uuid4().hex
+        self.use_real_engine(r1, r2)
+        provider = self.provider
+
+        async def run(rid, command, timeout=12):
+            request = self.req.model_copy(update={"run_id": rid, "command": command, "command_id": uuid4().hex, "timeout": timeout})
+            return await service.execute(request, provider=provider, locks=self.locks, claim=self.claim)
+
+        result = await run(r1, "cat /skill/in > /tmp/data.csv && ! touch /skill/new && pwd && exit 7")
+        self.assertEqual(result["exit_code"], 7, result)
+        self.assertIn("/workspace", result["output"])
+        cid = (await provider.run_containers(r1))[r1]
+        result = await run(r1, "/bin/sleep 10", timeout=1)
+        self.assertEqual(result["exit_code"], 124, result)
+        result = await run(r1, "cat /tmp/data.csv > outputs/report.csv")
+        self.assertEqual(result["exit_code"], 0, result)
+        self.assertEqual((await provider.run_containers(r1))[r1], cid)
+        self.assertFalse((self.root / "skills/tool/new").exists())
+
+        result = await run(r2, "test ! -e /tmp/data.csv && cat outputs/report.csv")
+        self.assertEqual((result["exit_code"], result["output"]), (0, "ok"))
+        self.assertNotEqual((await provider.run_containers(r2))[r2], cid)

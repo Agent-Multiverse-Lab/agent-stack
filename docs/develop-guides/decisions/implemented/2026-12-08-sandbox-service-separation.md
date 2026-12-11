@@ -15,7 +15,9 @@ Owner：Workspace、Agent Worker、Sandbox Service
 - Workspace 沿用 `SAVE_DIR/workspaces/{uid}`，同一用户的会话共用文件。API 先检查会话归属，再访问用户目录。主、子 Agent 共用工作区和只读技能目录。
 - Agent 和 API 共用工作区文件操作。逐层打开目录并使用目录描述符访问普通文件，禁止跟随符号链接。若 `outputs` 已被同名文件占用，保留其内容，其他文件仍可访问。
 - 保留现有文件接口和虚拟路径。文件面板的 `sandbox_id` 表示逻辑工作区，返回的状态不反映 VM 是否运行。
-- 仅 `execute` 向独立 ARQ 队列提交命令。Worker 在当前工具调用中限时等待回执。沙箱服务在启动时按部署配置选择一个后端。Cube 按用户发现和复用 VM，Docker 每条命令创建一个未启动的容器，退出执行上下文时请求删除。两者都将用户目录挂载到 `/workspace`，将选定的技能目录只读挂载到 `/skill`。
+- `execute` 向独立 ARQ 队列提交命令，Worker 限时等待回执。沙箱服务在启动时按部署配置选择后端。Cube 按用户发现和复用 VM。Docker 在 Run 的首次命令到来时准备容器，每条已领取的命令在该容器内启动单独的进程。两者都将用户目录挂载到 `/workspace`，将选定的技能目录只读挂载到 `/skill`。
+- 对于单机 Docker，使用全局唯一的 Run ID 生成容器名 `agent-stack-run-<run_id>`。Docker 分配物理容器 ID，并保存 Run 标签。并发创建遇到同名冲突时，先核对现有容器的标签和挂载，再使用其物理 ID 执行命令。避免在 Docker 和 Redis 之间双写一份映射。
+- Agent Worker 提交终态后向沙箱队列投递回收通知。沙箱服务查询 PostgreSQL 核实终态，按物理 ID 删除容器。它也在启动时和运行期间巡检带 Run 标签的容器。Worker 在提交后退出、队列丢失通知或删除暂时失败时，巡检会再次核对。终态包括 `completed`、`failed`、`cancelled`、`interrupted`。
 - Worker 与沙箱服务使用共享密钥加密并认证命令和回执。队列参数只包含命令编号。沙箱服务先用 `GETEX` 读取请求，在准备执行环境前后检查 Run、用户、会话与 Worker 租约。命令启动前用 `GETDEL` 原子领取并核对原始密文。
 - 命令失败或回执丢失时返回工具错误。队列不自动重试命令，避免重复写文件。PostgreSQL 继续负责 Run 状态，Redis 只保存短期请求和结果。
 
@@ -28,7 +30,7 @@ Owner：Workspace、Agent Worker、Sandbox Service
 ## 后果
 
 - API、Worker、沙箱服务与执行节点必须看到同一份工作目录。现有用户文件无需迁移。停止沙箱服务后仍可管理文件，命令不会回退到宿主机执行。
-- Docker 模式仅为沙箱服务挂载本机 Docker 套接字。命令容器只持久化工作区内的修改，临时文件、进程和环境变量随容器释放。服务崩溃或失去 Docker 连接时可能留下容器，按[开发指南](../../development.md#docker-执行后端)排查。
+- Docker 模式仅为沙箱服务挂载本机 Docker 套接字。同一 Run 的后续命令可读取之前写入 `/tmp` 的文件。每次命令启动新的 shell。容器回收时临时文件和进程一同清除，用户仍可通过文件面板访问 `/workspace/outputs` 的产物。已停止的容器会返回执行错误，避免静默丢失 Run 的临时状态。
 - 当前按单个沙箱服务进程部署。进程内按用户串行执行命令，同一用户的多个会话仍会看到彼此的文件修改。
 - 准备期间调用方可以删除待执行请求，删除先于 `GETDEL` 生效时，命令不会启动。若撤销未送达 Redis 或命令已经领取，命令仍可能运行到完成或超时。
 
@@ -36,5 +38,5 @@ Owner：Workspace、Agent Worker、Sandbox Service
 
 - `test/test_sandbox_workspace_service.py` 和 `test/test_composite_backend.py` 覆盖文件操作、路径边界与主子 Agent 路由。
 - `test/test_sandbox_service.py` 覆盖命令领取、租约失效、执行回执与失败处理。
-- `test/test_sandbox_docker.py` 覆盖容器准备、取消、领取、日志解析和清理，并提供可选实机测试。
+- `test/test_sandbox_docker.py` 覆盖并发创建、同一 Run 连续执行、Run 间隔离和重复回收。集成测试让 Worker 子进程在 PostgreSQL 提交终态后、投递回收任务前退出，验证巡检和持久产物。
 - `test/test_sandbox_deployment.py` 检查进程依赖和配置隔离。端到端验证步骤见[开发指南](../../development.md#sandbox-service)。

@@ -24,6 +24,16 @@ from backend.sandbox.transport import (
 )
 
 logger = logging.getLogger(__name__)
+REAP_INTERVAL_SECONDS = 30
+
+
+async def _reap_sandboxes(provider) -> None:
+    while True:
+        try:
+            await service.release_finished_sandboxes(provider)
+        except Exception:
+            logger.exception("Docker sandbox sweep failed")
+        await asyncio.sleep(REAP_INTERVAL_SECONDS)
 
 
 async def startup(ctx: dict) -> None:
@@ -32,10 +42,16 @@ async def startup(ctx: dict) -> None:
         raise RuntimeError("Sandbox Service requires DATABASE_URL")
     ctx["provider"] = create_provider()
     ctx["locks"] = WeakValueDictionary()
+    if config.sandbox_provider == "docker":
+        ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"]))
 
 
 async def shutdown(ctx: dict) -> None:
     try:
+        reaper = ctx.pop("reaper", None)
+        if reaper is not None:
+            reaper.cancel()
+            await asyncio.gather(reaper, return_exceptions=True)
         await ctx["provider"].shutdown_async()
     finally:
         await postgres_manager.dispose()
@@ -74,10 +90,16 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
             await discard_request(ctx["redis"], key)
 
 
+async def release_sandbox(ctx: dict, run_id: str) -> None:
+    if ctx["job_id"] != f"sandbox-release:{run_id}":
+        raise ValueError("Invalid release job identity")
+    await service.release_finished_sandboxes(ctx["provider"], run_id)
+
+
 def build_worker() -> Worker:
     codec()
     return Worker(
-        functions=[execute_command],
+        functions=[execute_command, release_sandbox] if config.sandbox_provider == "docker" else [execute_command],
         queue_name=config.sandbox_queue_name,
         redis_settings=RedisSettings.from_dsn(config.redis_url),
         on_startup=startup,

@@ -154,7 +154,7 @@ class SandboxProviderService:
             raise
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, skill_root: Path, command: str, timeout: int):
+    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int):
         sid = await self.acquire_async(uid, thread_id, skill_root=skill_root)
         try:
             backend = self.get(sid)
