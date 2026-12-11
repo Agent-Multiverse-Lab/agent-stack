@@ -1,6 +1,7 @@
-"""仅在 execute 时连接沙箱服务队列，等待一次有界回执。"""
+"""向沙箱队列提交命令及 Run 结束后的回收通知。"""
 
 import asyncio
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +21,26 @@ from backend.sandbox.transport import (
     serialize,
 )
 from backend.workspace.paths import workspace_paths
+
+logger = logging.getLogger(__name__)
+
+
+async def enqueue_sandbox_release(run_id: str) -> None:
+    if config.sandbox_provider != "docker":
+        return
+    try:
+        async with asyncio.timeout(2):
+            redis = await create_pool(
+                RedisSettings.from_dsn(config.redis_url), job_serializer=serialize, job_deserializer=deserialize
+            )
+            async with redis:
+                await redis.enqueue_job(
+                    "release_sandbox", run_id, _queue_name=config.sandbox_queue_name,
+                    _job_id=f"sandbox-release:{run_id}", _expires=QUEUE_SECONDS,
+                )
+    except Exception:
+        # 终态已提交，未投递的回收请求由沙箱服务巡检补偿。
+        logger.warning("Could not enqueue sandbox release for Run %s", run_id, exc_info=True)
 
 
 async def execute(context, command: str, timeout: int | None) -> dict:
