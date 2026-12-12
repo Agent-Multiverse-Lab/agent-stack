@@ -66,8 +66,10 @@ class AgentRunRepository:
         self.session = session
         self.agent_run_execution_repo = AgentRunExecutionRepository(session)
 
-    async def get_run(self, run_id: str) -> AgentRun | None:
+    async def get_run(self, run_id: str, *, for_update: bool = False) -> AgentRun | None:
         """按主键查询 Agent Run（仅供内部运行态使用，不校验用户归属与软删除）。"""
+        if for_update:
+            return await self._lock_update(run_id)
         result = await self.session.execute(
             select(AgentRun)
             .where(AgentRun.id == run_id)

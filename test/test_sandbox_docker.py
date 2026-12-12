@@ -7,6 +7,7 @@ import os
 import runpy
 import struct
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 import httpx
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -134,6 +136,8 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.req = ExecutionRequest(command_id="a" * 32, run_id="r1", owner="worker", uid="alice", thread_id="t1",
                                     skill_dir="tool", command="echo '$USER'", timeout=99)
         self.authorize_from_db = service._authorized
+        self.guard_from_db = service._guard_start
+        self.enterContext(patch.object(service, "_guard_start", side_effect=lambda _: nullcontext()))
         self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
         self.claim = AsyncMock()
         self.locks = {}
@@ -329,8 +333,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         await service.release_finished_sandboxes(self.provider)
         self.assertEqual(set(self.engine.containers), {foreign})
 
-    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
-    async def test_worker_crash_after_commit_before_release(self):
+    async def postgres_run(self):
         url = os.environ["SANDBOX_TEST_POSTGRES_URL"]
         schema = f"sandbox_{uuid4().hex}"
         admin = create_async_engine(url)
@@ -358,6 +361,74 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             await AgentRunRepository(db).set_running(rid, worker_id=self.req.owner)
         self.enterContext(patch.object(service, "get_session_maker", return_value=sessions))
         self.enterContext(patch.object(service, "_authorized", self.authorize_from_db))
+        self.enterContext(patch.object(service, "_guard_start", self.guard_from_db))
+        return sessions, url, schema, rid
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_cancel_after_claim_before_first_exec(self):
+        sessions, _, _, rid = await self.postgres_run()
+        if os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1":
+            self.use_real_engine(rid)
+        self.req.command = "touch outputs/too-late"
+        start = self.provider.client.start
+
+        async def cancel_during_start(cid):
+            self.claim.assert_awaited_once()
+            async with sessions.begin() as db:
+                await AgentRunRepository(db).request_cancel(rid)
+            await start(cid)
+
+        with patch.object(self.provider.client, "start", side_effect=cancel_during_start), self.assertRaises(PermissionError):
+            await self.execute()
+        self.assertFalse(any(command["started"] for command in self.engine.commands.values()))
+        self.assertFalse((self.root / "workspaces/alice/outputs/too-late").exists())
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_reused_container_cancel_between_exec_create_and_start(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        post = self.client.http.post
+
+        async def cancel_after_registration(path, **kwargs):
+            response = await post(path, **kwargs)
+            if path.endswith("/exec"):
+                async with sessions.begin() as db:
+                    await AgentRunRepository(db).request_cancel(rid)
+            return response
+
+        with patch.object(self.client.http, "post", side_effect=cancel_after_registration), self.assertRaises(PermissionError):
+            await self.execute()
+        self.assertEqual([cmd["started"] for cmd in self.engine.commands.values()], [True, False])
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_start_locks_run_only_until_response_headers(self):
+        sessions, _, _, rid = await self.postgres_run()
+        locked = []
+        post = self.engine.handle
+
+        async def observe_start(request):
+            if "/exec/" in request.url.path and request.url.path.endswith("/start"):
+                async with sessions.begin() as db:
+                    query = select(AgentRun).where(AgentRun.id == rid).with_for_update(skip_locked=True)
+                    locked.append(await db.scalar(query) is None)
+            return await post(request)
+
+        async def cancel_while_reading(chunks):
+            async with asyncio.timeout(2), sessions.begin() as db:
+                await AgentRunRepository(db).request_cancel(rid)
+            return await _read_logs(chunks)
+
+        client = DockerClient("/test.sock", transport=httpx.MockTransport(observe_start))
+        self.addAsyncCleanup(client.close)
+        with patch.object(self.provider, "client", client), patch(
+            "backend.sandbox.providers.docker.client._read_logs", side_effect=cancel_while_reading
+        ):
+            await self.execute()
+        self.assertEqual(locked, [True])
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_worker_crash_after_commit_before_release(self):
+        sessions, url, schema, rid = await self.postgres_run()
         real_engine = os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1"
         if real_engine:
             self.use_real_engine(rid)

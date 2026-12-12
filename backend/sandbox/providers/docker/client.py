@@ -5,10 +5,12 @@ import json
 import re
 import struct
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 
 import httpx
 from deepagents.backends.protocol import ExecuteResponse
 
+from backend.sandbox.providers.base import LaunchGuard
 from backend.sandbox.transport import MAX_OUTPUT_BYTES
 
 
@@ -84,16 +86,19 @@ class DockerClient:
         if response.status_code != 304:  # 另一个调用已启动同一实例。
             response.raise_for_status()
 
-    async def execute(self, cid: str, args: list[str], timeout: int) -> ExecuteResponse:
+    async def execute(self, cid: str, args: list[str], timeout: int, *, guard: LaunchGuard) -> ExecuteResponse:
         # 容器内 timeout 约束命令。即使连接断开也不重放可能已经启动的 exec。
         async with asyncio.timeout(timeout + 8):
             spec = {"AttachStdout": True, "AttachStderr": True, "Tty": False, "WorkingDir": "/workspace", "Cmd": args}
             response = await self.http.post(f"containers/{cid}/exec", json=spec)
             exec_id = _docker_id(response.raise_for_status().json())
-            async with self.http.stream(
-                "POST", f"exec/{exec_id}/start", json={"Detach": False, "Tty": False}, timeout=timeout + 7
-            ) as stream:
-                stream.raise_for_status()
+            async with AsyncExitStack() as stack:
+                # 创建 exec 只登记命令。进入保护区后才允许请求 Docker 启动进程。
+                async with asyncio.timeout(5), guard:
+                    stream = await stack.enter_async_context(self.http.stream(
+                        "POST", f"exec/{exec_id}/start", json={"Detach": False, "Tty": False}, timeout=timeout + 7
+                    ))
+                    stream.raise_for_status()
                 output, truncated = await _read_logs(stream.aiter_bytes())
             while True:
                 response = await self.http.get(f"exec/{exec_id}/json")

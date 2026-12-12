@@ -13,7 +13,7 @@ from cubesandbox import Config as CubeConfig
 from redis import Redis
 
 from backend.configs import config
-from backend.sandbox.providers.base import host_paths
+from backend.sandbox.providers.base import LaunchGuard, host_paths
 from backend.workspace.paths import validate_identity
 
 from .cube_client import CubeClient
@@ -159,7 +159,8 @@ class SandboxProviderService:
         try:
             backend = self.get(sid)
 
-            async def start():
+            async def start(_guard: LaunchGuard):
+                # Cube 领取后直接调用同步 SDK，没有独立的启动握手。
                 return await asyncio.to_thread(backend.execute, command, timeout=timeout)
 
             yield start

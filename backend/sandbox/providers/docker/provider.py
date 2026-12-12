@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from backend.configs import config
-from backend.sandbox.providers.base import host_paths
+from backend.sandbox.providers.base import LaunchGuard, host_paths
 from backend.sandbox.transport import MAX_OUTPUT_BYTES
 
 from .client import DockerClient
@@ -85,14 +85,14 @@ class DockerProvider:
         workspace, skills = host_paths(self.host_dir, uid, thread_id, skill_root)
         cid, needs_start = await self._find_or_create(run_id, workspace, skills)
 
-        async def start_command():
+        async def start_command(guard: LaunchGuard):
             if needs_start:
                 await self.client.start(cid)
             args = [
                 "/usr/bin/timeout", "--signal=TERM", "--kill-after=5s", f"{timeout}s",
                 "/bin/bash", "-c", _BOUNDED_COMMAND, "sandbox", command,
             ]
-            return await self.client.execute(cid, args, timeout)
+            return await self.client.execute(cid, args, timeout, guard=guard)
 
         yield start_command
 
