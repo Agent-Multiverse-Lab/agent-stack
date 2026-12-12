@@ -14,6 +14,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import StateSnapshot
 
+from backend.agents.base_agent import AgentStreamEnd
 from backend.agents.base_context import BaseContext
 from backend.api.entities.agent import AgentRunCreateRequest
 from backend.api.entities.thread import InteractionRequired
@@ -234,10 +235,11 @@ class FixtureAgent:
         self.command = command
         config = {"configurable": {"thread_id": runtime_context.thread_id, "uid": runtime_context.uid}}
         await self.graph.ainvoke(command, config)
-        yield "messages", ({"event": "message-start", "id": "resume-output"}, {})
-        yield "messages", ({"event": "content-block-delta", "delta": {"type": "text-delta", "text": "已继续"}}, {})
+        yield {"method": "messages", "params": {"data": ({"event": "message-start", "id": "resume-output"}, {})}}
+        delta = {"event": "content-block-delta", "delta": {"type": "text-delta", "text": "已继续"}}
+        yield {"method": "messages", "params": {"data": (delta, {})}}
         self.final_snapshot = await self.graph.aget_state(config)
-        yield "agent_checkpoint", self.final_snapshot
+        yield AgentStreamEnd("agent_checkpoint", self.final_snapshot)
 
 
 class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
@@ -371,7 +373,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
         )
 
         async def events(*_args, **_kwargs):
-            yield "agent_checkpoint", snapshot
+            yield AgentStreamEnd("agent_checkpoint", snapshot)
 
         async def handler(**kwargs):
             self.assertIs(kwargs["checkpoint"], snapshot)

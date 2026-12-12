@@ -1,6 +1,5 @@
 """消息审计：Model/Tool 生命周期、单调耗时与普通历史隔离。"""
 
-import json
 import unittest
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -10,13 +9,7 @@ from unittest import mock
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.service import (
-    model_message_audit_service,
-    thread_service,
-    tool_message_audit_service,
-)
-from backend.service.model_message_audit_service import ModelMessageAuditCollector
-from backend.service.tool_message_audit_service import ToolMessageAuditCollector
+from backend.agents.base_agent import AgentStreamEnd
 from backend.database.models import (
     MODEL_AUDIT_MESSAGE_TYPE,
     TOOL_AUDIT_MESSAGE_TYPE,
@@ -35,6 +28,14 @@ from backend.database.repositories.model_message_audit_repository import (
 from backend.database.repositories.tool_message_audit_repository import (
     ToolMessageAuditRepository,
 )
+from backend.service import (
+    model_message_audit_service,
+    thread_service,
+    tool_message_audit_service,
+)
+from backend.service.agent_stream import AgentStreamResult, process_agent_stream
+from backend.service.model_message_audit_service import ModelMessageAuditCollector
+from backend.service.tool_message_audit_service import ToolMessageAuditCollector
 
 
 def _v3_metadata(seq: int, timestamp: int, *, namespace=("model:abc",)):
@@ -309,21 +310,30 @@ async def _collect_chunks(
     async def source():
         for event in events:
             yield event
-        yield "agent_checkpoint", SimpleNamespace(values={})
+        yield AgentStreamEnd("agent_checkpoint", SimpleNamespace(values={}))
 
-    chunks = []
-    async for chunk in thread_service._stream_agent_event_chunks(
-        stream_events=source(),
-        thread_id="thread-1",
-        make_event=lambda status=None, content=None, **kwargs: json.dumps(
-            {"status": status, "content": content}
-        ).encode(),
-        result=thread_service._AgentStreamResult(),
-        model_audit=model_audit,
-        tool_audit=tool_audit,
-    ):
-        chunks.append(json.loads(chunk))
-    return chunks
+    return [
+        chunk async for chunk in process_agent_stream(
+            source(),
+            thread_id="thread-1",
+            result=AgentStreamResult(),
+            model_audit=model_audit,
+            tool_audit=tool_audit,
+        )
+    ]
+
+
+def _message_event(text, **source):
+    message = {"event": "content-block-delta", "index": 0, "delta": {"type": "text-delta", "text": text}}
+    return {
+        "method": "messages",
+        "seq": source.get("seq"),
+        "params": {
+            "data": (message, {"run_id": "model-run-1"}),
+            "namespace": ["child"],
+            "timestamp": source.get("timestamp"),
+        },
+    }
 
 
 class StreamAuditWiringTest(unittest.IsolatedAsyncioTestCase):
@@ -331,80 +341,43 @@ class StreamAuditWiringTest(unittest.IsolatedAsyncioTestCase):
         model_audit = _RecordingCollector()
         chunks = await _collect_chunks(
             [
-                (
-                    "messages",
-                    (
-                        {
-                            "event": "content-block-delta",
-                            "index": 0,
-                            "delta": {"type": "text-delta", "text": "a"},
-                        },
-                        {"run_id": "model-run-1"},
-                    ),
-                ),
-                (
-                    "messages",
-                    (
-                        {
-                            "event": "content-block-delta",
-                            "index": 0,
-                            "delta": {"type": "text-delta", "text": "b"},
-                        },
-                        _v3_metadata(7, 1_777_000_123_456),
-                    ),
-                ),
+                _message_event("a", seq=6),
+                _message_event("b", seq=7, timestamp=1_777_000_123_456),
             ],
             model_audit=model_audit,
         )
         self.assertEqual(len(model_audit.calls), 1)
-        self.assertEqual(model_audit.calls[0][0]["delta"]["text"], "b")
+        message, metadata = model_audit.calls[0]
+        self.assertEqual(message["delta"]["text"], "b")
+        self.assertEqual(metadata["stream_event"], {
+            "method": "messages", "namespace": ["child"], "seq": 7, "timestamp": 1_777_000_123_456,
+        })
         self.assertEqual([chunk["content"] for chunk in chunks], ["a", "b"])
 
     async def test_tool_lifecycle_needs_protocol_seq(self):
         tool_audit = _RecordingCollector()
-        await _collect_chunks(
+        data = {"event": "tool-started", "tool_call_id": "call-2"}
+        chunks = await _collect_chunks(
             [
-                (
-                    "agent_execute_event",
-                    {
-                        "method": "tools",
-                        "data": {"event": "tool-started", "tool_call_id": "call-1"},
-                        "stream_methods": "tools",
-                    },
-                ),
-                (
-                    "agent_execute_event",
-                    {
-                        "method": "tools",
-                        "seq": 3,
-                        "timestamp": 1_777_000_200_000,
-                        "data": {"event": "tool-started", "tool_call_id": "call-2"},
-                        "stream_methods": "tools",
-                    },
-                ),
+                {"method": "tools", "params": {"data": {"event": "tool-started", "tool_call_id": "call-1"}}},
+                {"method": "tools", "seq": 3, "params": {"timestamp": 1_777_000_200_000, "data": data}},
+                {"method": "tasks", "seq": 4, "params": {"timestamp": 1_777_000_200_001, "data": {"id": "task"}}},
             ],
             tool_audit=tool_audit,
         )
         self.assertEqual(len(tool_audit.calls), 1)
         self.assertEqual(tool_audit.calls[0][0]["data"]["tool_call_id"], "call-2")
+        self.assertEqual(chunks[1]["event"], {
+            "method": "tools", "seq": 3, "timestamp": 1_777_000_200_000, "namespace": [], "data": data,
+            "stream_methods": "tools", "stream_namesapce": [], "stream_data": data,
+        })
+        self.assertEqual(chunks[2]["event"]["stream_methods"], "tasks")
 
     async def test_without_collectors_stream_still_yields_chunks(self):
-        chunks = await _collect_chunks(
-            [
-                ("values", {"todos": []}),
-                (
-                    "messages",
-                    (
-                        {
-                            "event": "content-block-delta",
-                            "index": 0,
-                            "delta": {"type": "text-delta", "text": "OK"},
-                        },
-                        _v3_metadata(8, 1_777_000_123_789),
-                    ),
-                ),
-            ]
-        )
+        chunks = await _collect_chunks([
+            {"method": "values", "params": {"data": {"todos": []}}},
+            _message_event("OK", seq=8, timestamp=1_777_000_123_789),
+        ])
         self.assertEqual([chunk["status"] for chunk in chunks], ["agent_state", "loading"])
         self.assertEqual(chunks[1]["content"], "OK")
 

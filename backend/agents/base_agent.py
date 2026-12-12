@@ -1,17 +1,24 @@
 from abc import abstractmethod
-from dataclasses import asdict, is_dataclass
-from typing import Any
+from collections.abc import AsyncIterator
+from typing import Any, Literal, NamedTuple
 
-from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.postgres import AsyncPostgresStore
-from langgraph.types import Command
+from langgraph.stream import ProtocolEvent
+from langgraph.types import Command, StateSnapshot
 
 from backend.database import postgres_manager
 from backend.utils.logger import logger
 
 from .base_context import BaseContext
+
+
+class AgentStreamEnd(NamedTuple):
+    """本次图执行结束时的快照，兼容现有的 (method, payload) 解包。"""
+
+    method: Literal["agent_checkpoint"]
+    checkpoint: StateSnapshot
 
 
 def build_agent_input_config(
@@ -34,75 +41,6 @@ def build_agent_input_config(
         input_config["tags"] = list(tags)
     return input_config
 
-
-def _json_safe(value: Any) -> Any:
-    """把 ProtocolEvent 数据转成可 JSON 序列化的结构，供审计与前端共用。"""
-    if value is None or isinstance(value, str | int | float | bool):
-        return value
-    if isinstance(value, dict):
-        return {str(key): _json_safe(child) for key, child in value.items()}
-    if isinstance(value, list | tuple):
-        return [_json_safe(child) for child in value]
-    if hasattr(value, "model_dump"):
-        return _json_safe(value.model_dump())
-    return str(value)
-
-
-def _normalize_tool_event_data(data: Any) -> Any:
-    """规整 tools 流事件。
-
-    write_todos / task 等返回 Command 的工具，其 tool-finished output 是 Command
-    对象，_json_safe 只能退化成 repr 字符串，审计与前端都无法关联结果。这里从
-    Command.update["messages"] 取出真正的 ToolMessage，使其与普通工具一致。
-    """
-    if not isinstance(data, dict) or data.get("event") != "tool-finished":
-        return data
-    output = data.get("output")
-    if not isinstance(output, Command):
-        return data
-    update = output.update if isinstance(output.update, dict) else {}
-    messages = update.get("messages")
-    if not isinstance(messages, list):
-        return data
-    tool_call_id = data.get("tool_call_id")
-    tool_message = next(
-        (m for m in messages if isinstance(m, ToolMessage) and m.tool_call_id == tool_call_id),
-        next((m for m in messages if isinstance(m, ToolMessage)), None),
-    )
-    if tool_message is None:
-        return data
-    return {**data, "output": tool_message}
-
-
-def unpack_data(data: Any) -> Any:
-    """拆解Tool输出内容
-
-    Args:
-        data (Any): _description_
-
-    Returns:
-        Any: _description_
-    """
-    if data is None or isinstance(data, (str, int, float,bool)):
-        return data
-
-    if isinstance(data, dict):
-        return {key: unpack_data(value) for key, value in
-        data.items()}
-
-    if isinstance(data, (list, tuple, set)):
-        return [unpack_data(value) for value in data]
-
-    if is_dataclass(data):
-         return unpack_data(asdict(data))
-
-    if hasattr(data, "__dict__"):
-        return {
-            key: unpack_data(value)
-            for key, value in vars(data).items()
-            if not key.startswith("_")}
-
-    return data
 
 class BaseAgent:
     name: str = "base_agent"
@@ -141,7 +79,7 @@ class BaseAgent:
         return context
 
     async def stream_messages(self, messages: list[str], runtime_context=None, **kwargs):
-        """以 messages 模式流式执行，使用相同的运行身份和 Graph Context。"""
+        """原样返回 messages 模式的 (mode, (message, metadata))。"""
         context = self._resolve_context(runtime_context)
         config = build_agent_input_config(context)
         if isinstance(runtime_context, dict):
@@ -151,14 +89,14 @@ class BaseAgent:
             context.uid = configurable["uid"]
             config = {**runtime_context, "configurable": configurable}
         graph = await self.get_agent(context)
-        async for mode, chunk in graph.astream(
-            messages,
+        async for item in graph.astream(
+            {"messages": messages},
             config=config,
             context=context,
             stream_mode=["messages"],
             **kwargs,
         ):
-            yield mode, chunk[0] if mode == "messages" else chunk
+            yield item
 
     def stream_messages_with_event(self, messages, runtime_context=None, **kwargs):
         """以 LangGraph v3 事件流执行新消息。"""
@@ -178,7 +116,8 @@ class BaseAgent:
         metadata: dict[str, Any] | None = None,
         tags: list[str] | None = None,
         **kwargs,
-    ):
+    ) -> AsyncIterator[ProtocolEvent | AgentStreamEnd]:
+        """透传图事件。仅在流正常耗尽后读取一次最终快照。"""
         context = self._resolve_context(runtime_context)
         if graph is None:
             graph = await self.get_agent(context)
@@ -196,91 +135,7 @@ class BaseAgent:
             context=context,
             **kwargs,
         ) as stream_events:  # ty:ignore[no-matching-overload]
-            async for event in self._stream_agent_events(stream_events, context=context):
+            async for event in stream_events:
                 yield event
 
-        yield "agent_checkpoint", await graph.aget_state(input_config)
-
-    async def _stream_agent_events(self, stream_events, *, context: BaseContext | None = None):
-        """统一转换 LangGraph v3 输出事件。"""
-        async for stream_event in stream_events:
-            stream_method = stream_event.get("method")
-            stream_params = stream_event.get("params") or {}
-            stream_data = stream_params.get("data")
-            stream_namespace = stream_params.get("namespace", [])
-            stream_sequence = stream_event.get("seq")
-            stream_timestamp = stream_params.get("timestamp")
-
-            if stream_method == "values":
-                logger.info(
-                    "当前流式方法=%s | run_id=%s thread_id=%s seq=%s timestamp=%s namespace=%s data=%s",
-                    stream_method,
-                    context.run_id if context is not None else None,
-                    context.thread_id if context is not None else None,
-                    stream_sequence,
-                    stream_timestamp,
-                    stream_namespace,
-                    _json_safe(stream_data),
-                )
-                yield stream_method, stream_data
-                continue
-
-            elif stream_method == "messages":
-                logger.info(
-                    "当前流式方法=%s | run_id=%s thread_id=%s seq=%s timestamp=%s namespace=%s",
-                    stream_method,
-                    context.run_id if context is not None else None,
-                    context.thread_id if context is not None else None,
-                    stream_sequence,
-                    stream_timestamp,
-                    stream_namespace,
-                )
-                stream_msg, stream_agent_run_metadata = stream_data
-                stream_agent_run_metadata = dict(
-                    stream_agent_run_metadata or {}
-                )
-                stream_agent_run_metadata["namespace"] = stream_namespace
-                # 审计需要 root StreamMux 的单调 seq 和 wall-clock 毫秒。
-                # 协议未提供完整信封时不写审计元数据，避免把不可审计事件当成事实。
-                if isinstance(stream_sequence, int) and isinstance(
-                    stream_timestamp, int | float
-                ):
-                    stream_agent_run_metadata["stream_event"] = {
-                        "method": stream_method,
-                        "namespace": stream_namespace,
-                        "seq": stream_sequence,
-                        "timestamp": stream_timestamp,
-                    }
-                yield stream_method, (
-                    stream_msg,
-                    stream_agent_run_metadata,
-                )
-                continue
-
-            elif stream_method in ["tools", "tasks"]:
-                stream_data = _normalize_tool_event_data(stream_data)
-                logger.info(
-                    "当前流式方法=%s | run_id=%s thread_id=%s seq=%s timestamp=%s namespace=%s data=%s",
-                    stream_method,
-                    context.run_id if context is not None else None,
-                    context.thread_id if context is not None else None,
-                    stream_sequence,
-                    stream_timestamp,
-                    stream_namespace,
-                    _json_safe(stream_data),
-                )
-                tool_event_payload = {
-                    "method": stream_method,
-                    "namespace": stream_namespace,
-                    "data": _json_safe(stream_data),
-                    # 兼容既有前端约定的字段名。
-                    "stream_methods": stream_method,
-                    "stream_namesapce": stream_namespace,
-                    "stream_data": stream_data,
-                }
-                if isinstance(stream_sequence, int) and isinstance(
-                    stream_timestamp, int | float
-                ):
-                    tool_event_payload["seq"] = stream_sequence
-                    tool_event_payload["timestamp"] = stream_timestamp
-                yield "agent_execute_event", tool_event_payload
+        yield AgentStreamEnd("agent_checkpoint", await graph.aget_state(input_config))

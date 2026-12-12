@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, call, patch
 from langchain.messages import HumanMessage
 from langgraph.types import Command
 
-from backend.agents.base_agent import BaseAgent
+from backend.agents.base_agent import AgentStreamEnd, BaseAgent
 from backend.agents.base_context import BaseContext
 from backend.service import thread_service
 from backend.service.langfuse_service import with_langfuse_config
@@ -61,11 +61,11 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
 
         chunks = [event async for event in agent.stream_messages(["hello"], runtime_context=context)]
 
-        self.assertEqual(chunks, [("messages", "ok")])
+        self.assertEqual(chunks, [("messages", ("ok", {}))])
         agent.get_agent.assert_awaited_once_with(context)
         self.assertIs(agent.get_agent.await_args.args[0], context)
         [(args, kwargs)] = graph.calls
-        self.assertEqual(args, (["hello"],))
+        self.assertEqual(args, ({"messages": ["hello"]},))
         self.assertIs(kwargs["context"], context)
         self.assertEqual(kwargs["config"], {"configurable": {"thread_id": "thread-1", "uid": "user-1"}})
 
@@ -108,7 +108,11 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                     tags=tags,
                 )
                 events = [event async for event in stream]
-                self.assertEqual([kind for kind, _ in events], ["values", "agent_checkpoint"])
+                self.assertEqual(len(events), 2)
+                self.assertIs(events[0], graph.events[0])
+                self.assertEqual(events[-1].method, "agent_checkpoint")
+                self.assertIsInstance(events[-1], AgentStreamEnd)
+                self.assertIs(events[-1].checkpoint, graph.aget_state.return_value)
                 self.assertIs(events[-1][1], graph.aget_state.return_value)
 
                 config = graph.calls[0][1]["config"]
@@ -120,6 +124,40 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(metadata, config["metadata"])
                 self.assertEqual(tags, config["tags"])
                 graph.aget_state.assert_awaited_once_with(config)
+
+    async def test_v3_forwards_each_raw_event_unchanged(self):
+        metadata = {"run_id": "model-1"}
+        message = {"event": "message-start", "id": "m1"}
+        tool = {"event": "tool-started", "tool_call_id": "a", "tool_name": "read_file", "input": {}}
+        graph = _Graph([
+            {"method": "values", "params": {"data": {"todos": ["parent"]}}},
+            {"method": "values", "params": {"namespace": ["child"], "data": {}}},
+            {"method": "lifecycle", "params": {"data": {"event": "started"}}},
+            {"method": "messages", "seq": 4, "params": {"namespace": ["child"], "timestamp": 10, "data": (message, metadata)}},
+            {"method": "tools", "seq": 5, "params": {"timestamp": 11, "data": tool}},
+            {"method": "tasks", "seq": 6, "params": {"data": {"id": "task"}}},
+        ])
+        events = [event async for event in _Agent(graph).stream_messages_with_event(["hello"])]
+        self.assertEqual(len(events), len(graph.events) + 1)
+        for actual, original in zip(events[:-1], graph.events, strict=True):
+            self.assertIs(actual, original)
+        self.assertIsInstance(events[-1], AgentStreamEnd)
+        self.assertEqual(metadata, {"run_id": "model-1"})
+        self.assertEqual(tool["event"], "tool-started")
+
+    async def test_broken_stream_keeps_delta_without_emitting_end(self):
+        delta = {"event": "content-block-delta", "delta": {"type": "text-delta", "text": "半句"}}
+
+        def broken():
+            yield {"method": "messages", "params": {"data": (delta, {})}}
+            raise RuntimeError("stream disconnected")
+
+        graph = _Graph(broken())
+        stream = _Agent(graph).stream_messages_with_event(["hello"])
+        self.assertEqual(await anext(stream), {"method": "messages", "params": {"data": (delta, {})}})
+        with self.assertRaisesRegex(RuntimeError, "stream disconnected"):
+            await anext(stream)
+        graph.aget_state.assert_not_awaited()
 
     def test_disabled_langfuse_keeps_metadata_without_callbacks(self):
         with patch(

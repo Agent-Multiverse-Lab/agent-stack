@@ -3,21 +3,21 @@ import base64
 import binascii
 import json
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from langchain.messages import HumanMessage
-from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import backend.agents.buildin as agent
 from backend.agents import AgentStateDTO, BaseAgent
-from backend.agents.base_agent import build_agent_input_config, unpack_data
+from backend.agents.base_agent import build_agent_input_config
 from backend.agents.base_context import BaseContext
 from backend.database import (
     Agent,
@@ -43,6 +43,7 @@ from backend.database.repositories.model_message_audit_repository import (
 )
 from backend.model import get_enabled_model, load_chat_model
 from backend.service.agent_run_request_queue_service import get_thread_queue_state
+from backend.service.agent_stream import AgentStreamResult, process_agent_stream
 from backend.service.input_message_service import AgentInputMsg
 from backend.service.langfuse_service import with_langfuse_config
 from backend.service.model_message_audit_service import ModelMessageAuditCollector
@@ -658,220 +659,12 @@ async def _build_agent_runtime(
     return current_thread, agent_record, agent_class(), context
 
 
-def _make_stream_msg_key(
-    agent_metadata: dict | None, thread_id: str | None
-) -> tuple[str, str]:
-    # 从langchain的原生消息拿到生成的id,如果没有就直接拿thread_id替代
-    if not isinstance(agent_metadata, dict):
-        return thread_id or "", ""
-    return thread_id or "", str(agent_metadata.get("run_id", ""))
-
-
-def _assign_stream_msg_id(
-    message_ids: dict[tuple[str, str], str],
-    key: tuple[str, str],
-    llm_og_msg_id: str | None = None,
-) -> str:
-    if llm_og_msg_id:
-        message_ids[key] = llm_og_msg_id
-        return llm_og_msg_id
-    return message_ids.setdefault(key, str(uuid.uuid4()))
-
-
-def _reslove_agent_state(agent_state: dict) -> AgentStateDTO:
-    agent_result: AgentStateDTO = {"agent_todo": list(agent_state.get("todos") or [])}
-    return agent_result
-
-
 def _reslove_interrupt_state(interrupt_chunk):
     interrupt_payload = json.loads(interrupt_chunk)["pending_interrupt"]
     return (
         str(interrupt_payload.get("name") or "interrupted"),
         json.dumps(interrupt_payload, ensure_ascii=False),
     )
-
-
-def _lc_message_v2_dispather(
-    agent_msg: dict[str, Any], *, message_id: str, thread_id: str | None
-) -> list[dict[str, Any]]:
-    """将 langchain v2 的消息事件转换为标准化的消息事件"""
-    events = []
-    content = agent_msg.get("content")
-    reasoning_content = agent_msg.get("reasoning_content")
-    additional_kwargs = (
-        agent_msg.get("additional_kwargs")
-        if isinstance(agent_msg.get("additional_kwargs"), dict)
-        else {}
-    )
-    additional_kwargs_reasoning_content = additional_kwargs.get("reasoning_content")
-
-    message_event: dict[str, Any] = {
-        "type": "message_delta",
-        "message_id": message_id,
-        "thread_id": thread_id,
-    }
-    message_event["content_delta"] = content if isinstance(content, str) else None
-    message_event["reasoning_content_delta"] = (
-        reasoning_content
-        if isinstance(reasoning_content, str) and reasoning_content
-        else None
-    )
-    message_event["additional_kwargs_reasoning_content"] = (
-        additional_kwargs_reasoning_content
-        if isinstance(additional_kwargs_reasoning_content, str)
-        and additional_kwargs_reasoning_content
-        else None
-    )
-    if any(message_event[key] for key in (
-        "content_delta", "reasoning_content_delta", "additional_kwargs_reasoning_content",
-    )):
-        events.append(message_event)
-
-    if tool_call_chunks := agent_msg.get("tool_call_chunks"):
-        if isinstance(tool_call_chunks, list):
-            for tool_call_chunk in tool_call_chunks:
-                if not isinstance(tool_call_chunk, dict):
-                    continue
-                if tool_call_chunk.get("args") is not None and isinstance(
-                    tool_call_chunk.get("args"), str
-                ):
-                    args = json.dumps(tool_call_chunk.get("args"), ensure_ascii=False)
-                else:
-                    args = None
-
-                if (
-                    not tool_call_chunk.get("id")
-                    and not tool_call_chunk.get("name")
-                    and not args
-                ):
-                    continue
-
-                events.append(
-                    {
-                        "type": "tool_call",
-                        "message_id": message_id,
-                        "thread_id": thread_id,
-                        "tool_call_id": str(tool_call_chunk.get("id")),
-                        "name": str(tool_call_chunk.get("name")),
-                        "args": args,
-                        "index": int(tool_call_chunk.get("index", 0)),
-                    }
-                )
-    return events
-
-
-def _lc_message_v3_dispather(
-    event: dict[str, Any], *, message_id: str, thread_id: str | None
-) -> dict[str, Any] | None:
-
-    # v3版本尚未稳定，后续会将整套消息协议直接迁移，
-    # 按照目前的设计方式来说，大家好像现在也不执着于
-    # to show the reasoning process, because a lot of agent products prefer directly showing the input state and the output state，Maybe with some summary
-
-    event_type = event.get("event")
-    if (
-        event_type in ("message-start", "content-block-start", "message-finish")
-        or not message_id
-    ):
-        return None
-
-    if event_type == "content-block-delta":
-        delta = event.get("delta") if isinstance(event.get("delta"), dict) else None
-        text = delta.get("text")
-        if delta.get("type") == "text-delta" and isinstance(text, str) and text:
-            return {
-                "type": "message_delta",
-                "message_id": message_id,
-                "content_delta": text,
-                "thread_id": thread_id,
-            }
-        reasoning = delta.get("reasoning")
-        if delta.get("type") == "reasoning-delta" and isinstance(reasoning, str) and reasoning:
-            return {
-                "type": "message_delta",
-                "message_id": message_id,
-                "reasoning_content_delta": reasoning,
-                "thread_id": thread_id,
-            }
-        return None
-
-    if event_type == "content-block-finish":
-        # 专门处理工具的调用完成的事件， 这个时候，event里面会有一个content字段，里面包含了工具调用的结果
-        content = (
-            event.get("content") if isinstance(event.get("content"), dict) else None
-        )
-        if (
-            content is None
-            or content.get("type") != "tool_call"
-            or not content.get("id")
-        ):
-            return None
-
-        return {
-            "type": "tool_call",
-            "message_id": message_id,
-            "thread_id": thread_id,
-            "tool_call_id": content.get("id"),
-            "name": content.get("name"),
-            "args": content.get("args") if "args" in content else {},
-            "index": event.get("index") if isinstance(event.get("index"), int) else 0,
-        }
-
-
-def _make_lc_message_to_standard(
-    agent_msg: dict[str, Any] | Any,
-    *,
-    agent_metadata: dict[str, Any] | None,
-    thread_id: str | None,
-    message_ids: dict[tuple[str, str], str],
-) -> list[dict[str, Any]]:
-    # 构建消息ID
-    stream_msg_key = _make_stream_msg_key(agent_metadata, thread_id)
-
-    # handle PatchToolCallsMiddleware 的remove case
-    if isinstance(agent_msg, RemoveMessage):
-        return []
-    # 兼容v3的格式
-    if isinstance(agent_msg, dict) and isinstance(agent_msg.get("event"), str):
-        # message-start', 'role': 'ai', 'id': 'lc_run--019fe66c-12dd-7e33-9785-49084a241a6e' start的id会串联整个执行周期的整体文件
-        if agent_msg.get("event") == "message-start" and agent_msg.get("id"):
-            llm_og_msg_id = str(agent_msg.get("id"))
-        else:
-            llm_og_msg_id = None
-        message_id: str = _assign_stream_msg_id(
-            message_ids, stream_msg_key, llm_og_msg_id
-        )
-        standard_stream_event = _lc_message_v3_dispather(
-            event=agent_msg, message_id=message_id, thread_id=thread_id
-        )
-        return (
-            [standard_stream_event] if standard_stream_event else []
-        )  # ty: ignore[invalid-return-type]
-
-    # 初始的v2的格式
-    if isinstance(agent_msg, (AIMessage, AIMessageChunk)):
-        agent_msg_dict = agent_msg.model_dump()
-    elif isinstance(agent_msg, dict):
-        agent_msg_dict = dict(agent_msg)
-    else:
-        agent_msg_dict = {"content": str(agent_msg)}
-
-    message_id: str = str(agent_msg_dict.get("id")) or _assign_stream_msg_id(
-        message_ids, stream_msg_key
-    )
-    return _lc_message_v2_dispather(
-        agent_msg=agent_msg_dict, message_id=message_id, thread_id=thread_id
-    )
-
-
-def _serialize_agent_state(agent_state: AgentStateDTO | None) -> str:
-    if not agent_state:
-        return ""
-    try:
-        agent_state = json.dumps(agent_state, ensure_ascii=False, sort_keys=True)
-        return agent_state
-    except Exception:
-        return str(agent_state)
 
 
 async def save_partial_message(
@@ -1290,18 +1083,6 @@ async def check_agent_interrupt_handler(
         )
 
 
-def _has_audit_stream_event(metadata: dict | None) -> bool:
-    """判断消息事件是否携带可审计的 v3 生命周期信封。"""
-    if not isinstance(metadata, dict):
-        return False
-    stream_event = metadata.get("stream_event")
-    return (
-        isinstance(stream_event, dict)
-        and isinstance(stream_event.get("seq"), int)
-        and isinstance(stream_event.get("timestamp"), int | float)
-    )
-
-
 def _require_audit_thread_owner(
     *,
     conversation: Conversation,
@@ -1374,113 +1155,27 @@ async def _persist_agent_state(run_id: str, worker_id: str, state: AgentStateDTO
         await session.commit()
 
 
-@dataclass
-class _AgentStreamResult:
-    text_parts: list[str] = field(default_factory=list)
-    checkpoint: StateSnapshot | None = None
-
-    def final_checkpoint(self) -> StateSnapshot:
-        if self.checkpoint is None:
-            raise RuntimeError("Agent 输出流缺少 agent_checkpoint 结束事件或快照")
-        return self.checkpoint
-
-
 async def _save_partial_stream_checkpoint(
     *,
     db: AsyncSession,
     graph: CompiledStateGraph,
     context: BaseContext,
-    result: _AgentStreamResult,
+    result: AgentStreamResult,
     worker_id: str,
 ) -> None:
     """流异常或取消时，优先使用已收到的快照保存部分输出。"""
     checkpoint = result.checkpoint
     if checkpoint is None:
-        checkpoint = await graph.aget_state(build_agent_input_config(context))
+        try:
+            checkpoint = await graph.aget_state(build_agent_input_config(context))
+        except Exception:
+            # 图不可用时，调用方仍可用已收到的正文执行带租约校验的部分保存。
+            logger.exception("读取中断快照失败，继续保存部分输出 run_id=%s", context.run_id)
+            return
     await save_message_from_langgraph_state(
         thread_id=context.thread_id, run_id=context.run_id, worker_id=worker_id,
         context=context, checkpoint=checkpoint, db=db,
     )
-
-
-async def _stream_agent_event_chunks(
-    *,
-    stream_events: AsyncIterator[Any],
-    thread_id: str,
-    make_event: Callable[..., bytes],
-    result: _AgentStreamResult,
-    model_audit: ModelMessageAuditCollector | None = None,
-    tool_audit: ToolMessageAuditCollector | None = None,
-    run_id: str | None = None,
-    worker_id: str | None = None,
-) -> AsyncIterator[bytes]:
-    last_agent_state = ""
-    message_ids: dict[tuple[str, str], str] = {}
-
-    async for method, payload in stream_events:
-        if method == "agent_checkpoint":
-            result.checkpoint = payload
-            return
-
-        if method == "values":
-            agent_state = _reslove_agent_state(payload)
-            current_agent_state = _serialize_agent_state(agent_state)
-            if current_agent_state and current_agent_state != last_agent_state:
-                last_agent_state = current_agent_state
-                if run_id is not None and worker_id is not None:
-                    await _persist_agent_state(run_id, worker_id, agent_state)
-                yield make_event(
-                    status="agent_state",
-                    content=agent_state,
-                )
-            continue
-
-        if method == "agent_execute_event":
-            # 只审计根命名空间的 tools 生命周期事件。
-            if (
-                tool_audit is not None
-                and isinstance(payload, dict)
-                and payload.get("method") == "tools"
-                and isinstance(payload.get("seq"), int)
-            ):
-                await tool_audit.consume(payload)
-            yield make_event(
-                status="agent_execute_event",
-                event=unpack_data(payload),
-                namespace=(
-                    payload.get("stream_namesapce") if isinstance(payload, dict) else []
-                ),
-            )
-            continue
-
-        if method != "messages":
-            continue
-
-        agent_msg, agent_metadata = payload
-        if isinstance(agent_msg, dict) and agent_msg.get("event") == "message-start":
-            result.text_parts.clear()
-        if model_audit is not None and _has_audit_stream_event(agent_metadata):
-            await model_audit.consume(agent_msg, agent_metadata)
-        standard_stream_events = _make_lc_message_to_standard(
-            agent_msg=agent_msg,
-            agent_metadata=agent_metadata,
-            thread_id=thread_id,
-            message_ids=message_ids,
-        )
-        for standard_stream_event in standard_stream_events:
-            content = (
-                standard_stream_event.get("content_delta", "")
-                if standard_stream_event.get("type") == "message_delta"
-                else ""
-            )
-            if content:
-                result.text_parts.append(content)
-            yield make_event(
-                status="loading",
-                content=content,
-                stream_event=standard_stream_events,
-                metadata=agent_metadata,
-            )
 
 
 @asynccontextmanager
@@ -1493,6 +1188,24 @@ async def _scoped_session(
     else:
         async with postgres_manager.get_async_session_context() as session:
             yield session
+
+
+def _encode_stream_event(
+    runtime: dict,
+    default_thread_id: str,
+    status: str | None = None,
+    content: Any = None,
+    **kwargs: Any,
+) -> bytes:
+    """为聊天和恢复添加统一的请求信息并编码传输。"""
+    event = {
+        "request_id": runtime.get("request_id"),
+        "response": content,
+        "thread_id": kwargs.pop("thread_id", None) or runtime.get("thread_id") or default_thread_id,
+        "status": status,
+        **kwargs,
+    }
+    return json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n"
 
 
 async def stream_agent_response(
@@ -1513,29 +1226,7 @@ async def stream_agent_response(
     runtime_metadata = dict(runtime_metadata)
     run_id = runtime_metadata["run_id"]
 
-    def make_agent_stream_event(
-        status: str | None = None,
-        content: Any = None,
-        **kwargs: Any,
-    ) -> bytes:
-        event_thread_id = (
-            kwargs.pop("thread_id", None)
-            or runtime_metadata.get("thread_id")
-            or thread_id
-        )
-        return (
-            json.dumps(
-                {
-                    "request_id": runtime_metadata.get("request_id"),
-                    "response": content,
-                    "thread_id": event_thread_id,
-                    "status": status,
-                    **kwargs,
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            + b"\n"
-        )
+    make_event = partial(_encode_stream_event, runtime_metadata, thread_id)
 
     query = thread_input_message.content
 
@@ -1562,7 +1253,7 @@ async def stream_agent_response(
                 "has_image": bool(image_content),
             }
         )
-    result = _AgentStreamResult()
+    result = AgentStreamResult()
     # 执行期间每条消息/lifecycle 边界独立提交审计短事务。
     model_audit = _build_model_message_audit_collector(
         runtime_metadata,
@@ -1600,24 +1291,22 @@ async def stream_agent_response(
             graph=graph,
             **langfuse_config,
         )
-        async for chunk in _stream_agent_event_chunks(
-            stream_events=stream_events,
+        async for chunk in process_agent_stream(
+            stream_events,
             thread_id=thread_id,
-            make_event=make_agent_stream_event,
             result=result,
             model_audit=model_audit,
             tool_audit=tool_audit,
-            run_id=run_id,
-            worker_id=runtime_metadata["worker_id"],
+            persist_state=partial(_persist_agent_state, run_id, runtime_metadata["worker_id"]),
         ):
-            yield chunk
+            yield make_event(**chunk)
 
         checkpoint = result.final_checkpoint()
         interrupt_chunks: list[bytes] = []
         async for interrupt_chunk in check_agent_interrupt_handler(
             checkpoint=checkpoint,
             runtime_metadata=runtime_metadata,
-            chunk_iterator=make_agent_stream_event,
+            chunk_iterator=make_event,
             context=agent_context,
         ):
             interrupt_chunks.append(interrupt_chunk)
@@ -1636,7 +1325,7 @@ async def stream_agent_response(
                 )
         except Exception as e:
             logger.exception(f"Error saving messages from LangGraph state: {e}")
-            yield make_agent_stream_event(
+            yield make_event(
                 status="error",
                 error="最终输出持久化或绑定失败",
                 error_type="output_persistence_error",
@@ -1648,7 +1337,7 @@ async def stream_agent_response(
                 yield interrupt_chunk
             return
 
-        yield make_agent_stream_event(
+        yield make_event(
             status="finished",
             stop_reason=stop_reason,
             runtime_metadata=runtime_metadata,
@@ -1656,7 +1345,7 @@ async def stream_agent_response(
     except asyncio.CancelledError:
         # 取消由 Worker 收敛终态，这里先把已经流出的部分输出落库。
         logger.warning("Agent stream 已取消：保存部分输出")
-        full_msg = AIMessage(content="".join(result.text_parts)) if result.text_parts else None
+        full_msg = result.partial_message()
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
                 await _save_partial_stream_checkpoint(
@@ -1682,7 +1371,7 @@ async def stream_agent_response(
 
         error_msg = f"Error streaming messages: {e}"
         error_type = "unexpected_error"
-        full_msg = AIMessage(content="".join(result.text_parts)) if result.text_parts else None
+        full_msg = result.partial_message()
 
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
@@ -1703,7 +1392,7 @@ async def stream_agent_response(
                 worker_id=runtime_metadata["worker_id"],
             )
 
-        yield make_agent_stream_event(
+        yield make_event(
             status="error",
             error=error_msg,
             error_type=error_type,
@@ -1721,32 +1410,10 @@ async def resume_agent_response(
 ) -> AsyncIterator[bytes]:
     runtime_metadata = dict(runtime_metadata or {})
     run_id = runtime_metadata.get("run_id")
-    result = _AgentStreamResult()
+    result = AgentStreamResult()
     graph = agent_context = model_audit = None
 
-    def make_agent_resume_event(
-        status: str | None = None,
-        content: Any = None,
-        **kwargs: Any,
-    ) -> bytes:
-        event_thread_id = (
-            kwargs.pop("thread_id", None)
-            or runtime_metadata.get("thread_id")
-            or thread_id
-        )
-        return (
-            json.dumps(
-                {
-                    "request_id": runtime_metadata.get("request_id"),
-                    "response": content,
-                    "thread_id": event_thread_id,
-                    "status": status,
-                    **kwargs,
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            + b"\n"
-        )
+    make_event = partial(_encode_stream_event, runtime_metadata, thread_id)
 
     try:
         if not thread_id or not run_id or not runtime_metadata.get("request_id"):
@@ -1795,17 +1462,15 @@ async def resume_agent_response(
             graph=graph,
             **langfuse_config,
         )
-        async for chunk in _stream_agent_event_chunks(
-            stream_events=stream_events,
+        async for chunk in process_agent_stream(
+            stream_events,
             thread_id=thread_id,
-            make_event=make_agent_resume_event,
             result=result,
             model_audit=model_audit,
             tool_audit=tool_audit,
-            run_id=run_id,
-            worker_id=runtime_metadata["worker_id"],
+            persist_state=partial(_persist_agent_state, run_id, runtime_metadata["worker_id"]),
         ):
-            yield chunk
+            yield make_event(**chunk)
 
         checkpoint = result.final_checkpoint()
         interrupt_chunks = [
@@ -1813,7 +1478,7 @@ async def resume_agent_response(
             async for chunk in check_agent_interrupt_handler(
                 checkpoint=checkpoint,
                 runtime_metadata=runtime_metadata,
-                chunk_iterator=make_agent_resume_event,
+                chunk_iterator=make_event,
                 context=agent_context,
             )
         ]
@@ -1830,7 +1495,7 @@ async def resume_agent_response(
                 )
         except Exception as e:
             logger.exception(f"Error saving messages from LangGraph state: {e}")
-            yield make_agent_resume_event(
+            yield make_event(
                 status="error",
                 error="最终输出持久化或绑定失败",
                 error_type="output_persistence_error",
@@ -1841,7 +1506,7 @@ async def resume_agent_response(
                 yield interrupt_chunk
             return
 
-        yield make_agent_resume_event(
+        yield make_event(
             status="finished",
             stop_reason=stop_reason,
             runtime_metadata=runtime_metadata,
@@ -1858,7 +1523,7 @@ async def resume_agent_response(
                 ConversationRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
-                full_msg=AIMessage(content="".join(result.text_parts)) if result.text_parts else None,
+                full_msg=result.partial_message(),
                 operation_id=model_audit.last_operation_id if model_audit else None,
                 error_message="对话恢复已中断",
                 error_type="interrupted",
@@ -1881,7 +1546,7 @@ async def resume_agent_response(
                 ConversationRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
-                full_msg=AIMessage(content="".join(result.text_parts)) if result.text_parts else None,
+                full_msg=result.partial_message(),
                 operation_id=model_audit.last_operation_id if model_audit else None,
                 error_message=f"Error during resume: {exc}",
                 error_type="resume_error",
@@ -1889,7 +1554,7 @@ async def resume_agent_response(
                 request_id=runtime_metadata.get("request_id"),
                 worker_id=runtime_metadata["worker_id"],
             )
-        yield make_agent_resume_event(
+        yield make_event(
             status="error",
             error=f"Error during resume: {exc}",
             error_type="resume_error",

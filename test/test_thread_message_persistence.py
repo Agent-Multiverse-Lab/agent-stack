@@ -1,8 +1,6 @@
 import ast
 import json
 import unittest
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -30,18 +28,13 @@ def load_message_persistence():
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     module = ModuleType("isolated_message_persistence")
     module.__dict__.update(
-        dataclass=dataclass, field=field,
         Any=Any, AsyncSession=Any, StateSnapshot=Any, Message=Message, AgentRun=AgentRun,
-        AgentStateDTO=Any, AsyncIterator=AsyncIterator, Callable=Callable,
-        ModelMessageAuditCollector=Any, ToolMessageAuditCollector=Any,
-        _persist_agent_state=AsyncMock(),
         AIMessage=AIMessage, ToolMessage=ToolMessage, json=json, logger=Mock(),
         AgentRunRepository=AgentRunRepository, ConversationRepository=ConversationRepository,
         AgentRunRequestQueueRepository=Mock(return_value=SimpleNamespace(has_queued_steer_for_thread=AsyncMock(return_value=False))),
     )
     nodes = [node for node in tree.body if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef, ast.ClassDef)) and node.name in {
-        "_reslove_interrupt_state", "_lc_message_v3_dispather", "_message_process_response",
-        "_AgentStreamResult", "_stream_agent_event_chunks", "_reslove_agent_state", "_serialize_agent_state",
+        "_reslove_interrupt_state", "_message_process_response",
         "save_ai_message", "save_tool_message", "save_message_from_langgraph_state", "save_partial_message",
     }]
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), module.__dict__)
@@ -52,37 +45,6 @@ thread_service = load_message_persistence()
 
 
 class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
-    async def test_stream_persists_changed_tasks_including_clear_before_emitting(self):
-        result = thread_service._AgentStreamResult()
-        checkpoint = SimpleNamespace(values={"todos": []})
-
-        async def events():
-            yield "values", {"todos": [{"content": "Read", "status": "pending"}]}
-            yield "values", {"todos": [{"content": "Read", "status": "pending"}]}
-            yield "values", {"todos": []}
-            yield "agent_checkpoint", checkpoint
-        with patch.object(thread_service, "_persist_agent_state", AsyncMock()) as persist:
-            chunks = [chunk async for chunk in thread_service._stream_agent_event_chunks(
-                stream_events=events(), thread_id="thread-1", run_id="run-1", worker_id="worker-1",
-                make_event=lambda **kwargs: kwargs, result=result,
-            )]
-        self.assertEqual(len(chunks), 2)
-        self.assertIs(result.checkpoint, checkpoint)
-        persist.assert_has_awaits([
-            call("run-1", "worker-1", {"agent_todo": [{"content": "Read", "status": "pending"}]}),
-            call("run-1", "worker-1", {"agent_todo": []}),
-        ])
-
-    def test_v3_reasoning_is_forwarded_separately_from_body(self):
-        result = thread_service._lc_message_v3_dispather(
-            {"event": "content-block-delta", "delta": {"type": "reasoning-delta", "reasoning": "检查数据"}},
-            message_id="model-1", thread_id="thread-1",
-        )
-        self.assertEqual(result, {
-            "type": "message_delta", "message_id": "model-1", "thread_id": "thread-1",
-            "reasoning_content_delta": "检查数据",
-        })
-
     async def test_tool_error_is_not_persisted_as_success(self):
         repository = SimpleNamespace(update_tool_call=AsyncMock())
         with patch.object(thread_service, "ConversationRepository", return_value=repository):
