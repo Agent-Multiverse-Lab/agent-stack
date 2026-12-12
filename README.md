@@ -84,9 +84,14 @@ flowchart TB
 Copy-Item .env.template .env
 uv sync
 docker compose up -d postgres redis rustfs milvus
+# 已有 Alembic 基线的数据库
 uv run --no-sync alembic upgrade head
-docker compose up -d --build api agent-worker
+docker compose up -d --build api agent-worker task-worker
 ```
+
+首次启动空数据库时，历史迁移 `0002` 依赖已有的会话表。跳过上面的升级命令，先执行 `docker compose up -d --build agent-worker`，等 Worker 完成建表，确认是全新数据库且表结构与当前代码一致后执行 `uv run --no-sync alembic stamp head`，然后启动 API 和任务进程。已有数据的数据库按实际版本升级。
+
+知识文件上传后默认交给独立任务进程解析。使用 Compose 自带的 RustFS 时在开发环境配置 `MINIO_ENDPOINT=rustfs:9000`，详见[知识任务和定时计划](docs/develop-guides/development.md#知识任务和定时计划)。
 
 上面的服务可直接使用工作区。需要执行 Shell 命令时，先为 Worker 和沙箱服务设置相同的 `SANDBOX_SERVICE_SECRET`。默认按 [CubeSandbox 指南](docker/cube/README.md) 准备节点和模板，再运行 `docker compose up -d --build agent-worker sandbox-service`。使用本机 Docker 的步骤见 [Docker 执行后端](docs/develop-guides/development.md#docker-执行后端)。
 

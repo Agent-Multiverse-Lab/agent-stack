@@ -547,7 +547,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.enqueue.assert_not_awaited()
 
     async def test_reception_failure_rolls_back_input_links_and_copied_target(self):
-        with patch.object(AgentRunRequestRepository, "create_request", AsyncMock(side_effect=RuntimeError("receive failed"))):
+        with patch.object(AgentRunRequestRepository, "create_agent_run_request", AsyncMock(side_effect=RuntimeError("receive failed"))):
             with self.assertRaisesRegex(RuntimeError, "receive failed"):
                 await self.submit(request_metadata={"type": "chat", "request_id": "request-1", "attachment_file_ids": [self.file_id]})
         self.assertEqual(await self.counts(), (0, 0, 0, 0))

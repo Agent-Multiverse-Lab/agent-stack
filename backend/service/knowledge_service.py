@@ -21,6 +21,7 @@ from backend.database.repositories import (
     KnowledgeFileRepository,
 )
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.database.repositories.task_repository import LeaseLost, TaskLease
 from backend.knowledge.base import KnowledgeRecord
 from backend.knowledge.embedding_service import EmbeddingService
 from backend.knowledge.factory import KnowledgeFactory
@@ -36,6 +37,7 @@ from backend.model import (
     load_reranker,
 )
 from backend.model.service import list_models
+from backend.service.task_service import stage_task
 from backend.storage.minio import get_storage, sanitize_filename
 from backend.utils import logger
 
@@ -85,6 +87,7 @@ async def upload_file(
     content: bytes,
     content_type: str | None = None,
     folder_id: str | None = None,
+    parse_task_id: str | None = None,
 ) -> KnowledgeFile:
     """上传知识库原文件并创建独立文件记录。"""
     knowledge_base = await KnowledgeBaseRepository(db).get_for_user(
@@ -117,8 +120,10 @@ async def upload_file(
             original_object_name=original_object_name,
             content_type=content_type or "application/octet-stream",
             file_size=len(content),
+            folder_id=folder_id,
         )
-        knowledge_file.folder_id = folder_id
+        if parse_task_id is not None:
+            stage_task(db, uid, kb_id, "parse", {"file_ids": [file_id], "file_names": {file_id: file_name}}, task_id=parse_task_id)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -136,8 +141,11 @@ async def parse_file(
     uid: str,
     kb_id: str,
     file_id: str,
+    lease: TaskLease | None = None,
 ) -> KnowledgeFile:
     """解析知识文件并将 Markdown 保存到 RustFS。"""
+    if lease:
+        (await lease.lock(db)).stage = "downloading"
     knowledge_files = KnowledgeFileRepository(db)
     knowledge_file = await knowledge_files.get_for_user(
         uid=uid,
@@ -162,13 +170,17 @@ async def parse_file(
     markdown_object_name = (
         f"knowledge-files/{uid}/{kb_id}/{file_id}/parsed/document.md"
     )
-    storage = get_storage()
-    pipeline = Pipeline()
+    if lease:
+        markdown_object_name = f"knowledge-files/{uid}/{kb_id}/{file_id}/parsed/{uuid4().hex}.md"
     try:
+        storage = get_storage()
+        pipeline = Pipeline()
         content = await storage.adownload_file(
             _KNOWLEDGE_BUCKET,
             knowledge_file.original_object_name,
         )
+        if lease:
+            await lease.progress(db, "parsing")
         document = await pipeline.parse_document(
             content,
             file_name=knowledge_file.original_file_name,
@@ -176,12 +188,16 @@ async def parse_file(
         if not document.markdown.strip():
             raise ValueError("Parser 未生成有效 Markdown")
 
+        if lease:
+            await lease.progress(db, "saving")
         await storage.aupload_file(
             _KNOWLEDGE_BUCKET,
             markdown_object_name,
             document.markdown.encode(),
             "text/markdown",
         )
+        if lease:
+            await lease.lock(db)
         await knowledge_files.update_status(
             knowledge_file,
             status="parsed",
@@ -189,8 +205,12 @@ async def parse_file(
         )
         await db.commit()
         return knowledge_file
+    except LeaseLost:
+        raise
     except Exception as exc:
         await db.rollback()
+        if lease:
+            await lease.lock(db)
         knowledge_file = await knowledge_files.get_for_user(
             uid=uid,
             kb_id=kb_id,

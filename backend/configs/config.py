@@ -115,6 +115,7 @@ class Config(BaseSettings):
     langgraph_database_url: str = Field(default="", description="LangGraph PostgreSQL 连接地址")
     redis_url: str = Field(default="redis://8.136.2.212:6379/0", description="Redis 连接地址")
     arq_queue_name: str = Field(default="agent-runs", description="ARQ 队列名称")
+    task_timeout_seconds: int = Field(default=3600, gt=0, description="知识任务单次尝试的最长秒数")
     arq_max_jobs: int = Field(default=64, description="ARQ worker 最大并发任务数")
     arq_job_timeout_seconds: int = Field(default=3600, gt=0, description="ARQ 单次任务执行超时秒数")
     arq_keep_result_seconds: int = Field(default=60, gt=0, description="ARQ 任务结果保留秒数")

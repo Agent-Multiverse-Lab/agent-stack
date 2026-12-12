@@ -2,10 +2,9 @@ import asyncio
 import sys
 
 from arq.connections import RedisSettings
-from arq.worker import Worker, func
+from arq.worker import Worker
 
 from backend.configs import config
-from backend.service.knowledge_workspace_service import process_knowledge_task
 from backend.worker.jobs.agent_run import process_agent_run
 from backend.worker.lease import WORKER_MAX_TRIES
 from backend.worker.lifespan import worker_shutdown, worker_startup
@@ -30,7 +29,7 @@ class ArqWorker(Worker):
 
 
 class WorkerSettings:
-    functions = [process_agent_run, func(process_knowledge_task, max_tries=1)]
+    functions = [process_agent_run]
     queue_name = ARQ_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(config.redis_url)
     max_jobs = config.arq_max_jobs

@@ -185,6 +185,26 @@ services:
       - agent-stack-network
     restart: unless-stopped
 
+  task-worker:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: agent-stack:${VERSION:-0.1.0}
+    command: ["uv", "run", "--no-sync", "python", "-m", "backend.worker.task_worker"]
+    env_file:
+      - ./.env
+    environment:
+      <<: *api-worker-env
+      SANDBOX_SERVICE_SECRET: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - agent-stack-network
+    restart: unless-stopped
+
   sandbox-service:
     build:
       context: .
