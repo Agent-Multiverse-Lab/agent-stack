@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   resume: vi.fn(),
   cancel: vi.fn(),
+  cancelTurn: vi.fn(),
+  getTurn: vi.fn(),
   cancelQueued: vi.fn(),
   steerQueued: vi.fn(),
   continueQueue: vi.fn(),
@@ -36,11 +38,13 @@ vi.mock("@/pages/chat/components/AgentMessageComposer", () => ({
     draft,
     setDraft,
     submit,
+    cancel,
     disabled,
   }: {
     draft: string;
     setDraft: (value: string) => void;
     submit: (policy?: "enqueue" | "steer") => void;
+    cancel: () => void;
     disabled: boolean;
   }) => (
     <div>
@@ -50,6 +54,7 @@ vi.mock("@/pages/chat/components/AgentMessageComposer", () => ({
         disabled={disabled}
         onChange={(event) => setDraft(event.target.value)}
       />
+      <Button disabled={disabled} onClick={cancel}>Stop</Button>
       <Button disabled={disabled} onClick={() => submit("enqueue")}>Queue</Button>
       <Button disabled={disabled} onClick={() => submit("steer")}>Steer now</Button>
     </div>
@@ -75,6 +80,8 @@ vi.mock("@/api/agent-run", () => ({
   createAgentRun: mocks.create,
   resumeAgentRun: mocks.resume,
   cancelAgentRun: mocks.cancel,
+  cancelAgentTurn: mocks.cancelTurn,
+  getAgentTurn: mocks.getTurn,
   cancelQueuedAgentRunRequest: mocks.cancelQueued,
   steerQueuedAgentRunRequest: mocks.steerQueued,
   buildAgentRunStreamUrl: (runId: string, threadId: string) => `/runs/${runId}/events?thread=${threadId}`,
@@ -196,6 +203,35 @@ beforeEach(() => {
   );
 });
 afterEach(cleanup);
+
+it("stops the original Turn after resume and waits for sandbox confirmation beyond the Run stream", async () => {
+  const restored = detail("A");
+  const resumed = {
+    ...restored.active_run!, run_type: "resume", turn_id: "original", created_by_run_id: "original",
+  };
+  mocks.getThreadDetail.mockResolvedValueOnce({ ...restored, active_run: resumed });
+  mocks.cancelTurn.mockResolvedValue({ turn_id: "original", run_id: "run-A", status: "cancel_requested" });
+  mocks.getTurn.mockResolvedValueOnce({ status: "cancel_requested", sandbox_pending: true })
+    .mockResolvedValueOnce({ status: "cancelled", sandbox_pending: false });
+  let finish!: () => void;
+  mocks.consume.mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve(event({ type: "end", status: "cancelled" }));
+  }));
+  renderChat();
+  await waitFor(() => expect(mocks.consume).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await screen.findByText("Cancelling")).toBeTruthy();
+  expect(mocks.cancelTurn).toHaveBeenCalledWith("original");
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...restored, active_run: null, messages: [], latest_run: { ...resumed, status: "cancelled" },
+  });
+  await act(async () => finish());
+  await waitFor(() => expect(mocks.getTurn).toHaveBeenCalledWith("original", expect.any(AbortSignal)));
+  expect(screen.getByText("Cancelling")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText("Cancelling")).toBeNull(), { timeout: 2500 });
+  expect(mocks.getTurn).toHaveBeenCalledTimes(2);
+});
 
 it("submits resume answers with the current agent and unified request metadata", async () => {
   mocks.getThreadDetail.mockResolvedValue({

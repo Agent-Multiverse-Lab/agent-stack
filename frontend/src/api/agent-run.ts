@@ -3,6 +3,7 @@ import i18n from "@/i18n"
 
 export interface ThreadRunMetadataResponse {
   run_id: string
+  turn_id?: string
   run_type: string
   status: string
   created_by_run_id: string | null
@@ -58,6 +59,7 @@ export interface AgentRunCreateRequest {
 
 export interface AgentRunCreateResponse {
   run_id: string
+  turn_id?: string
   thread_id: string
   status: string
   request_id: string | null
@@ -126,6 +128,14 @@ export interface AgentRunResumeResponse extends AgentRunCreateResponse {
   created_by_run_id: string
 }
 
+export interface AgentTurnResponse {
+  turn_id: string
+  run_id: string
+  status: string
+  sandbox_pending: boolean
+  active_child: boolean
+}
+
 export interface AgentRunCancelResponse {
   run_id: string
   thread_id: string
@@ -152,6 +162,7 @@ export type AgentRunRequestStreamEvent =
     }
   | {
       event: "run_created"
+      turn_id?: string
       request_id: string
       thread_id: string
       status: "dispatched"
@@ -397,6 +408,21 @@ export const consumeAgentRunRequestStream = async (
   }
   return lastEvent
 }
+
+/** 对整个 Turn 的当前主 Run、子任务和沙箱发起取消。 */
+export const cancelAgentTurn = (turnId: string) =>
+  apiClient.apiPost<AgentTurnResponse>(
+    `/api/agent/turns/${encodeURIComponent(turnId)}/cancel`,
+    undefined,
+    { requiresAuth: true }
+  )
+
+/** Run 流结束后，独立确认 Turn 的子任务及沙箱已清理。 */
+export const getAgentTurn = (turnId: string, signal: AbortSignal) =>
+  apiClient.apiGet<AgentTurnResponse>(
+    `/api/agent/turns/${encodeURIComponent(turnId)}`,
+    { requiresAuth: true, cache: "no-store", signal }
+  )
 
 /**
  * 请求取消指定 Run，返回后端当前状态；cancel_requested 仍需等待最终取消结果。

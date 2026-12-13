@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
@@ -14,6 +15,7 @@ from pydantic import SecretStr
 from backend.agents.backends.sandbox import SandboxServiceBackend
 from backend.agents.base_context import BaseContext
 from backend.configs import config
+from backend.database.repositories.turn_repository import SandboxScope
 from backend.sandbox import client, service, transport, worker
 from backend.sandbox.providers.cube.provider_service import SandboxProviderService
 
@@ -45,7 +47,9 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.redis.enqueue_job = AsyncMock()
         self.redis.enqueue_job.return_value.result = AsyncMock(side_effect=self.consume)
         self.pool = self.enterContext(patch.object(client, "create_pool", AsyncMock(return_value=self.redis)))
-        self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
+        self.scope = SandboxScope("r1", "r1", "u1")
+        self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=self.scope)))
+        self.enterContext(patch.object(service, "_guard_start", side_effect=lambda _: nullcontext()))
         self.ctx = {"provider": self.provider, "locks": {}, "redis": self.redis}
 
     async def consume(self, **kwargs):
@@ -78,7 +82,7 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.execute.assert_called_once_with("private-command", timeout=180)
         self.assertNotIn("private-command", str(self.redis.enqueue_job.call_args))
         self.assertNotIn(b"private-command", self.redis.set.await_args.args[1])
-        self.provider.acquire_async.assert_awaited_once_with("u1", "t1", skill_root=self.root / "skills")
+        self.provider.acquire_async.assert_awaited_once_with("u1", "t1", skill_root=self.root / "skills", scope=self.scope)
         self.provider.release.assert_called_once_with("vm1")
         self.assertEqual(self.auth.await_count, 2)
         key = self.redis.set.await_args.args[0]
@@ -219,7 +223,7 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         request = SimpleNamespace(run_id="r1", owner="owner", uid="u1", thread_id="t1")
         with patch.object(service, "get_session_maker"), patch.object(service, "AgentRunRepository") as factory:
             repo = factory.return_value
-            repo.get_run = AsyncMock(return_value=SimpleNamespace(agent_status="running", uid="u1", thread_id="t1"))
+            repo.get_run = AsyncMock(return_value=SimpleNamespace(id="r1", turn_id="r1", run_type="chat", agent_status="running", uid="u1", thread_id="t1"))
             repo.check_run_stopped = AsyncMock(return_value=SimpleNamespace(stopped=False))
             self.assertTrue(await self.auth_original(request))
             repo.check_run_stopped.assert_awaited_once_with("r1", worker_id="owner")

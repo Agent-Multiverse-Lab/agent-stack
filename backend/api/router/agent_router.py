@@ -9,6 +9,7 @@ from backend.api.entities.agent import (
     AgentResponse,
     AgentRunCreateRequest,
     AgentRunRequestViewResponse,
+    AgentTurnResponse,
     AgentUpdateRequest,
     QueuedAgentRunResponse,
     RejectedAgentRunResponse,
@@ -17,6 +18,7 @@ from backend.api.entities.agent import (
 from backend.configs import config
 from backend.database import get_db
 from backend.database.repositories import AgentRepository, AgentRunRepository
+from backend.database.repositories.turn_repository import TurnRepository
 from backend.exception import AgentRunConflictError
 from backend.service import (
     agent_run_request_queue_service,
@@ -140,6 +142,7 @@ async def create_agent_run(
 
     return {
         "run_id": run.id,
+        "turn_id": run.turn_id,
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
@@ -218,6 +221,7 @@ async def continue_thread_queued_requests(
 
     return {
         "run_id": run.id,
+        "turn_id": run.turn_id,
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
@@ -381,6 +385,7 @@ async def resume_agent_run(
 
     return {
         "run_id": run.id,
+        "turn_id": run.turn_id,
         "run_type": run.run_type,
         "created_by_run_id": run.created_by_run_id,
         "thread_id": run.thread_id,
@@ -391,6 +396,27 @@ async def resume_agent_run(
             f"/api/agent/runs/{run.id}/events?thread_id={run.thread_id}"
         ),
     }
+
+
+@agent_router.get("/turns/{turn_id}", response_model=AgentTurnResponse)
+async def get_turn(
+    turn_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+):
+    """只有创建这个任务的用户可查询整个 Turn 的收尾状态。"""
+    root = await AgentRunRepository(db).get_user_run(run_id=turn_id, uid=current_user.uid)
+    if root is None or root.turn_id != root.id or root.run_type != "chat":
+        raise HTTPException(status_code=404, detail="Turn 不存在")
+    return await TurnRepository(db).status(turn_id, current_user.uid)
+
+
+@agent_router.post("/turns/{turn_id}/cancel", response_model=AgentTurnResponse)
+async def cancel_turn(
+    turn_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await agent_run_service.cancel_turn(db=db, turn_id=turn_id, uid=current_user.uid)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @agent_router.post("/runs/{run_id}/cancel")

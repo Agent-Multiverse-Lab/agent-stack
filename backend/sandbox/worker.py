@@ -22,18 +22,51 @@ from backend.sandbox.transport import (
     request_key,
     serialize,
 )
+from backend.storage.redis import AGENT_RUN_CANCEL_CHANNEL
 
 logger = logging.getLogger(__name__)
 REAP_INTERVAL_SECONDS = 30
+CANCEL_POLL_SECONDS = 1.0
 
 
-async def _reap_sandboxes(provider) -> None:
+async def _listen_for_cancel(redis, wake: asyncio.Event) -> None:
+    # 只唤醒 SQL 查询，不信任 Pub/Sub 消息携带的 ID。
     while True:
         try:
-            await service.release_finished_sandboxes(provider)
+            async with redis.pubsub() as pubsub:
+                await pubsub.subscribe(AGENT_RUN_CANCEL_CHANNEL)
+                async for message in pubsub.listen():
+                    if message["type"] == "message":
+                        wake.set()
         except Exception:
-            logger.exception("Docker sandbox sweep failed")
-        await asyncio.sleep(REAP_INTERVAL_SECONDS)
+            logger.warning("Sandbox notification unavailable, continuing SQL polling", exc_info=True)
+        await asyncio.sleep(5)
+
+
+async def _reap_sandboxes(provider, wake: asyncio.Event | None = None) -> None:
+    wake = wake or asyncio.Event()
+
+    async def inventory() -> None:
+        # 背景巡检可能在等待远端响应，不能延迟新的 SQL 取消检查。
+        while True:
+            try:
+                await service.release_finished_sandboxes(provider)
+            except Exception:
+                logger.exception("Sandbox inventory failed")
+            await asyncio.sleep(REAP_INTERVAL_SECONDS)
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(inventory())
+        while True:
+            wake.clear()
+            try:
+                await service.release_finished_sandboxes(provider, inventory=False)
+            except Exception:
+                logger.exception("Sandbox SQL sweep failed")
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=CANCEL_POLL_SECONDS)
+            except TimeoutError:
+                pass
 
 
 async def startup(ctx: dict) -> None:
@@ -42,16 +75,18 @@ async def startup(ctx: dict) -> None:
         raise RuntimeError("Sandbox Service requires DATABASE_URL")
     ctx["provider"] = create_provider()
     ctx["locks"] = WeakValueDictionary()
-    if config.sandbox_provider == "docker":
-        ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"]))
+    wake = asyncio.Event()
+    ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"], wake))
+    if "redis" in ctx:
+        ctx["cancel_listener"] = asyncio.create_task(_listen_for_cancel(ctx["redis"], wake))
 
 
 async def shutdown(ctx: dict) -> None:
     try:
-        reaper = ctx.pop("reaper", None)
-        if reaper is not None:
-            reaper.cancel()
-            await asyncio.gather(reaper, return_exceptions=True)
+        tasks = [ctx.pop(key) for key in ("cancel_listener", "reaper") if key in ctx]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await ctx["provider"].shutdown_async()
     finally:
         await postgres_manager.dispose()

@@ -265,6 +265,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
 
         self.module["agent_run_request_service"].submit_agent_run_request.return_value = SimpleNamespace(
             id="run-1",
+            turn_id="run-1",
             thread_id="t",
             agent_status="pending",
             request_id="q0",
@@ -328,6 +329,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         # continue 接口
         self.module["agent_run_request_queue_service"].continue_thread_queue.return_value = SimpleNamespace(
             id="run-cont",
+            turn_id="run-cont",
             thread_id="t",
             agent_status="pending",
             request_id="q-cont",

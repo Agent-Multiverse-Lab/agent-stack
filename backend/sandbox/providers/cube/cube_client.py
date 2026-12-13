@@ -20,7 +20,7 @@ class CubeClient:
             timeout=config.request_timeout,
         )
 
-    def find(self, identity: dict[str, str]) -> dict | None:
+    def inventory(self) -> list[dict]:
         response = self.http.get(self.inventory_url, params={"host_id": self.node_id})
         response.raise_for_status()
         body = response.json()
@@ -33,6 +33,10 @@ class CubeClient:
             raise RuntimeError("Cube node inventory is incomplete; refusing to create another sandbox")
         if any(not isinstance(row, dict) or not isinstance(row.get("labels") or {}, dict) for row in rows):
             raise RuntimeError("Invalid Cube node inventory")
+        return rows
+
+    def find(self, identity: dict[str, str]) -> dict | None:
+        rows = self.inventory()
         matches = [row for row in rows if all((row.get("labels") or {}).get(k) == v for k, v in identity.items())]
         if len(matches) > 1:
             raise RuntimeError("Multiple Cube sandboxes match this user; explicit cleanup is required")

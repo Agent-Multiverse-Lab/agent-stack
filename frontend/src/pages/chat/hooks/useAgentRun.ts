@@ -1,13 +1,15 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   IDLE_QUEUE_STATE,
   buildAgentRunStreamUrl,
   cancelAgentRun,
+  cancelAgentTurn,
   cancelQueuedAgentRunRequest,
   consumeAgentRunStream,
   continueThreadQueue,
   createAgentRun,
+  getAgentTurn,
   resumeAgentRun,
   steerQueuedAgentRunRequest,
 } from "@/api/agent-run";
@@ -29,6 +31,7 @@ import type {
 
 interface RunState {
   runId: string | null;
+  turnId: string | null;
   runType: string | null;
   runStatus: string | null;
   startedAt: number | null;
@@ -46,6 +49,7 @@ type RunStateUpdater = (previous: RunState) => RunState;
 /** 创建空的 Run 状态，供 Hook 初始化和切换会话时重置。 */
 const initialState = (): RunState => ({
   runId: null,
+  turnId: null,
   runType: null,
   runStatus: null,
   startedAt: null,
@@ -108,6 +112,41 @@ export function useAgentRun() {
   const resumeOp = useRef(0);
   const continueOp = useRef(0);
 
+  // 终态 SSE 只表示 Run 已停止。刷新页面后也要核实 Turn 的清理进度。
+  const [confirmedTurn, setConfirmedTurn] = useState<string | null>(null);
+  const verifyingTurn =
+    state.runStatus === "cancelled" && state.turnId !== confirmedTurn
+      ? state.turnId
+      : null;
+  const turnCancelling =
+    state.runStatus === "cancel_requested" || Boolean(verifyingTurn);
+
+  useEffect(() => {
+    if (!verifyingTurn) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number | undefined;
+    const check = async () => {
+      try {
+        const turn = await getAgentTurn(verifyingTurn, signal);
+        if (signal.aborted) return;
+        if (turn.status === "cancelled") {
+          setConfirmedTurn(verifyingTurn);
+          return;
+        }
+        timer = window.setTimeout(check, 1000);
+      } catch {
+        // 查询失败不代表回收成功。保留取消中提示，降低重试频率。
+        if (!signal.aborted) timer = window.setTimeout(check, 5000);
+      }
+    };
+    void check();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [verifyingTurn]);
+
   /** 从 ref 读取最新状态，供异步流程判断响应是否仍属于当前 Run。 */
   const getState = useCallback(() => current.current, []);
   /** 判断当前 Run 是否处于 pending、running 或 cancel_requested 状态。 */
@@ -146,6 +185,7 @@ export function useAgentRun() {
       update((previous) => ({
         ...previous,
         runId: run.run_id,
+        turnId: run.turn_id ?? null,
         runType: "chat",
         runStatus: run.status,
         startedAt: null,
@@ -171,6 +211,7 @@ export function useAgentRun() {
         update((previous) => ({
           ...previous,
           runId: run.run_id,
+          turnId: run.turn_id ?? null,
           runType: run.run_type,
           runStatus: run.status,
           startedAt: null,
@@ -187,7 +228,7 @@ export function useAgentRun() {
   }
 
   /**
-   * 从会话详情恢复 Run、等待区状态和待回答交互，优先采用 active_run，再采用消息中的最近 Run。
+   * 从会话详情恢复 Run、等待区状态和待回答交互，优先采用 active_run 和 latest_run，旧服务回退到消息中的最近 Run。
    */
   function restoreRunFromThread(
     detail: ThreadDetailResponse,
@@ -197,13 +238,14 @@ export function useAgentRun() {
       [...detail.messages].reverse().find((message) => message.run)?.run ??
       null;
     const activeRun = detail.active_run;
-    const restored = activeRun ?? latestRun;
+    const restored = activeRun ?? detail.latest_run ?? latestRun;
     update((previous) => ({
       ...previous,
       pendingInteraction: detail.pending_interaction,
       queuedRequests: detail.queued_requests ?? [],
       queueState: detail.queue_state ?? IDLE_QUEUE_STATE,
       runId: restored?.run_id ?? null,
+      turnId: restored?.turn_id ?? null,
       runType: restored?.run_type ?? null,
       runStatus: restored?.status ?? null,
       startedAt:
@@ -234,6 +276,7 @@ export function useAgentRun() {
         if (getState().runId !== runId) return;
         if (event.type === "status" && typeof event.status === "string") {
           const runStatus = event.status;
+          if (getState().runStatus === "cancel_requested" && runStatus === "running") return;
           update((previous) => ({
             ...previous,
             runStatus,
@@ -273,11 +316,14 @@ export function useAgentRun() {
 
   /** 请求取消当前活动 Run，防止重复点击，并忽略已切换 Run 的迟到响应。 */
   async function cancelCurrentRun() {
-    const { runId, cancelling } = getState();
-    if (!runId || cancelling || !isActive()) return;
+    const { runId, turnId, cancelling, runStatus } = getState();
+    if (!runId || cancelling || runStatus === "cancel_requested" || !isActive()) return;
     update((previous) => ({ ...previous, cancelling: true }));
     try {
-      const response = await cancelAgentRun(runId);
+      const response = turnId
+        ? await cancelAgentTurn(turnId)
+        : await cancelAgentRun(runId);
+      if (response.run_id !== runId) return;
       const latest = getState();
       if (latest.runId === runId && isActiveStatus(latest.runStatus)) {
         update((previous) => ({
@@ -347,6 +393,7 @@ export function useAgentRun() {
         update((previous) => ({
           ...previous,
           runId: result.run_id,
+          turnId: result.turn_id ?? null,
           runType: "chat",
           runStatus: result.status,
           startedAt: null,
@@ -373,6 +420,7 @@ export function useAgentRun() {
 
   return {
     state,
+    turnCancelling,
     getState,
     isActive,
     isSteerable,

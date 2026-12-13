@@ -627,6 +627,7 @@ async def stream_request_events(
                             "thread_id": thread_id,
                             "status": "dispatched",
                             "run_id": run_id,
+                            "turn_id": run_id,
                             "stream_url": (
                                 f"/api/agent/runs/{run_id}/events?thread_id={thread_id}"
                                 if run_id is not None

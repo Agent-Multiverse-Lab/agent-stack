@@ -68,6 +68,7 @@ export interface ThreadDetailResponse {
   messages: ThreadMessageResponse[];
   next_before_message_id: number | null;
   active_run: ThreadRunMetadataResponse | null;
+  latest_run?: ThreadRunMetadataResponse | null;
   pending_interaction: InteractionRequiredResponse | null;
   queued_requests?: QueuedRunRequestItem[];
   queue_state?: QueueStateResponse;

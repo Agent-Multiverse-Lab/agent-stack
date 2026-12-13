@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,6 +12,7 @@ import httpx
 import pytest
 from cubesandbox import Config
 
+from backend.database.repositories.turn_repository import SandboxScope
 from backend.sandbox.providers.cube import provider_service as service
 from backend.sandbox.providers.cube.cube_client import CubeClient
 from backend.workspace.paths import workspace_paths
@@ -137,6 +139,64 @@ def test_discovery_after_restart_and_user_isolation(deployment):
     mounts = json.loads(server.mounts[sid])
     assert mounts[0]["hostPath"].endswith("/workspaces/alice")
     assert mounts[1]["mountPath"] == "/skill" and mounts[1]["readOnly"]
+
+
+def test_turn_deletion_does_not_wait_for_cube_command(deployment, tmp_path):
+    server, new = deployment
+    provider = new()
+    scope = SandboxScope("root", "root", "alice")
+    running = threading.Event()
+    finish = threading.Event()
+
+    def run(command, *, cwd, timeout):
+        assert cwd == "/workspace" and timeout == 15
+        running.set()
+        assert finish.wait(5)
+        return SimpleNamespace(stdout="", stderr="", exit_code=137)
+
+    async def stop():
+        async with provider.prepare(
+            "alice", "t", scope=scope, skill_root=tmp_path / "skills", command="sleep 5", timeout=5,
+        ) as start:
+            sid = next(iter(server.rows))
+            provider.get(sid)._client.commands = SimpleNamespace(run=run)
+            task = asyncio.create_task(start(nullcontext()))
+            try:
+                assert await asyncio.to_thread(running.wait, 2)
+                await asyncio.wait_for(provider.release_scope(scope), timeout=2)
+                assert not server.rows
+                assert not task.done()
+            finally:
+                finish.set()
+                response = await task
+            assert response.exit_code == 137
+
+    asyncio.run(stop())
+
+
+def test_turn_cleanup_preserves_other_turns_children_and_legacy_vm(deployment):
+    server, new = deployment
+    provider = new()
+    root = SandboxScope("root", "root", "alice")
+    child = SandboxScope("root", "child", "alice")
+    other = SandboxScope("another", "another", "alice")
+    legacy = provider.acquire("alice", "t")
+    main = provider.acquire("alice", "t", scope=root)
+    sibling = provider.acquire("alice", "t", scope=child)
+    unrelated = provider.acquire("alice", "t", scope=other)
+    provider.release(main)
+    assert provider.acquire("alice", "t", scope=root) == main
+    assert len(server.rows) == 4
+
+    async def cancel():
+        assert await provider.inventory() == {"root", "child", "another"}
+        await provider.release_scope(root)
+        await provider.release_scope(root)
+        assert set(server.rows) == {legacy, sibling, unrelated}
+        await provider.release_scope(child)
+        assert set(server.rows) == {legacy, unrelated}
+
+    asyncio.run(cancel())
 
 
 def test_two_application_providers_create_once(deployment):

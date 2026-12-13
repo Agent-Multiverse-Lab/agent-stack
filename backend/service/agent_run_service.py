@@ -14,6 +14,7 @@ from backend.database.repositories import (
     AgentRunRepository,
     ConversationRepository,
 )
+from backend.database.repositories.turn_repository import TurnRepository
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError, AgentRunTimeOut
 from backend.service.arq_queue_servcie import (
@@ -416,6 +417,22 @@ async def stream_agent_run_events(
                 )
                 return
 
+async def cancel_turn(*, db: AsyncSession, turn_id: str, uid: str) -> dict:
+    root = await AgentRunRepository(db).get_user_run(run_id=turn_id, uid=uid)
+    if root is None or root.turn_id != root.id or root.run_type != "chat":
+        raise LookupError("Turn 不存在")
+    # 与 resume 按同一会话行串行化，避免取消落在旧的 interrupted Run 上。
+    thread = await ConversationRepository(db).get_conversation_by_thread_id_for_user(
+        thread_id=root.thread_id, user_id=uid, for_update=True,
+    )
+    if thread is None:
+        raise LookupError("会话不存在")
+    turns = TurnRepository(db)
+    current = await turns.status(turn_id, uid)
+    await request_cancel_agent_run(run_id=current["run_id"], current_uid=uid, db=db)
+    return await turns.status(turn_id, uid)
+
+
 async def cancel_agent_run(
     *,
     run_id: str,
@@ -456,24 +473,27 @@ async def request_cancel_agent_run(
     if not allow_subagent and str(getattr(run, "run_type", "chat")) == "subagent":
         raise AgentRunConflictError("子智能体运行不支持直接取消，请取消父智能体运行")
 
-    child_signal_ids = await run_repository.cascade_cancel_descendants([run_id])
-    signal_run_ids.extend(child_signal_ids)
-
+    # 与创建子 Run、写入终态按相同的父→子顺序加锁。
     run = await run_repository.request_cancel(run_id)
     if run is None:
         raise ValueError(f"Agent Run 不存在：{run_id}")
+    if str(run.agent_status) in {"cancel_requested", "cancelled"}:
+        signal_run_ids.extend(await run_repository.cascade_cancel_descendants([run_id]))
     if str(run.agent_status) == "cancel_requested":
         signal_run_ids.append(run_id)
 
     # Redis 信号只能在取消状态持久化成功后发布，避免 Worker 先收到信号。
     await db.commit()
 
-    await asyncio.gather(
-        *(
-            publish_agent_run_cancel_signal(signal_run_id)
-            for signal_run_id in signal_run_ids
-        )
-    )
+    # PostgreSQL 已接受取消。两个消费者独立查库，Redis 只加速唤醒。
+    async def notify(target: str) -> None:
+        try:
+            async with asyncio.timeout(2):
+                await publish_agent_run_cancel_signal(target)
+        except Exception:
+            logger.warning(f"取消通知失败，等待 SQL 巡检：run_id={target}")
+
+    await asyncio.gather(*(notify(target) for target in set(signal_run_ids)))
     return run
 
 def _decode_event_fields(fields: dict[Any, Any]) -> dict[str, Any]:

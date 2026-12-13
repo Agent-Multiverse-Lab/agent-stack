@@ -70,6 +70,7 @@ const translations = {
   "Output": "输出",
   "Error": "错误",
   "Cancelled": "已取消",
+  "Cancelling": "正在取消",
   "Interrupted": "已打断",
   "Stopped": "已停止",
   "Back to tools": "返回工具列表",

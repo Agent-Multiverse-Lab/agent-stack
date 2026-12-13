@@ -305,6 +305,11 @@ class AgentRun(Base):
     __tablename__ = "agent_run"
     __table_args__ = (
         Index(
+            "ix_agent_run_sandbox_pending", "sandbox_backend",
+            postgresql_where=text("sandbox_backend IS NOT NULL"),
+            sqlite_where=text("sandbox_backend IS NOT NULL"),
+        ),
+        Index(
             "ix_agent_run_conversation_status",
             "conversation_id",
             "agent_status",
@@ -323,6 +328,14 @@ class AgentRun(Base):
     )
 
     id = Column(String(64), primary_key=True, comment="运行ID")
+    turn_id = Column(
+        String(64), nullable=False, index=True, default=lambda ctx: ctx.get_current_parameters()["id"],
+        comment="任务首个主 Run 的 ID，恢复及子 Run 继承",
+    )
+    sandbox_backend = Column(
+        String(16), nullable=True,
+        comment="沙箱归属行上的待回收后端，资源释放确认后清空",
+    )
     thread_id = Column(String(64), index=True, nullable=False, comment="会话ID")
     conversation_id = Column(Integer, ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
     uid = Column(String(64), nullable=False, comment="运行发生时的用户归属快照")

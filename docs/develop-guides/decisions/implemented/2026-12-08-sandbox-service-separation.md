@@ -6,6 +6,8 @@
 
 Owner：Workspace、Agent Worker、Sandbox Service
 
+> 执行环境归属与回收时机已由 [Turn 沙箱归属与并行取消](2026-12-13-turn-cancellation.md) 更新。下文相关内容保留原始设计背景。
+
 ## 问题
 
 文件面板和 Agent 文件工具过去都要先获取 Cube VM。即使只预览一个文件，也会受 VM 启动时间和节点可用性影响。API 和 Worker 还要分别管理执行资源。

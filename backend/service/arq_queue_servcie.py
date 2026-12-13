@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -10,11 +11,11 @@ from redis.asyncio.client import PubSub
 
 from backend.configs import config
 from backend.storage import create_arq_pool, get_async_redis_client
+from backend.storage.redis import AGENT_RUN_CANCEL_CHANNEL
 from backend.utils import logger
 
 _arq_pool = None
 RUN_REDIS_TTL_SECONDS = 24 * 60 * 60
-AGENT_RUN_CANCEL_CHANNEL = "run:cancel"
 
 
 async def get_arq_pool():
@@ -216,5 +217,9 @@ async def has_agent_run_cancel_signal(run_id: str) -> bool:
 async def clear_agent_run_cancel_signal(run_id: str) -> None:
     """清理已由 Worker 消费的 Agent Run 取消信号。"""
 
-    redis = await get_async_redis_client()
-    await redis.delete(agent_run_cancel_key(run_id))
+    try:
+        async with asyncio.timeout(2):
+            redis = await get_async_redis_client()
+            await redis.delete(agent_run_cancel_key(run_id))
+    except Exception:
+        logger.warning(f"取消通知清理失败，等待 Redis TTL 到期：run_id={run_id}")

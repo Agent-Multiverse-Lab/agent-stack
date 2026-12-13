@@ -6,11 +6,9 @@ from uuid import uuid4
 from backend.database import postgres_manager
 from backend.database.models import AgentRun
 from backend.database.repositories import AgentRunRepository
-from backend.database.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
 from backend.sandbox.client import enqueue_sandbox_release
 from backend.service.arq_queue_servcie import (
     enqueue_agent_run,
-    has_agent_run_cancel_signal,
     publish_agent_run_cancel_signal,
     wait_agent_run_cancel_signal,
 )
@@ -22,6 +20,7 @@ WORKER_ID = f"worker-{uuid4().hex}"
 # 执行，过期 Run 由扫描任务收敛为终态。
 RUN_LEASE_SECONDS = 120.0
 RUN_HEARTBEAT_SECONDS = 30.0
+CANCEL_POLL_SECONDS = 1.0
 WORKER_MAX_TRIES = 3  # 最大执行尝试次数，包括首次执行和重试。
 
 
@@ -77,9 +76,6 @@ class AgentRunController:
 
     async def is_cancelled(self) -> bool:
         if self.lease_lost or self._cancel_event.is_set():
-            return True
-
-        if await has_agent_run_cancel_signal(self.run_id):
             return True
 
         stop = await _check_run_stopped(self.run_id, self.worker_id)
@@ -144,11 +140,23 @@ class AgentRunController:
                 return
 
     async def _watch_cancel_signal(self) -> None:
+        # Redis 是唤醒提示。即使订阅失效或模型一直没有输出，也会独立复核 SQL。
+        listener = asyncio.create_task(wait_agent_run_cancel_signal(self.run_id))
         try:
-            await wait_agent_run_cancel_signal(self.run_id)
+            while not self._cancel_event.is_set():
+                if listener.done():
+                    await asyncio.sleep(CANCEL_POLL_SECONDS)
+                else:
+                    await asyncio.wait({listener}, timeout=CANCEL_POLL_SECONDS)
+                try:
+                    if await self.is_cancelled():
+                        self._cancel_event.set()
+                        return
+                except Exception:
+                    logger.exception("取消状态查询失败，等待下次检查：run_id=%s", self.run_id)
         finally:
-            # 正常取消或监听异常都要唤醒等待方，由等待方取得任务结果。
-            self._cancel_event.set()
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
 
 
 async def set_run_running(run_id: str, *, worker_id: str) -> AgentRun | None:
@@ -253,9 +261,10 @@ async def set_run_terminal(
         signal_run_ids = list(terminal.cascaded_signal_run_ids)
 
         current_agent_status = str(terminal.run.agent_status) if terminal.run else None
-    # interrupted 也可能已经随 checkpoint 提交。重复通知按 Run 去重。
-    if current_agent_status in AGENT_RUN_TERMINAL_STATUSES:
-        await enqueue_sandbox_release(run_id)
+        scope_id = terminal.run.turn_id if getattr(terminal.run, "run_type", None) == "resume" else run_id
+    # 中断期间保留主环境。通知只加速清理，最终仍由 SQL 决定。
+    if current_agent_status in {"completed", "failed", "cancelled"}:
+        await enqueue_sandbox_release(scope_id)
     await _publish_cascaded_cancel_signals(signal_run_ids)
     return current_agent_status, terminal.changed
 

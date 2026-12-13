@@ -8,6 +8,7 @@ from typing import Protocol
 from deepagents.backends.protocol import ExecuteResponse
 
 from backend.configs import config
+from backend.database.repositories.turn_repository import SandboxScope
 from backend.workspace.paths import ensure_workspace, workspace_paths
 
 # 领取后还需异步准备的后端，在最后一次启动请求期间进入此保护区。
@@ -16,7 +17,13 @@ StartCommand = Callable[[LaunchGuard], Awaitable[ExecuteResponse]]
 
 
 class SandboxProvider(Protocol):
-    def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int) -> AbstractAsyncContextManager[StartCommand]: ...
+    backend: str
+
+    async def inventory(self) -> set[str]: ...
+
+    async def release_scope(self, scope: SandboxScope) -> None: ...
+
+    def prepare(self, uid: str, thread_id: str, *, scope: SandboxScope, skill_root: Path, command: str, timeout: int) -> AbstractAsyncContextManager[StartCommand]: ...
 
     async def shutdown_async(self) -> None: ...
 

@@ -77,12 +77,6 @@ class AgentRunRepository:
         )
         return result.scalar_one_or_none()
 
-    async def terminal_run_ids(self, run_ids: Sequence[str]) -> set[str]:
-        result = await self.session.scalars(
-            select(AgentRun.id).where(AgentRun.id.in_(run_ids), AgentRun.agent_status.in_(AGENT_RUN_TERMINAL_STATUSES))
-        )
-        return set(result)
-
     async def get_run_by_request_id(self, request_id: str) -> AgentRun | None:
         """按 request_id 查询已有 Agent Run，用于创建幂等校验。"""
         if not request_id:
@@ -150,9 +144,21 @@ class AgentRunRepository:
         created_by_run_id: str | None = None,
         run_metadata: dict | None = None,
     ) -> AgentRun:
-        """创建持久化 Agent Run。"""
+        """首个主 Run 创建 Turn。只从已锁定的数据库父行继承归属。"""
+        turn_id = run_id
+        if run_type in {"resume", "subagent"}:
+            parent = await self._lock_update(created_by_run_id) if created_by_run_id else None
+            if parent is None or parent.uid != uid:
+                raise ValueError("Invalid Turn parent")
+            if run_type == "resume":
+                if parent.thread_id != thread_id or parent.agent_status != "interrupted" or parent.run_type == "subagent":
+                    raise ValueError("Cannot resume this Turn")
+            elif parent.agent_status != "running":
+                raise ValueError("Cannot start a subagent after its parent stopped")
+            turn_id = parent.turn_id
         run = AgentRun(
             id=run_id,
+            turn_id=turn_id,
             thread_id=thread_id,
             conversation_id=int(conversation_id),
             uid=uid,
@@ -697,38 +703,36 @@ class AgentRunRepository:
         if not frontier:
             return []
 
-        child_ids: list[str] = []
-        seen: set[str] = set(frontier)
-        while frontier:
-            # FIXME 这里的查询可能会产生 N+1 查询问题，后续可考虑改为一次性查询所有子孙 Run，再在内存中构建树形关系。
-            result = await self.session.execute(
-                select(AgentRun.id).where(
-                    AgentRun.created_by_run_id.in_(frontier),
-                    AgentRun.run_type == "subagent",
-                    AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES),
-                )
-            )
-            children = sorted(
-                str(cid) for cid in result.scalars().all() if str(cid) not in seen
-            )
-            if not children:
-                break
-            seen.update(children)
-            child_ids.extend(children)
-            frontier = children
-
         signal_run_ids: list[str] = []
         changed = False
-        for child_id in child_ids:
-            child_run, signal_id = await self._cancel_or_signal_subagent(
-                child_id,
-                current_time=current_time,
-                terminate_claimed=terminate_claimed,
+        seen: set[str] = set(frontier)
+        while frontier:
+            # 已结束的子 Run 下面也可能挂着仍在执行的孙级任务。
+            parent = aliased(AgentRun)
+            result = await self.session.execute(
+                select(AgentRun.id, AgentRun.agent_status)
+                .join(parent, (parent.id == AgentRun.created_by_run_id) & (parent.uid == AgentRun.uid))
+                .where(parent.id.in_(frontier), AgentRun.run_type == "subagent")
+                .order_by(AgentRun.id)
             )
-            if child_run is not None:
-                changed = True
-            if signal_id is not None:
-                signal_run_ids.append(signal_id)
+            frontier = []
+            # 先锁住并停止本层，再查询下一层，避免漏掉并发新建的孙级 Run。
+            for child_id, status in result.all():
+                if child_id in seen:
+                    continue
+                seen.add(child_id)
+                frontier.append(child_id)
+                if status in AGENT_RUN_TERMINAL_STATUSES:
+                    continue
+                child_run, signal_id = await self._cancel_or_signal_subagent(
+                    child_id,
+                    current_time=current_time,
+                    terminate_claimed=terminate_claimed,
+                )
+                if child_run is not None:
+                    changed = True
+                if signal_id is not None:
+                    signal_run_ids.append(signal_id)
 
         if _flush and changed:
             await self.session.flush()
@@ -1039,6 +1043,9 @@ class AgentRunRepository:
                 if lease is not None and _as_utc(lease) <= _as_utc(current_time):
                     return RunTerminalResult(run, False)
 
+        # 持锁确认取消先提交时，迟到的正常完成、失败或中断不能覆盖取消。
+        if current_status == "cancel_requested":
+            status, error, error_type = "cancelled", None, None
         if status == "interrupted" and error is not None:
             interrupt_payload = json.loads(error)
             if not isinstance(interrupt_payload, dict):

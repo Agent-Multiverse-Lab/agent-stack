@@ -6,6 +6,7 @@ import json
 import weakref
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from cubesandbox import Config as CubeConfig
 from redis import Redis
 
 from backend.configs import config
+from backend.database.repositories.turn_repository import SandboxScope
 from backend.sandbox.providers.base import LaunchGuard, host_paths
 from backend.workspace.paths import validate_identity
 
@@ -27,6 +29,10 @@ def scope_identity(uid: str, thread_id: str) -> dict[str, str]:
     """校验调用者与会话路径段；VM 按用户发现。"""
     validate_identity(uid, thread_id)
     return {"app": "agent-stack", "scope": "user", "uid": uid}
+
+
+def _turn_identity(scope: SandboxScope) -> dict[str, str]:
+    return {"app": "agent-stack", "scope": "turn", "uid": scope.uid, "turn_id": scope.turn_id, "owner_id": scope.owner_id}
 
 
 def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
@@ -49,7 +55,9 @@ class SandboxState:
 
 
 class SandboxProviderService:
-    """通过 Cube metadata 发现实例；Redis 仅串行化跨进程创建。"""
+    """ARQ 命令使用独立 Turn 实例，旧的用户级实例不参与自动回收。"""
+
+    backend = "cube"
 
     def __init__(self, *, client: CubeClient | None = None, redis_client=None):
         sdk_config = CubeConfig(
@@ -92,16 +100,20 @@ class SandboxProviderService:
             blocking_timeout=config.cube_request_timeout_seconds,
         )
 
-    def acquire(self, uid: str, thread_id: str, *, skill_root: str | Path | None = None) -> str:
+    def acquire(self, uid: str, thread_id: str, *, skill_root: str | Path | None = None, scope: SandboxScope | None = None) -> str:
         """重新发现并连接远端，返回一个必须 release 的本地引用。"""
         from .sandbox_backend import CubeSandboxBackend
 
         identity = scope_identity(uid, thread_id)
+        if scope is not None:
+            if scope.uid != uid:
+                raise PermissionError("Invalid Cube owner")
+            identity = _turn_identity(scope)
         if not self._client.config.template_id:
             raise ValueError("CUBE_TEMPLATE_ID is required before using sandbox tools")
         if config.sandbox_idle_timeout_seconds <= config.sandbox_execute_timeout_seconds + 10:
             raise ValueError("Sandbox idle timeout must exceed the command deadline")
-        key = uid
+        key = uid if scope is None else f"{uid}:{scope.owner_id}"
         mounts = _mounts(uid, thread_id, skill_root)
         mounts_digest = hashlib.sha256(mounts.encode()).hexdigest()
         with self._scope_lock(key), self._creation_lock(identity) as lease:
@@ -158,16 +170,19 @@ class SandboxProviderService:
             raise
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int):
-        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root)
+    async def prepare(self, uid: str, thread_id: str, *, scope: SandboxScope, skill_root: Path, command: str, timeout: int):
+        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root, scope=scope)
         try:
             backend = self.get(sid)
             if backend is None:
                 raise RuntimeError("Sandbox connection was released")
 
-            async def start(_guard: LaunchGuard):
-                # Cube 领取后直接调用同步 SDK，没有独立的启动握手。
-                return await asyncio.to_thread(backend.execute, command, timeout=timeout)
+            async def start(guard: LaunchGuard):
+                # 同步 SDK 没有独立启动握手。只在提交到线程池时持锁。
+                async with guard:
+                    execute = partial(backend.execute, command, timeout=timeout)
+                    future = asyncio.get_running_loop().run_in_executor(None, execute)
+                return await future
 
             yield start
         finally:
@@ -188,7 +203,7 @@ class SandboxProviderService:
             sid = sandbox_id or self._by_scope.get(uid)
             state = self._states.get(sid) if sid else None
             if state is not None:
-                if state.key != uid or state.mounts != mounts:
+                if state.key.split(":", 1)[0] != uid or state.mounts != mounts:
                     raise RuntimeError("Cube sandbox identity mismatch")
                 state.references += 1
         if sid is None or state is None:
@@ -219,6 +234,23 @@ class SandboxProviderService:
         if client is not None:
             client.close()
         return True
+
+    async def inventory(self) -> set[str]:
+        rows = await asyncio.to_thread(self._client.inventory)
+        return {labels["owner_id"] for row in rows if (labels := row.get("labels")) and labels.get("app") == "agent-stack" and labels.get("scope") == "turn" and isinstance(labels.get("owner_id"), str)}
+
+    async def release_scope(self, scope: SandboxScope) -> None:
+        def remove():
+            identity = _turn_identity(scope)
+            # 只删除完全匹配的实例。不能等待运行中命令持有的 _operation_lock。
+            with self._scope_lock(f"{scope.uid}:{scope.owner_id}"):
+                match = self._client.find(identity)
+                if match is not None:
+                    self._client.delete(match["sandboxID"])
+                    if self._client.find(identity) is not None:
+                        raise RuntimeError("Cube sandbox removal is still pending")
+
+        await asyncio.to_thread(remove)
 
     def destroy(self, sandbox_id: str) -> bool:
         info = self._client.info(sandbox_id)

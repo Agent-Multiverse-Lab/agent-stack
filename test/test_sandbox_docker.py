@@ -25,9 +25,10 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from backend.configs import config
 from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall
 from backend.database.repositories import AgentRunRepository
+from backend.database.repositories.turn_repository import SandboxScope
 from backend.sandbox import client, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
-from backend.sandbox.providers.docker.provider import RUN_LABEL, SCOPE_LABEL, DockerProvider
+from backend.sandbox.providers.docker.provider import RUN_LABEL, SCOPE_LABEL, TURN_LABEL, DockerProvider
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
 from test.schema import create_test_tables
@@ -142,7 +143,10 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.authorize_from_db = service._authorized
         self.guard_from_db = service._guard_start
         self.enterContext(patch.object(service, "_guard_start", side_effect=lambda _: nullcontext()))
-        self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
+        def authorized(req, **kwargs):
+            return SandboxScope(req.run_id, req.run_id, req.uid)
+
+        self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(side_effect=authorized)))
         self.claim = AsyncMock()
         self.locks = {}
 
@@ -178,7 +182,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertEqual(first, dict(command_id="a" * 32, output="out\nerr", exit_code=7, truncated=False))
         c = self.engine.containers[c1]
         self.assertEqual(c["Name"], "/agent-stack-run-r1")
-        self.assertEqual(c["Config"]["Labels"], {SCOPE_LABEL: "run", RUN_LABEL: "r1"})
+        self.assertEqual(c["Config"]["Labels"], {SCOPE_LABEL: "run", RUN_LABEL: "r1", TURN_LABEL: "r1"})
         self.assertEqual(c["Config"]["WorkingDir"], "/workspace")
         host = c["Config"]["HostConfig"]
         self.assertEqual(host["NetworkMode"], "none")
@@ -190,7 +194,8 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertTrue((self.root / "workspaces/alice/outputs").is_dir())
 
     async def test_revocation_and_failed_claim_never_start_user_command(self):
-        self.auth.side_effect = [False, True, False, True, True]
+        scope = SandboxScope("r1", "r1", "alice")
+        self.auth.side_effect = [None, scope, None, scope, scope]
         with self.assertRaises(PermissionError):
             await self.execute()
         self.assertFalse(self.engine.calls)
@@ -234,7 +239,8 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
 
         with patch.object(self.client, "inspect", side_effect=simultaneous_lookup):
             # 模拟两个服务消费者各自持有独立的进程内锁。
-            await asyncio.gather(self.execute(), service.execute(self.req, provider=self.provider, locks={}, claim=self.claim))
+            other = DockerProvider(client=self.client)
+            await asyncio.gather(self.execute(), service.execute(self.req, provider=other, locks={}, claim=self.claim))
         self.assertEqual(len(self.engine.containers), 1)
         self.assertEqual(len(self.engine.commands), 2)
 
@@ -274,35 +280,45 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             await self.execute()
         self.assertFalse(self.engine.calls)
 
+    async def test_reaper_rejects_foreign_turn_label(self):
+        await self.execute()
+        with self.assertRaisesRegex(RuntimeError, "Turn mismatch"):
+            await self.provider.release_scope(SandboxScope("unrelated", "r1", "alice"))
+        self.assertIn("r1", await self.provider.run_containers())
+
     async def test_reaper_checks_terminal_state_and_handles_duplicate_and_late_messages(self):
         await self.execute()
         self.req.run_id = "r2"
         await self.execute()
         c1, c2 = self.engine.containers
-        getdb = self.enterContext(patch.object(service, "get_session_maker"))
-        repo = self.enterContext(patch.object(service, "AgentRunRepository")).return_value
-        repo.terminal_run_ids = AsyncMock(side_effect=lambda ids: set(ids) & {"r1"})
+        self.enterContext(patch.object(service, "get_session_maker"))
+        repo = self.enterContext(patch.object(service, "TurnRepository")).return_value
+        scope = SandboxScope("r1", "r1", "alice")
+        repo.releasable = AsyncMock(side_effect=lambda *a, owner_id, **kw: [scope] if owner_id in (None, "r1") else [])
+        repo.released = AsyncMock()
         ctx = {"job_id": "sandbox-release:r2", "provider": self.provider}
         await worker.release_sandbox(ctx, "r2")
         self.assertEqual(set(self.engine.containers), {c1, c2})
         # r1 的回收通知丢失。巡检仅使用 Docker 标签和数据库终态。
         await service.release_finished_sandboxes(self.provider)
-        repo.terminal_run_ids.assert_awaited_with(["r1", "r2"])
+        repo.released.assert_awaited_once_with(scope, "docker")
         self.assertEqual(set(self.engine.containers), {c2})
         ctx["job_id"] = "sandbox-release:r1"
-        getdb.reset_mock()
+        repo.releasable.side_effect = None
+        repo.releasable.return_value = []
         await worker.release_sandbox(ctx, "r1")
-        getdb.assert_not_called()
+        repo.released.assert_awaited_once()
         self.assertEqual(set(self.engine.containers), {c2})
         self.req.run_id = "r1"
-        self.auth.return_value = False
+        self.auth.side_effect = None
+        self.auth.return_value = None
         with self.assertRaises(PermissionError):
             await self.execute()
         self.assertEqual(set(self.engine.containers), {c2})
 
     async def test_worker_starts_and_stops_its_own_sweep(self):
         called = asyncio.Event()
-        async def sweep(provider):
+        async def sweep(provider, *, inventory=True):
             self.assertIsInstance(provider, DockerProvider)
             called.set()
         ctx = {}
@@ -326,15 +342,31 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         cid, = self.engine.containers
         foreign = self.engine.create("different-app", self.engine.containers[cid]["Config"])
         self.enterContext(patch.object(service, "get_session_maker"))
-        repo = self.enterContext(patch.object(service, "AgentRunRepository")).return_value
-        repo.terminal_run_ids = AsyncMock(return_value={"r1"})
+        repo = self.enterContext(patch.object(service, "TurnRepository")).return_value
+        repo.releasable = AsyncMock(return_value=[SandboxScope("r1", "r1", "alice")])
+        repo.released = AsyncMock()
         with patch.object(self.client, "remove", side_effect=httpx.ConnectError("unavailable")), self.assertLogs(
             service.logger, level="ERROR"
         ):
             await service.release_finished_sandboxes(self.provider)
+        repo.released.assert_not_awaited()
         self.assertEqual(set(self.engine.containers), {cid, foreign})
         await service.release_finished_sandboxes(self.provider)
         self.assertEqual(set(self.engine.containers), {foreign})
+
+    async def test_turn_resume_reuses_main_but_not_child_container(self):
+        self.auth.side_effect = None
+        self.auth.return_value = SandboxScope("r1", "r1", "alice")
+        await self.execute()
+        self.req.run_id = "resume"
+        await self.execute()
+        self.req.run_id = "child"
+        self.auth.return_value = SandboxScope("r1", "child", "alice")
+        await self.execute()
+        main, child = self.engine.containers
+        self.assertEqual([cmd["container"] for cmd in self.engine.commands.values()], [main, main, child])
+        await self.provider.release_scope(SandboxScope("r1", "child", "alice"))
+        self.assertEqual(await self.provider.run_containers(), {"r1": main})
 
     async def postgres_run(self):
         url = os.environ["SANDBOX_TEST_POSTGRES_URL"]
@@ -520,6 +552,38 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await consumer.close()
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL") and os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1",
+                "requires PostgreSQL and Docker")
+    async def test_real_cancel_while_writing_without_waiting_for_agent(self):
+        sessions, _, _, rid = await self.postgres_run()
+        self.use_real_engine(rid)
+        target = self.root / "workspaces/alice/outputs/partial"
+        self.req.command = "while true; do printf x >> outputs/partial; sleep .05; done"
+        job = asyncio.create_task(self.execute())
+        sweep = None
+        try:
+            async with asyncio.timeout(10):
+                while not target.exists() or target.stat().st_size < 2:
+                    await asyncio.sleep(0.05)
+                async with sessions.begin() as db:
+                    await AgentRunRepository(db).request_cancel(rid)
+                # 不提交 Agent 终态、不投递回收 Job，也没有 Redis 消息。
+                sweep = asyncio.create_task(worker._reap_sandboxes(self.provider))
+                while await self.provider.run_containers(rid):
+                    await asyncio.sleep(0.05)
+                async with sessions() as db:
+                    self.assertEqual((await db.get(AgentRun, rid)).agent_status, "cancel_requested")
+                before = target.read_bytes()
+                await asyncio.sleep(0.25)
+                self.assertEqual(target.read_bytes(), before)
+                self.assertTrue(before)
+                await asyncio.gather(job, return_exceptions=True)
+        finally:
+            tasks = [task for task in (sweep, job) if task is not None]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1", "requires local Docker and pre-pulled python:3.13-slim")
     async def test_real_engine_workspace_and_exit(self):

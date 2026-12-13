@@ -37,7 +37,10 @@ class AgentRunControllerTest(unittest.IsolatedAsyncioTestCase):
             "backend.worker.lease.wait_agent_run_cancel_signal",
             new_callable=AsyncMock,
             side_effect=wait_cancel_signal,
-        ) as wait_signal:
+        ) as wait_signal, patch(
+            "backend.worker.lease._check_run_stopped",
+            return_value=SimpleNamespace(stopped=True, reason="cancel_requested"),
+        ):
             run_controller.start()
             try:
                 next_chunk = asyncio.create_task(
@@ -677,11 +680,6 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             patch(
                 "backend.worker.jobs.agent_run.clear_agent_run_cancel_signal",
                 new_callable=AsyncMock,
-            ),
-            patch(
-                "backend.worker.lease.has_agent_run_cancel_signal",
-                new_callable=AsyncMock,
-                return_value=False,
             ),
             patch(
                 "backend.worker.lease._check_run_stopped",

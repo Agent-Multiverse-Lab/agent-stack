@@ -380,6 +380,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         ]
         self.runs.runs["run-1"] = SimpleNamespace(
             id="run-1",
+            turn_id="run-1",
             run_type="chat",
             agent_status="completed",
             created_by_run_id=None,
@@ -416,6 +417,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.conversations.messages = [make_message(1, role="assistant", run_id="run-1")]
         self.runs.runs["run-1"] = SimpleNamespace(
             id="run-1",
+            turn_id="run-1",
             run_type="chat",
             agent_status="completed",
             created_by_run_id=None,
@@ -425,6 +427,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         )
         self.runs.active_run = SimpleNamespace(
             id="run-active",
+            turn_id="run-active",
             run_type="chat",
             agent_status="running",
             created_by_run_id=None,
@@ -442,6 +445,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual("dashscope:qwen3.8-max", result["messages"][0]["run"]["model_spec"])
         self.assertEqual("deepseek:deepseek-v4-flash", result["active_run"]["model_spec"])
+        self.assertEqual(result["active_run"]["turn_id"], "run-active")
 
     async def test_detail_returns_queued_requests_from_waiting_area(self) -> None:
         self.conversations.conversation = make_conversation(1)
@@ -494,6 +498,20 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             ],
             result["queued_requests"],
         )
+
+    async def test_cancelled_resume_visible_before_its_first_message(self):
+        self.conversations.conversation = make_conversation(1)
+        self.runs.latest_top_level_run = SimpleNamespace(
+            id="resume", turn_id="original", run_type="resume", agent_status="cancelled",
+            created_by_run_id="original", run_metadata={}, started_at=NOW, finished_at=NOW,
+        )
+        result = await thread_service.get_thread_detail(
+            self.db, uid="user-1", thread_id="thread-1", message_limit=10,
+        )
+        self.assertIsNone(result["active_run"])
+        self.assertEqual(result["messages"], [])
+        self.assertEqual(result["latest_run"]["turn_id"], "original")
+        self.assertEqual(result["latest_run"]["status"], "cancelled")
 
     async def test_detail_returns_pending_ask_user_interaction(self) -> None:
         self.conversations.conversation = make_conversation(1)

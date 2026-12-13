@@ -231,6 +231,10 @@ async def get_thread_detail(
         uid=uid,
         thread_id=thread_id,
     )
+    # 被取消的 resume 可能尚未写入任何消息，恢复页面不能只取最后一条消息。
+    latest_run = active_run or await run_repository.get_latest_top_level_for_thread(
+        uid=uid, thread_id=thread_id,
+    )
     pending_interaction_run = await run_repository.get_pending_interaction_run(
         uid=uid,
         thread_id=thread_id,
@@ -309,6 +313,7 @@ async def get_thread_detail(
         ],
         "next_before_message_id": next_before_message_id,
         "active_run": _run_response(active_run),
+        "latest_run": _run_response(latest_run),
         "pending_interaction": pending_interaction,
         "queued_requests": [
             {
@@ -536,6 +541,7 @@ def _run_response(run: AgentRun | None) -> dict[str, Any] | None:
     model_spec = metadata.get("model_spec")
     return {
         "run_id": str(run.id),
+        "turn_id": str(run.turn_id),
         "run_type": str(run.run_type),
         "status": str(run.agent_status),
         "created_by_run_id": (

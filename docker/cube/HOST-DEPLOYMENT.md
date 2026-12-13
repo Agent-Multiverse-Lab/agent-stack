@@ -70,12 +70,13 @@ Compose 内的沙箱服务使用容器网络中的 Cube 地址。
 控制 target 为 enabled/active，systemd 无失败单元。主机重启恢复及真实 Agent Run/UI
 联调尚未验收。
 
-### 用户共享沙箱
+### Turn 沙箱与共享文件
 
-同一用户的所有聊天复用一个 VM，`/workspace` 对应
-`CUBE_HOST_SAVE_DIR/workspaces/<uid>`。旧会话文件保留在 `/workspace/<thread_id>`。
-空闲到期由 Cube 暂停，下一次执行命令时恢复原 VM；显式销毁保留共享文件，但会清除 VM 内安装的依赖。
-旧会话实例按原生命周期回收。
+ARQ 命令按 Turn 使用 VM，恢复时复用主任务的环境，子任务单独创建。取消、完成、失败或等待用户回答超时后，沙箱服务回收对应 VM。
+同一用户的 `/workspace` 对应 `CUBE_HOST_SAVE_DIR/workspaces/<uid>`。旧会话文件保留在 `/workspace/<thread_id>`。
+删除 VM 会清除临时文件和 VM 内安装的依赖，保留共享文件。旧用户级实例需单独清理。
+
+### 历史验证
 
 2026-11-07 用户级真实 smoke 通过：跨聊天/进程并发复用、空闲到期暂停、跨进程恢复原 ID、
 VM `/tmp` 文件和共享文件保留、销毁重建后共享文件保留。专用测试实例已销毁。

@@ -882,6 +882,7 @@ export default function ChatPage() {
   const inputDisabled =
     loading ||
     runState.cancelling ||
+    run.turnCancelling ||
     runState.resuming ||
     Boolean(pending) ||
     submitting;
@@ -890,7 +891,7 @@ export default function ChatPage() {
   const conversationTitle =
     threadState.thread?.title ||
     (threadId ? t("Untitled Conversation") : t("New chat"));
-  const statusLabel = active
+  const statusLabel = run.turnCancelling ? t("Cancelling") : active
     ? t("In progress")
     : pending
       ? t("Interrupted")
@@ -899,7 +900,7 @@ export default function ChatPage() {
         : runState.runStatus === "cancelled"
           ? t("Cancelled")
           : t("Active");
-  const statusDotClass = active
+  const statusDotClass = active || run.turnCancelling
     ? "bg-primary animate-pulse motion-reduce:animate-none"
     : pending
       ? "bg-warning"
@@ -1051,6 +1052,11 @@ export default function ChatPage() {
                 onContinue={() => void handleContinueQueue()}
                 onRemove={(requestId) => void removeQueuedRequest(requestId)}
               />
+            )}
+            {run.turnCancelling && (
+              <p role="status" className="mb-2 text-sm text-muted-foreground">
+                {t("Cancelling")}
+              </p>
             )}
             <AgentMessageComposer
               draft={draft}

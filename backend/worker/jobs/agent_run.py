@@ -86,9 +86,9 @@ async def finalize_run(
         error_type=terminal_error_type,
     )
 
-    end_payload = dict(payload or {})
+    end_payload = {} if agent_status == "cancelled" else dict(payload or {})
     end_payload["status"] = agent_status
-    if error is not None:
+    if error is not None and agent_status != "cancelled":
         end_payload["error"] = error
 
     try:
@@ -357,7 +357,7 @@ async def process_agent_run(ctx, run_id: str):
                                 thread_id=str(thread_id),
                                 payload=strem_agent_chunk,
                             )
-                            if changed:
+                            if changed and agent_status == "completed":
                                 dispatch_on_exit = True
                                 await write_end_stream_event(
                                     run_id,

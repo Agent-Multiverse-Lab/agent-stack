@@ -38,6 +38,16 @@ class AgentResponse(BaseModel):
     context: AgentContext | None = None
 
 
+class AgentTurnResponse(BaseModel):
+    """一次用户任务的当前主 Run 和清理进度。"""
+
+    turn_id: str
+    run_id: str
+    status: str
+    sandbox_pending: bool
+    active_child: bool
+
+
 class AgentRunCreateRequest(BaseModel):
     """创建 Agent Run 的请求。"""
 

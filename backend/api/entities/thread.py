@@ -53,6 +53,7 @@ class ThreadRunMetadataResponse(BaseModel):
     """一条消息对应的 Agent Run 元数据。"""
 
     run_id: str
+    turn_id: str
     run_type: str
     status: str
     created_by_run_id: str | None
@@ -141,6 +142,7 @@ class ThreadDetailResponse(BaseModel):
     messages: list[ThreadMessageResponse]
     next_before_message_id: int | None
     active_run: ThreadRunMetadataResponse | None
+    latest_run: ThreadRunMetadataResponse | None = None
     pending_interaction: InteractionRequired | None
     queued_requests: list[QueuedRunRequestItem] = Field(default_factory=list)
     queue_state: QueueStateResponse = Field(default_factory=QueueStateResponse)
