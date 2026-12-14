@@ -411,7 +411,8 @@ class RunExecutionRenameMigrationTest(DatabaseTestCase):
         self.assertEqual(self.db.execute(sa.select(table).order_by(table.c.id)).mappings().all(), expected)
         self.assertEqual(inspector.get_foreign_keys(table.name)[0]["name"], "fk_agent_run_execution_run")
         self.assertEqual(inspector.get_unique_constraints(table.name)[0]["name"], "uq_agent_run_execution_run_no")
-        self.assertEqual({index["name"] for index in inspector.get_indexes(table.name)}, {
+        # PostgreSQL 会同时反射唯一约束和支撑该约束的索引。约束名称已在上面单独验证。
+        self.assertEqual({index["name"] for index in inspector.get_indexes(table.name) if not index.get("duplicates_constraint")}, {
             "ix_agent_run_execution_run_started", "ix_agent_run_execution_lease", "uq_agent_run_execution_one_open",
         })
         self.rename("downgrade")

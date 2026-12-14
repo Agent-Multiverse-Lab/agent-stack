@@ -7,10 +7,10 @@ from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from backend.service import sandbox_service as service
 from backend.agents.backends.composite_backend import create_composite_backend
 from backend.agents.base_context import BaseContext
 from backend.configs import config
+from backend.service import sandbox_service as service
 from backend.workspace import filesystem
 from backend.workspace.paths import ensure_workspace
 

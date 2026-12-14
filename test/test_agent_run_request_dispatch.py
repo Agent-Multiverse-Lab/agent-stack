@@ -16,12 +16,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from backend.api.entities.agent import RejectedAgentRunResponse
-from backend.exception import AgentRunConflictError
-from backend.service import (
-    agent_run_request_queue_service,
-    agent_run_request_service,
-    attachment_service,
-)
 from backend.configs import config
 from backend.database.base import Base
 from backend.database.models import (
@@ -42,6 +36,12 @@ from backend.database.repositories import (
     AgentRunRequestQueueRepository,
     AgentRunRequestRepository,
     ConversationRepository,
+)
+from backend.exception import AgentRunConflictError
+from backend.service import (
+    agent_run_request_queue_service,
+    agent_run_request_service,
+    attachment_service,
 )
 
 MIGRATION_PATH = Path(__file__).resolve().parents[1] / "migrate/versions/0028_agent_run_request.py"
@@ -547,7 +547,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.enqueue.assert_not_awaited()
 
     async def test_reception_failure_rolls_back_input_links_and_copied_target(self):
-        with patch.object(AgentRunRequestRepository, "create_request", AsyncMock(side_effect=RuntimeError("receive failed"))):
+        with patch.object(AgentRunRequestRepository, "create_agent_run_request", AsyncMock(side_effect=RuntimeError("receive failed"))):
             with self.assertRaisesRegex(RuntimeError, "receive failed"):
                 await self.submit(request_metadata={"type": "chat", "request_id": "request-1", "attachment_file_ids": [self.file_id]})
         self.assertEqual(await self.counts(), (0, 0, 0, 0))
