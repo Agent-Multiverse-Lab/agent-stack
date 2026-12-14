@@ -88,7 +88,7 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 
 ## 数据库迁移
 
-已有 0039 数据库启动新版服务前，先备份并执行下方升级命令。[0040](../../migrate/versions/0040_agent_turn.py) 新增 `agent_turn` 和可空的 `agent_run.turn_id`，历史 Run 保持未分组。回退至 0039 会移除轮次和委派关系，保留原有 Run。详见 [Turn 归属与约束](decisions/proposed/2026-12-14-agent-turn.md)。
+已有 0039 或 0040 数据库启动新版服务前，先备份数据库并执行下方升级命令。[0040](../../migrate/versions/0040_agent_turn.py) 新增 `agent_turn` 和可空的 `agent_run.turn_id`。[0041](../../migrate/versions/0041_drop_turn_parent.py) 移除 Turn 的父轮次列及对应约束、索引，保留会话分支和 Run 的调用来源。回退至 0040 只恢复旧列的结构，原值无法自动恢复。回退至 0039 会移除轮次和 Run 的轮次绑定。详见 [Session 分支与 Turn 的生命周期](decisions/proposed/2026-12-14-agent-turn.md)。
 
 已有 0038 数据库升级到 [0039](../../migrate/versions/0039_agent_session.py) 时，先停止旧版 API、Worker 和沙箱服务并备份数据库，再执行升级命令。会话表原地改名为 `agent_session`，消息、Run 和委派关系保持原有归属。迁移完成后再启动新版服务。若旧库由 ORM 自动建表且没有 Alembic 版本记录，先核对其实际结构与迁移基线。兼容范围与回滚步骤见 [Agent 会话改名说明](decisions/proposed/2026-12-14-agent-session.md)。
 

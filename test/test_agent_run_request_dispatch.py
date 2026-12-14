@@ -74,6 +74,7 @@ session_spec = importlib.util.spec_from_file_location(
 session_migration = importlib.util.module_from_spec(session_spec)
 session_spec.loader.exec_module(session_migration)
 turn_migration = import_module("migrate.versions.0040_agent_turn")
+drop_turn_parent = import_module("migrate.versions.0041_drop_turn_parent")
 
 
 class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
@@ -358,7 +359,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def migrate_session_and_turn(connection, action):
-        revisions = (session_migration, turn_migration)
+        revisions = (session_migration, turn_migration, drop_turn_parent)
         for revision in reversed(revisions) if action == "downgrade" else revisions:
             with patch.object(revision, "op", Operations(MigrationContext.configure(connection))):
                 getattr(revision, action)()

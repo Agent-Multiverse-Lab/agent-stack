@@ -104,20 +104,21 @@ class RunExecutionSchemaTest(DatabaseTestCase):
             agent_session_id=1, status="completed", created_at=now, finished_at=now - timedelta(seconds=1),
         ))
 
-    def test_delegated_turn_has_its_own_session_and_keeps_resume_in_that_turn(self):
+    def test_delegated_run_and_resume_stay_in_their_own_session(self):
         self.db.execute(AgentSession.__table__.insert().values(
             id=2, uid="user-1", thread_id="thread-2", agent_id="agent", title="delegated",
         ))
         turns = AgentTurn.__table__
         self.db.execute(turns.insert().values(id="turn-1", agent_session_id=1))
         self.db.execute(turns.insert().values(
-            id="turn-2", agent_session_id=2, parent_turn_id="turn-1", status="waiting",
+            id="turn-2", agent_session_id=2, status="waiting",
         ))
         self.db.execute(self.run.update().where(self.run.c.id == "run-1").values(
             turn_id="turn-1", thread_id="thread-1",
         ))
         child = self.run.update().where(self.run.c.id == "run-2").values(
-            thread_id="thread-2", agent_session_id=2, agent_status="interrupted", created_by_run_id="run-1",
+            thread_id="thread-2", agent_session_id=2, agent_status="interrupted", run_type="subagent",
+            created_by_run_id="run-1",
         )
         self.assert_integrity_error(child.values(turn_id="turn-1"))
         self.db.execute(child.values(turn_id="turn-2"))
@@ -126,21 +127,8 @@ class RunExecutionSchemaTest(DatabaseTestCase):
             id="answer", uid="user-1", agent_id="agent", thread_id="thread-2", agent_session_id=2,
             turn_id="turn-2", run_type="resume", created_by_run_id="run-2", agent_status="running",
         ))
-        delegated_runs = sa.select(self.run.c.id).select_from(
-            self.run.join(turns, self.run.c.turn_id == turns.c.id)
-        ).where(turns.c.parent_turn_id == "turn-1")
-        self.assertCountEqual(self.db.scalars(delegated_runs), ["run-2", "answer"])
-
-    def test_parent_cannot_be_missing_self_or_removed_while_referenced(self):
-        turns = AgentTurn.__table__
-        self.assert_integrity_error(turns.insert().values(id="a", agent_session_id=1, parent_turn_id="missing"))
-        self.assert_integrity_error(turns.insert().values(id="a", agent_session_id=1, parent_turn_id="a"))
-        self.db.execute(AgentSession.__table__.insert().values(
-            id=2, uid="user-1", thread_id="thread-2", agent_id="agent", title="delegated",
-        ))
-        self.db.execute(turns.insert().values(id="a", agent_session_id=1))
-        self.db.execute(turns.insert().values(id="b", agent_session_id=2, parent_turn_id="a"))
-        self.assert_integrity_error(turns.delete().where(turns.c.id == "a"))
+        runs = sa.select(self.run.c.id, self.run.c.created_by_run_id).where(self.run.c.turn_id == "turn-2")
+        self.assertCountEqual(self.db.execute(runs).all(), [("run-2", "run-1"), ("answer", "run-2")])
 
     def test_old_run_insert_leaves_worker_null_and_no_history(self):
         self.assertNotIn("current_attempt_id", self.run.c)
@@ -267,6 +255,45 @@ class PostgresAgentSessionMigrationTest(AgentSessionMigrationTest):
 
 
 class AgentTurnMigrationTest(DatabaseTestCase):
+    def test_removing_turn_parent_keeps_sessions_runs_and_live_turn_constraints(self):
+        sql = self.db.exec_driver_sql
+        sql("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        sql("CREATE TABLE agent_run (id VARCHAR(64) PRIMARY KEY, agent_status VARCHAR(32) NOT NULL, "
+            "agent_session_id INTEGER NOT NULL REFERENCES agent_session(id), created_by_run_id VARCHAR(64))")
+        sql("INSERT INTO agent_session VALUES (1), (2)")
+        ops = Operations(MigrationContext.configure(self.db))
+        previous = import_module("migrate.versions.0040_agent_turn")
+        with patch.object(previous, "op", ops):
+            previous.upgrade()
+        sql("CREATE TABLE subagent_session_relation (parent_agent_session_id INTEGER REFERENCES agent_session(id), "
+            "child_agent_session_id INTEGER REFERENCES agent_session(id), created_by_run_id VARCHAR(64) REFERENCES agent_run(id))")
+        sql("INSERT INTO agent_turn (id, agent_session_id, parent_turn_id, status) "
+            "VALUES ('a', 1, NULL, 'running'), ('b', 2, 'a', 'waiting')")
+        sql("INSERT INTO agent_run (id, agent_status, agent_session_id, created_by_run_id, turn_id) "
+            "VALUES ('r1', 'running', 1, NULL, 'a'), ('r2', 'interrupted', 2, 'r1', 'b')")
+        sql("INSERT INTO subagent_session_relation VALUES (1, 2, 'r1')")
+
+        def snapshot():
+            return (
+                sql("SELECT id, agent_session_id, status, created_at, finished_at FROM agent_turn ORDER BY id").all(),
+                sql("SELECT * FROM agent_run ORDER BY id").all(),
+                sql("SELECT * FROM subagent_session_relation").all(),
+            )
+
+        before = snapshot()
+        revision = import_module("migrate.versions.0041_drop_turn_parent")
+        with patch.object(revision, "op", ops):
+            revision.upgrade()
+            self.assertEqual({c["name"] for c in sa.inspect(self.db).get_columns("agent_turn")},
+                             {"id", "agent_session_id", "status", "created_at", "finished_at"})
+            self.assertEqual(snapshot(), before)
+            self.assert_integrity_error(sa.text("INSERT INTO agent_turn (id, agent_session_id) VALUES ('dup', 2)"))
+            self.assert_integrity_error(sa.text("UPDATE agent_run SET turn_id='a' WHERE id='r2'"))
+            revision.downgrade()
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(sql("SELECT count(parent_turn_id) FROM agent_turn").scalar_one(), 0)
+            self.assert_integrity_error(sa.text("UPDATE agent_turn SET parent_turn_id=id"))
+
     def test_upgrade_and_rollback_keep_existing_runs_and_execution_history(self):
         sql = self.db.exec_driver_sql
         sql("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")

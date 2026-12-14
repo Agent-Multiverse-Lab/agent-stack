@@ -128,7 +128,7 @@ class AgentSession(Base):
 
 
 class AgentTurn(Base):
-    """一个会话的一轮任务。委派到另一会话时，目标轮次关联发起轮次。"""
+    """一个会话内的一轮任务。会话分支由 SubAgentSessionRelation 记录。"""
 
     __tablename__ = "agent_turn"
 
@@ -139,12 +139,6 @@ class AgentTurn(Base):
         nullable=False,
         comment="所属会话ID",
     )
-    parent_turn_id = Column(
-        String(64),
-        ForeignKey("agent_turn.id", name="fk_agent_turn_parent"),
-        nullable=True,
-        comment="直接委派本轮的 Turn ID，独立任务为空",
-    )
     status = Column(String(32), nullable=False, server_default="running", comment="整轮任务状态")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
     finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
@@ -152,14 +146,12 @@ class AgentTurn(Base):
     __table_args__ = (
         # Run 的复合外键同时校验轮次和会话归属。
         UniqueConstraint("id", "agent_session_id", name="uq_agent_turn_id_session"),
-        CheckConstraint("parent_turn_id <> id", name="ck_agent_turn_not_self"),
         CheckConstraint(
             "(status IN ('running', 'waiting', 'cancel_requested') AND finished_at IS NULL) OR "
             "(status IN ('completed', 'failed', 'cancelled') AND finished_at IS NOT NULL)",
             name="ck_agent_turn_status_finished",
         ),
         CheckConstraint("finished_at >= created_at", name="ck_agent_turn_time_order"),
-        Index("ix_agent_turn_parent", "parent_turn_id"),
         Index(
             "uq_agent_turn_one_open_per_session",
             "agent_session_id",
