@@ -40,7 +40,7 @@ async def _read_logs(chunks: AsyncIterator[bytes]) -> tuple[str, bool]:
                 if stream not in (1, 2):
                     raise ValueError("Invalid Docker log stream")
             n = min(remaining, len(view))
-            output.extend(view[:min(n, MAX_OUTPUT_BYTES + 1 - len(output))])
+            output.extend(view[: min(n, MAX_OUTPUT_BYTES + 1 - len(output))])
             remaining -= n
             view = view[n:]
     if remaining or header:
@@ -95,9 +95,7 @@ class DockerClient:
             async with AsyncExitStack() as stack:
                 # 创建 exec 只登记命令。进入保护区后才允许请求 Docker 启动进程。
                 async with asyncio.timeout(5), guard:
-                    stream = await stack.enter_async_context(self.http.stream(
-                        "POST", f"exec/{exec_id}/start", json={"Detach": False, "Tty": False}, timeout=timeout + 7
-                    ))
+                    stream = await stack.enter_async_context(self.http.stream("POST", f"exec/{exec_id}/start", json={"Detach": False, "Tty": False}, timeout=timeout + 7))
                     stream.raise_for_status()
                 output, truncated = await _read_logs(stream.aiter_bytes())
             while True:

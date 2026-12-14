@@ -89,8 +89,15 @@ class DockerProvider:
             if needs_start:
                 await self.client.start(cid)
             args = [
-                "/usr/bin/timeout", "--signal=TERM", "--kill-after=5s", f"{timeout}s",
-                "/bin/bash", "-c", _BOUNDED_COMMAND, "sandbox", command,
+                "/usr/bin/timeout",
+                "--signal=TERM",
+                "--kill-after=5s",
+                f"{timeout}s",
+                "/bin/bash",
+                "-c",
+                _BOUNDED_COMMAND,
+                "sandbox",
+                command,
             ]
             return await self.client.execute(cid, args, timeout, guard=guard)
 

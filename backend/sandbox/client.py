@@ -30,13 +30,14 @@ async def enqueue_sandbox_release(run_id: str) -> None:
         return
     try:
         async with asyncio.timeout(2):
-            redis = await create_pool(
-                RedisSettings.from_dsn(config.redis_url), job_serializer=serialize, job_deserializer=deserialize
-            )
+            redis = await create_pool(RedisSettings.from_dsn(config.redis_url), job_serializer=serialize, job_deserializer=deserialize)
             async with redis:
                 await redis.enqueue_job(
-                    "release_sandbox", run_id, _queue_name=config.sandbox_queue_name,
-                    _job_id=f"sandbox-release:{run_id}", _expires=QUEUE_SECONDS,
+                    "release_sandbox",
+                    run_id,
+                    _queue_name=config.sandbox_queue_name,
+                    _job_id=f"sandbox-release:{run_id}",
+                    _expires=QUEUE_SECONDS,
                 )
     except Exception:
         # 终态已提交，未投递的回收请求由沙箱服务巡检补偿。
