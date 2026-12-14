@@ -11,12 +11,11 @@ from cryptography.fernet import InvalidToken
 from deepagents.backends.protocol import ExecuteResponse
 from pydantic import SecretStr
 
-from backend.sandbox import service, worker
-from backend.sandbox.providers.cube.provider_service import SandboxProviderService
 from backend.agents.backends.sandbox import SandboxServiceBackend
 from backend.agents.base_context import BaseContext
 from backend.configs import config
-from backend.sandbox import client, transport
+from backend.sandbox import client, service, transport, worker
+from backend.sandbox.providers.cube.provider_service import SandboxProviderService
 
 
 class SandboxServiceTest(IsolatedAsyncioTestCase):
@@ -57,6 +56,21 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.ctx["job_id"] = options["_job_id"]
         self.assertEqual(self.redis.set.await_args.args[0], transport.request_key(args[1]))
         return await worker.execute_command(self.ctx, args[1])
+
+    async def test_release_notification_uses_sandbox_queue_only_in_docker_mode(self):
+        with patch.object(config, "sandbox_provider", "cube"):
+            await client.enqueue_sandbox_release("r1")
+        self.pool.assert_not_awaited()
+        with patch.object(config, "sandbox_provider", "docker"):
+            await client.enqueue_sandbox_release("r1")
+            self.redis.enqueue_job.assert_awaited_once_with(
+                "release_sandbox", "r1", _queue_name=config.sandbox_queue_name,
+                _job_id="sandbox-release:r1", _expires=transport.QUEUE_SECONDS,
+            )
+            self.assertIs(self.pool.await_args.kwargs["job_serializer"], transport.serialize)
+            self.redis.enqueue_job.side_effect = ConnectionError("offline")
+            with self.assertLogs(client.logger, level="WARNING"):
+                await client.enqueue_sandbox_release("r1")
 
     async def test_only_id_queued_timeout_capped_and_replay_denied(self):
         reply = await self.backend.aexecute("private-command", timeout=500)

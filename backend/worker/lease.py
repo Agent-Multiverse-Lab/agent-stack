@@ -6,6 +6,8 @@ from uuid import uuid4
 from backend.database import postgres_manager
 from backend.database.models import AgentRun
 from backend.database.repositories import AgentRunRepository
+from backend.database.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
+from backend.sandbox.client import enqueue_sandbox_release
 from backend.service.arq_queue_servcie import (
     enqueue_agent_run,
     has_agent_run_cancel_signal,
@@ -251,6 +253,9 @@ async def set_run_terminal(
         signal_run_ids = list(terminal.cascaded_signal_run_ids)
 
         current_agent_status = str(terminal.run.agent_status) if terminal.run else None
+    # interrupted 也可能已经随 checkpoint 提交。重复通知按 Run 去重。
+    if current_agent_status in AGENT_RUN_TERMINAL_STATUSES:
+        await enqueue_sandbox_release(run_id)
     await _publish_cascaded_cancel_signals(signal_run_ids)
     return current_agent_status, terminal.changed
 

@@ -41,9 +41,9 @@ uv run --no-sync python -m backend.sandbox.main
 
 ### Docker 执行后端
 
-本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像，沙箱服务运行命令时不会拉取镜像。默认镜像带有 Bash 和 GNU coreutils，自定义镜像也需提供 `/usr/bin/timeout`、`/bin/bash`、`head` 和 `cat`。
+本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像。默认镜像带有 Bash 和 GNU coreutils，自定义镜像也需提供 `/bin/sleep infinity`、`/usr/bin/timeout`、`/bin/bash`、`head` 和 `cat`。
 
-源码启动时设置 `SANDBOX_PROVIDER=docker`，使用前面的沙箱服务启动命令。默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
+源码启动时为 Agent Worker 和沙箱服务设置 `SANDBOX_PROVIDER=docker`。沙箱服务默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
 
 Compose 默认使用 Cube。使用支持 `!override` 的 Compose，显式加载 [Docker 覆盖文件](../../docker-compose.sandbox-docker.yml) 切换后端。先在 `.env` 填写共享密钥，再执行以下命令。
 
@@ -55,12 +55,13 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d 
 - 生产部署使用 `docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sandbox-docker.yml up -d --build api agent-worker sandbox-service`。切换前待原队列任务结束，同一队列只运行一个沙箱服务进程。
 - 覆盖文件默认沿用 `CUBE_HOST_SAVE_DIR` 共享目录。配置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 时三个应用进程一起切换目录。保持原路径可直接使用已有文件。请提前准备使用到的 `skills` 子目录，Compose 将其只读挂载。自定义 `SANDBOX_DOCKER_IMAGE` 时预先拉取对应镜像。
 - 只有沙箱服务连接 Docker 套接字，此权限可控制宿主机的 Docker Engine。请将服务部署在可信执行节点上。命令容器禁网、根文件系统只读，`/tmp` 为临时目录，`/skill` 只读，`/workspace` 的修改跨命令保留。容器使用沙箱服务的 UID 和 GID，请确认共享目录权限。
-- 每次调用结束后服务请求删除容器。若服务异常退出或守护进程不可达，使用 `docker ps -a --filter label=agent-stack.sandbox=command` 检查遗留容器，确认所属任务已经结束后再清理。
+- 在同一 Run 的两次 `execute` 中，先写入 `/tmp/data.csv`，再读回或复制到 `/workspace/outputs`。下一次 Run 拥有独立的 `/tmp`，仍能读取已经保存的产物。
+- Run 提交终态后，Worker 经沙箱队列发出回收通知。遗漏通知时，沙箱服务在启动时和之后每 30 秒巡检一次，核对数据库终态后回收容器。可使用 `docker ps -a --filter label=agent-stack.run_id=<run_id>` 查询对应容器。升级前已有的旧容器可以用 `docker ps -a --filter label=agent-stack.sandbox=command` 单独检查。
 
-本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试，检查工作区写入、技能目录只读和非零退出码。
+本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试。将 `SANDBOX_TEST_POSTGRES_URL` 设为测试 PostgreSQL 的 SQLAlchemy asyncpg 连接串后，还会运行 Worker 在提交终态后崩溃的测试。该测试在独立的临时 schema 中运行。
 
 ```bash
-RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/test_sandbox_docker.py -k real_engine
+RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m unittest discover -s test -p test_sandbox_docker.py
 ```
 
 ### 从旧版 Compose 升级
@@ -140,25 +141,40 @@ git diff --check
 
 ## CI 等价检查
 
-GitHub Actions 对 `main` 的 Pull Request 和 push 执行以下核心检查：
+[CI 工作流](../../.github/workflows/ci.yml) 在所有 Pull Request、向 `main` 推送、手动触发和每周一北京时间 04:17 运行。四个任务并行执行。
+
+| 任务 | 验证范围 |
+| --- | --- |
+| Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
+| Backend Tests | 自动发现后端离线测试，包含仓库约束与 Cube 模拟测试。覆盖率仅统计离线测试执行的后端代码行。 |
+| Sandbox Integration | 真实 Docker、PostgreSQL、Redis 和 ARQ。验证 Run 结构迁移、派发、取消、容器复用、终态通知与崩溃巡检。任一测试跳过时检查失败。 |
+| Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
+
+在仓库根目录安装锁定的依赖并运行离线测试。
 
 ```bash
-uv sync --frozen --no-dev
-uv run --no-sync python -m compileall -q backend
-uv run --no-sync ruff check backend .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
-uv run --no-sync python -m unittest discover -s test -p test_repository_guards.py
-uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
-uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
-uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
+uv sync --locked
+bash .github/workflows/scripts/test_backend.sh offline
+```
 
+[后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 按文件分配集成测试。离线测试通过 [已知失败清单](../../.github/workflows/scripts/known-failures.txt) 暂时排除 [#19](https://github.com/Agent-Multiverse-Lab/agent-stack/issues/19) 中仍待修复的知识库用例，同文件的其他测试继续运行。修复后删除对应条目。真实模型冒烟测试需要单独提供测试账号和模型配置。
+
+集成测试在 Linux 上运行。准备独立的 PostgreSQL 测试库、Redis 测试实例和可访问临时目录的本机 Docker Engine。下面的连接串使用示例凭据和端口。
+
+```bash
+docker pull python:3.13-slim
+export SANDBOX_TEST_POSTGRES_URL='postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:5432/postgres'
+export SANDBOX_TEST_REDIS_URL='redis://127.0.0.1:6379/0'
+bash .github/workflows/scripts/test_backend.sh integration
+```
+
+前端检查在 `frontend/` 下运行。
+
+```bash
 cd frontend
 npm ci
 npm run lint
 npm run test:lint
 npm test
 npm run build
-cd ..
-git diff --check
 ```
-
-具体检查以 [CI 工作流](../../.github/workflows/ci.yml) 为准。以上包括源码检查、组件回归、前端测试与构建；数据库并发、外部服务与部署行为需要单独验证。

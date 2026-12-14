@@ -10,11 +10,13 @@ from deepagents.backends.protocol import ExecuteResponse
 from backend.configs import config
 from backend.workspace.paths import ensure_workspace, workspace_paths
 
-StartCommand = Callable[[], Awaitable[ExecuteResponse]]
+# 领取后还需异步准备的后端，在最后一次启动请求期间进入此保护区。
+LaunchGuard = AbstractAsyncContextManager[None]
+StartCommand = Callable[[LaunchGuard], Awaitable[ExecuteResponse]]
 
 
 class SandboxProvider(Protocol):
-    def prepare(self, uid: str, thread_id: str, *, skill_root: Path, command: str, timeout: int) -> AbstractAsyncContextManager[StartCommand]: ...
+    def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int) -> AbstractAsyncContextManager[StartCommand]: ...
 
     async def shutdown_async(self) -> None: ...
 

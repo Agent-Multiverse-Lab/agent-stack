@@ -8,6 +8,8 @@ services:
   api:
     volumes: *docker-volumes
   agent-worker:
+    environment:
+      SANDBOX_PROVIDER: docker
     volumes: *docker-volumes
   sandbox-service:
     environment:

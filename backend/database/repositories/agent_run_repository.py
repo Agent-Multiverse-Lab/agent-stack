@@ -66,14 +66,22 @@ class AgentRunRepository:
         self.session = session
         self.agent_run_execution_repo = AgentRunExecutionRepository(session)
 
-    async def get_run(self, run_id: str) -> AgentRun | None:
+    async def get_run(self, run_id: str, *, for_update: bool = False) -> AgentRun | None:
         """按主键查询 Agent Run（仅供内部运行态使用，不校验用户归属与软删除）。"""
+        if for_update:
+            return await self._lock_update(run_id)
         result = await self.session.execute(
             select(AgentRun)
             .where(AgentRun.id == run_id)
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def terminal_run_ids(self, run_ids: Sequence[str]) -> set[str]:
+        result = await self.session.scalars(
+            select(AgentRun.id).where(AgentRun.id.in_(run_ids), AgentRun.agent_status.in_(AGENT_RUN_TERMINAL_STATUSES))
+        )
+        return set(result)
 
     async def get_run_by_request_id(self, request_id: str) -> AgentRun | None:
         """按 request_id 查询已有 Agent Run，用于创建幂等校验。"""

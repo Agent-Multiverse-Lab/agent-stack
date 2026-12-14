@@ -6,7 +6,7 @@ import errno
 import io
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -40,7 +40,7 @@ def _regular(parent: int, name: str) -> os.stat_result:
 
 
 @contextmanager
-def _reader(parent: int, name: str) -> Iterator[BinaryIO]:
+def _reader(parent: int, name: str) -> Generator[BinaryIO]:
     info = _regular(parent, name)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as source:
@@ -93,7 +93,7 @@ class WorkspaceFiles:
     root: Path
 
     @contextmanager
-    def _directory(self, path: str, *, create: bool = False) -> Iterator[int]:
+    def _directory(self, path: str, *, create: bool = False) -> Generator[int]:
         """逐层打开目录，后续操作只使用相对目录描述符，避免校验后被替换成链接。"""
         if os.name != "posix":
             raise RuntimeError("Workspace access requires Linux or WSL")
@@ -119,7 +119,7 @@ class WorkspaceFiles:
             os.close(directory)
 
     @contextmanager
-    def _file(self, path: str) -> Iterator[tuple[int, str]]:
+    def _file(self, path: str) -> Generator[tuple[int, str]]:
         virtual = PurePosixPath(normalize_workspace_path(path))
         if str(virtual) == WORKSPACE_PATH:
             raise ValueError("path must point to a file inside /workspace")
@@ -158,9 +158,7 @@ class WorkspaceFiles:
                 raise ValueError("file is too large to download")
             return data
 
-    def upload(
-        self, directory: str, filename: str, content: bytes, *, parents: bool = False, create_only: bool = False
-    ) -> None:
+    def upload(self, directory: str, filename: str, content: bytes, *, parents: bool = False, create_only: bool = False) -> None:
         name = _filename(filename)
         if len(content) > MAX_ARTIFACT_DOWNLOAD_BYTES:
             raise ValueError("File exceeds maximum upload size")

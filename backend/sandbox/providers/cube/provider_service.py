@@ -8,15 +8,19 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from cubesandbox import Config as CubeConfig
 from redis import Redis
 
 from backend.configs import config
-from backend.sandbox.providers.base import host_paths
+from backend.sandbox.providers.base import LaunchGuard, host_paths
 from backend.workspace.paths import validate_identity
 
 from .cube_client import CubeClient
+
+if TYPE_CHECKING:
+    from .sandbox_backend import CubeSandboxBackend
 
 
 def scope_identity(uid: str, thread_id: str) -> dict[str, str]:
@@ -39,7 +43,7 @@ def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
 @dataclass
 class SandboxState:
     key: str
-    backend: object
+    backend: CubeSandboxBackend
     mounts: str
     references: int = 1
 
@@ -154,42 +158,47 @@ class SandboxProviderService:
             raise
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, skill_root: Path, command: str, timeout: int):
+    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int):
         sid = await self.acquire_async(uid, thread_id, skill_root=skill_root)
         try:
             backend = self.get(sid)
+            if backend is None:
+                raise RuntimeError("Sandbox connection was released")
 
-            async def start():
+            async def start(_guard: LaunchGuard):
+                # Cube 领取后直接调用同步 SDK，没有独立的启动握手。
                 return await asyncio.to_thread(backend.execute, command, timeout=timeout)
 
             yield start
         finally:
             self.release(sid)
 
-    def get(self, sandbox_id: str):
+    def get(self, sandbox_id: str) -> CubeSandboxBackend | None:
         with self._lock:
             state = self._states.get(sandbox_id)
             return state.backend if state else None
 
     @contextmanager
-    def borrow(self, uid: str, thread_id: str, *, skill_root=None, sandbox_id=None):
+    def borrow(self, uid: str, thread_id: str, *, skill_root=None, sandbox_id: str | None = None):
         """工具执行期间保留引用，避免另一调用 release 关闭正在使用的 SDK。"""
         mounts = _mounts(uid, thread_id, skill_root)
         with self._lock:
             if self._closed:
                 raise RuntimeError("Sandbox provider is shut down")
             sid = sandbox_id or self._by_scope.get(uid)
-            state = self._states.get(sid)
+            state = self._states.get(sid) if sid else None
             if state is not None:
                 if state.key != uid or state.mounts != mounts:
                     raise RuntimeError("Cube sandbox identity mismatch")
                 state.references += 1
-        if state is None:
+        if sid is None or state is None:
             if sandbox_id:
                 raise RuntimeError("Sandbox connection was released")
             sid = self.acquire(uid, thread_id, skill_root=skill_root)
         try:
             backend = self.get(sid)
+            if backend is None:
+                raise RuntimeError("Sandbox connection was released")
             with backend._operation_lock:
                 yield backend._client
         finally:
