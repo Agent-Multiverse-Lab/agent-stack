@@ -61,7 +61,7 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d 
 本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试。将 `SANDBOX_TEST_POSTGRES_URL` 设为测试 PostgreSQL 的 SQLAlchemy asyncpg 连接串后，还会运行 Worker 在提交终态后崩溃的测试。该测试在独立的临时 schema 中运行。
 
 ```bash
-RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m unittest discover -s test -p test_sandbox_docker.py
+RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/integration/services/test_sandbox_docker.py
 ```
 
 ### 从旧版 Compose 升级
@@ -139,6 +139,20 @@ git diff --check
 
 使用 Compose Worker 时，修改后端源码后必须重建镜像，因为 Worker 镜像没有绑定挂载当前工作区。
 
+## 后端测试分层
+
+在仓库根目录运行 `uv sync --locked`，再按验证范围选择[后端测试脚本](../../.github/workflows/scripts/test_backend.sh)的入口。
+
+| 分类 | 验证范围 | 命令 |
+| --- | --- | --- |
+| [单元测试](../../test/unit/) | 隔离依赖，验证单个函数、类或模块，包括模拟 HTTP 响应的 SSE 协议测试 | `bash .github/workflows/scripts/test_backend.sh unit` |
+| [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_backend.sh integration` |
+| [端到端测试](../../test/e2e/) | 通过已启动的 API 创建会话、提交 Run，跟随排队和 SSE 事件直至完成 | `bash .github/workflows/scripts/test_backend.sh e2e` |
+
+新增用例放到对应目录。需要 Docker、PostgreSQL 或 Redis 的套件放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
+
+E2E 使用测试账号和已启用的模型，可能发生真实模型调用。运行前设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。显式运行 `e2e` 时缺少凭据或用例被跳过，脚本会报错。
+
 ## CI 等价检查
 
 [CI 工作流](../../.github/workflows/ci.yml) 在所有 Pull Request、向 `main` 推送、手动触发和每周一北京时间 04:17 运行。四个任务并行执行。
@@ -146,7 +160,7 @@ git diff --check
 | 任务 | 验证范围 |
 | --- | --- |
 | Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
-| Backend Tests | 自动发现后端离线测试，包含仓库约束与 Cube 模拟测试。覆盖率仅统计离线测试执行的后端代码行。 |
+| Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。仅检查 E2E 能否被 pytest 收集，不调用真实模型。 |
 | Sandbox Integration | 真实 Docker、PostgreSQL、Redis 和 ARQ。验证 Run 结构迁移、派发、取消、容器复用、终态通知与崩溃巡检。任一测试跳过时检查失败。 |
 | Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
 
@@ -157,15 +171,15 @@ uv sync --locked
 bash .github/workflows/scripts/test_backend.sh offline
 ```
 
-[后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 按文件分配集成测试。离线测试通过 [已知失败清单](../../.github/workflows/scripts/known-failures.txt) 暂时排除 [#19](https://github.com/Agent-Multiverse-Lab/agent-stack/issues/19) 中仍待修复的知识库用例，同文件的其他测试继续运行。修复后删除对应条目。真实模型冒烟测试需要单独提供测试账号和模型配置。
+`unit` 和 `offline` 通过[已知失败清单](../../.github/workflows/scripts/known-failures.txt)暂时排除 [#19](https://github.com/Agent-Multiverse-Lab/agent-stack/issues/19) 中仍待修复的知识库用例，同文件的其他测试继续运行。修复后删除对应条目。
 
-集成测试在 Linux 上运行。准备独立的 PostgreSQL 测试库、Redis 测试实例和可访问临时目录的本机 Docker Engine。下面的连接串使用示例凭据和端口。
+`services` 只运行 `test/integration/services/`，与 `offline` 分工，避免重复运行本地集成测试。在 Linux 上准备独立的 PostgreSQL 测试库、Redis 测试实例和可访问临时目录的本机 Docker Engine。下面的连接串使用示例凭据和端口。
 
 ```bash
 docker pull python:3.13-slim
 export SANDBOX_TEST_POSTGRES_URL='postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:5432/postgres'
 export SANDBOX_TEST_REDIS_URL='redis://127.0.0.1:6379/0'
-bash .github/workflows/scripts/test_backend.sh integration
+bash .github/workflows/scripts/test_backend.sh services
 ```
 
 前端检查在 `frontend/` 下运行。
