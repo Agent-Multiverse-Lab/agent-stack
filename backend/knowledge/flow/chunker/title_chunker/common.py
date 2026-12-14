@@ -20,6 +20,10 @@ from backend.utils import logger
 BODY_LEVEL = sys.maxsize - 1
 _OUTLINE_SIMILARITY_THRESHOLD = 0.8
 
+_PART = r"第[零一二三四五六七八九十百0-9]+(分?编|部分)"
+_CHAPTER = r"第[零一二三四五六七八九十百0-9]+章"
+_SEPARATED_CHAPTER = _CHAPTER + r"(?=$|[\s：:、.．])"
+
 _TITLE_LEVEL_GROUPS = (
     (
         r"^#[^#]",
@@ -28,8 +32,8 @@ _TITLE_LEVEL_GROUPS = (
         r"^####[^#]",
     ),
     (
-        r"第[零一二三四五六七八九十百0-9]+(分?编|部分)",
-        r"第[零一二三四五六七八九十百0-9]+章",
+        _PART,
+        _CHAPTER,
         r"第[零一二三四五六七八九十百0-9]+节",
         r"第[零一二三四五六七八九十百0-9]+条",
         r"[\(（][零一二三四五六七八九十百]+[\)）]",
@@ -42,7 +46,7 @@ _TITLE_LEVEL_GROUPS = (
         r"[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}",
     ),
     (
-        r"第[零一二三四五六七八九十百0-9]+章",
+        _CHAPTER,
         r"第[零一二三四五六七八九十百0-9]+节",
         r"[零一二三四五六七八九十百]+[ 、]",
         r"[\(（][零一二三四五六七八九十百]+[\)）]",
@@ -221,7 +225,17 @@ def _select_level_group(lines: Sequence[str]) -> tuple[str, ...]:
             continue
         maximum = hit
         selected = group_index
-    return _TITLE_LEVEL_GROUPS[selected] if selected >= 0 else ()
+    if selected < 0:
+        return ()
+    group = _TITLE_LEVEL_GROUPS[selected]
+    if _CHAPTER in group:
+        # 没有“编/部分”的文档从“章”开始。若标题自带分隔符，避免把正文中的章节引用也当标题。
+        normalized = [normalize_text(line) for line in lines]
+        if group[0] == _PART and not any(re.match(_PART, line) for line in normalized):
+            group = group[1:]
+        if any(re.match(_SEPARATED_CHAPTER, line) for line in normalized):
+            group = tuple(_SEPARATED_CHAPTER if pattern == _CHAPTER else pattern for pattern in group)
+    return group
 
 
 def _match_regex_level(
