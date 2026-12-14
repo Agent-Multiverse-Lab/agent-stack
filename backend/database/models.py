@@ -676,3 +676,35 @@ class KnowledgeTask(Base):
     error = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     finished_at = Column(DateTime(timezone=True), nullable=True)
+    stage = Column(String(32), nullable=True)
+    started_at = Column(DateTime(timezone=True))
+    lease_token = Column(String(32))
+    lease_expires_at = Column(DateTime(timezone=True))
+    attempts = Column(Integer, nullable=False, server_default="0")
+    cancel_requested = Column(Boolean, nullable=False, server_default=false())
+
+    __table_args__ = (
+        Index("ix_knowledge_task_dispatch", "status", "lease_expires_at", "created_at"),
+        Index("ix_knowledge_task_owner", "uid", "created_at", "task_id"),
+    )
+
+
+class AgentSchedule(Base):
+    """定时向已有会话提交普通 Agent 请求。"""
+
+    __tablename__ = "agent_schedule"
+    __table_args__ = (Index("ix_agent_schedule_due", "enabled", "next_fire_at"),)
+
+    schedule_id = Column(String(32), primary_key=True)
+    uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
+    thread_id = Column(String(64), nullable=False)
+    agent_id = Column(String(128), nullable=False)
+    query = Column(Text, nullable=False)
+    model_spec = Column(String(512))
+    next_fire_at = Column(DateTime(timezone=True))
+    interval_minutes = Column(Integer)
+    enabled = Column(Boolean, nullable=False, default=True)
+    last_fire_at = Column(DateTime(timezone=True))
+    last_request_id = Column(String(128))
+    last_error = Column(Text)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

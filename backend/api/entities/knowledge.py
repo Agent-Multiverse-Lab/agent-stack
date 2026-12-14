@@ -41,6 +41,10 @@ class KnowledgeFileResponse(BaseModel):
     updated_at: datetime | None = None
 
 
+class KnowledgeUploadResponse(KnowledgeFileResponse):
+    task_id: str | None
+
+
 class KnowledgeIndexResponse(BaseModel):
     """知识文件索引结果。"""
 

@@ -74,6 +74,7 @@ class KnowledgeFileRepository:
         original_object_name: str,
         content_type: str,
         file_size: int,
+        folder_id: str | None = None,
     ) -> KnowledgeFile:
         """创建已上传的知识文件记录。"""
         knowledge_file = KnowledgeFile(
@@ -83,6 +84,7 @@ class KnowledgeFileRepository:
             original_object_name=original_object_name,
             content_type=content_type,
             file_size=file_size,
+            folder_id=folder_id,
             status="uploaded",
         )
         self.session.add(knowledge_file)

@@ -10,6 +10,7 @@ from backend.api.entities.knowledge_workspace import KnowledgeBaseUpdate, Knowle
 from backend.database import get_db
 from backend.database.repositories.knowledge_repository import KnowledgeFileRepository
 from backend.service import knowledge_workspace_service as workspace
+from backend.service import task_service
 from backend.storage.minio import get_storage
 from backend.utils.auth import AuthenticatedUser
 
@@ -71,19 +72,19 @@ async def download_file(kb_id: str, file_id: str, current_user: AuthenticatedUse
 
 @router.get('/tasks')
 async def tasks(kb_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
-    return await respond(workspace.list_tasks(db, current_user.uid, kb_id))
+    return await respond(task_service.list_tasks(db, current_user.uid, kb_id))
 
 
 @router.post('/tasks')
 async def create_task(kb_id: str, payload: KnowledgeTaskCreate, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
-    return await respond(workspace.create_task(db, current_user.uid, kb_id, payload.operation, payload.model_dump()))
+    return await respond(task_service.create_task(db, current_user.uid, kb_id, payload.operation, payload.model_dump()))
 
 
 @router.post('/tasks/{task_id}/cancel')
 async def cancel_task(kb_id: str, task_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
-    return await respond(workspace.cancel_task(db, current_user.uid, kb_id, task_id))
+    return await respond(task_service.cancel_task(db, current_user.uid, task_id, kb_id=kb_id))
 
 
 @router.post('/evaluations')
 async def evaluate(kb_id: str, payload: KnowledgeEvaluationCreate, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
-    return await respond(workspace.create_task(db, current_user.uid, kb_id, 'evaluate', payload.model_dump()))
+    return await respond(task_service.create_task(db, current_user.uid, kb_id, 'evaluate', payload.model_dump()))

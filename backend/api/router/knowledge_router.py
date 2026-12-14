@@ -1,5 +1,7 @@
 """知识库向量记录 API。"""
 
+from uuid import uuid4
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -31,9 +33,10 @@ from backend.api.entities.knowledge import (
     KnowledgeGraphResponse,
     KnowledgeIndexResponse,
     KnowledgeSearchRequest,
+    KnowledgeUploadResponse,
 )
 from backend.database import get_db
-from backend.service import knowledge_service
+from backend.service import knowledge_service, task_service
 from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -115,12 +118,15 @@ async def delete_knowledge_base(
 ):
     """删除知识库及其全部文件、向量与图谱数据。"""
     try:
+        await task_service.guard_manual_operation(db, current_user.uid, kb_id)
         result = await knowledge_service.delete_knowledge_base(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
         )
         return KnowledgeBaseDeleteResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -151,16 +157,18 @@ async def list_knowledge_files(
         ) from exc
 
 
-@router.post("/bases/{kb_id}/files", response_model=KnowledgeFileResponse)
+@router.post("/bases/{kb_id}/files", response_model=KnowledgeUploadResponse)
 async def upload_knowledge_file(
     kb_id: str,
     current_user: AuthenticatedUser,
     file: UploadFile = File(...),
     folder_id: str | None = Form(default=None),
+    auto_parse: bool = Form(default=True),
     db: AsyncSession = Depends(get_db),
 ):
-    """上传知识库原文件，不触发解析和索引。"""
+    """上传后默认交由任务服务解析 Markdown，索引仍需显式确认。"""
     try:
+        task_id = uuid4().hex if auto_parse else None
         content = await file.read()
         knowledge_file = await knowledge_service.upload_file(
             db,
@@ -170,8 +178,9 @@ async def upload_knowledge_file(
             content=content,
             content_type=file.content_type,
             folder_id=folder_id,
+            parse_task_id=task_id,
         )
-        return _knowledge_file_response(knowledge_file)
+        return KnowledgeUploadResponse(**_knowledge_file_response(knowledge_file).model_dump(), task_id=task_id)
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -196,6 +205,7 @@ async def parse_knowledge_file(
 ):
     """解析原文件并保存 Markdown，等待用户确认索引。"""
     try:
+        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
         knowledge_file = await knowledge_service.parse_file(
             db,
             uid=current_user.uid,
@@ -227,6 +237,7 @@ async def index_knowledge_file(
 ) -> KnowledgeIndexResponse:
     """确认解析结果后执行分块、向量化和 Milvus 入库。"""
     try:
+        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
         result = await knowledge_service.index_file(
             db,
             uid=current_user.uid,
@@ -258,6 +269,7 @@ async def delete_knowledge_file(
 ):
     """删除知识文件及其解析、索引与图谱数据。"""
     try:
+        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
         result = await knowledge_service.delete_file(
             db,
             uid=current_user.uid,
@@ -383,6 +395,7 @@ async def extract_knowledge_file(
 ):
     """抽取文件实体关系并写入 Neo4j 与 Milvus 实体集合。"""
     try:
+        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
         result = await knowledge_service.extract_file(
             db,
             uid=current_user.uid,

@@ -2,16 +2,17 @@
 
 import unittest
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.api.entities.knowledge_workspace import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
-from backend.service import knowledge_workspace_service as service
 from backend.database.models import KnowledgeBase, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeTask, User
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.service import knowledge_workspace_service as service
+from backend.service import task_service
+from backend.worker import task_worker
 
 
 class AsyncSessionAdapter:
@@ -38,7 +39,11 @@ class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.db = AsyncSessionAdapter(self.session)
         self.session.add_all([User(uid='u1', email='u1@test', password_hash='x'), User(uid='u2', email='u2@test', password_hash='x')])
         self.session.add_all([KnowledgeBase(kb_id='kb1', uid='u1', name='Docs', description='', settings={}), KnowledgeBase(kb_id='kb2', uid='u2', name='Other', description='', settings={})])
-        self.session.add_all([KnowledgeFile(file_id='f1', kb_id='kb1', original_file_name='one.txt', original_object_name='original/one', content_type='text/plain', file_size=1), KnowledgeFile(file_id='f2', kb_id='kb1', original_file_name='two.txt', original_object_name='original/two', content_type='text/plain', file_size=1), KnowledgeFile(file_id='foreign', kb_id='kb2', original_file_name='private.txt', original_object_name='original/private', content_type='text/plain', file_size=1)])
+        self.session.add_all([
+            KnowledgeFile(file_id='f1', kb_id='kb1', original_file_name='one.txt', original_object_name='original/one', content_type='text/plain', file_size=1),
+            KnowledgeFile(file_id='f2', kb_id='kb1', original_file_name='two.txt', original_object_name='original/two', content_type='text/plain', file_size=1),
+            KnowledgeFile(file_id='foreign', kb_id='kb2', original_file_name='private.txt', original_object_name='original/private', content_type='text/plain', file_size=1),
+        ])
         self.session.commit()
 
     def tearDown(self):
@@ -73,36 +78,35 @@ class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             await service.update_settings(self.db, 'u1', 'kb1', payload)
 
     async def test_batch_keeps_success_and_failure_and_does_not_repeat(self):
-        queue = SimpleNamespace(enqueue_job=AsyncMock(return_value=object()))
-        with patch.object(service, 'get_arq_pool', AsyncMock(return_value=queue)):
-            task = await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1', 'f2']})
+        task = await task_service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1', 'f2']})
         with self.assertRaisesRegex(ValueError, '未完成'):
-            await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1']})
+            await task_service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1']})
 
         @asynccontextmanager
         async def context(): yield self.db
 
         parse = AsyncMock(side_effect=[ValueError('broken PDF'), object()])
-        with patch.object(service, 'session_context', context), patch.object(service.knowledge_service, 'parse_file', parse):
-            await service.process_knowledge_task({}, task['task_id'])
-            await service.process_knowledge_task({}, task['task_id'])
+        with patch.object(task_worker, 'get_session_maker', return_value=context), patch.object(task_worker.knowledge_service, 'parse_file', parse):
+            self.assertTrue(await task_worker.work_once())
+            self.assertFalse(await task_worker.work_once())
         row = await KnowledgeWorkspaceRepository(self.db).task(task['task_id'])
         self.assertEqual(row.status, 'failed')
         self.assertEqual([item['success'] for item in row.results], [False, True])
         self.assertEqual(row.results[0]['error'], 'broken PDF')
         self.assertEqual(parse.await_count, 2)
+        retry = await task_service.retry_parse(self.db, "u1", task["task_id"])
+        self.assertEqual(retry["file_ids"], ["f1"])
+        self.assertNotEqual(retry["task_id"], task["task_id"])
 
     async def test_batch_rejects_foreign_file(self):
         with self.assertRaises(LookupError):
-            await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['foreign']})
+            await task_service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['foreign']})
 
     async def test_batch_rejects_duplicate_files(self):
         with self.assertRaisesRegex(ValueError, '不能重复'):
-            await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1', 'f1']})
+            await task_service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1', 'f1']})
 
     async def test_cancel_pending_task(self):
-        queue = SimpleNamespace(enqueue_job=AsyncMock(return_value=object()))
-        with patch.object(service, 'get_arq_pool', AsyncMock(return_value=queue)):
-            task = await service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1']})
-        cancelled = await service.cancel_task(self.db, 'u1', 'kb1', task['task_id'])
+        task = await task_service.create_task(self.db, 'u1', 'kb1', 'parse', {'file_ids': ['f1']})
+        cancelled = await task_service.cancel_task(self.db, 'u1', task['task_id'], kb_id='kb1')
         self.assertEqual(cancelled['status'], 'cancelled')
