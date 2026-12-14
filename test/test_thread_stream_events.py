@@ -9,8 +9,8 @@ from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.types import Command
 
-from backend.service import thread_service
 from backend.agents.buildin.subagents import SubAgentContext
+from backend.service import thread_service
 
 
 async def no_interrupt(**kwargs):
@@ -67,11 +67,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_build_agent_runtime_looks_up_uuid_thread_for_user(self):
         thread_id = "b2308e62-68a3-433e-b051-7e0c218a9249"
-        conversation_repository = SimpleNamespace(
-            get_conversation_by_thread_id_for_user=AsyncMock(
+        agent_session_repository = SimpleNamespace(
+            get_agent_session_by_thread_id_for_user=AsyncMock(
                 return_value=SimpleNamespace(
                     uid="user-1",
-                    conversation_metadata={"model_spec": "dashscope:qwen3.8-max"},
+                    agent_session_metadata={"model_spec": "dashscope:qwen3.8-max"},
                 )
             )
         )
@@ -90,8 +90,8 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "backend.service.thread_service.ConversationRepository",
-                return_value=conversation_repository,
+                "backend.service.thread_service.AgentSessionRepository",
+                return_value=agent_session_repository,
             ),
             patch(
                 "backend.service.thread_service.AgentRepository",
@@ -114,7 +114,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((agent_item, agent_instance, "dashscope:qwen3.8-max"), result)
         resolve_class.assert_called_once_with(agent_item.backend_id)
         resolve_class.return_value.assert_called_once_with()
-        conversation_repository.get_conversation_by_thread_id_for_user.assert_awaited_once_with(
+        agent_session_repository.get_agent_session_by_thread_id_for_user.assert_awaited_once_with(
             thread_id=thread_id,
             user_id="user-1",
         )
@@ -131,7 +131,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("dashscope", context["provider_id"])
         self.assertEqual("qwen3.8-max", context["model"])
 
-    async def collect_events(self, agent: FakeAgent, *, conversation_metadata=None, model_spec="dashscope:qwen3.8-max") -> list[dict]:
+    async def collect_events(self, agent: FakeAgent, *, agent_session_metadata=None, model_spec="dashscope:qwen3.8-max") -> list[dict]:
         agent_item = SimpleNamespace(slug="test-agent", agent_config={"model_spec": "dashscope:qwen3.8-max"})
         input_message = SimpleNamespace(
             content="hello",
@@ -151,13 +151,13 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 return_value=(agent_item, agent, model_spec),
             ),
             patch(
-                "backend.service.thread_service.ConversationRepository",
+                "backend.service.thread_service.AgentSessionRepository",
                 return_value=object(),
             ),
             patch(
-                "backend.service.thread_service._check_conv_status",
+                "backend.service.thread_service._check_agent_session_status",
                 new_callable=AsyncMock,
-                return_value=SimpleNamespace(conversation_metadata=conversation_metadata or {}),
+                return_value=SimpleNamespace(agent_session_metadata=agent_session_metadata or {}),
             ),
             patch(
                 "backend.service.thread_service.save_message_from_langgraph_state",
@@ -217,8 +217,8 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 )),
             ),
             patch.object(
-                thread_service, "_check_conv_status",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={})),
+                thread_service, "_check_agent_session_status",
+                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={})),
             ),
             patch.object(thread_service, "check_agent_interrupt_handler", new=no_interrupt),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
@@ -310,8 +310,8 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 )),
             ),
             patch.object(
-                thread_service, "_check_conv_status",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={})),
+                thread_service, "_check_agent_session_status",
+                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={})),
             ),
             patch.object(thread_service, "check_agent_interrupt_handler", new=no_interrupt),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
@@ -344,7 +344,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(agent_config={}, slug="a"), PartialResume(), "test:model"))),
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))),
+            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(agent_session_metadata={}))),
             patch.object(thread_service, "save_message_from_langgraph_state", save_checkpoint),
             patch.object(thread_service, "save_partial_message", save_partial),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
@@ -494,7 +494,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         await self.collect_events(
             agent,
             model_spec="deepseek:deepseek-v4-flash",
-            conversation_metadata={"model_spec": "dashscope:qwen3.8-max"},
+            agent_session_metadata={"model_spec": "dashscope:qwen3.8-max"},
         )
         self.assertEqual(agent.runtime_context["provider_id"], "deepseek")
         self.assertEqual(agent.runtime_context["model"], "deepseek-v4-flash")
@@ -511,9 +511,9 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 return_value=(agent_item, agent, "dashscope:qwen3.8-max"),
             ),
             patch(
-                "backend.service.thread_service._check_conv_status",
+                "backend.service.thread_service._check_agent_session_status",
                 new_callable=AsyncMock,
-                return_value=SimpleNamespace(conversation_metadata={}),
+                return_value=SimpleNamespace(agent_session_metadata={}),
             ),
             patch(
                 "backend.service.thread_service.save_message_from_langgraph_state",
@@ -523,7 +523,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 "backend.service.thread_service.check_agent_interrupt_handler",
                 new=no_interrupt,
             ),
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "deepseek:deepseek-v4-flash"}))),
+            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "deepseek:deepseek-v4-flash"}))),
         ):
             events = [
                 json.loads(chunk)
@@ -560,11 +560,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 return_value=(agent_item, agent, "dashscope:qwen3.8-max"),
             ),
             patch(
-                "backend.service.thread_service._check_conv_status",
+                "backend.service.thread_service._check_agent_session_status",
                 new_callable=AsyncMock,
-                return_value=SimpleNamespace(conversation_metadata={}),
+                return_value=SimpleNamespace(agent_session_metadata={}),
             ),
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))),
+            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(agent_session_metadata={}))),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
             patch.object(thread_service, "save_partial_message", AsyncMock()),
         ):

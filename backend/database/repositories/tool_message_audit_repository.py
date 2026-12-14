@@ -61,7 +61,7 @@ class ToolMessageAuditRepository:
         if existing is not None:
             self._require_same_owner(
                 existing,
-                conversation_id=int(run.conversation_id),
+                agent_session_id=int(run.agent_session_id),
                 request_id=request_id,
             )
             self._require_same_start(
@@ -73,7 +73,7 @@ class ToolMessageAuditRepository:
             return existing, False
 
         message = Message(
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             agent_run_id=run.id,
             role="tool",
             content="",
@@ -197,7 +197,7 @@ class ToolMessageAuditRepository:
             raise ValueError("Tool error 缺少对应的 start 事实")
         self._require_same_owner(
             message,
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             request_id=request_id,
         )
         metadata = dict(message.msg_metadata or {})
@@ -271,7 +271,7 @@ class ToolMessageAuditRepository:
             raise ValueError("Tool terminal 缺少对应的 start 事实")
         self._require_same_owner(
             message,
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             request_id=request_id,
         )
 
@@ -330,7 +330,7 @@ class ToolMessageAuditRepository:
             run_id,
             uid=uid,
             worker_id=worker_id,
-            conversation_thread_id=thread_id,
+            agent_session_thread_id=thread_id,
             request_id=request_id,
         )
         if run is None:
@@ -341,15 +341,15 @@ class ToolMessageAuditRepository:
     def _require_same_owner(
         message: Message,
         *,
-        conversation_id: int,
+        agent_session_id: int,
         request_id: str,
     ) -> None:
         if (
-            int(message.conversation_id) != conversation_id
+            int(message.agent_session_id) != agent_session_id
             or message.request_id != request_id
             or message.role != "tool"
         ):
-            raise ValueError("Tool 审计消息必须属于同一 Run、request 和 conversation")
+            raise ValueError("Tool 审计消息必须属于同一 Run、request 和 agent_session")
 
     @staticmethod
     def _require_same_start(

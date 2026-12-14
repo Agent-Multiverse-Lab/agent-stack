@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database.models import AgentRun, User
 from backend.database.repositories import (
     AgentRunRepository,
-    ConversationRepository,
+    AgentSessionRepository,
 )
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError, AgentRunTimeOut
@@ -74,12 +74,12 @@ async def create_resume_agent_run(
     if str(owned_parent.agent_id) != agent_id:
         raise AgentRunConflictError("恢复请求与父 Run 的智能体不匹配")
 
-    conversation = await ConversationRepository(db).get_conversation_by_thread_id_for_user(
+    agent_session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(
         thread_id=thread_id,
         user_id=str(current_user.uid),
         for_update=True,
     )
-    if conversation is None:
+    if agent_session is None:
         raise LookupError("当前会话不存在或已删除")
 
     parent = await agent_run_repo.lock_user_run(
@@ -154,7 +154,7 @@ async def create_resume_agent_run(
     resume_run = await agent_run_repo.create_run(
         run_id=str(uuid.uuid4()),
         thread_id=str(parent.thread_id),
-        conversation_id=int(parent.conversation_id),
+        agent_session_id=int(parent.agent_session_id),
         uid=str(parent.uid),
         agent_slug=str(parent.agent_id),
         request_id=request_id,
@@ -295,7 +295,7 @@ async def get_agent_run_result(
         if str(run.agent_status) != "completed":
             return None
 
-        message = await ConversationRepository(db).get_run_result_message(run_id)
+        message = await AgentSessionRepository(db).get_run_result_message(run_id)
         if message is None:
             raise RuntimeError(f"Agent Run 未保存最终消息：{run_id}")
         return str(message.content)
@@ -339,7 +339,7 @@ async def stream_agent_run_events(
 
             status = str(run.agent_status)
             if status == "completed":
-                message = await ConversationRepository(db).get_run_result_message(
+                message = await AgentSessionRepository(db).get_run_result_message(
                     run_id
                 )
                 if message is not None:

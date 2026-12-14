@@ -90,7 +90,7 @@ class _ThreadAgent:
 
 class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.conversation = SimpleNamespace(uid="user-1", thread_id="thread-1", deleted_at=None)
+        self.agent_session = SimpleNamespace(uid="user-1", thread_id="thread-1", deleted_at=None)
 
     async def test_chat_and_resume_put_trace_values_in_runnable_config(self):
         callbacks = [object()]
@@ -131,7 +131,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         ):
             config = with_langfuse_config(
                 user_id="user-1",
-                conversation_id="thread-1",
+                thread_id="thread-1",
                 agent_id="LeaderAgent",
                 user_message_id="message-1",
                 message_type="text",
@@ -165,7 +165,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                 "_build_agent_runtime",
                 AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, MODEL_SPEC)),
             ),
-            patch.object(thread_service, "_check_conv_status", AsyncMock(return_value=self.conversation)),
+            patch.object(thread_service, "_check_agent_session_status", AsyncMock(return_value=self.agent_session)),
             patch.object(
                 thread_service,
                 "with_langfuse_config",
@@ -196,7 +196,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         })
         build_config.assert_called_once_with(
             user_id="user-1",
-            conversation_id="thread-1",
+            thread_id="thread-1",
             agent_id="LeaderAgent",
             user_message_id="42",
             message_type="text",
@@ -217,7 +217,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=self.conversation)),
+            patch.object(thread_service, "_require_thread", AsyncMock(return_value=self.agent_session)),
             patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, MODEL_SPEC))),
             patch.object(thread_service, "_reslove_agent_interrupt", return_value=object()),
             patch.object(
@@ -251,7 +251,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
         })
         build_config.assert_called_once_with(
             user_id="user-1",
-            conversation_id="thread-1",
+            thread_id="thread-1",
             agent_id="LeaderAgent",
             user_message_id="resume-request",
             message_type="resume",

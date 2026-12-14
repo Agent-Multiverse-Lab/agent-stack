@@ -21,8 +21,8 @@ from backend.agents.base_agent import unpack_data
 from backend.database import (
     Agent,
     AgentRun,
+    AgentSession,
     Attachment,
-    Conversation,
     Message,
     MessageAttachment,
     User,
@@ -32,7 +32,7 @@ from backend.database.repositories import (
     AgentRepository,
     AgentRunRepository,
     AgentRunRequestQueueRepository,
-    ConversationRepository,
+    AgentSessionRepository,
     MessageAttachmentRepository,
     ProjectRepository,
     UserRepository,
@@ -64,11 +64,11 @@ async def generate_thread_title(
     db: AsyncSession, *, uid: str, thread_id: str, query: str,
 ) -> str:
     """使用会话绑定的模型概括首条问题，未绑定或失败时返回问题短标题。"""
-    conversation = await _require_thread(ConversationRepository(db), uid, thread_id)
+    agent_session = await _require_thread(AgentSessionRepository(db), uid, thread_id)
     text = " ".join(query.split())[:2000]
     if not text:
         raise ValueError("标题生成内容不能为空")
-    model_ref = (conversation.conversation_metadata or {}).get("model_spec")
+    model_ref = (agent_session.agent_session_metadata or {}).get("model_spec")
     if not isinstance(model_ref, str) or not model_ref.strip():
         return text[:30]
     try:
@@ -95,7 +95,7 @@ async def create_thread(
     title: str | None,
     metadata: dict[str, Any] | None,
     project_id: str | None = None,
-) -> Conversation:
+) -> AgentSession:
     """创建当前用户绑定顶层 Agent 的对话。"""
     user = await UserRepository(db).get_by_uid(uid)
     if user is None:
@@ -122,12 +122,12 @@ async def create_thread(
         resolved = await get_enabled_model(db, requested_model, category="chat")
         thread_metadata["model_spec"] = resolved.model_ref
 
-    return await ConversationRepository(db).create_conversation(
+    return await AgentSessionRepository(db).create_agent_session(
         uid=uid,
         thread_id=str(uuid.uuid4()),
         agent_slug=str(agent.slug),
         title=title_text,
-        conversation_metadata=thread_metadata,
+        agent_session_metadata=thread_metadata,
         project_id=project_id,
     )
 
@@ -163,7 +163,7 @@ async def list_threads(
     if cursor is not None:
         before_activity_at, before_id, before_pinned_at = _decode_cursor(cursor)
 
-    rows = await ConversationRepository(db).list_top_level_for_user(
+    rows = await AgentSessionRepository(db).list_top_level_for_user(
         uid=uid,
         limit=limit + 1,
         query=query_text,
@@ -178,17 +178,17 @@ async def list_threads(
     page = rows[:limit]
     next_cursor = None
     if has_more and page:
-        conversation, last_activity_at = page[-1]
+        agent_session, last_activity_at = page[-1]
         next_cursor = _encode_cursor(
             last_activity_at,
-            int(conversation.id),
-            conversation.pinned_at,
+            int(agent_session.id),
+            agent_session.pinned_at,
         )
 
     return {
         "items": [
-            _thread_summary(conversation)
-            for conversation, _ in page
+            _thread_summary(agent_session)
+            for agent_session, _ in page
         ],
         "next_cursor": next_cursor,
     }
@@ -203,10 +203,10 @@ async def get_thread_detail(
     before_message_id: int | None = None,
 ) -> dict[str, Any]:
     """加载指定顶层对话及一页持久化消息。"""
-    conversations = ConversationRepository(db)
-    conversation = await _require_thread(conversations, uid, thread_id)
-    messages_desc = await conversations.list_messages(
-        conversation_id=int(conversation.id),
+    agent_sessions = AgentSessionRepository(db)
+    agent_session = await _require_thread(agent_sessions, uid, thread_id)
+    messages_desc = await agent_sessions.list_messages(
+        agent_session_id=int(agent_session.id),
         limit=message_limit + 1,
         before_message_id=before_message_id,
     )
@@ -222,9 +222,9 @@ async def get_thread_detail(
         }
     )
     run_repository = AgentRunRepository(db)
-    runs = await run_repository.get_conversation_runs(
+    runs = await run_repository.get_agent_session_runs(
         run_ids=run_ids,
-        conversation_id=int(conversation.id),
+        agent_session_id=int(agent_session.id),
     )
     # FIXEME: active Resume 与待回答问题均不能依赖当前消息分页是否包含对应 Run。
     active_run = await run_repository.get_latest_active_for_thread(
@@ -268,11 +268,11 @@ async def get_thread_detail(
         db
     ).list_attachments_by_message_ids([int(message.id) for message in page_desc])
     message_attachments = await _message_attachment_payloads(attachment_rows)
-    audited_tool_ids = await conversations.list_tool_audit_ids(
-        conversation_id=int(conversation.id),
+    audited_tool_ids = await agent_sessions.list_tool_audit_ids(
+        agent_session_id=int(agent_session.id),
     )
     return {
-        "thread": _thread_summary(conversation),
+        "thread": _thread_summary(agent_session),
         "messages": [
             {
                 "message_id": int(message.id),
@@ -384,10 +384,10 @@ async def update_thread(
     if not fields or not fields.issubset(allowed_fields):
         raise ValueError("未提供可更新的对话字段")
 
-    conversations = ConversationRepository(db)
-    conversation = await _require_thread(conversations, uid, thread_id)
-    title_text = str(conversation.title)
-    existing_metadata = dict(conversation.conversation_metadata or {})
+    agent_sessions = AgentSessionRepository(db)
+    agent_session = await _require_thread(agent_sessions, uid, thread_id)
+    title_text = str(agent_session.title)
+    existing_metadata = dict(agent_session.agent_session_metadata or {})
     thread_metadata = dict(existing_metadata)
 
     if "title" in fields:
@@ -424,13 +424,13 @@ async def update_thread(
             raise ValueError("置顶状态不能为 null")
         organization["pinned"] = pinned
 
-    conversation = await conversations.update_conversation(
-        conversation,
+    agent_session = await agent_sessions.update_agent_session(
+        agent_session,
         title=title_text,
-        conversation_metadata=thread_metadata,
+        agent_session_metadata=thread_metadata,
         organization=organization,
     )
-    return _thread_summary(conversation)
+    return _thread_summary(agent_session)
 
 
 async def delete_thread(
@@ -440,58 +440,58 @@ async def delete_thread(
     thread_id: str,
 ) -> None:
     """确认没有活动 Run 后软删除根对话及内部子对话。"""
-    conversations = ConversationRepository(db)
-    conversation = await _require_thread(conversations, uid, thread_id)
-    conversation_tree = await conversations.list_tree_for_user(
-        root_conversation_id=int(conversation.id),
+    agent_sessions = AgentSessionRepository(db)
+    agent_session = await _require_thread(agent_sessions, uid, thread_id)
+    agent_session_tree = await agent_sessions.list_tree_for_user(
+        root_agent_session_id=int(agent_session.id),
         uid=uid,
     )
-    conversation_ids = [int(item.id) for item in conversation_tree]
-    if await AgentRunRepository(db).has_active_for_conversations(
-        conversation_ids=conversation_ids,
+    agent_session_ids = [int(item.id) for item in agent_session_tree]
+    if await AgentRunRepository(db).has_active_for_agent_sessions(
+        agent_session_ids=agent_session_ids,
         uid=uid,
     ):
         raise ThreadConflictError("当前对话仍有未结束的 Agent Run")
 
     queue_repo = AgentRunRequestQueueRepository(db)
-    for item in conversation_tree:
+    for item in agent_session_tree:
         await queue_repo.cancel_all_queued_for_thread(str(item.thread_id), uid=uid)
 
-    await conversations.soft_delete_tree(
-        conversation_ids=conversation_ids,
+    await agent_sessions.soft_delete_tree(
+        agent_session_ids=agent_session_ids,
         uid=uid,
     )
 
 
 async def _require_thread(
-    conversations: ConversationRepository,
+    agent_sessions: AgentSessionRepository,
     uid: str,
     thread_id: str,
-) -> Conversation:
+) -> AgentSession:
     """读取当前用户未删除的顶层对话。"""
-    conversation = await conversations.get_top_level_for_user(
+    agent_session = await agent_sessions.get_top_level_for_user(
         uid=uid,
         thread_id=thread_id,
     )
-    if conversation is None:
+    if agent_session is None:
         raise LookupError("当前会话不存在或已删除")
-    return conversation
+    return agent_session
 
 
 def _thread_summary(
-    conversation: Conversation,
+    agent_session: AgentSession,
 ) -> dict[str, Any]:
     """构建对话列表和详情共用字段。"""
     return {
-        "thread_id": str(conversation.thread_id),
-        "project_id": conversation.project_id,
-        "pinned": conversation.pinned_at is not None,
-        "pinned_at": conversation.pinned_at,
-        "title": str(conversation.title),
-        "agent_id": str(conversation.agent_id),
-        "metadata": dict(conversation.conversation_metadata or {}),
-        "created_at": conversation.created_at,
-        "updated_at": conversation.updated_at,
+        "thread_id": str(agent_session.thread_id),
+        "project_id": agent_session.project_id,
+        "pinned": agent_session.pinned_at is not None,
+        "pinned_at": agent_session.pinned_at,
+        "title": str(agent_session.title),
+        "agent_id": str(agent_session.agent_id),
+        "metadata": dict(agent_session.agent_session_metadata or {}),
+        "created_at": agent_session.created_at,
+        "updated_at": agent_session.updated_at,
     }
 
 
@@ -548,13 +548,13 @@ def _run_response(run: AgentRun | None) -> dict[str, Any] | None:
     }
 
 
-def _encode_cursor(activity_at: datetime, conversation_id: int, pinned_at: datetime | None = None) -> str:
+def _encode_cursor(activity_at: datetime, agent_session_id: int, pinned_at: datetime | None = None) -> str:
     """编码稳定且不透明的对话列表游标。"""
     payload = json.dumps(
         {
             "version": _THREAD_CURSOR_VERSION,
             "activity_at": activity_at.isoformat(),
-            "conversation_id": conversation_id,
+            "agent_session_id": agent_session_id,
             "pinned_at": pinned_at.isoformat() if pinned_at is not None else None,
         },
         ensure_ascii=False,
@@ -580,13 +580,14 @@ def _decode_cursor(cursor: str) -> tuple[datetime, int, datetime | None]:
             raise ValueError
 
         activity_at = datetime.fromisoformat(payload["activity_at"])
-        conversation_id = int(payload["conversation_id"])
-        if activity_at.tzinfo is None or conversation_id <= 0:
+        # 接受改名前已发出的分页游标，新游标只写 agent_session_id。
+        agent_session_id = int(payload.get("agent_session_id", payload.get("conversation_id")))
+        if activity_at.tzinfo is None or agent_session_id <= 0:
             raise ValueError
         pinned_at = datetime.fromisoformat(payload["pinned_at"]) if payload["pinned_at"] is not None else None
         if pinned_at is not None and pinned_at.tzinfo is None:
             raise ValueError
-        return activity_at, conversation_id, pinned_at
+        return activity_at, agent_session_id, pinned_at
     except (
         binascii.Error,
         KeyError,
@@ -607,12 +608,12 @@ async def _build_agent_runtime(
 ) -> tuple[Agent, BaseAgent, str]:
     """按角色 slug 读取数据库属性，并为本次 Run 创建执行实例。"""
     agent_repo = AgentRepository(db)
-    conv_repo = ConversationRepository(db)
+    agent_session_repo = AgentSessionRepository(db)
 
     if not thread_id:
         raise ValueError("当前会话不存在")
 
-    current_thread = await conv_repo.get_conversation_by_thread_id_for_user(
+    current_thread = await agent_session_repo.get_agent_session_by_thread_id_for_user(
         thread_id=thread_id,
         user_id=str(user.uid),
     )
@@ -688,21 +689,20 @@ async def _build_agent_runtime_context(
     return agent_runtime_context
 
 
-async def _check_conv_status(
-    *, conv_repo: ConversationRepository, thread_id: str, uid: str, agent_item: Agent
-) -> Conversation:
-    """确保当前的conv存在"""
-    # FIXME: run 只能使用已经创建且属于当前用户的 Conversation。
-    current_conv = await conv_repo.get_conversation_by_thread_id_for_user(
+async def _check_agent_session_status(
+    *, agent_session_repo: AgentSessionRepository, thread_id: str, uid: str, agent_item: Agent
+) -> AgentSession:
+    """校验会话归属及其绑定的 Agent。"""
+    current_agent_session = await agent_session_repo.get_agent_session_by_thread_id_for_user(
         thread_id=thread_id,
         user_id=uid,
     )
-    if not current_conv:
+    if not current_agent_session:
         raise ValueError(f"当前会话不存在：{thread_id}")
-    if current_conv.agent_id != agent_item.slug:
+    if current_agent_session.agent_id != agent_item.slug:
         raise ValueError(f"当前会话未绑定智能体：{agent_item.slug}")
 
-    return current_conv
+    return current_agent_session
 
 
 def _make_stream_msg_key(
@@ -922,7 +922,7 @@ def _serialize_agent_state(agent_state: AgentStateDTO | None) -> str:
 
 
 async def save_partial_message(
-    conv_repo: ConversationRepository,
+    agent_session_repo: AgentSessionRepository,
     thread_id: str,
     *,
     uid: str,
@@ -954,7 +954,7 @@ async def save_partial_message(
         else:
             content = ""
 
-        run_repo = AgentRunRepository(conv_repo.session) if run_id else None
+        run_repo = AgentRunRepository(agent_session_repo.session) if run_id else None
         if run_id:
             if not worker_id or not request_id:
                 raise ValueError("持久化 AgentRun 部分输出需要当前 worker 和 request")
@@ -962,7 +962,7 @@ async def save_partial_message(
                 run_id,
                 uid=uid,
                 worker_id=worker_id,
-                conversation_thread_id=thread_id,
+                agent_session_thread_id=thread_id,
                 request_id=request_id,
             )
             if locked_run is None:
@@ -970,7 +970,7 @@ async def save_partial_message(
 
         message = None
         if run_id and operation_id:
-            audits = ModelMessageAuditRepository(conv_repo.session)
+            audits = ModelMessageAuditRepository(agent_session_repo.session)
             existing = await audits.get(run_id=run_id, operation_id=operation_id)
             if existing is not None and existing.message_type != "model_audit":
                 return existing  # checkpoint 已经转正本轮，不覆盖完整内容。
@@ -981,7 +981,7 @@ async def save_partial_message(
         if message is None and full_msg is None and run_id:
             return None
         if message is None:
-            message = await conv_repo.add_message_by_thread_id(
+            message = await agent_session_repo.add_message_by_thread_id(
                 thread_id=thread_id,
                 user_id=uid,
                 role="assistant",
@@ -1006,11 +1006,11 @@ async def save_partial_message(
                     raise ValueError(
                         "AgentRun 部分输出已写入但 interrupted 终态未能在同一事务提交"
                     )
-            await conv_repo.session.commit()
+            await agent_session_repo.session.commit()
         return message
     except Exception as e:
         if run_id:
-            await conv_repo.session.rollback()
+            await agent_session_repo.session.rollback()
         logger.exception(f"Error saving message: {e}")
         if interrupt_run:
             raise
@@ -1028,7 +1028,7 @@ async def save_ai_message(
 ) -> Message | None:
     """保存一条 LangGraph AI Message。"""
 
-    conversations_repo = ConversationRepository(db)
+    agent_sessions_repo = AgentSessionRepository(db)
 
     # 抽离toolcall消息，分流到toolcall表
     if hasattr(message, "model_dump"):
@@ -1041,7 +1041,7 @@ async def save_ai_message(
     # FIXEME: checkpoint 返回完整消息历史，已有 LangGraph Message 不重复插入。
     langgraph_message_id = ai_msg.get("id")
     if isinstance(langgraph_message_id, str) and langgraph_message_id:
-        existing = await conversations_repo.get_message_by_langgraph_id(
+        existing = await agent_sessions_repo.get_message_by_langgraph_id(
             thread_id=thread_id,
             user_id=user_id,
             langgraph_message_id=langgraph_message_id,
@@ -1100,7 +1100,7 @@ async def save_ai_message(
         )
 
     if saved_ai_message is None:
-        saved_ai_message = await conversations_repo.add_message_by_thread_id(
+        saved_ai_message = await agent_sessions_repo.add_message_by_thread_id(
             thread_id=thread_id,
             user_id=user_id,
             agent_run_id=agent_run_id,
@@ -1122,7 +1122,7 @@ async def save_ai_message(
                 or not isinstance(tool_arguments, dict)
             ):
                 continue
-            await conversations_repo.add_tool_call(
+            await agent_sessions_repo.add_tool_call(
                 message_id=int(saved_ai_message.id),
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
@@ -1140,7 +1140,7 @@ async def save_tool_message(
 ) -> None:
     """保存一条 LangGraph Tool Message 的执行结果。"""
 
-    conv_repo = ConversationRepository(db)
+    agent_session_repo = AgentSessionRepository(db)
 
     if hasattr(message, "model_dump"):
         tool_message = message.model_dump()
@@ -1159,7 +1159,7 @@ async def save_tool_message(
     else:
         tool_result = str(tool_result)
 
-    await conv_repo.update_tool_call(
+    await agent_session_repo.update_tool_call(
         tool_call_id=tool_call_id,
         tool_result=tool_result,
         status=tool_message.get("status", "success"),
@@ -1373,20 +1373,20 @@ def _has_audit_stream_event(metadata: dict | None) -> bool:
 
 def _require_audit_thread_owner(
     *,
-    conversation: Conversation,
+    agent_session: AgentSession,
     runtime_metadata: dict,
     uid: str,
     thread_id: str,
 ) -> None:
-    """校验运行元数据、请求参数和 Conversation 的 Thread 归属一致。"""
+    """校验运行元数据、请求参数和 AgentSession 的 Thread 归属一致。"""
     runtime_uid = str(runtime_metadata.get("uid") or "").strip()
     runtime_thread_id = str(runtime_metadata.get("thread_id") or "").strip()
     if runtime_uid != str(uid) or runtime_thread_id != str(thread_id):
         raise ValueError("消息审计的 runtime uid/thread_id 与当前请求不一致")
     if (
-        str(conversation.uid) != str(uid)
-        or str(conversation.thread_id) != str(thread_id)
-        or conversation.deleted_at is not None
+        str(agent_session.uid) != str(uid)
+        or str(agent_session.thread_id) != str(thread_id)
+        or agent_session.deleted_at is not None
     ):
         raise ValueError("消息审计只能处理属于当前用户的 thread_id")
 
@@ -1396,11 +1396,11 @@ def _build_model_message_audit_collector(
     *,
     thread_id: str,
     uid: str,
-    conversation: Conversation,
+    agent_session: AgentSession,
 ) -> ModelMessageAuditCollector | None:
     """仅为具备完整 AgentRun 因果归属的 Worker 流创建 Model 审计器。"""
     _require_audit_thread_owner(
-        conversation=conversation,
+        agent_session=agent_session,
         runtime_metadata=runtime_metadata,
         uid=uid,
         thread_id=thread_id,
@@ -1439,7 +1439,7 @@ async def _persist_agent_state(run_id: str, worker_id: str, state: AgentStateDTO
         run = await AgentRunRepository(session).lock_for_output_update(
             run_id, worker_id=worker_id,
         )
-        await ConversationRepository(session).save_agent_state(run=run, state=state)
+        await AgentSessionRepository(session).save_agent_state(run=run, state=state)
         await session.commit()
 
 
@@ -1599,8 +1599,8 @@ async def stream_agent_response(
                 "has_image": bool(image_content),
             }
         )
-        conversation = await _check_conv_status(
-            conv_repo=ConversationRepository(session),
+        agent_session = await _check_agent_session_status(
+            agent_session_repo=AgentSessionRepository(session),
             thread_id=thread_id,
             uid=current_user.uid,
             agent_item=agent_item,
@@ -1622,7 +1622,7 @@ async def stream_agent_response(
         runtime_metadata,
         thread_id=thread_id,
         uid=current_user.uid,
-        conversation=conversation,
+        agent_session=agent_session,
     )
     tool_audit = _build_tool_message_audit_collector(model_audit)
 
@@ -1632,7 +1632,7 @@ async def stream_agent_response(
         )
         langfuse_config = with_langfuse_config(
             user_id=str(current_user.uid),
-            conversation_id=thread_id,
+            thread_id=thread_id,
             agent_id=str(agent_item.slug),
             user_message_id=str(
                 runtime_metadata.get("trigger_message_id")
@@ -1715,7 +1715,7 @@ async def stream_agent_response(
                     context=agent_context, agent_instance=agent_instance, db=new_db,
                 )
             await save_partial_message(
-                ConversationRepository(new_db),
+                AgentSessionRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
                 full_msg=full_msg,
@@ -1742,7 +1742,7 @@ async def stream_agent_response(
                     context=agent_context, agent_instance=agent_instance, db=new_db,
                 )
             await save_partial_message(
-                ConversationRepository(new_db),
+                AgentSessionRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
                 full_msg=full_msg,
@@ -1805,8 +1805,8 @@ async def resume_agent_response(
         if not isinstance(resume_input, dict) or not resume_input:
             raise ValueError("Resume Run 缺少回答字典")
         async with _scoped_session(db) as session:
-            conversation = await _require_thread(
-                conversations=ConversationRepository(session),
+            agent_session = await _require_thread(
+                agent_sessions=AgentSessionRepository(session),
                 thread_id=thread_id,
                 uid=current_user.uid,
             )
@@ -1822,7 +1822,7 @@ async def resume_agent_response(
             runtime_metadata,
             thread_id=thread_id,
             uid=current_user.uid,
-            conversation=conversation,
+            agent_session=agent_session,
         )
         tool_audit = _build_tool_message_audit_collector(model_audit)
         runtime_metadata.update({"thread_id": thread_id, "uid": current_user.uid})
@@ -1844,7 +1844,7 @@ async def resume_agent_response(
             raise ValueError("当前 checkpoint 没有待恢复中断")
         langfuse_config = with_langfuse_config(
             user_id=str(current_user.uid),
-            conversation_id=thread_id,
+            thread_id=thread_id,
             agent_id=str(runtime_metadata.get("agent_slug") or "LeaderAgent"),
             user_message_id=str(runtime_metadata["request_id"]),
             message_type="resume",
@@ -1919,7 +1919,7 @@ async def resume_agent_response(
                     context=agent_context, agent_instance=agent_instance, db=new_db,
                 )
             await save_partial_message(
-                ConversationRepository(new_db),
+                AgentSessionRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
                 full_msg=AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None,
@@ -1942,7 +1942,7 @@ async def resume_agent_response(
                     context=agent_context, agent_instance=agent_instance, db=new_db,
                 )
             await save_partial_message(
-                ConversationRepository(new_db),
+                AgentSessionRepository(new_db),
                 thread_id,
                 uid=current_user.uid,
                 full_msg=AIMessage(content="".join(accumulated_msg)) if accumulated_msg else None,

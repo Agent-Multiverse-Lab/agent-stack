@@ -202,7 +202,7 @@ export function useThread() {
   const activeToolCalls = useRef(new Map<string, ToolCallIdentity>());
   const compoundChunkSignatures = useRef(new Map<string, string>());
 
-  // Async stream callbacks must always read the latest Conversation snapshot.
+  // Async stream callbacks must always read the latest AgentSession snapshot.
   const getState = useCallback(() => current.current, []);
   const update = useCallback(
     (updater: ThreadStateUpdater) => {

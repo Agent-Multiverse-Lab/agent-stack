@@ -37,7 +37,7 @@ The token is exposed to the browser; use a public token and configure its allowe
 URLs in the Mapbox console. Restart Vite after changing the environment file.
 The map supports coordinate lookup, street/satellite switching, labels, and linked
 location markers. Without a token, the local illustrative example remains available.
-Live place search and Map conversation are not connected.
+Live place search and Map session are not connected.
 
 ## Frontend conventions
 

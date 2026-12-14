@@ -119,7 +119,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
         setError(
           cause instanceof Error
             ? cause.message
-            : t("Conversation loading failed"),
+            : t("Session loading failed"),
         )
       }
     } finally {
@@ -209,7 +209,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     <>
       <SidebarGroup
         className="min-h-0 shrink-0 pt-1 group-data-[collapsible=icon]:hidden"
-        aria-label={t(pinnedOnly ? "Pinned" : projectId === undefined ? "Conversation history" : "Project conversations")}
+        aria-label={t(pinnedOnly ? "Pinned" : projectId === undefined ? "Session history" : "Project sessions")}
       >
         {projectId === undefined && <SidebarGroupLabel className="mb-1 px-0 font-medium">
           <Button
@@ -221,7 +221,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             className="h-full w-full justify-start gap-1.5 rounded-md px-2 text-left text-xs font-medium text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground"
           >
             <ChevronDownIcon className={`size-4 shrink-0 transition-transform ${expanded ? "" : "-rotate-90"}`} />
-            <span>{t(pinnedOnly ? "Pinned" : "Conversations")}</span>
+            <span>{t(pinnedOnly ? "Pinned" : "Sessions")}</span>
           </Button>
         </SidebarGroupLabel>}
         <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 overflow-y-auto gap-1">
@@ -252,7 +252,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                       className="aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
                     />
                   }
-                  aria-label={t("Conversation actions: {{title}}", {
+                  aria-label={t("Session actions: {{title}}", {
                     title: item.title,
                   })}
                 >
@@ -268,7 +268,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     onClick={() => navigate(`/c/${encodeURIComponent(item.thread_id)}`)}
                   >
                     <FolderIcon />
-                    <span>{t("Open conversation")}</span>
+                    <span>{t("Open session")}</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => openAction(item, "rename")}>
                     <ArrowRightIcon />
@@ -305,7 +305,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     onClick={() => openAction(item, "delete")}
                   >
                     <Trash2Icon />
-                    <span>{t("Delete conversation")}</span>
+                    <span>{t("Delete session")}</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -336,7 +336,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
           {!error && !loading && !threads.length && !pinnedOnly && (
             <SidebarMenuItem>
               <p className="px-2 py-1 text-xs text-muted-foreground">
-                {t("No conversations")}
+                {t("No sessions")}
               </p>
             </SidebarMenuItem>
           )}
@@ -347,7 +347,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             !visibleThreads.length && (
               <SidebarMenuItem>
                 <p className="px-2 py-1 text-xs text-muted-foreground">
-                  {t("No matching conversation titles found.")}
+                  {t("No matching session titles found.")}
                 </p>
               </SidebarMenuItem>
             )}
@@ -364,7 +364,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
               className="text-sidebar-foreground/70"
               onClick={onSearch}
             >
-              <span>{t("Search conversations")}</span>
+              <span>{t("Search sessions")}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>}
         </SidebarMenu>
@@ -380,20 +380,20 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
           <DialogHeader>
             <DialogTitle>
               {action === "rename"
-                ? t("Rename conversation")
+                ? t("Rename session")
                 : action === "create-project"
                   ? t("New project")
-                  : t("Delete conversation")}
+                  : t("Delete session")}
             </DialogTitle>
             <DialogDescription
               className={action !== "delete" ? "sr-only" : "break-words"}
             >
               {action === "rename"
-                ? t("Enter a new conversation title")
+                ? t("Enter a new session title")
                 : action === "create-project"
                   ? t("Project name")
                   : t(
-                      "Delete {{title}}? This conversation will be removed from your history.",
+                      "Delete {{title}}? This session will be removed from your history.",
                       { title: selected?.title },
                     )}
             </DialogDescription>
@@ -409,7 +409,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                 autoFocus
                 maxLength={action === "create-project" ? 255 : undefined}
                 value={title}
-                aria-label={t(action === "create-project" ? "Project name" : "Conversation title")}
+                aria-label={t(action === "create-project" ? "Project name" : "Session title")}
                 disabled={saving}
                 onChange={(event) => setTitle(event.target.value)}
               />

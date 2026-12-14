@@ -17,9 +17,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import backend.agents.buildin as agent
-from backend.exception import AgentRunTimeOut
-from backend.service import agent_run_service, thread_service
-from backend.worker import lifespan as worker_lifespan
 from backend.agents.base_agent import BaseAgent
 from backend.agents.base_context import BaseContext
 from backend.agents.buildin.leader.agent import LeaderAgent
@@ -34,6 +31,9 @@ from backend.agents.middlewares.subagent_middlware import (
 )
 from backend.database.models import Agent
 from backend.database.repositories.agent_repository import AgentRepository
+from backend.exception import AgentRunTimeOut
+from backend.service import agent_run_service, thread_service
+from backend.worker import lifespan as worker_lifespan
 
 
 class SessionAdapter:
@@ -71,13 +71,13 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         await self.repository.ensure_agent(definition=LEADER_AGENT)
 
     async def runtime(self, slug, run_type="subagent"):
-        conversations = SimpleNamespace(
-            get_conversation_by_thread_id_for_user=AsyncMock(
-                return_value=SimpleNamespace(conversation_metadata={"model_spec": "dashscope:qwen3.5-plus"})
+        agent_sessions = SimpleNamespace(
+            get_agent_session_by_thread_id_for_user=AsyncMock(
+                return_value=SimpleNamespace(agent_session_metadata={"model_spec": "dashscope:qwen3.5-plus"})
             )
         )
         with (
-            patch.object(thread_service, "ConversationRepository", return_value=conversations),
+            patch.object(thread_service, "AgentSessionRepository", return_value=agent_sessions),
         ):
             record, instance, _model_id = await thread_service._build_agent_runtime(
                 agent_slug=slug,

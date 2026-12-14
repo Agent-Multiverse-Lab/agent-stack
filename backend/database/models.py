@@ -96,12 +96,12 @@ class Project(Base):
     deleted_at = Column(DateTime(timezone=True), nullable=True)
 
 
-class Conversation(Base):
-    __tablename__ = "conversation"
+class AgentSession(Base):
+    __tablename__ = "agent_session"
     __table_args__ = (
-        Index("ix_conversation_project_list", "uid", "deleted_at", "project_id", "pinned_at", "updated_at", "id"),
+        Index("ix_agent_session_project_list", "uid", "deleted_at", "project_id", "pinned_at", "updated_at", "id"),
         Index(
-            "ix_conversation_thread_list",
+            "ix_agent_session_thread_list",
             "uid",
             "deleted_at",
             "updated_at",
@@ -116,34 +116,34 @@ class Conversation(Base):
     title = Column(String(255), nullable=False, comment="会话标题")
     project_id = Column(String(64), ForeignKey("project.project_id", ondelete="SET NULL"), nullable=True, index=True)
     pinned_at = Column(DateTime(timezone=True), nullable=True)
-    conversation_metadata = Column(JSON, nullable=False, default=dict, comment="会话元数据")
+    agent_session_metadata = Column(JSON, nullable=False, default=dict, comment="会话元数据")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     deleted_at = Column(DateTime(timezone=True), nullable=True, comment="软删除时间")
 
-    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan", order_by="Message.created_at")
+    messages = relationship("Message", back_populates="agent_session", cascade="all, delete-orphan", order_by="Message.created_at")
 
 
-class SubAgentConversationRelation(Base):
+class SubAgentSessionRelation(Base):
     """父 Agent 会话与子 Agent 会话之间可审计、可软删除的关系。"""
 
-    __tablename__ = "subagent_conversation_relation"
+    __tablename__ = "subagent_session_relation"
     __table_args__ = (
         CheckConstraint(
-            "parent_conversation_id <> child_conversation_id",
-            name="ck_subagent_conversation_relation_not_self",
+            "parent_agent_session_id <> child_agent_session_id",
+            name="ck_subagent_session_relation_not_self",
         ),
         Index(
-            "uq_subagent_conversation_relation_active_child",
-            "child_conversation_id",
+            "uq_subagent_session_relation_active_child",
+            "child_agent_session_id",
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
             sqlite_where=text("deleted_at IS NULL"),
         ),
         Index(
-            "ix_subagent_conversation_relation_active_parent",
+            "ix_subagent_session_relation_active_parent",
             "uid",
-            "parent_conversation_id",
+            "parent_agent_session_id",
             postgresql_where=text("deleted_at IS NULL"),
             sqlite_where=text("deleted_at IS NULL"),
         ),
@@ -151,15 +151,15 @@ class SubAgentConversationRelation(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="子代理会话关系ID")
     uid = Column(String(64), nullable=False, comment="关系所属用户")
-    parent_conversation_id = Column(
+    parent_agent_session_id = Column(
         Integer,
-        ForeignKey("conversation.id", ondelete="CASCADE"),
+        ForeignKey("agent_session.id", ondelete="CASCADE"),
         nullable=False,
         comment="父 Agent 会话ID",
     )
-    child_conversation_id = Column(
+    child_agent_session_id = Column(
         Integer,
-        ForeignKey("conversation.id", ondelete="CASCADE"),
+        ForeignKey("agent_session.id", ondelete="CASCADE"),
         nullable=False,
         comment="子 Agent 会话ID",
     )
@@ -176,13 +176,13 @@ class SubAgentConversationRelation(Base):
 class Message(Base):
     __tablename__ = "message"
     __table_args__ = (
-        Index("ix_message_conversation_id_id", "conversation_id", "id"),
+        Index("ix_message_agent_session_id_id", "agent_session_id", "id"),
         # 审计行按 (Run, operation_id) 幂等查找。
         Index("ix_message_run_operation", "agent_run_id", "operation_id"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="消息ID")
-    conversation_id = Column(Integer, ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
+    agent_session_id = Column(Integer, ForeignKey("agent_session.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
     agent_run_id = Column(String(64), ForeignKey("agent_run.id", ondelete="SET NULL"), nullable=True, comment="运行ID")
     role = Column(String(16), nullable=False, comment="消息角色")
     content = Column(Text, nullable=False, default="", comment="文本消息内容")
@@ -210,7 +210,7 @@ class Message(Base):
 
     request_id = Column(String(64), nullable=True, index=True, comment="Request ID for idempotency")
 
-    conversation = relationship("Conversation", back_populates="messages")
+    agent_session = relationship("AgentSession", back_populates="messages")
     agent_run = relationship(
         "AgentRun",
         back_populates="messages",
@@ -305,8 +305,8 @@ class AgentRun(Base):
     __tablename__ = "agent_run"
     __table_args__ = (
         Index(
-            "ix_agent_run_conversation_status",
-            "conversation_id",
+            "ix_agent_run_agent_session_status",
+            "agent_session_id",
             "agent_status",
         ),
         Index(
@@ -324,7 +324,7 @@ class AgentRun(Base):
 
     id = Column(String(64), primary_key=True, comment="运行ID")
     thread_id = Column(String(64), index=True, nullable=False, comment="会话ID")
-    conversation_id = Column(Integer, ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
+    agent_session_id = Column(Integer, ForeignKey("agent_session.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
     uid = Column(String(64), nullable=False, comment="运行发生时的用户归属快照")
     agent_id = Column(String(128), nullable=False, comment="智能体ID")
     run_type = Column(

@@ -13,9 +13,9 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from backend.service import thread_service
 from backend.agents.middlewares import steer_stop_middleware as steer
 from backend.database.repositories.agent_run_repository import RunTerminalResult
+from backend.service import thread_service
 
 
 @asynccontextmanager
@@ -131,13 +131,13 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
             set_output_message=AsyncMock(),
         )
         db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
-        conversations = SimpleNamespace(session=db, add_message_by_thread_id=AsyncMock())
+        agent_sessions = SimpleNamespace(session=db, add_message_by_thread_id=AsyncMock())
         with (
             patch.object(thread_service, "ModelMessageAuditRepository", return_value=audits),
             patch.object(thread_service, "AgentRunRepository", return_value=runs),
         ):
             result = await thread_service.save_partial_message(
-                conversations,
+                agent_sessions,
                 "t",
                 uid="u",
                 run_id="r",
@@ -147,7 +147,7 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
                 operation_id="model-1",
             )
         self.assertIs(result, message)
-        conversations.add_message_by_thread_id.assert_not_awaited()
+        agent_sessions.add_message_by_thread_id.assert_not_awaited()
         self.assertEqual(audits.reconcile_to_history.await_args.kwargs["content"], "partial")
         runs.set_output_message.assert_awaited_once_with(
             run_id="r", output_message_id=7, worker_id="w"
@@ -160,13 +160,13 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
             reconcile_to_history=AsyncMock(),
         )
         runs = SimpleNamespace(lock_output_persistence=AsyncMock(return_value=object()))
-        conversations = SimpleNamespace(session=Mock(), add_message_by_thread_id=AsyncMock())
+        agent_sessions = SimpleNamespace(session=Mock(), add_message_by_thread_id=AsyncMock())
         with (
             patch.object(thread_service, "ModelMessageAuditRepository", return_value=audits),
             patch.object(thread_service, "AgentRunRepository", return_value=runs),
         ):
             result = await thread_service.save_partial_message(
-                conversations,
+                agent_sessions,
                 "t",
                 uid="u",
                 run_id="r",
@@ -177,7 +177,7 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIs(result, message)
         audits.reconcile_to_history.assert_not_awaited()
-        conversations.add_message_by_thread_id.assert_not_awaited()
+        agent_sessions.add_message_by_thread_id.assert_not_awaited()
 
 
 class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):

@@ -12,7 +12,7 @@ interface Props {
   startedAt?: number | null
 }
 
-export function ConversationMessages(props: Props) {
+export function AgentSessionMessages(props: Props) {
   const items = buildChatRenderItems(props.messages, {
     threadId: props.threadId,
     currentRunId: props.currentRunId,

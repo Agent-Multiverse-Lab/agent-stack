@@ -55,7 +55,7 @@ class InterruptMessageTest(unittest.TestCase):
 class ResumeRepository:
     def __init__(self):
         self.parent = SimpleNamespace(
-            id="parent-run", uid="user-1", thread_id="thread-1", conversation_id=7,
+            id="parent-run", uid="user-1", thread_id="thread-1", agent_session_id=7,
             agent_id="LeaderAgent", agent_status="interrupted",
             run_metadata={"model_spec": "parent:model", "interrupt": {"name": "ask_user", "questions": copy.deepcopy(QUESTIONS)}},
         )
@@ -94,23 +94,23 @@ class ResumeRequestTest(unittest.TestCase):
 class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.repo = ResumeRepository()
-        self.conv_repo = SimpleNamespace(
-            get_conversation_by_thread_id_for_user=AsyncMock(
+        self.agent_session_repo = SimpleNamespace(
+            get_agent_session_by_thread_id_for_user=AsyncMock(
                 return_value=SimpleNamespace(id=7, thread_id="thread-1", uid="user-1")
             )
         )
         self.db = SimpleNamespace(commit=AsyncMock())
         self.enqueue = AsyncMock()
         self.repo_patch = patch.object(agent_run_service, "AgentRunRepository", return_value=self.repo)
-        self.conv_repo_patch = patch.object(
-            agent_run_service, "ConversationRepository", return_value=self.conv_repo
+        self.agent_session_repo_patch = patch.object(
+            agent_run_service, "AgentSessionRepository", return_value=self.agent_session_repo
         )
         self.enqueue_patch = patch.object(agent_run_service, "enqueue_agent_run", self.enqueue)
         self.repo_patch.start()
-        self.conv_repo_patch.start()
+        self.agent_session_repo_patch.start()
         self.enqueue_patch.start()
         self.addCleanup(self.repo_patch.stop)
-        self.addCleanup(self.conv_repo_patch.stop)
+        self.addCleanup(self.agent_session_repo_patch.stop)
         self.addCleanup(self.enqueue_patch.stop)
 
     async def submit(self, answers=None, uid="user-1", thread_id="thread-1", request_id="request-1", agent_id="LeaderAgent"):
@@ -266,7 +266,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
         self.saved = AsyncMock(return_value=None)
         self.require = AsyncMock(return_value=SimpleNamespace(
-            conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
+            agent_session_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
         ))
         for name, value in (("save_message_from_langgraph_state", self.saved), ("_require_thread", self.require)):
             p = patch.object(thread_service, name, value)
@@ -374,8 +374,8 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
                 raise save_error
         agent = SimpleNamespace(agent_context=FixtureContext, stream_messages_with_event=events)
         with patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(slug="LeaderAgent", agent_config={}), agent, "dashscope:qwen3.8-max"))), patch.object(
-            thread_service, "_check_conv_status", AsyncMock(return_value=SimpleNamespace(
-                conversation_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
+            thread_service, "_check_agent_session_status", AsyncMock(return_value=SimpleNamespace(
+                agent_session_metadata={}, uid="user-1", thread_id="thread-1", deleted_at=None,
             ))
         ), patch.object(thread_service, "check_agent_interrupt_handler", handler), patch.object(
             thread_service, "save_message_from_langgraph_state", side_effect=save

@@ -115,7 +115,7 @@ it("updates thread and messages independently through a retained getter", () => 
     result.current.addOptimisticMessage(optimisticMessage("Question"))
     result.current.setThread({
       thread_id: "thread-1",
-      title: "Conversation",
+      title: "Session",
     } as ThreadDetailResponse["thread"])
   })
   expect(getState()).toMatchObject({
@@ -513,7 +513,7 @@ it("replaces streamed tools and reasoning with persisted history without duplica
     ] }] }), "run-1")
     result.current.setThread({
       thread_id: "thread-1",
-      title: "Conversation",
+      title: "Session",
     } as ThreadDetailResponse["thread"])
     result.current.setMessages([
       { message_id: 9, role: "tool", content: "3", run: { run_id: "run-1" }, tool_calls: [

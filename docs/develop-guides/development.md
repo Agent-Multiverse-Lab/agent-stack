@@ -88,6 +88,8 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 
 ## 数据库迁移
 
+已有 0038 数据库升级到 [0039](../../migrate/versions/0039_agent_session.py) 时，先停止旧版 API、Worker 和沙箱服务并备份数据库，再执行升级命令。会话表原地改名为 `agent_session`，消息、Run 和委派关系保持原有归属。迁移完成后再启动新版服务。若旧库由 ORM 自动建表且没有 Alembic 版本记录，先核对其实际结构与迁移基线。兼容范围与回滚步骤见 [Agent 会话改名说明](decisions/proposed/2026-12-14-agent-session.md)。
+
 ```bash
 uv run --no-sync alembic upgrade head
 uv run --no-sync alembic downgrade -1

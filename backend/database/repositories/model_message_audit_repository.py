@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database.models import (
     MODEL_AUDIT_MESSAGE_TYPE,
     AgentRun,
-    Conversation,
+    AgentSession,
     Message,
 )
 from backend.database.repositories.agent_run_repository import AgentRunRepository
@@ -61,14 +61,14 @@ class ModelMessageAuditRepository:
         if existing is not None:
             self._require_same_owner(
                 existing,
-                conversation_id=int(run.conversation_id),
+                agent_session_id=int(run.agent_session_id),
                 request_id=request_id,
             )
             self._require_same_start(existing, sequence=sequence)
             return existing, False
 
         message = Message(
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             agent_run_id=run.id,
             role="assistant",
             content="",
@@ -120,7 +120,7 @@ class ModelMessageAuditRepository:
             raise ValueError("Model finish 缺少对应的 start 事实")
         self._require_same_owner(
             message,
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             request_id=request_id,
         )
 
@@ -221,7 +221,7 @@ class ModelMessageAuditRepository:
             run_id,
             uid=uid,
             worker_id=worker_id,
-            conversation_thread_id=thread_id,
+            agent_session_thread_id=thread_id,
             request_id=request_id,
         )
         if run is None:
@@ -239,17 +239,17 @@ class ModelMessageAuditRepository:
         result = await self.db.execute(
             select(Message)
             .join(AgentRun, AgentRun.id == Message.agent_run_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(AgentSession, AgentSession.id == Message.agent_session_id)
             .where(
                 Message.agent_run_id == run_id,
                 Message.operation_id == operation_id,
                 Message.role == "assistant",
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
-                AgentRun.conversation_id == Conversation.id,
-                Conversation.uid == uid,
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
+                AgentRun.agent_session_id == AgentSession.id,
+                AgentSession.uid == uid,
+                AgentSession.thread_id == thread_id,
+                AgentSession.deleted_at.is_(None),
             )
             .order_by(Message.id.asc())
             .execution_options(populate_existing=True)
@@ -260,15 +260,15 @@ class ModelMessageAuditRepository:
     def _require_same_owner(
         message: Message,
         *,
-        conversation_id: int,
+        agent_session_id: int,
         request_id: str,
     ) -> None:
         if (
-            int(message.conversation_id) != conversation_id
+            int(message.agent_session_id) != agent_session_id
             or message.request_id != request_id
             or message.role != "assistant"
         ):
-            raise ValueError("Model 审计消息必须属于同一 Run、request 和 conversation")
+            raise ValueError("Model 审计消息必须属于同一 Run、request 和 agent_session")
 
     @staticmethod
     def _require_same_start(message: Message, *, sequence: int) -> None:

@@ -27,7 +27,7 @@ import {
   ChatWorkspaceSidebar,
   type ChatSidebarTab,
 } from "@/pages/chat/components/ChatWorkspaceSidebar";
-import { ConversationMessages } from "@/pages/chat/components/ConversationMessages";
+import { AgentSessionMessages } from "@/pages/chat/components/AgentSessionMessages";
 import { Thinking } from "@/pages/chat/components/Thinking";
 import { useAgentRun } from "@/pages/chat/hooks/useAgentRun";
 import { useAttachments } from "@/pages/chat/hooks/useAttachments";
@@ -825,7 +825,7 @@ export default function ChatPage() {
       }
       window.dispatchEvent(new Event("thread-title-updated"));
     } catch (caught) {
-      console.error("Failed to update conversation title", caught);
+      console.error("Failed to update session title", caught);
     }
   }
 
@@ -887,9 +887,9 @@ export default function ChatPage() {
     submitting;
   const docked = threadState.messages.length > 0 || Boolean(pending);
   const displayedError = attachmentState.uploadError || error;
-  const conversationTitle =
+  const agentSessionTitle =
     threadState.thread?.title ||
-    (threadId ? t("Untitled Conversation") : t("New chat"));
+    (threadId ? t("Untitled Session") : t("New chat"));
   const statusLabel = active
     ? t("In progress")
     : pending
@@ -927,7 +927,7 @@ export default function ChatPage() {
                   if (event.key === "Escape") setEditingTitle(false);
                 }}
                 autoFocus
-                aria-label={t("Conversation title")}
+                aria-label={t("Session title")}
                 className="h-7 w-[min(42vw,360px)] text-sm"
               />
             ) : (
@@ -938,12 +938,12 @@ export default function ChatPage() {
                   className="h-auto max-w-full truncate rounded-sm p-0 text-left text-sm font-medium hover:bg-transparent hover:text-foreground/80"
                   title={
                     threadState.thread
-                      ? t("Rename conversation")
-                      : conversationTitle
+                      ? t("Rename session")
+                      : agentSessionTitle
                   }
                   onClick={startTitleEdit}
                 >
-                  {conversationTitle}
+                  {agentSessionTitle}
                 </Button>
               </h2>
             )}
@@ -975,9 +975,9 @@ export default function ChatPage() {
         >
           <div className="mx-auto grid w-full max-w-[800px] content-start gap-6 px-8 py-4">
             {loading ? (
-              <Thinking label="Loading conversation" />
+              <Thinking label="Loading session" />
             ) : (
-              <ConversationMessages
+              <AgentSessionMessages
                 messages={threadState.messages}
                 threadId={threadState.thread?.thread_id}
                 currentRunId={runState.runId}

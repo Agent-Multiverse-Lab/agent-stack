@@ -9,9 +9,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.database.models import AgentRun, AgentRunRequest, Conversation
+from backend.database.models import AgentRun, AgentRunRequest, AgentSession
 from backend.database.repositories.agent_run_repository import AgentRunRepository
-from backend.database.repositories.conversation_repository import ConversationRepository
+from backend.database.repositories.agent_session_repository import AgentSessionRepository
 from backend.utils import logger
 
 _QUEUE_ORDER = (
@@ -237,7 +237,7 @@ class AgentRunRequestQueueRepository:
         request.error = error
         request.updated_at = current_time
         await self.session.flush()
-        await ConversationRepository(self.session).mark_queued_input_message_status(
+        await AgentSessionRepository(self.session).mark_queued_input_message_status(
             int(request.trigger_message_id), status="failed"
         )
         return request
@@ -259,7 +259,7 @@ class AgentRunRequestQueueRepository:
         request.error = error
         request.updated_at = current_time
         await self.session.flush()
-        await ConversationRepository(self.session).mark_queued_input_message_status(
+        await AgentSessionRepository(self.session).mark_queued_input_message_status(
             int(request.trigger_message_id), status="rejected"
         )
         return request
@@ -273,7 +273,7 @@ class AgentRunRequestQueueRepository:
         request.status = "cancelled"
         request.updated_at = datetime.now(UTC)
         await self.session.flush()
-        await ConversationRepository(self.session).cancel_queued_input_message(
+        await AgentSessionRepository(self.session).cancel_queued_input_message(
             int(request.trigger_message_id)
         )
         return request
@@ -302,14 +302,14 @@ class AgentRunRequestQueueRepository:
             item.updated_at = now
             message_ids.append(int(item.trigger_message_id))
         await self.session.flush()
-        await ConversationRepository(self.session).cancel_queued_input_messages(message_ids)
+        await AgentSessionRepository(self.session).cancel_queued_input_messages(message_ids)
         return len(queued)
 
     async def dispatch_request_to_run(
         self,
         *,
         request: AgentRunRequest,
-        conversation: Conversation,
+        agent_session: AgentSession,
         run_metadata: dict[str, Any],
         run_id: str | None = None,
     ) -> AgentRun | None:
@@ -322,7 +322,7 @@ class AgentRunRequestQueueRepository:
                 run = await AgentRunRepository(self.session).create_run(
                     run_id=target_run_id,
                     thread_id=str(request.thread_id),
-                    conversation_id=int(conversation.id),
+                    agent_session_id=int(agent_session.id),
                     uid=str(request.uid),
                     agent_slug=str(request.agent_id),
                     request_id=str(request.request_id),
@@ -330,13 +330,13 @@ class AgentRunRequestQueueRepository:
                     run_type="chat",
                     run_metadata=run_metadata,
                 )
-                conversations = ConversationRepository(self.session)
+                agent_sessions = AgentSessionRepository(self.session)
                 if was_queued:
-                    await conversations.promote_queued_input_message(
+                    await agent_sessions.promote_queued_input_message(
                         int(request.trigger_message_id), str(run.id)
                     )
                 else:
-                    await conversations.bind_input_message_to_run(run)
+                    await agent_sessions.bind_input_message_to_run(run)
                 await self.mark_dispatched(
                     str(request.request_id), run_id=str(run.id), now=now
                 )

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message
 from backend.database.repositories.model_message_audit_repository import (
     ModelMessageAuditRepository,
 )
@@ -33,27 +33,27 @@ class AuditThreadOwnershipTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        Conversation.__table__.create(self.engine)
+        AgentSession.__table__.create(self.engine)
         AgentRun.__table__.create(self.engine)
         Message.__table__.create(self.engine)
         AgentRunExecution.__table__.create(self.engine)
         self.session = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.session.close)
         self.session.add(
-            Conversation(
+            AgentSession(
                 id=1,
                 uid="user-1",
                 thread_id="thread-1",
                 agent_id="agent",
                 title="Thread",
-                conversation_metadata={},
+                agent_session_metadata={},
             )
         )
         self.session.add(
             AgentRun(
                 id="run-1",
                 uid="user-1",
-                conversation_id=1,
+                agent_session_id=1,
                 thread_id="thread-1",
                 agent_id="agent",
                 agent_status="running",
@@ -75,7 +75,7 @@ class AuditThreadOwnershipTest(unittest.IsolatedAsyncioTestCase):
     async def test_owner_can_audit_thread(self) -> None:
         message, created = await self._start(uid="user-1")
         self.assertTrue(created)
-        self.assertEqual(message.conversation_id, 1)
+        self.assertEqual(message.agent_session_id, 1)
 
     async def test_mismatched_thread_cannot_be_audited(self) -> None:
         with self.assertRaisesRegex(ValueError, "同一 thread"):

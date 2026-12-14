@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.configs import config
-from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message, Project, ToolCall
 from backend.database.repositories import AgentRunRepository
 from backend.sandbox import client, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
@@ -353,12 +353,12 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(db_engine.dispose)
         sessions = async_sessionmaker(db_engine, expire_on_commit=False)
         async with db_engine.begin() as conn:
-            await conn.run_sync(create_test_tables, Project, Conversation, Message, ToolCall, AgentRun, AgentRunExecution)
+            await conn.run_sync(create_test_tables, Project, AgentSession, Message, ToolCall, AgentRun, AgentRunExecution)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
-            db.add(Conversation(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
+            db.add(AgentSession(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
             await db.flush()
-            db.add(AgentRun(id=rid, conversation_id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test"))
+            db.add(AgentRun(id=rid, agent_session_id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test"))
             await db.flush()
             await AgentRunRepository(db).set_running(rid, worker_id=self.req.owner)
         self.enterContext(patch.object(service, "get_session_maker", return_value=sessions))

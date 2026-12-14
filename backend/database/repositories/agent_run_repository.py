@@ -7,7 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from backend.database.models import AUDIT_MESSAGE_TYPES, AgentRun, Conversation, Message
+from backend.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentSession, Message
 
 from .agent_run_execution_repository import AgentRunExecutionRepository
 
@@ -122,7 +122,7 @@ class AgentRunRepository:
             .join(creator_run, creator_run.id == AgentRun.created_by_run_id)
             .join(
                 current_parent_run,
-                current_parent_run.conversation_id == creator_run.conversation_id,
+                current_parent_run.agent_session_id == creator_run.agent_session_id,
             )
             .where(
                 AgentRun.id == run_id,
@@ -140,7 +140,7 @@ class AgentRunRepository:
         *,
         run_id: str,
         thread_id: str,
-        conversation_id: int | str,
+        agent_session_id: int | str,
         uid: str,
         agent_slug: str,
         request_id: str,
@@ -154,7 +154,7 @@ class AgentRunRepository:
         run = AgentRun(
             id=run_id,
             thread_id=thread_id,
-            conversation_id=int(conversation_id),
+            agent_session_id=int(agent_session_id),
             uid=uid,
             agent_id=agent_slug,
             request_id=request_id,
@@ -180,26 +180,26 @@ class AgentRunRepository:
         conditions = [
             AgentRun.id == run_id,
             AgentRun.uid == uid,
-            Conversation.uid == uid,
-            Conversation.deleted_at.is_(None),
+            AgentSession.uid == uid,
+            AgentSession.deleted_at.is_(None),
         ]
         if thread_id is not None:
             conditions.extend(
-                [AgentRun.thread_id == thread_id, Conversation.thread_id == thread_id]
+                [AgentRun.thread_id == thread_id, AgentSession.thread_id == thread_id]
             )
         result = await self.session.execute(
             select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
             .where(*conditions)
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
-    async def get_conversation_runs(
+    async def get_agent_session_runs(
         self,
         *,
         run_ids: Sequence[str],
-        conversation_id: int,
+        agent_session_id: int,
     ) -> dict[str, AgentRun]:
         """批量读取一页消息在当前对话中关联的 Agent Run。"""
         if not run_ids:
@@ -208,20 +208,20 @@ class AgentRunRepository:
         result = await self.session.execute(
             select(AgentRun).where(
                 AgentRun.id.in_(run_ids),
-                AgentRun.conversation_id == conversation_id,
+                AgentRun.agent_session_id == agent_session_id,
             )
         )
         runs = result.scalars().all()
         return {str(run.id): run for run in runs}
 
-    async def has_active_for_conversations(
+    async def has_active_for_agent_sessions(
         self,
         *,
-        conversation_ids: Sequence[int],
+        agent_session_ids: Sequence[int],
         uid: str,
     ) -> bool:
         """判断当前用户的一组对话是否仍有未终止或待恢复的 Run。"""
-        if not conversation_ids:
+        if not agent_session_ids:
             return False
 
         resume_child = aliased(AgentRun)
@@ -233,7 +233,7 @@ class AgentRunRepository:
                 & (resume_child.run_type == "resume"),
             )
             .where(
-                AgentRun.conversation_id.in_(conversation_ids),
+                AgentRun.agent_session_id.in_(agent_session_ids),
                 AgentRun.uid == uid,
                 AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES)
                 | ((AgentRun.agent_status == "interrupted") & resume_child.id.is_(None)),
@@ -342,7 +342,7 @@ class AgentRunRepository:
         *,
         uid: str,
         worker_id: str,
-        conversation_thread_id: str,
+        agent_session_thread_id: str,
         request_id: str,
     ) -> AgentRun | None:
         """在审计写入前锁定并校验当前 execution 的完整因果边界。
@@ -357,21 +357,21 @@ class AgentRunRepository:
             return None
         if (
             run.uid != uid
-            or run.thread_id != conversation_thread_id
+            or run.thread_id != agent_session_thread_id
             or run.request_id != request_id
         ):
             raise ValueError("AgentRun 输出必须属于当前用户的同一 thread 和 request")
-        if run.conversation_id is None:
-            raise ValueError("AgentRun 输出缺少 conversation 归属")
-        conversation_result = await self.session.execute(
-            select(Conversation.id).where(
-                Conversation.id == run.conversation_id,
-                Conversation.uid == uid,
-                Conversation.thread_id == conversation_thread_id,
-                Conversation.deleted_at.is_(None),
+        if run.agent_session_id is None:
+            raise ValueError("AgentRun 输出缺少 agent_session 归属")
+        agent_session_result = await self.session.execute(
+            select(AgentSession.id).where(
+                AgentSession.id == run.agent_session_id,
+                AgentSession.uid == uid,
+                AgentSession.thread_id == agent_session_thread_id,
+                AgentSession.deleted_at.is_(None),
             )
         )
-        if conversation_result.scalar_one_or_none() is None:
+        if agent_session_result.scalar_one_or_none() is None:
             raise ValueError("AgentRun 输出 thread 不属于当前用户")
         return run
 
@@ -410,14 +410,14 @@ class AgentRunRepository:
         """在行锁内按用户与会话归属锁定未软删会话中的 Agent Run。"""
         result = await self.session.execute(
             select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
             .where(
                 AgentRun.id == run_id,
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
-                Conversation.uid == uid,
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
+                AgentSession.uid == uid,
+                AgentSession.thread_id == thread_id,
+                AgentSession.deleted_at.is_(None),
             )
             .with_for_update(of=AgentRun)
             .execution_options(populate_existing=True)
@@ -443,14 +443,14 @@ class AgentRunRepository:
     ) -> AgentRun | None:
         result = await self.session.execute(
             select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
             .where(
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
                 AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES),
-                Conversation.uid == uid,
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
+                AgentSession.uid == uid,
+                AgentSession.thread_id == thread_id,
+                AgentSession.deleted_at.is_(None),
             )
             .order_by(AgentRun.created_at.desc())
             .limit(1)
@@ -467,14 +467,14 @@ class AgentRunRepository:
         """查询当前会话最近一条顶层 chat/resume Run，用于派生等待区状态。"""
         result = await self.session.execute(
             select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
             .where(
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
                 AgentRun.run_type.in_(("chat", "resume")),
-                Conversation.uid == uid,
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
+                AgentSession.uid == uid,
+                AgentSession.thread_id == thread_id,
+                AgentSession.deleted_at.is_(None),
             )
             .order_by(
                 AgentRun.created_at.desc(),
@@ -494,7 +494,7 @@ class AgentRunRepository:
         resume_child = aliased(AgentRun)
         result = await self.session.execute(
             select(AgentRun)
-            .join(Conversation, Conversation.id == AgentRun.conversation_id)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
             .outerjoin(
                 resume_child,
                 (resume_child.created_by_run_id == AgentRun.id)
@@ -504,9 +504,9 @@ class AgentRunRepository:
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
                 AgentRun.agent_status == "interrupted",
-                Conversation.uid == uid,
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
+                AgentSession.uid == uid,
+                AgentSession.thread_id == thread_id,
+                AgentSession.deleted_at.is_(None),
                 resume_child.id.is_(None),
             )
             .order_by(AgentRun.created_at.desc())

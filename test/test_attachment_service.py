@@ -5,8 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
-from backend.service import attachment_service
 from backend.database.repositories import MessageAttachmentRepository
+from backend.service import attachment_service
+from backend.utils.image_process import store_image_assets
 
 
 class FakeSession:
@@ -105,6 +106,20 @@ class AttachmentUploadTest(unittest.IsolatedAsyncioTestCase):
         self.storage_patch.start()
         self.addCleanup(self.repository_patch.stop)
         self.addCleanup(self.storage_patch.stop)
+
+    async def test_image_and_thumbnail_share_the_agent_session_directory(self):
+        with (
+            patch("backend.utils.image_process.get_storage", return_value=self.storage),
+            patch("backend.utils.image_process._generate_thumbnail_bytes", return_value=b"thumbnail"),
+        ):
+            image = await store_image_assets(
+                agent_session_id=42, filename="chart.png", content=b"chart", content_type="image/png"
+            )
+        self.assertTrue(image.file_key.startswith("agent_sessions/42/images/"))
+        self.assertEqual(image.thumb_file_key, image.file_key.removesuffix(".png") + "_thumb.png")
+        self.assertEqual([call[1] for call in self.storage.upload_calls], [image.file_key, image.thumb_file_key])
+        self.assertTrue(image.access_url.endswith(image.file_key))
+        self.assertTrue(image.thumb_url.endswith(image.thumb_file_key))
 
     async def test_upload_reuses_uuid_for_path_record_and_response(self):
         result = await attachment_service.upload_attachments(

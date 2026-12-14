@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.models import AgentRun, Conversation, Message
-from backend.database.repositories import AgentRepository, AgentRunRepository, ConversationRepository
+from backend.database.models import AgentRun, AgentSession, Message
+from backend.database.repositories import AgentRepository, AgentRunRepository, AgentSessionRepository
 from backend.model import get_enabled_model
 from backend.service.arq_queue_servcie import enqueue_agent_run
 from backend.service.input_message_service import AgentInputMsg
@@ -14,7 +14,7 @@ from backend.service.input_message_service import AgentInputMsg
 
 class SubAgentMessageRecord(TypedDict):
     id: int
-    conversation_id: int
+    agent_session_id: int
     agent_run_id: str
     role: str
     content: str
@@ -25,8 +25,8 @@ class SubAgentMessageRecord(TypedDict):
 class SubAgentRunRecord(TypedDict):
     run_id: str
     thread_id: str
-    conversation_id: int
-    parent_conversation_id: int
+    agent_session_id: int
+    parent_agent_session_id: int
     created_by_run_id: str
     trigger_message_id: int
     request_id: str
@@ -39,7 +39,7 @@ class SubAgentRunRecord(TypedDict):
 class SubAgentRunStatus(TypedDict):
     run_id: str
     thread_id: str
-    conversation_id: int
+    agent_session_id: int
     created_by_run_id: str
     agent_slug: str
     status: str
@@ -63,7 +63,7 @@ def _serialize_subagent_run_status(run: AgentRun) -> SubAgentRunStatus:
     return {
         "run_id": str(run.id),
         "thread_id": str(run.thread_id),
-        "conversation_id": int(run.conversation_id),
+        "agent_session_id": int(run.agent_session_id),
         "created_by_run_id": str(run.created_by_run_id),
         "agent_slug": str(run.agent_id),
         "status": status,
@@ -78,27 +78,27 @@ def _serialize_subagent_run_status(run: AgentRun) -> SubAgentRunStatus:
 
 def _build_record(
     *,
-    conversation: Conversation,
-    parent_conversation_id: int,
+    agent_session: AgentSession,
+    parent_agent_session_id: int,
     message: Message,
     run: AgentRun,
 ) -> SubAgentRunRecord:
     return {
         "run_id": str(run.id),
-        "thread_id": str(conversation.thread_id),
-        "conversation_id": int(conversation.id),
-        "parent_conversation_id": parent_conversation_id,
+        "thread_id": str(agent_session.thread_id),
+        "agent_session_id": int(agent_session.id),
+        "parent_agent_session_id": parent_agent_session_id,
         "created_by_run_id": str(run.created_by_run_id),
         "trigger_message_id": int(message.id),
         "request_id": str(run.request_id),
         "agent_slug": str(run.agent_id),
         "status": str(run.agent_status),
         "stream_url": (
-            f"/api/agent/runs/{run.id}/events?thread_id={conversation.thread_id}"
+            f"/api/agent/runs/{run.id}/events?thread_id={agent_session.thread_id}"
         ),
         "message": {
             "id": int(message.id),
-            "conversation_id": int(message.conversation_id),
+            "agent_session_id": int(message.agent_session_id),
             "agent_run_id": str(message.agent_run_id),
             "role": str(message.role),
             "content": str(message.content),
@@ -114,7 +114,7 @@ class SubAgentRunService:
     def __init__(self, db: AsyncSession) -> None:
         self.db: AsyncSession = db
         self.run_repository = AgentRunRepository(db)
-        self.conversation_repository = ConversationRepository(db)
+        self.agent_session_repository = AgentSessionRepository(db)
 
     async def create_subagent_record(
         self,
@@ -182,14 +182,14 @@ class SubAgentRunService:
             if parent_run is None:
                 raise ValueError(f"父运行不存在：{created_by_run_id}")
 
-            parent_conversation = (
-                await self.conversation_repository.get_conversation_by_id(
-                    int(parent_run.conversation_id)  # ty:ignore[invalid-argument-type]
+            parent_agent_session = (
+                await self.agent_session_repository.get_agent_session_by_id(
+                    int(parent_run.agent_session_id)  # ty:ignore[invalid-argument-type]
                 )
             )
-            if parent_conversation is None:
-                raise ValueError(f"父会话不存在：{parent_run.conversation_id}")
-            if str(parent_conversation.uid) != str(parent_run.uid):
+            if parent_agent_session is None:
+                raise ValueError(f"父会话不存在：{parent_run.agent_session_id}")
+            if str(parent_agent_session.uid) != str(parent_run.uid):
                 raise ValueError("父运行与父会话的用户归属不一致")
 
             agent = await AgentRepository(self.db).get_by_slug_for_run_type(slug=agent_slug, run_type="subagent")
@@ -206,15 +206,15 @@ class SubAgentRunService:
 
             child_thread_id = str(uuid4())
 
-            child_conversation = await self.conversation_repository.create_conversation(
+            child_agent_session = await self.agent_session_repository.create_agent_session(
                 uid=uid,
                 thread_id=child_thread_id,
                 agent_slug=agent_slug,
-                conversation_metadata={"model_spec": model},
+                agent_session_metadata={"model_spec": model},
             )
             trigger_message = (
-                await self.conversation_repository.create_agent_input_message(
-                    conversation_id=int(child_conversation.id),
+                await self.agent_session_repository.create_agent_input_message(
+                    agent_session_id=int(child_agent_session.id),
                     content=input_message.content,
                     image_content=input_message.image_content,
                     message_type=input_message.msg_type,
@@ -227,7 +227,7 @@ class SubAgentRunService:
             child_run = await self.run_repository.create_run(
                 run_id=str(uuid4()),
                 thread_id=child_thread_id,
-                conversation_id=int(child_conversation.id),
+                agent_session_id=int(child_agent_session.id),
                 uid=uid,
                 agent_slug=agent_slug,
                 request_id=child_request_id,
@@ -236,10 +236,10 @@ class SubAgentRunService:
                 created_by_run_id=created_by_run_id,
                 run_metadata={"tool_call_id": tool_call_id, "model_spec": model},
             )
-            await self.conversation_repository.create_subagent_relation(
+            await self.agent_session_repository.create_subagent_relation(
                 uid=uid,
-                parent_conversation=parent_conversation,
-                child_conversation=child_conversation,
+                parent_agent_session=parent_agent_session,
+                child_agent_session=child_agent_session,
                 created_by_run_id=created_by_run_id,
             )
             trigger_message.agent_run_id = child_run.id
@@ -250,8 +250,8 @@ class SubAgentRunService:
             raise
 
         return _build_record(
-            conversation=child_conversation,
-            parent_conversation_id=int(parent_conversation.id),
+            agent_session=child_agent_session,
+            parent_agent_session_id=int(parent_agent_session.id),
             message=trigger_message,
             run=child_run,
         )

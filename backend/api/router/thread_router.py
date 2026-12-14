@@ -94,7 +94,7 @@ async def create_thread(
 ) -> ThreadResponse:
     """创建当前用户的顶层对话。"""
     try:
-        conversation = await thread_service.create_thread(
+        agent_session = await thread_service.create_thread(
             db,
             uid=current_user.uid,
             agent_id=thread.agent_id,
@@ -114,16 +114,16 @@ async def create_thread(
         ) from exc
 
     return ThreadResponse(
-        thread_id=str(conversation.thread_id),
-        uid=str(conversation.uid),
-        project_id=conversation.project_id,
-        pinned=conversation.pinned_at is not None,
-        pinned_at=conversation.pinned_at,
-        agent_id=str(conversation.agent_id),
-        title=str(conversation.title),
-        metadata=dict(conversation.conversation_metadata or {}),
-        created_at=conversation.created_at,
-        updated_at=conversation.updated_at,
+        thread_id=str(agent_session.thread_id),
+        uid=str(agent_session.uid),
+        project_id=agent_session.project_id,
+        pinned=agent_session.pinned_at is not None,
+        pinned_at=agent_session.pinned_at,
+        agent_id=str(agent_session.agent_id),
+        title=str(agent_session.title),
+        metadata=dict(agent_session.agent_session_metadata or {}),
+        created_at=agent_session.created_at,
+        updated_at=agent_session.updated_at,
     )
 
 

@@ -8,13 +8,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
-from backend.database.models import AgentRun, AgentRunRequest, Conversation, User
+from backend.database.models import AgentRun, AgentRunRequest, AgentSession, User
 from backend.database.repositories import (
     AgentRepository,
     AgentRunRepository,
     AgentRunRequestQueueRepository,
     AgentRunRequestRepository,
-    ConversationRepository,
+    AgentSessionRepository,
     MessageAttachmentRepository,
 )
 from backend.exception import AgentRunConflictError
@@ -50,7 +50,7 @@ class SubmitAgentRunRequestInput:
 async def create_agent_run_request(
     *,
     db: AsyncSession,
-    conversation: Conversation,
+    agent_session: AgentSession,
     uid: str,
     user_id: int,
     agent_id: str,
@@ -86,15 +86,15 @@ async def create_agent_run_request(
     if agent is None:
         raise LookupError("智能体不存在或已停用")
 
-    conversation_repo = ConversationRepository(db)
+    agent_session_repo = AgentSessionRepository(db)
     resolved_model_ref: str | None = None
     attachments = []
     if not reject_without_dispatch:
-        conversation_metadata = dict(conversation.conversation_metadata or {})
+        agent_session_metadata = dict(agent_session.agent_session_metadata or {})
         selected_model = (
             model_spec
             if (model_spec is not None and model_spec != "")
-            else conversation_metadata.get("model_spec")
+            else agent_session_metadata.get("model_spec")
         )
         resolved_model = await get_enabled_model(db, selected_model, category="chat")
         resolved_model_ref = resolved_model.model_ref
@@ -103,8 +103,8 @@ async def create_agent_run_request(
         )
         copied_objects.extend(new_copied)
 
-    message = await conversation_repo.create_agent_input_message(
-        conversation_id=int(conversation.id),
+    message = await agent_session_repo.create_agent_input_message(
+        agent_session_id=int(agent_session.id),
         content=input_message.content,
         image_content=input_message.image_content,
         message_type=input_message.msg_type,
@@ -146,20 +146,20 @@ async def create_agent_run_request(
     return request, resolved_model_ref
 
 
-async def _bind_conversation_model(
-    conversation_repo: ConversationRepository,
-    conversation: Conversation,
+async def _bind_agent_session_model(
+    agent_session_repo: AgentSessionRepository,
+    agent_session: AgentSession,
     model_ref: str | None,
 ) -> None:
     if not model_ref:
         return
-    conversation_metadata = dict(conversation.conversation_metadata or {})
-    if conversation_metadata.get("model_spec") != model_ref:
-        conversation_metadata["model_spec"] = model_ref
-        await conversation_repo.update_conversation(
-            conversation,
-            title=conversation.title,
-            conversation_metadata=conversation_metadata,
+    agent_session_metadata = dict(agent_session.agent_session_metadata or {})
+    if agent_session_metadata.get("model_spec") != model_ref:
+        agent_session_metadata["model_spec"] = model_ref
+        await agent_session_repo.update_agent_session(
+            agent_session,
+            title=agent_session.title,
+            agent_session_metadata=agent_session_metadata,
         )
 
 
@@ -189,7 +189,7 @@ async def submit_agent_run_request(
 
     uid, user_id = str(current_user.uid), int(current_user.id)
     request_id = str(request_metadata.get("request_id") or uuid.uuid4())
-    conversation_repo = ConversationRepository(db)
+    agent_session_repo = AgentSessionRepository(db)
     agent_run_request_repo = AgentRunRequestRepository(db)
     request_queue_repo = AgentRunRequestQueueRepository(db)
     agent_run_repo = AgentRunRepository(db)
@@ -198,12 +198,12 @@ async def submit_agent_run_request(
     result: AgentRun | QueuedAgentRunResponse | RejectedAgentRunResponse
 
     try:
-        conversation = await conversation_repo.get_conversation_by_thread_id_for_user(
+        agent_session = await agent_session_repo.get_agent_session_by_thread_id_for_user(
             thread_id=thread_id, user_id=uid, for_update=True,
         )
-        if conversation is None:
+        if agent_session is None:
             raise LookupError("当前会话不存在或已删除")
-        if conversation.agent_id != agent_id:
+        if agent_session.agent_id != agent_id:
             raise ValueError("当前会话未绑定所选智能体")
 
         agent_run_request = await agent_run_request_repo.get_run_request_by_request_id(
@@ -277,7 +277,7 @@ async def submit_agent_run_request(
         if created_now:
             agent_run_request, resolved_model_ref = await create_agent_run_request(
                 db=db,
-                conversation=conversation,
+                agent_session=agent_session,
                 uid=uid,
                 user_id=user_id,
                 agent_id=agent_id,
@@ -304,21 +304,21 @@ async def submit_agent_run_request(
             return result
 
         if dispatch_policy != "reject":
-            await _bind_conversation_model(
-                conversation_repo, conversation, resolved_model_ref
+            await _bind_agent_session_model(
+                agent_session_repo, agent_session, resolved_model_ref
             )
 
         dispatched_run, _ = await dispatch_head_in_transaction(
             db=db,
-            conversation=conversation,
+            agent_session=agent_session,
             allow_paused=False,
             expected_request_id=request_id if dispatch_policy == "reject" else None,
             skip_model_check_request_id=request_id if created_now else None,
         )
         if dispatched_run is not None and str(dispatched_run.request_id) == request_id:
             if dispatch_policy == "reject":
-                await _bind_conversation_model(
-                    conversation_repo, conversation, resolved_model_ref
+                await _bind_agent_session_model(
+                    agent_session_repo, agent_session, resolved_model_ref
                 )
             dispatched_to_enqueue = dispatched_run
             result = dispatched_run

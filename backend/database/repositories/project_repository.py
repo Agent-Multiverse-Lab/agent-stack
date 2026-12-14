@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.models import Conversation, Project
+from backend.database.models import AgentSession, Project
 
 
 class ProjectRepository:
@@ -48,10 +48,10 @@ class ProjectRepository:
     async def soft_delete(self, project: Project) -> None:
         project.deleted_at = project.updated_at = datetime.now(UTC)
         await self.session.execute(
-            update(Conversation).where(
-                Conversation.uid == project.uid,
-                Conversation.project_id == project.project_id,
-                Conversation.deleted_at.is_(None),
+            update(AgentSession).where(
+                AgentSession.uid == project.uid,
+                AgentSession.project_id == project.project_id,
+                AgentSession.deleted_at.is_(None),
             ).values(project_id=None)
         )
         await self.session.flush()

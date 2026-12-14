@@ -16,7 +16,7 @@ from backend.api.entities.sandbox import (
     SandboxWorkspaceEntry,
     SandboxWorkspaceResponse,
 )
-from backend.database.repositories import ConversationRepository
+from backend.database.repositories import AgentSessionRepository
 from backend.workspace.filesystem import (
     MAX_FILE_PREVIEW_CHARS,
     MAX_FILE_PREVIEW_LINES,
@@ -76,9 +76,9 @@ def _file_type(path: str) -> str | None:
 
 
 async def _owned_workspace(db: AsyncSession, uid: str, thread_id: str) -> WorkspaceFiles:
-    conversation = await ConversationRepository(db).get_conversation_by_thread_id_for_user(thread_id, uid)
-    if conversation is None:
-        raise LookupError("Conversation not found")
+    agent_session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(thread_id, uid)
+    if agent_session is None:
+        raise LookupError("Agent session not found")
     root = await asyncio.to_thread(ensure_workspace, uid, thread_id)
     return WorkspaceFiles(root)
 

@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ConversationMessages } from "./ConversationMessages";
+import { AgentSessionMessages } from "./AgentSessionMessages";
 import type { ChatMessage } from "@/pages/chat/types";
 
 afterEach(cleanup);
@@ -45,16 +45,16 @@ const reasoning: ChatMessage = { type: "ai", payload: { type: "tool", event: {
 
 it("keeps expanded tool details mounted between narration and the next tool call", () => {
   const messages = [toolCall("search-1", "web_search", "completed", { query: "latest" }, "Search results")];
-  const view = render(<ConversationMessages {...props} messages={messages} />);
+  const view = render(<AgentSessionMessages {...props} messages={messages} />);
   const searchButton = screen.getByRole("button", { name: /Search the web|网络搜索/ });
   fireEvent.click(searchButton);
   expect(screen.getByText("Search results")).toBeTruthy();
 
-  view.rerender(<ConversationMessages {...props} messages={[...messages, text("I will verify these results")]} />);
+  view.rerender(<AgentSessionMessages {...props} messages={[...messages, text("I will verify these results")]} />);
   expect(screen.getByRole("button", { name: /Search the web|网络搜索/ })).toBe(searchButton);
   expect(screen.getByText("Search results")).toBeTruthy();
 
-  view.rerender(<ConversationMessages {...props} messages={[
+  view.rerender(<AgentSessionMessages {...props} messages={[
     ...messages, text("I will verify these results"),
     toolCall("search-2", "read_file", "running"),
   ]} />);
@@ -63,7 +63,7 @@ it("keeps expanded tool details mounted between narration and the next tool call
 });
 
 it("summarizes multiple tools with their names and live status", () => {
-  render(<ConversationMessages {...props} messages={[
+  render(<AgentSessionMessages {...props} messages={[
     toolCall("search-1", "web_search", "completed"),
     toolCall("read-1", "read_file", "running"),
   ]} />);
@@ -80,7 +80,7 @@ it("keeps only the final main-thread text outside the execution process", () => 
     toolCall("call-1", "knowledge_search", "running", { query: "agent" }),
     toolCall("call-2", "read_file", "pending", { path: "README.md" }),
   ];
-  const view = render(<ConversationMessages {...props} messages={step1Messages} />);
+  const view = render(<AgentSessionMessages {...props} messages={step1Messages} />);
 
   // While a later process event exists, the earlier text belongs to the process.
   expect(screen.getByText("I will check the sources")).toBeTruthy();
@@ -98,7 +98,7 @@ it("keeps only the final main-thread text outside the execution process", () => 
     toolCall("call-2", "read_file", "completed", { path: "README.md" }, "file-content"),
     text("The answer is 42"),
   ];
-  view.rerender(<ConversationMessages {...props} active={false} status="completed" messages={finishedMessages} />);
+  view.rerender(<AgentSessionMessages {...props} active={false} status="completed" messages={finishedMessages} />);
 
   // Live indicator stops once run completes
   expect(screen.queryByRole("status")).toBeNull();
@@ -122,7 +122,7 @@ it("keeps only the final main-thread text outside the execution process", () => 
 });
 
 it("does not show thinking or empty process when an answer arrives even while run is active", () => {
-  render(<ConversationMessages {...props} active={true} messages={[text("Plain answer")]} />);
+  render(<AgentSessionMessages {...props} active={true} messages={[text("Plain answer")]} />);
   expect(screen.getByText("Plain answer")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("status")).toBeNull();
@@ -130,20 +130,20 @@ it("does not show thinking or empty process when an answer arrives even while ru
 });
 
 it("keeps child-agent output inside the process", () => {
-  render(<ConversationMessages {...props} active={false} status="completed" messages={[reasoning, text("Child result", "child")]} />);
+  render(<AgentSessionMessages {...props} active={false} status="completed" messages={[reasoning, text("Child result", "child")]} />);
   expect(screen.queryByText("Child result")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Expand thinking details|展开思考/ }));
   expect(screen.getByText("Child result")).toBeTruthy();
 });
 
 it("does not create an empty process group for a completed plain answer", () => {
-  render(<ConversationMessages {...props} active={false} status="completed" messages={[text("Plain answer")]} />);
+  render(<AgentSessionMessages {...props} active={false} status="completed" messages={[text("Plain answer")]} />);
   expect(screen.getByText("Plain answer")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
 });
 
 it("stops the live indicator while waiting for user input", () => {
-  render(<ConversationMessages {...props} waiting messages={[reasoning]} />);
+  render(<AgentSessionMessages {...props} waiting messages={[reasoning]} />);
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.getByText(/Waiting for your response|等待你的操作/)).toBeTruthy();
 });
@@ -173,7 +173,7 @@ it("renders only the persisted final answer outside and keeps earlier text with 
       },
     },
   };
-  render(<ConversationMessages {...props} active={false} currentRunId={null}
+  render(<AgentSessionMessages {...props} active={false} currentRunId={null}
     messages={[persistedText("Earlier explanation"), persistedTool, persistedText("Saved answer")]} />);
   expect(screen.queryByText("Earlier explanation")).toBeNull();
   expect(screen.getByText("Saved answer")).toBeTruthy();
@@ -184,13 +184,13 @@ it("renders only the persisted final answer outside and keeps earlier text with 
 
 it("moves a provisional answer back into the process when a later tool event arrives", () => {
   const view = render(
-    <ConversationMessages {...props} messages={[text("Provisional answer")]} />,
+    <AgentSessionMessages {...props} messages={[text("Provisional answer")]} />,
   );
   expect(screen.getByText("Provisional answer")).toBeTruthy();
   expect(screen.queryByRole("status")).toBeNull();
 
   view.rerender(
-    <ConversationMessages
+    <AgentSessionMessages
       {...props}
       messages={[
         text("Provisional answer"),
@@ -226,7 +226,7 @@ it("stops live indicator when answer arrives even if full run has later finished
     },
   };
   render(
-    <ConversationMessages
+    <AgentSessionMessages
       {...props}
       active={false}
       currentRunId={null}

@@ -72,7 +72,7 @@ class ModelProviderApiKeyEnvMigrationTest(unittest.TestCase):
             "SELECT api_key, api_key_env FROM model_provider"
         ).one(), ("literal-key", "CUSTOM_API_KEY"))
 
-    def test_migration_continues_the_existing_head(self):
+    def test_migration_remains_in_the_single_revision_chain(self):
         scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrate"))
-        self.assertEqual(scripts.get_heads(), [self.migration.revision])
+        self.assertIn(self.migration.revision, [step.revision for step in scripts.walk_revisions(head="head")])
         self.assertEqual(self.migration.down_revision, "0037_request_dispatch_lifecycle")

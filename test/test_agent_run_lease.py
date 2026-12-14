@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, User
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message, User
 from backend.database.repositories.agent_run_repository import (
     DEFAULT_RUN_LEASE_SECONDS,
     AgentRunRepository,
@@ -19,7 +19,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         AgentRun.metadata.create_all(engine, tables=[
             User.__table__,
-            Conversation.__table__,
+            AgentSession.__table__,
             Message.__table__,
             AgentRun.__table__,
             AgentRunExecution.__table__,
@@ -29,11 +29,11 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.db.execute(User.__table__.insert().values(
             uid="user-1", email="user@example.test", password_hash="unused",
         ))
-        self.db.execute(Conversation.__table__.insert().values(
+        self.db.execute(AgentSession.__table__.insert().values(
             id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="test",
         ))
         self.run = AgentRun(
-            id="run-1", uid="user-1", conversation_id=1,
+            id="run-1", uid="user-1", agent_session_id=1,
             thread_id="thread-1", agent_id="agent", agent_status="pending",
         )
         self.db.add(self.run)
@@ -123,7 +123,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.run.agent_status = "cancel_requested"
         self.db.execute(Message.__table__.insert().values(
-            conversation_id=1,
+            agent_session_id=1,
             agent_run_id="run-1",
             role="assistant",
             content="",
@@ -329,7 +329,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         sub_running = AgentRun(
             id="sub-running",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-1",
             agent_id="search_agent",
             run_type="subagent",
@@ -339,7 +339,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         sub_pending = AgentRun(
             id="sub-pending",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-2",
             agent_id="search_agent",
             run_type="subagent",
@@ -388,7 +388,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         sub_running = AgentRun(
             id="sub-running",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-1",
             agent_id="search_agent",
             run_type="subagent",
@@ -398,7 +398,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         sub_pending = AgentRun(
             id="sub-pending",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-2",
             agent_id="search_agent",
             run_type="subagent",
@@ -438,7 +438,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         expired_parent = AgentRun(
             id="run-expired",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-expired",
             agent_id="agent",
             agent_status="pending",
@@ -446,7 +446,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         expired_sub = AgentRun(
             id="sub-expired-running",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-exp",
             agent_id="search_agent",
             run_type="subagent",
@@ -456,7 +456,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         timeout_parent = AgentRun(
             id="run-timeout",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-timeout",
             agent_id="agent",
             agent_status="pending",

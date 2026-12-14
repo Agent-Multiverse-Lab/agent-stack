@@ -10,6 +10,24 @@ from unittest import mock
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
+from backend.database.models import (
+    MODEL_AUDIT_MESSAGE_TYPE,
+    TOOL_AUDIT_MESSAGE_TYPE,
+    AgentRun,
+    AgentRunExecution,
+    AgentSession,
+    Message,
+    ToolCall,
+    User,
+)
+from backend.database.repositories.agent_run_repository import AgentRunRepository
+from backend.database.repositories.agent_session_repository import AgentSessionRepository
+from backend.database.repositories.model_message_audit_repository import (
+    ModelMessageAuditRepository,
+)
+from backend.database.repositories.tool_message_audit_repository import (
+    ToolMessageAuditRepository,
+)
 from backend.service import (
     model_message_audit_service,
     thread_service,
@@ -17,24 +35,6 @@ from backend.service import (
 )
 from backend.service.model_message_audit_service import ModelMessageAuditCollector
 from backend.service.tool_message_audit_service import ToolMessageAuditCollector
-from backend.database.models import (
-    MODEL_AUDIT_MESSAGE_TYPE,
-    TOOL_AUDIT_MESSAGE_TYPE,
-    AgentRun,
-    AgentRunExecution,
-    Conversation,
-    Message,
-    ToolCall,
-    User,
-)
-from backend.database.repositories.agent_run_repository import AgentRunRepository
-from backend.database.repositories.conversation_repository import ConversationRepository
-from backend.database.repositories.model_message_audit_repository import (
-    ModelMessageAuditRepository,
-)
-from backend.database.repositories.tool_message_audit_repository import (
-    ToolMessageAuditRepository,
-)
 
 
 def _v3_metadata(seq: int, timestamp: int, *, namespace=("model:abc",)):
@@ -250,7 +250,7 @@ class ToolAuditCollectorTest(unittest.IsolatedAsyncioTestCase):
 
 class AuditThreadOwnershipTest(unittest.TestCase):
     def test_thread_service_rejects_foreign_thread_before_building_collector(self):
-        conversation = SimpleNamespace(
+        agent_session = SimpleNamespace(
             uid="user-2",
             thread_id="thread-1",
             deleted_at=None,
@@ -266,11 +266,11 @@ class AuditThreadOwnershipTest(unittest.TestCase):
                 },
                 uid="user-1",
                 thread_id="thread-1",
-                conversation=conversation,
+                agent_session=agent_session,
             )
 
     def test_thread_service_rejects_runtime_thread_mismatch(self):
-        conversation = SimpleNamespace(
+        agent_session = SimpleNamespace(
             uid="user-1",
             thread_id="thread-1",
             deleted_at=None,
@@ -286,7 +286,7 @@ class AuditThreadOwnershipTest(unittest.TestCase):
                 },
                 uid="user-1",
                 thread_id="thread-1",
-                conversation=conversation,
+                agent_session=agent_session,
             )
 
 
@@ -437,7 +437,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             engine,
             tables=[
                 User.__table__,
-                Conversation.__table__,
+                AgentSession.__table__,
                 Message.__table__,
                 ToolCall.__table__,
                 AgentRun.__table__,
@@ -452,7 +452,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.db.execute(
-            Conversation.__table__.insert().values(
+            AgentSession.__table__.insert().values(
                 id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="t"
             )
         )
@@ -460,7 +460,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             AgentRun(
                 id="run-1",
                 uid="user-1",
-                conversation_id=1,
+                agent_session_id=1,
                 thread_id="thread-1",
                 agent_id="agent",
                 agent_status="running",
@@ -654,8 +654,8 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
     async def test_history_excludes_audit_rows(self):
         await self._start_model()
         self.db.commit()
-        history = await ConversationRepository(self.session).list_messages(
-            conversation_id=1, limit=50
+        history = await AgentSessionRepository(self.session).list_messages(
+            agent_session_id=1, limit=50
         )
         self.assertEqual([message.message_type for message in history], [])
 
@@ -668,8 +668,8 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             message_metadata={"langgraph_message_id": "lc_run--1"},
         )
         self.db.commit()
-        history = await ConversationRepository(self.session).list_messages(
-            conversation_id=1, limit=50
+        history = await AgentSessionRepository(self.session).list_messages(
+            agent_session_id=1, limit=50
         )
         self.assertEqual([message.content for message in history], ["final"])
 
@@ -687,25 +687,25 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             error_message="denied", finished_at=datetime.now(UTC), duration_ms=10, finished_sequence=2,
         )
         self.db.commit()
-        conversations = ConversationRepository(self.session)
-        history = await conversations.list_messages(conversation_id=1, limit=10)
+        agent_sessions = AgentSessionRepository(self.session)
+        history = await agent_sessions.list_messages(agent_session_id=1, limit=10)
         self.assertEqual([(m.message_type, m.execution_status, m.content) for m in history], [
             ("tool_audit", "failed", "denied"),
         ])
-        self.assertEqual(await conversations.list_tool_audit_ids(conversation_id=1), {"call-1"})
+        self.assertEqual(await agent_sessions.list_tool_audit_ids(agent_session_id=1), {"call-1"})
 
     async def test_latest_agent_tasks_are_updated_and_cleared_in_same_row(self):
-        conversations = ConversationRepository(self.session)
+        agent_sessions = AgentSessionRepository(self.session)
         run = self.db.get(AgentRun, "run-1")
-        first = await conversations.save_agent_state(run=run, state={"agent_todo": [
+        first = await agent_sessions.save_agent_state(run=run, state={"agent_todo": [
             {"content": "Read", "status": "pending"},
         ]})
-        updated = await conversations.save_agent_state(run=run, state={"agent_todo": [
+        updated = await agent_sessions.save_agent_state(run=run, state={"agent_todo": [
             {"content": "Read", "status": "completed"},
         ]})
         self.assertEqual(first.id, updated.id)
         self.assertEqual(updated.msg_metadata["agent_state"]["agent_todo"][0]["status"], "completed")
-        await conversations.save_agent_state(run=run, state={"agent_todo": []})
+        await agent_sessions.save_agent_state(run=run, state={"agent_todo": []})
         self.assertEqual(updated.msg_metadata["agent_state"]["agent_todo"], [])
 
     async def test_terminal_closes_running_audit_rows(self):
@@ -764,10 +764,10 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
     async def test_next_sequence_ignores_audit_rows(self):
         await self._start_model(sequence=7)
         self.db.commit()
-        repository = ConversationRepository(self.session)
+        repository = AgentSessionRepository(self.session)
         self.assertEqual(await repository.next_sequence(1), 1)
         message = await repository._create_message(
-            conversation_id=1, role="user", content="hi"
+            agent_session_id=1, role="user", content="hi"
         )
         self.db.commit()
         self.assertEqual(message.sequence, 1)

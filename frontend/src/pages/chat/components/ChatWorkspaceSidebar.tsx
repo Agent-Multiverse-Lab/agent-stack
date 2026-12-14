@@ -112,7 +112,7 @@ function extractLatestTodos(messages: ChatMessage[]): TodoItem[] {
   return latest;
 }
 
-function extractConversationAttachments(
+function extractAgentSessionAttachments(
   messages: ChatMessage[],
 ): ThreadMessageAttachmentResponse[] {
   const seen = new Set<string>();
@@ -303,8 +303,8 @@ export function ChatWorkspaceSidebar({
     () => buildArtifactItems(extractArtifactsFromMessages(messages, threadId)),
     [messages, threadId],
   );
-  const conversationAttachments = useMemo(
-    () => extractConversationAttachments(messages),
+  const agentSessionAttachments = useMemo(
+    () => extractAgentSessionAttachments(messages),
     [messages],
   );
 
@@ -566,18 +566,18 @@ export function ChatWorkspaceSidebar({
             </Card>
           )}
 
-          {conversationAttachments.length > 0 && (
+          {agentSessionAttachments.length > 0 && (
             <Card size="sm" className="[--card-spacing:--spacing(3)]">
               <CardHeader>
                 <CardTitle className="text-xs">{t("Files")}</CardTitle>
                 <CardAction>
                   <Badge variant="outline" className="tabular-nums text-[11px]">
-                    {conversationAttachments.length}
+                    {agentSessionAttachments.length}
                   </Badge>
                 </CardAction>
               </CardHeader>
               <CardContent className="flex flex-col gap-2">
-                {conversationAttachments.map((file) => (
+                {agentSessionAttachments.map((file) => (
                   <Card
                     key={file.file_id}
                     size="sm"
@@ -749,7 +749,7 @@ export function ChatWorkspaceSidebar({
                 {!threadId ? (
                   <Card size="sm" className="[--card-spacing:--spacing(4)]">
                     <CardContent className="py-6 text-center text-xs text-muted-foreground">
-                      {t("Start a conversation to view workspace files")}
+                      {t("Start a session to view workspace files")}
                     </CardContent>
                   </Card>
                 ) : loadingFiles ? (

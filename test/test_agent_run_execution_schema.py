@@ -6,6 +6,7 @@ import os
 import unittest
 import uuid
 from datetime import UTC, datetime
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import configure_mappers
 
 from backend.database import AgentRunExecution
-from backend.database.models import AgentRun, Conversation, Message, Project, User
+from backend.database.models import AgentRun, AgentSession, Message, Project, User
 from test.schema import create_test_tables
 
 POSTGRES_URL = os.environ.get("AGENT_STACK_SCHEMA_TEST_POSTGRES_URL")
@@ -58,17 +59,17 @@ class RunExecutionSchemaTest(DatabaseTestCase):
     def setUp(self):
         super().setUp()
         configure_mappers()
-        create_test_tables(self.db, User, Project, Conversation, Message, AgentRun, AgentRunExecution)
+        create_test_tables(self.db, User, Project, AgentSession, Message, AgentRun, AgentRunExecution)
         self.run = AgentRun.__table__
         self.execution = AgentRunExecution.__table__
         self.db.execute(User.__table__.insert().values(
             uid="user-1", email="user@example.test", password_hash="unused",
         ))
-        self.db.execute(Conversation.__table__.insert().values(
+        self.db.execute(AgentSession.__table__.insert().values(
             id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="test",
         ))
         self.db.execute(self.run.insert(), [
-            {"id": run_id, "uid": "user-1", "conversation_id": 1,
+            {"id": run_id, "uid": "user-1", "agent_session_id": 1,
              "thread_id": f"thread-{run_id}", "agent_id": "agent", "agent_status": "running"}
             for run_id in ("run-1", "run-2")
         ])
@@ -109,15 +110,15 @@ class RunExecutionSchemaTest(DatabaseTestCase):
 
     def test_only_one_executing_run_per_thread(self):
         self.assert_integrity_error(self.run.insert().values(
-            id="run-dup", uid="user-1", conversation_id=1,
+            id="run-dup", uid="user-1", agent_session_id=1,
             thread_id="thread-run-1", agent_id="agent", agent_status="pending",
         ))
         self.db.execute(self.run.insert().values(
-            id="run-completed", uid="user-1", conversation_id=1,
+            id="run-completed", uid="user-1", agent_session_id=1,
             thread_id="thread-run-1", agent_id="agent", agent_status="completed",
         ))
         self.db.execute(self.run.insert().values(
-            id="run-interrupted", uid="user-1", conversation_id=1,
+            id="run-interrupted", uid="user-1", agent_session_id=1,
             thread_id="thread-run-1", agent_id="agent", agent_status="interrupted",
         ))
 
@@ -141,12 +142,64 @@ class RunExecutionSchemaTest(DatabaseTestCase):
         self.insert_execution("execution-2", "run-2")
         self.db.execute(self.run.delete().where(self.run.c.id == "run-1"))
         self.assertEqual(self.db.execute(sa.select(self.execution.c.id)).scalars().all(), ["execution-2"])
-        self.db.execute(Conversation.__table__.delete().where(Conversation.__table__.c.id == 1))
+        self.db.execute(AgentSession.__table__.delete().where(AgentSession.__table__.c.id == 1))
         self.assertEqual(self.db.scalar(sa.select(sa.func.count()).select_from(self.execution)), 0)
 
 
 @unittest.skipUnless(POSTGRES_URL, "未配置独立 PostgreSQL 结构测试数据库")
 class PostgresRunExecutionSchemaTest(RunExecutionSchemaTest):
+    database_url = POSTGRES_URL
+
+
+class AgentSessionMigrationTest(DatabaseTestCase):
+    def test_rename_roundtrip_keeps_session_history_and_delegation_constraints(self):
+        # 独立构造旧表，避免用新版 ORM 生成的表反推旧库，漏掉历史字段。
+        sql = self.db.exec_driver_sql
+        pk = "SERIAL" if self.db.dialect.name == "postgresql" else "INTEGER"
+        sql(f"CREATE TABLE conversation (id {pk} PRIMARY KEY, thread_id TEXT UNIQUE, conversation_metadata TEXT)")
+        sql("INSERT INTO conversation (thread_id, conversation_metadata) VALUES ('a', 'config-a'), ('b', 'config-b')")
+        for table in ("message", "agent_run"):
+            sql(f"CREATE TABLE {table} (conversation_id INTEGER REFERENCES conversation(id) ON DELETE CASCADE)")
+            sql(f"INSERT INTO {table} VALUES (2)")
+        sql(
+            "CREATE TABLE subagent_conversation_relation ("
+            "parent_conversation_id INTEGER REFERENCES conversation(id), "
+            "child_conversation_id INTEGER REFERENCES conversation(id), deleted_at TEXT, "
+            "CONSTRAINT ck_subagent_conversation_relation_not_self CHECK (parent_conversation_id <> child_conversation_id))"
+        )
+        sql(
+            "CREATE UNIQUE INDEX uq_subagent_conversation_relation_active_child "
+            "ON subagent_conversation_relation (child_conversation_id) WHERE deleted_at IS NULL"
+        )
+        sql("INSERT INTO subagent_conversation_relation VALUES (1, 2, 'archived'), (1, 2, NULL)")
+
+        revision = import_module("migrate.versions.0039_agent_session")
+        with patch.object(revision, "op", Operations(MigrationContext.configure(self.db))):
+            revision.upgrade()
+            self.assertEqual(
+                sql("SELECT thread_id, agent_session_metadata FROM agent_session WHERE id=2").one(),
+                ("b", "config-b"),
+            )
+            self.assertEqual(sql(
+                "SELECT parent_agent_session_id, child_agent_session_id FROM subagent_session_relation "
+                "WHERE deleted_at IS NULL"
+            ).one(), (1, 2))
+            for table in ("message", "agent_run"):
+                self.assertEqual(sql(f"SELECT agent_session_id FROM {table}").scalar_one(), 2)
+                self.assert_integrity_error(sa.text(f"INSERT INTO {table} VALUES (99)"))
+            self.assert_integrity_error(sa.text("INSERT INTO subagent_session_relation VALUES (1, 1, NULL)"))
+            self.assert_integrity_error(sa.text("INSERT INTO subagent_session_relation VALUES (1, 2, NULL)"))
+            sql("INSERT INTO agent_session (thread_id) VALUES ('c')")
+            revision.downgrade()
+            self.assertEqual(sql("SELECT id FROM conversation WHERE thread_id='c'").scalar_one(), 3)
+            self.assertEqual(sql("SELECT conversation_metadata FROM conversation WHERE id=2").scalar_one(), "config-b")
+            self.assertEqual(sql("SELECT count(*) FROM subagent_conversation_relation").scalar_one(), 2)
+            for table in ("message", "agent_run"):
+                self.assertEqual(sql(f"SELECT conversation_id FROM {table}").scalar_one(), 2)
+
+
+@unittest.skipUnless(POSTGRES_URL, "未配置独立 PostgreSQL 结构测试数据库")
+class PostgresAgentSessionMigrationTest(AgentSessionMigrationTest):
     database_url = POSTGRES_URL
 
 

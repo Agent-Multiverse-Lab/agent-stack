@@ -1,6 +1,8 @@
 """Project HTTP 契约、真实 Repository SQL 与迁移验证。"""
 
+import base64
 import importlib.util
+import json
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,34 +18,34 @@ from sqlalchemy.orm import Session
 
 from backend.api.router.project_router import router as project_router
 from backend.api.router.thread_router import router as thread_router
+from backend.database import get_db
+from backend.database.models import AgentRun, AgentSession, Message, Project, SubAgentSessionRelation
+from backend.database.repositories import AgentSessionRepository, ProjectRepository
 from backend.service import project_service, thread_service
 from backend.utils.auth import get_current_user
-from backend.database import get_db
-from backend.database.models import AgentRun, Conversation, Message, Project, SubAgentConversationRelation
-from backend.database.repositories import ConversationRepository, ProjectRepository
-from test.test_subagent_conversation_relation import AsyncSessionAdapter
+from test.test_subagent_session_relation import AsyncSessionAdapter
 
 
 class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = sa.create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        for model in (Project, Conversation, AgentRun, Message, SubAgentConversationRelation):
+        for model in (Project, AgentSession, AgentRun, Message, SubAgentSessionRelation):
             model.__table__.create(self.engine)
         self.session = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.session.close)
         self.db = AsyncSessionAdapter(self.session)
         self.projects = ProjectRepository(self.db)
-        self.conversations = ConversationRepository(self.db)
+        self.agent_sessions = AgentSessionRepository(self.db)
         self.app = FastAPI()
         self.app.include_router(project_router, prefix="/api")
         self.app.include_router(thread_router, prefix="/api")
         self.app.dependency_overrides[get_db] = lambda: self.db
         self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="user-1")
 
-    async def conversation(self, uid="user-1", project_id=None):
-        count = self.session.query(Conversation).count()
-        return await self.conversations.create_conversation(
+    async def agent_session(self, uid="user-1", project_id=None):
+        count = self.session.query(AgentSession).count()
+        return await self.agent_sessions.create_agent_session(
             uid=uid, thread_id=f"thread-{count}", agent_slug="leader", title=f"Thread {count}", project_id=project_id,
         )
 
@@ -58,7 +60,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_project_crud_thread_binding_and_user_isolation(self):
-        conversation = await self.conversation()
+        agent_session = await self.agent_session()
         foreign = await self.projects.create("user-2", "Other user")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
             self.assertEqual(422, (await client.post("/api/projects", json={"name": "  "})).status_code)
@@ -77,7 +79,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("Renamed", updated.json()["name"])
             listed = (await client.get("/api/projects")).json()
             self.assertEqual([project["project_id"]], [row["project_id"] for row in listed])
-            thread_path = f"/api/chat/thread/{conversation.thread_id}"
+            thread_path = f"/api/chat/thread/{agent_session.thread_id}"
             for fields in ({"project_id": foreign.project_id},):
                 self.assertEqual(404, (await client.patch(thread_path, json=fields)).status_code)
             for method in (client.patch, client.delete):
@@ -99,13 +101,26 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(removed["pinned"])
             await client.patch(thread_path, json={"project_id": project["project_id"]})
             self.assertEqual(204, (await client.delete(path)).status_code)
-            self.assertIsNone(conversation.project_id)
-            self.assertIsNone(conversation.deleted_at)
+            self.assertIsNone(agent_session.project_id)
+            self.assertIsNone(agent_session.deleted_at)
             self.assertEqual(404, (await client.patch(thread_path, json={"project_id": project["project_id"]})).status_code)
+
+    async def test_old_cursor_resumes_at_the_next_session_with_the_same_activity_time(self):
+        now = datetime(2026, 11, 13, tzinfo=UTC)
+        older, last_seen, newer = [await self.agent_session() for _ in range(3)]
+        older.updated_at = last_seen.updated_at = newer.updated_at = now
+        await self.db.flush()
+        payload = {"version": 2, "activity_at": now.isoformat(), "conversation_id": last_seen.id, "pinned_at": None}
+        cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
+            page = await client.get("/api/chat/thread", params={"cursor": cursor})
+        self.assertEqual(200, page.status_code)
+        self.assertEqual([older.thread_id], [item["thread_id"] for item in page.json()["items"]])
+        self.assertIsNone(page.json()["next_cursor"])
 
     async def test_pin_keyset_crosses_ties_and_unpinned_boundary(self):
         now = datetime(2026, 11, 13, tzinfo=UTC)
-        rows = [await self.conversation() for _ in range(6)]
+        rows = [await self.agent_session() for _ in range(6)]
         for index, row in enumerate(rows):
             row.updated_at = now + timedelta(minutes=index)
         rows[0].pinned_at = rows[1].pinned_at = now
@@ -117,27 +132,27 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
         actual = []
         cursor = {}
         while True:
-            page = await self.conversations.list_top_level_for_user(uid="user-1", limit=2, **cursor)
+            page = await self.agent_sessions.list_top_level_for_user(uid="user-1", limit=2, **cursor)
             if not page:
                 break
             actual.extend(row.id for row, _ in page)
             last, activity = page[-1]
             cursor = {"before_activity_at": activity, "before_id": last.id, "before_pinned_at": last.pinned_at}
         self.assertEqual(expected, actual)
-        pinned = await self.conversations.list_top_level_for_user(uid="user-1", limit=10, pinned=True, query="Thread")
+        pinned = await self.agent_sessions.list_top_level_for_user(uid="user-1", limit=10, pinned=True, query="Thread")
         self.assertEqual(expected[:3], [row.id for row, _ in pinned])
         encoded = thread_service._encode_cursor(now, rows[0].id, now)
         self.assertEqual((now, rows[0].id, now), thread_service._decode_cursor(encoded))
 
     async def test_soft_delete_and_detach_roll_back_together(self):
         project = await self.projects.create("user-1", "Rollback")
-        conversation = await self.conversation(project_id=project.project_id)
+        agent_session = await self.agent_session(project_id=project.project_id)
         self.session.commit()
         await self.projects.soft_delete(project)
-        self.assertIsNone(conversation.project_id)
+        self.assertIsNone(agent_session.project_id)
         self.session.rollback()
         self.assertIsNone(project.deleted_at)
-        self.assertEqual(project.project_id, conversation.project_id)
+        self.assertEqual(project.project_id, agent_session.project_id)
 
     async def test_creation_rejects_foreign_project_before_creating_thread(self):
         project = await self.projects.create("user-2", "Private")
@@ -146,7 +161,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             users.return_value.get_by_uid = AsyncMock(return_value=SimpleNamespace(uid="user-1"))
             with self.assertRaises(LookupError):
                 await thread_service.create_thread(self.db, uid="user-1", agent_id="leader", title=None, metadata=None, project_id=project.project_id)
-        self.assertEqual(0, self.session.query(Conversation).count())
+        self.assertEqual(0, self.session.query(AgentSession).count())
 
 
 class ProjectMigrationTest(unittest.TestCase):

@@ -16,12 +16,12 @@ from backend.api.entities.agent import (
     QueueStateResponse,
     ThreadQueueSnapshotResponse,
 )
-from backend.database.models import AgentRun, AgentRunRequest, Conversation, Message, User
+from backend.database.models import AgentRun, AgentRunRequest, AgentSession, Message, User
 from backend.database.repositories import (
     AgentRunRepository,
     AgentRunRequestQueueRepository,
     AgentRunRequestRepository,
-    ConversationRepository,
+    AgentSessionRepository,
 )
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError
@@ -190,10 +190,10 @@ async def get_thread_queue_snapshot(
     thread_id: str,
 ) -> ThreadQueueSnapshotResponse:
     """读取会话当前等待区请求列表与队列状态投影。"""
-    conversation = await ConversationRepository(
+    agent_session = await AgentSessionRepository(
         db
-    ).get_conversation_by_thread_id_for_user(thread_id=thread_id, user_id=uid)
-    if conversation is None:
+    ).get_agent_session_by_thread_id_for_user(thread_id=thread_id, user_id=uid)
+    if agent_session is None:
         raise LookupError("当前会话不存在或已删除")
 
     queue_repo = AgentRunRequestQueueRepository(db)
@@ -246,15 +246,15 @@ async def enqueue_committed_run(
 async def dispatch_head_in_transaction(
     *,
     db: AsyncSession,
-    conversation: Conversation,
+    agent_session: AgentSession,
     allow_paused: bool = False,
     expected_request_id: str | None = None,
     skip_model_check_request_id: str | None = None,
 ) -> tuple[AgentRun | None, str | None]:
     """在已持会话锁事务内按队头顺序尝试转换为 AgentRun，跳过并收敛毒丸请求。"""
     queue_repo = AgentRunRequestQueueRepository(db)
-    uid = str(conversation.uid)
-    thread_id = str(conversation.thread_id)
+    uid = str(agent_session.uid)
+    thread_id = str(agent_session.thread_id)
     last_poison_error: str | None = None
 
     while True:
@@ -302,7 +302,7 @@ async def dispatch_head_in_transaction(
 
         run = await queue_repo.dispatch_request_to_run(
             request=head,
-            conversation=conversation,
+            agent_session=agent_session,
             run_metadata=run_metadata,
         )
         return run, last_poison_error
@@ -311,19 +311,19 @@ async def dispatch_head_in_transaction(
 async def dispatch_next_queued_request(thread_id: str) -> AgentRun | None:
     """在会话行锁下仅对 ready 状态出队队头请求，跳过毒丸，提交后投入 ARQ。"""
     async with session_context() as db:
-        conversation = await db.scalar(
-            select(Conversation)
+        agent_session = await db.scalar(
+            select(AgentSession)
             .where(
-                Conversation.thread_id == thread_id,
-                Conversation.deleted_at.is_(None),
+                AgentSession.thread_id == thread_id,
+                AgentSession.deleted_at.is_(None),
             )
             .with_for_update()
         )
-        if conversation is None:
+        if agent_session is None:
             return None
         run, last_poison_error = await dispatch_head_in_transaction(
             db=db,
-            conversation=conversation,
+            agent_session=agent_session,
             allow_paused=False,
         )
         if run is None:
@@ -363,14 +363,14 @@ async def continue_thread_queue(
     run: AgentRun | None = None
     last_poison_error: str | None = None
     try:
-        conversation = await ConversationRepository(
+        agent_session = await AgentSessionRepository(
             db
-        ).get_conversation_by_thread_id_for_user(
+        ).get_agent_session_by_thread_id_for_user(
             thread_id=thread_id,
             user_id=uid,
             for_update=True,
         )
-        if conversation is None:
+        if agent_session is None:
             raise LookupError("当前会话不存在或已删除")
 
         queue_repo = AgentRunRequestQueueRepository(db)
@@ -394,7 +394,7 @@ async def continue_thread_queue(
 
         run, last_poison_error = await dispatch_head_in_transaction(
             db=db,
-            conversation=conversation,
+            agent_session=agent_session,
             allow_paused=True,
         )
         await db.commit()
@@ -417,28 +417,28 @@ async def _require_owned_request_with_thread_lock(
 ) -> tuple[
     AgentRunRequestQueueRepository,
     AgentRunRepository,
-    Conversation,
+    AgentSession,
     AgentRunRequest,
 ]:
-    """校验等待区请求归属后持 Conversation FOR UPDATE 行锁复查最新状态。"""
+    """校验等待区请求归属后持 AgentSession FOR UPDATE 行锁复查最新状态。"""
     agent_run_request_repo = AgentRunRequestRepository(db)
     queue_repo = AgentRunRequestQueueRepository(db)
-    conversation_repo = ConversationRepository(db)
+    agent_session_repo = AgentSessionRepository(db)
     run_repo = AgentRunRepository(db)
     initial = await agent_run_request_repo.get_run_request_by_request_id(request_id)
     if initial is None or str(initial.uid) != uid:
         raise LookupError("等待区请求不存在")
-    conversation = await conversation_repo.get_conversation_by_thread_id_for_user(
+    agent_session = await agent_session_repo.get_agent_session_by_thread_id_for_user(
         thread_id=str(initial.thread_id),
         user_id=uid,
         for_update=True,
     )
-    if conversation is None:
+    if agent_session is None:
         raise LookupError("当前会话不存在或已删除")
     request = await agent_run_request_repo.lock_run_request_by_request_id(request_id)
     if request is None or str(request.uid) != uid:
         raise LookupError("等待区请求不存在")
-    return queue_repo, run_repo, conversation, request
+    return queue_repo, run_repo, agent_session, request
 
 
 async def _raise_dispatched_conflict(
@@ -465,7 +465,7 @@ async def cancel_queued_request(
     uid = str(current_user.uid)
     promoted_run: AgentRun | None = None
     try:
-        queue_repo, run_repo, conversation, request = (
+        queue_repo, run_repo, agent_session, request = (
             await _require_owned_request_with_thread_lock(
                 db=db,
                 uid=uid,
@@ -495,7 +495,7 @@ async def cancel_queued_request(
         # 若取消的是阻塞 paused 队列的旧队头，且新队头满足 ready，则顺势派发。
         promoted_run, _ = await dispatch_head_in_transaction(
             db=db,
-            conversation=conversation,
+            agent_session=agent_session,
             allow_paused=False,
         )
         await db.commit()
@@ -518,7 +518,7 @@ async def steer_queued_request(
     """在会话行锁下将普通排队请求升级为 steer，仅允许在运行中的 chat Run 期间执行。"""
     uid = str(current_user.uid)
     try:
-        queue_repo, run_repo, _conversation, request = (
+        queue_repo, run_repo, _agent_session, request = (
             await _require_owned_request_with_thread_lock(
                 db=db,
                 uid=uid,

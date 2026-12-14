@@ -15,18 +15,18 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         self.parent = SimpleNamespace(
             id="parent-run",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             run_metadata={"model_spec": "dashscope:qwen3.8-max"},
         )
         self.runs = SimpleNamespace(get_run=AsyncMock(return_value=self.parent), create_run=AsyncMock())
-        self.conversations = SimpleNamespace(
-            get_conversation_by_id=AsyncMock(return_value=SimpleNamespace(id=1, uid="user-1")),
-            create_conversation=AsyncMock(),
+        self.agent_sessions = SimpleNamespace(
+            get_agent_session_by_id=AsyncMock(return_value=SimpleNamespace(id=1, uid="user-1")),
+            create_agent_session=AsyncMock(),
             create_agent_input_message=AsyncMock(),
             create_subagent_relation=AsyncMock(),
         )
 
-        async def conversation(**values):
+        async def agent_session(**values):
             return SimpleNamespace(
                 id=2,
                 agent_id=values["agent_slug"],
@@ -51,8 +51,8 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
                 **{key: value for key, value in values.items() if key not in {"run_id", "agent_slug"}},
             )
 
-        self.conversations.create_conversation.side_effect = conversation
-        self.conversations.create_agent_input_message.side_effect = message
+        self.agent_sessions.create_agent_session.side_effect = agent_session
+        self.agent_sessions.create_agent_input_message.side_effect = message
         self.runs.create_run.side_effect = run
         self.enqueue = AsyncMock()
 
@@ -65,7 +65,7 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         for target, value in (
             ("AgentRepository", self.agents),
             ("AgentRunRepository", self.runs),
-            ("ConversationRepository", self.conversations),
+            ("AgentSessionRepository", self.agent_sessions),
         ):
             current = patch.object(subagent_service, target, return_value=value)
             current.start()
@@ -91,15 +91,15 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         record = await self.create()
         self.agents.get_by_slug_for_run_type.assert_awaited_once_with(slug="search_agent", run_type="subagent")
         self.assertEqual(
-            self.conversations.create_conversation.await_args.kwargs["conversation_metadata"],
+            self.agent_sessions.create_agent_session.await_args.kwargs["agent_session_metadata"],
             {"model_spec": "deepseek:deepseek-v4-flash"},
         )
         self.assertEqual(
             self.runs.create_run.await_args.kwargs["run_metadata"],
             {"model_spec": "deepseek:deepseek-v4-flash", "tool_call_id": "tool-1"},
         )
-        self.conversations.create_subagent_relation.assert_awaited_once()
-        relation = self.conversations.create_subagent_relation.await_args.kwargs
+        self.agent_sessions.create_subagent_relation.assert_awaited_once()
+        relation = self.agent_sessions.create_subagent_relation.await_args.kwargs
         self.assertEqual(relation["uid"], "user-1")
         self.assertEqual(relation["created_by_run_id"], "parent-run")
         self.db.commit.assert_awaited_once()
@@ -118,7 +118,7 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         self.parent.run_metadata = {}
         with self.assertRaisesRegex(ValueError, "未指定模型"):
             await self.create()
-        self.conversations.create_conversation.assert_not_awaited()
+        self.agent_sessions.create_agent_session.assert_not_awaited()
         self.runs.create_run.assert_not_awaited()
 
     async def test_unavailable_model_stops_before_creating_child(self):
@@ -126,7 +126,7 @@ class SubAgentModelBindingTest(unittest.IsolatedAsyncioTestCase):
         self.resolve_model.side_effect = ValueError("模型未配置")
         with self.assertRaisesRegex(ValueError, "模型未配置"):
             await self.create()
-        self.conversations.create_conversation.assert_not_awaited()
+        self.agent_sessions.create_agent_session.assert_not_awaited()
         self.runs.create_run.assert_not_awaited()
         self.enqueue.assert_not_awaited()
         self.db.rollback.assert_awaited_once()

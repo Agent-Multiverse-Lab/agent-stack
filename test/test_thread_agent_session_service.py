@@ -1,4 +1,4 @@
-"""Thread/Conversation 查询、更新和软删除契约测试。"""
+"""Thread/AgentSession 查询、更新和软删除契约测试。"""
 
 import importlib.util
 import unittest
@@ -22,11 +22,11 @@ class FakeSession:
     """满足 Service 构造要求的空 Session。"""
 
 
-class FakeConversationRepository:
-    """在内存中模拟 Conversation Repository。"""
+class FakeAgentSessionRepository:
+    """在内存中模拟 AgentSession Repository。"""
 
-    def __init__(self, conversation=None) -> None:
-        self.conversation = conversation
+    def __init__(self, agent_session=None) -> None:
+        self.agent_session = agent_session
         self.rows = []
         self.messages = []
         self.tree = []
@@ -34,7 +34,7 @@ class FakeConversationRepository:
         self.deleted_ids = []
         self.created_values = None
 
-    async def create_conversation(self, **values):
+    async def create_agent_session(self, **values):
         """记录创建参数并返回新对话。"""
         self.created_values = values
         return SimpleNamespace(
@@ -43,7 +43,7 @@ class FakeConversationRepository:
             thread_id=values["thread_id"],
             agent_id=values["agent_slug"],
             title=values["title"],
-            conversation_metadata=values["conversation_metadata"],
+            agent_session_metadata=values["agent_session_metadata"],
             created_at=NOW,
             updated_at=NOW,
             project_id=values.get("project_id"),
@@ -57,7 +57,7 @@ class FakeConversationRepository:
 
     async def get_top_level_for_user(self, **values):
         """返回预设顶层对话。"""
-        return self.conversation
+        return self.agent_session
 
     async def list_messages(self, **values):
         """返回预设消息页。"""
@@ -66,24 +66,24 @@ class FakeConversationRepository:
     async def list_tool_audit_ids(self, **_values):
         return set()
 
-    async def update_conversation(
+    async def update_agent_session(
         self,
-        conversation,
+        agent_session,
         *,
         title,
-        conversation_metadata,
+        agent_session_metadata,
         organization=None,
     ):
         """在内存中更新对话。"""
-        conversation.title = title
-        conversation.conversation_metadata = conversation_metadata
+        agent_session.title = title
+        agent_session.agent_session_metadata = agent_session_metadata
         if organization:
             if "project_id" in organization:
-                conversation.project_id = organization["project_id"]
+                agent_session.project_id = organization["project_id"]
             if "pinned" in organization:
-                conversation.pinned_at = NOW if organization["pinned"] else None
-        conversation.updated_at = NOW
-        return conversation
+                agent_session.pinned_at = NOW if organization["pinned"] else None
+        agent_session.updated_at = NOW
+        return agent_session
 
     async def list_tree_for_user(self, **values):
         """返回预设根子对话树。"""
@@ -91,7 +91,7 @@ class FakeConversationRepository:
 
     async def soft_delete_tree(self, **values):
         """记录被软删除的对话 ID。"""
-        self.deleted_ids = list(values["conversation_ids"])
+        self.deleted_ids = list(values["agent_session_ids"])
 
 
 class FakeAgentRunRepository:
@@ -104,7 +104,7 @@ class FakeAgentRunRepository:
         self.pending_interaction_run = None
         self.latest_top_level_run = None
 
-    async def get_conversation_runs(self, **values):
+    async def get_agent_session_runs(self, **values):
         """返回预设 Run 映射。"""
         return {
             run_id: self.runs[run_id]
@@ -112,7 +112,7 @@ class FakeAgentRunRepository:
             if run_id in self.runs
         }
 
-    async def has_active_for_conversations(self, **values):
+    async def has_active_for_agent_sessions(self, **values):
         """返回预设活动 Run 状态。"""
         return self.has_active
 
@@ -191,21 +191,21 @@ class FakeAgentRepository:
 NOW = datetime(2026, 8, 3, 10, 0, tzinfo=UTC)
 
 
-def make_conversation(
-    conversation_id: int,
+def make_agent_session(
+    agent_session_id: int,
     *,
     metadata: dict | None = None,
 ) -> SimpleNamespace:
-    """构造测试 Conversation。"""
+    """构造测试 AgentSession。"""
     return SimpleNamespace(
-        id=conversation_id,
+        id=agent_session_id,
         project_id=None,
         pinned_at=None,
         uid="user-1",
-        thread_id=f"thread-{conversation_id}",
+        thread_id=f"thread-{agent_session_id}",
         agent_id="leaderagent",
-        title=f"对话 {conversation_id}",
-        conversation_metadata=metadata or {"backend_id": "system-backend"},
+        title=f"对话 {agent_session_id}",
+        agent_session_metadata=metadata or {"backend_id": "system-backend"},
         created_at=NOW,
         updated_at=NOW,
     )
@@ -244,7 +244,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.db = FakeSession()
-        self.conversations = FakeConversationRepository()
+        self.agent_sessions = FakeAgentSessionRepository()
         self.runs = FakeAgentRunRepository()
         self.requests = FakeAgentRunRequestQueueRepository()
         self.message_attachments = FakeMessageAttachmentRepository()
@@ -259,8 +259,8 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.resolve_model = AsyncMock(side_effect=_resolve)
         patches = (
             patch(
-                "backend.service.thread_service.ConversationRepository",
-                return_value=self.conversations,
+                "backend.service.thread_service.AgentSessionRepository",
+                return_value=self.agent_sessions,
             ),
             patch(
                 "backend.service.thread_service.AgentRunRepository",
@@ -298,7 +298,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_create_thread_protects_backend_metadata(self) -> None:
         """创建对话时由服务端覆盖 backend_id。"""
-        conversation = await thread_service.create_thread(
+        agent_session = await thread_service.create_thread(
             self.db,
             uid="user-1",
             agent_id="leaderagent",
@@ -306,28 +306,28 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             metadata={"backend_id": "client", "workspace": "research", "model_spec": "dashscope:qwen3.8-max"},
         )
 
-        self.assertEqual("新会话", conversation.title)
+        self.assertEqual("新会话", agent_session.title)
         self.assertEqual(
             "leader-backend",
-            conversation.conversation_metadata["backend_id"],
+            agent_session.agent_session_metadata["backend_id"],
         )
-        self.assertEqual("dashscope:qwen3.8-max", conversation.conversation_metadata["model_spec"])
+        self.assertEqual("dashscope:qwen3.8-max", agent_session.agent_session_metadata["model_spec"])
 
     async def test_create_thread_prefers_selected_model_and_preserves_client_metadata(self):
         metadata = {"model_spec": "deepseek:deepseek-v4-flash", "workspace": "research"}
-        conversation = await thread_service.create_thread(
+        agent_session = await thread_service.create_thread(
             self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=metadata,
         )
-        self.assertEqual(conversation.conversation_metadata["model_spec"], "deepseek:deepseek-v4-flash")
-        self.assertEqual(conversation.conversation_metadata["workspace"], "research")
+        self.assertEqual(agent_session.agent_session_metadata["model_spec"], "deepseek:deepseek-v4-flash")
+        self.assertEqual(agent_session.agent_session_metadata["workspace"], "research")
         self.assertNotIn("backend_id", metadata)
 
     async def test_create_thread_without_model_leaves_binding_empty(self):
         self.agents.agent_config = {}
-        conversation = await thread_service.create_thread(
+        agent_session = await thread_service.create_thread(
             self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=None,
         )
-        self.assertNotIn("model_spec", conversation.conversation_metadata)
+        self.assertNotIn("model_spec", agent_session.agent_session_metadata)
         self.resolve_model.assert_not_awaited()
 
     async def test_invalid_thread_model_is_rejected_before_creation(self):
@@ -337,13 +337,13 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
                 await thread_service.create_thread(
                     self.db, uid="user-1", agent_id="leaderagent", title=None, metadata={"model_spec": model},
                 )
-        self.assertIsNone(self.conversations.created_values)
+        self.assertIsNone(self.agent_sessions.created_values)
 
     async def test_list_threads_returns_stable_cursor(self) -> None:
         """列表只返回 limit 条并按最后一项生成游标。"""
-        first = make_conversation(2)
-        second = make_conversation(1)
-        self.conversations.rows = [
+        first = make_agent_session(2)
+        second = make_agent_session(1)
+        self.agent_sessions.rows = [
             (first, NOW + timedelta(minutes=2)),
             (second, NOW + timedelta(minutes=1)),
         ]
@@ -357,13 +357,13 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(["thread-2"], [item["thread_id"] for item in result["items"]])
         self.assertIsNotNone(result["next_cursor"])
-        activity_at, conversation_id, pinned_at = thread_service._decode_cursor(
+        activity_at, agent_session_id, pinned_at = thread_service._decode_cursor(
             result["next_cursor"]
         )
         self.assertEqual(NOW + timedelta(minutes=2), activity_at)
-        self.assertEqual(2, conversation_id)
+        self.assertEqual(2, agent_session_id)
         self.assertIsNone(pinned_at)
-        self.assertEqual("检索", self.conversations.list_arguments["query"])
+        self.assertEqual("检索", self.agent_sessions.list_arguments["query"])
 
     def test_list_cursor_rejects_non_object_payload(self) -> None:
         """列表游标必须包含约定的 JSON 对象。"""
@@ -372,8 +372,8 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_detail_returns_messages_in_display_order_with_run(self) -> None:
         """详情返回最新消息页并在响应中恢复为正序。"""
-        self.conversations.conversation = make_conversation(1)
-        self.conversations.messages = [
+        self.agent_sessions.agent_session = make_agent_session(1)
+        self.agent_sessions.messages = [
             make_message(3, role="assistant", run_id="run-1"),
             make_message(2, role="user", run_id="run-1"),
             make_message(1, role="user", run_id=None),
@@ -412,8 +412,8 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], result["queued_requests"])
 
     async def test_detail_exposes_top_level_model_spec_on_run_and_active_run(self) -> None:
-        self.conversations.conversation = make_conversation(1)
-        self.conversations.messages = [make_message(1, role="assistant", run_id="run-1")]
+        self.agent_sessions.agent_session = make_agent_session(1)
+        self.agent_sessions.messages = [make_message(1, role="assistant", run_id="run-1")]
         self.runs.runs["run-1"] = SimpleNamespace(
             id="run-1",
             run_type="chat",
@@ -444,7 +444,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("deepseek:deepseek-v4-flash", result["active_run"]["model_spec"])
 
     async def test_detail_returns_queued_requests_from_waiting_area(self) -> None:
-        self.conversations.conversation = make_conversation(1)
+        self.agent_sessions.agent_session = make_agent_session(1)
         self.requests.queued = [
             SimpleNamespace(
                 request_id="req-steer",
@@ -496,7 +496,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_detail_returns_pending_ask_user_interaction(self) -> None:
-        self.conversations.conversation = make_conversation(1)
+        self.agent_sessions.agent_session = make_agent_session(1)
         self.runs.pending_interaction_run = SimpleNamespace(
             id="parent-run",
             thread_id="thread-1",
@@ -537,8 +537,8 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_detail_batch_loads_ordered_message_attachments(self) -> None:
         """详情按消息和 position 回读附件，并复用同一附件 URL。"""
-        self.conversations.conversation = make_conversation(1)
-        self.conversations.messages = [
+        self.agent_sessions.agent_session = make_agent_session(1)
+        self.agent_sessions.messages = [
             make_message(2, role="assistant", run_id=None),
             make_message(1, role="user", run_id=None),
         ]
@@ -597,11 +597,11 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_update_replaces_user_metadata_and_preserves_backend(self) -> None:
         """更新 metadata 时保留系统 backend_id。"""
-        conversation = make_conversation(
+        agent_session = make_agent_session(
             1,
             metadata={"backend_id": "system-backend", "old": True},
         )
-        self.conversations.conversation = conversation
+        self.agent_sessions.agent_session = agent_session
 
         result = await thread_service.update_thread(
             self.db,
@@ -620,10 +620,10 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_delete_rejects_active_run_then_soft_deletes_tree(self) -> None:
         """活动 Run 阻止删除，终态后删除根子对话。"""
-        conversation = make_conversation(1)
-        child = make_conversation(2)
-        self.conversations.conversation = conversation
-        self.conversations.tree = [conversation, child]
+        agent_session = make_agent_session(1)
+        child = make_agent_session(2)
+        self.agent_sessions.agent_session = agent_session
+        self.agent_sessions.tree = [agent_session, child]
         self.runs.has_active = True
 
         with self.assertRaises(thread_service.ThreadConflictError):
@@ -632,7 +632,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
                 uid="user-1",
                 thread_id="thread-1",
             )
-        self.assertEqual([], self.conversations.deleted_ids)
+        self.assertEqual([], self.agent_sessions.deleted_ids)
 
         self.runs.has_active = False
         await thread_service.delete_thread(
@@ -640,7 +640,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             uid="user-1",
             thread_id="thread-1",
         )
-        self.assertEqual([1, 2], self.conversations.deleted_ids)
+        self.assertEqual([1, 2], self.agent_sessions.deleted_ids)
         self.assertEqual(
             [("thread-1", "user-1"), ("thread-2", "user-1")],
             self.requests.cancelled_threads,
