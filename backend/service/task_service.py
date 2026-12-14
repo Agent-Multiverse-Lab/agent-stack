@@ -3,10 +3,10 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import select
-
 from backend.database.models import KnowledgeTask
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.database.repositories.task_repository import list_owned, require_owned
+from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.rag_eval.evaluator import RetrievalEvaluator
 from backend.knowledge.rag_eval.types import RetrievalDataset
 
@@ -37,32 +37,12 @@ def task_data(row):
 async def list_tasks(db, uid, kb_id=None, *, status=None, operation=None, limit=100, offset=0):
     if kb_id is not None:
         await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id)
-    query = select(KnowledgeTask).where(KnowledgeTask.uid == uid)
-    for column, value in [
-        (KnowledgeTask.kb_id, kb_id),
-        (KnowledgeTask.status, status),
-        (KnowledgeTask.operation, operation),
-    ]:
-        if value is not None:
-            query = query.where(column == value)
-    rows = await db.scalars(
-        query.order_by(KnowledgeTask.created_at.desc(), KnowledgeTask.task_id.desc()).limit(limit).offset(offset)
-    )
+    rows = await list_owned(db, uid, kb_id, status=status, operation=operation, limit=limit, offset=offset)
     return [task_data(row) for row in rows]
 
 
-async def _owned(db, uid, task_id, *, kb_id=None, lock=False):
-    query = select(KnowledgeTask).where(KnowledgeTask.task_id == task_id, KnowledgeTask.uid == uid)
-    if kb_id is not None:
-        query = query.where(KnowledgeTask.kb_id == kb_id)
-    row = (await db.scalars(query.with_for_update() if lock else query)).one_or_none()
-    if row is None:
-        raise LookupError("任务不存在")
-    return row
-
-
 async def get_task(db, uid, task_id):
-    return task_data(await _owned(db, uid, task_id))
+    return task_data(await require_owned(db, uid, task_id))
 
 
 def stage_task(db, uid, kb_id, operation, payload, *, task_id=None):
@@ -87,23 +67,76 @@ async def guard_manual_operation(db, uid, kb_id, file_id=None):
     await repo.require_base(uid, kb_id, lock=True)
     for active in await repo.tasks(uid, kb_id, active=True):
         if file_id is None or file_id in active.payload.get("file_ids", []):
-            raise ValueError("存在未完成的处理任务，请先在任务中心查看或取消")
+            raise KnowledgeConflict("存在未完成的处理任务，请先在任务中心查看或取消")
 
 
-async def create_task(db, uid, kb_id, operation, payload):
+_ELIGIBLE = {
+    "parse": {"uploaded", "failed"},
+    "index": {"parsed"},
+    "extract": {"indexed", "extracted"},
+    "delete": {"uploaded", "failed", "parsed", "indexed", "extracted"},
+}
+
+
+def check_revision(file, expected_revision):
+    if file.status not in {"parsed", "indexed"} or not file.markdown_object_name:
+        raise KnowledgeConflict("当前文档状态不允许编辑或重新解析")
+    if file.markdown_revision != expected_revision:
+        raise KnowledgeConflict("文档已更新，请刷新后重试")
+
+
+async def create_task(db, uid, kb_id, operation, payload, *, all_pending=False):
     repo = KnowledgeWorkspaceRepository(db)
     await repo.require_base(uid, kb_id, lock=True)
-    file_ids = payload.get("file_ids", [])
-    if len(file_ids) != len(set(file_ids)):
-        raise ValueError("文件不能重复")
-    if file_ids:
-        files = await repo.files(kb_id, file_ids)
-        if any(item.status in {"parsing", "indexing", "extracting"} for item in files):
-            raise ValueError("文件正在处理中")
+    if operation != "evaluate":
+        if operation not in _ELIGIBLE:
+            raise ValueError("不支持的文档任务")
+        active = await repo.tasks(uid, kb_id, active=True)
+        file_ids = payload.get("file_ids", [])
+        if len(file_ids) != len(set(file_ids)):
+            raise ValueError("文件不能重复")
+        requested = set(file_ids)
+        if not all_pending and not file_ids:
+            raise ValueError("请选择文件")
+        files = await repo.files(kb_id, file_ids, lock=True) if file_ids else []
+        busy = set()
+        for task in active:
+            selected = set(task.payload.get("file_ids", []))
+            busy.update(selected)
+            if all_pending:
+                matches = task.payload.get("all_pending")
+            else:
+                matches = requested == selected and not task.payload.get("all_pending")
+            if (
+                matches
+                and operation in {"parse", "index"}
+                and operation == task.operation
+                and not task.cancel_requested
+                and "expected_revision" not in payload
+                and "expected_revision" not in task.payload
+                and "retry_of" not in payload
+                and "retry_of" not in task.payload
+            ):
+                await db.commit()
+                return task_data(task)
+        if all_pending:
+            if operation not in {"parse", "index"}:
+                raise ValueError("只支持批量解析或索引")
+            file_ids = await repo.pending_ids(kb_id, _ELIGIBLE[operation], busy)
+            if not file_ids:
+                raise KnowledgeConflict("没有待处理的文件")
+            payload = {"all_pending": True, "file_ids": file_ids}
+            files = await repo.files(kb_id, file_ids, lock=True)
+        if requested & busy:
+            raise KnowledgeConflict("选中文件已有未完成的处理任务")
+        if "expected_revision" in payload:
+            if operation != "parse" or len(files) != 1:
+                raise ValueError("请指定单份文档重新解析")
+            check_revision(files[0], payload["expected_revision"])
+            payload = {**payload, "source_status": files[0].status}
+        elif any(item.status not in _ELIGIBLE[operation] for item in files):
+            raise KnowledgeConflict("选中文件的状态不允许该操作")
         payload = {**payload, "file_names": {item.file_id: item.original_file_name for item in files}}
-        for task in await repo.tasks(uid, kb_id, active=True):
-            if set(task.payload.get("file_ids", [])) & set(file_ids):
-                raise ValueError("选中文件已有未完成的处理任务")
     if operation == "evaluate":
         dataset = RetrievalDataset.from_dict({**payload, "uid": uid, "kb_id": kb_id})
         RetrievalEvaluator(retrieve=lambda *_: None, ks=payload["ks"])
@@ -118,7 +151,7 @@ async def create_task(db, uid, kb_id, operation, payload):
 
 
 async def cancel_task(db, uid, task_id, *, kb_id=None):
-    row = await _owned(db, uid, task_id, kb_id=kb_id, lock=True)
+    row = await require_owned(db, uid, task_id, kb_id=kb_id, lock=True)
     if row.status == "pending":
         row.status = row.stage = "cancelled"
         row.finished_at = datetime.now(UTC)
@@ -130,11 +163,14 @@ async def cancel_task(db, uid, task_id, *, kb_id=None):
 
 
 async def retry_parse(db, uid, task_id):
-    row = await _owned(db, uid, task_id)
+    row = await require_owned(db, uid, task_id)
     if row.operation != "parse" or row.status not in {"failed", "cancelled"}:
         raise ValueError("仅支持重试失败或取消的解析任务")
     succeeded = {item["file_id"] for item in row.results if item["success"]}
     remaining = [file_id for file_id in row.payload["file_ids"] if file_id not in succeeded]
     if not remaining:
         raise ValueError("没有待重试的文件")
-    return await create_task(db, uid, row.kb_id, "parse", {"file_ids": remaining})
+    payload = {"file_ids": remaining, "retry_of": task_id}
+    if "expected_revision" in row.payload:
+        payload["expected_revision"] = row.payload["expected_revision"]
+    return await create_task(db, uid, row.kb_id, "parse", payload)

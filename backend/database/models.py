@@ -510,6 +510,7 @@ class KnowledgeBase(Base):
     """用户拥有的逻辑知识库。"""
 
     __tablename__ = "knowledge_base"
+    __table_args__ = (Index("uq_knowledge_base_owner_name", "uid", "name", unique=True),)
 
     kb_id = Column(String(128), primary_key=True, comment="知识库业务标识")
     uid = Column(
@@ -600,7 +601,13 @@ class KnowledgeFile(Base):
         comment="更新时间",
     )
 
+    markdown_revision = Column(Integer, nullable=False, server_default="0")
+    processing_task_id = Column(String(64))
+    index_generation = Column(String(32), comment="已发布的分块代次，旧索引为空")
     knowledge_base = relationship("KnowledgeBase", back_populates="files")
+    __table_args__ = (
+        Index("uq_knowledge_file_sibling", kb_id, func.coalesce(folder_id, ""), original_file_name, unique=True),
+    )
 
 
 class KnowledgeEmbeddingBinding(Base):
@@ -660,6 +667,24 @@ class KnowledgeFolder(Base):
     kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=False, index=True)
     parent_id = Column(String(64), ForeignKey("knowledge_folder.folder_id", ondelete="CASCADE"), nullable=True)
     name = Column(String(255), nullable=False)
+
+    __table_args__ = (
+        Index("uq_knowledge_folder_sibling", kb_id, func.coalesce(parent_id, ""), name, unique=True),
+    )
+
+
+class KnowledgeCleanup(Base):
+    """外部清理记录独立于库和文件，删除业务行后保留。"""
+
+    __tablename__ = "knowledge_cleanup"
+
+    id = Column(String(32), primary_key=True)
+    kind = Column(String(32), nullable=False)
+    payload = Column(JSON, nullable=False)
+    attempts = Column(Integer, nullable=False, server_default="0")
+    available_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    last_error = Column(Text)
+    wait_for_token = Column(String(32))
 
 
 class KnowledgeTask(Base):

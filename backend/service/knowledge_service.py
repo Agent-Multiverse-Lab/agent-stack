@@ -1,5 +1,6 @@
 """知识库向量化、检索重排与存储用例。"""
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from typing import Any
@@ -20,12 +21,14 @@ from backend.database.repositories import (
     KnowledgeEmbeddingBindingRepository,
     KnowledgeFileRepository,
 )
-from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.database.repositories.knowledge_cleanup_repository import enqueue_cleanup, restore_cleanup
+from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository, translate_name_conflict
 from backend.database.repositories.task_repository import LeaseLost, TaskLease
 from backend.knowledge.base import KnowledgeRecord
 from backend.knowledge.embedding_service import EmbeddingService
 from backend.knowledge.factory import KnowledgeFactory
 from backend.knowledge.flow import Pipeline
+from backend.knowledge.flow.parser import Parser
 from backend.knowledge.graph import GraphExtractor
 from backend.knowledge.store.milvus.milvus import MilvusKnowledge
 from backend.knowledge.store.neo4j.neo4j_store import get_graph_store
@@ -37,7 +40,7 @@ from backend.model import (
     load_reranker,
 )
 from backend.model.service import list_models
-from backend.service.task_service import stage_task
+from backend.service.task_service import check_revision, guard_manual_operation, stage_task
 from backend.storage.minio import get_storage, sanitize_filename
 from backend.utils import logger
 
@@ -68,14 +71,29 @@ async def create_knowledge_base(
     if not normalized_name:
         raise ValueError("知识库名称不能为空")
 
-    knowledge_base = await KnowledgeBaseRepository(db).create(
-        kb_id=uuid4().hex,
-        uid=uid,
-        name=normalized_name,
-        description=description.strip(),
-    )
-    await db.commit()
+    async with translate_name_conflict(db):
+        knowledge_base = await KnowledgeBaseRepository(db).create(
+            kb_id=uuid4().hex,
+            uid=uid,
+            name=normalized_name,
+            description=description.strip(),
+        )
+        await db.commit()
     return knowledge_base
+
+
+async def _discard_failed_upload(db, storage, uid, kb_id, file_id, name):
+    await db.rollback()
+    # 提交回执丢失时先查实际引用，不能误删已经发布的文件或修订。
+    current = await KnowledgeFileRepository(db).get_for_user(uid=uid, kb_id=kb_id, file_id=file_id)
+    if current and name in {current.original_object_name, current.markdown_object_name}:
+        return
+    try:
+        await storage.adelete_file(_KNOWLEDGE_BUCKET, name)
+    except Exception:
+        # 不让存储故障掩盖原来的同名、版本冲突或目录已删除错误。
+        enqueue_cleanup(db, "object", name=name)
+        await db.commit()
 
 
 async def upload_file(
@@ -100,6 +118,11 @@ async def upload_file(
     if not content:
         raise ValueError("知识文件内容不能为空")
 
+    file_name = file_name.strip()
+    if not file_name or len(file_name) > 512 or any(c in file_name for c in ("/", "\\", "\x00")):
+        raise ValueError("无效的文件名")
+    if not Parser().supports(file_name):
+        raise ValueError("不支持的文件类型")
     normalized_name = sanitize_filename(file_name)
     file_id = uuid4().hex
     root = f"knowledge-files/{uid}/{kb_id}/{file_id}"
@@ -113,263 +136,261 @@ async def upload_file(
         content_type or "application/octet-stream",
     )
     try:
-        knowledge_file = await KnowledgeFileRepository(db).create(
-            file_id=file_id,
-            kb_id=kb_id,
-            original_file_name=file_name,
-            original_object_name=original_object_name,
-            content_type=content_type or "application/octet-stream",
-            file_size=len(content),
-            folder_id=folder_id,
-        )
-        if parse_task_id is not None:
-            stage_task(db, uid, kb_id, "parse", {"file_ids": [file_id], "file_names": {file_id: file_name}}, task_id=parse_task_id)
-        await db.commit()
+        # 上传不占目录锁。发布前按库、目录的顺序重新确认归属，防止目录已被移除。
+        if await KnowledgeBaseRepository(db).get_for_user(uid=uid, kb_id=kb_id, lock=True) is None:
+            raise LookupError("知识库不存在")
+        await KnowledgeWorkspaceRepository(db).folder(kb_id, folder_id)
+        async with translate_name_conflict(db):
+            knowledge_file = await KnowledgeFileRepository(db).create(
+                file_id=file_id,
+                kb_id=kb_id,
+                original_file_name=file_name,
+                original_object_name=original_object_name,
+                content_type=content_type or "application/octet-stream",
+                file_size=len(content),
+                folder_id=folder_id,
+            )
+            if parse_task_id is not None:
+                stage_task(
+                    db,
+                    uid,
+                    kb_id,
+                    "parse",
+                    {"file_ids": [file_id], "file_names": {file_id: file_name}},
+                    task_id=parse_task_id,
+                )
+            await db.commit()
     except Exception:
-        await db.rollback()
-        await storage.adelete_file(
-            _KNOWLEDGE_BUCKET,
-            original_object_name,
-        )
+        await _discard_failed_upload(db, storage, uid, kb_id, file_id, original_object_name)
         raise
     return knowledge_file
 
 
-async def parse_file(
-    db: AsyncSession,
-    *,
-    uid: str,
-    kb_id: str,
-    file_id: str,
-    lease: TaskLease | None = None,
-) -> KnowledgeFile:
-    """解析知识文件并将 Markdown 保存到 RustFS。"""
-    if lease:
-        (await lease.lock(db)).stage = "downloading"
-    knowledge_files = KnowledgeFileRepository(db)
-    knowledge_file = await knowledge_files.get_for_user(
-        uid=uid,
-        kb_id=kb_id,
-        file_id=file_id,
-    )
-    if knowledge_file is None:
-        raise LookupError(f"知识文件不存在：{file_id}")
-    if knowledge_file.status == "parsed":
-        return knowledge_file
-    if knowledge_file.status not in {"uploaded", "failed"}:
-        raise ValueError(
-            f"知识文件当前状态不允许解析：{knowledge_file.status}"
-        )
+def _complete_file(task, file, **details):
+    """和文件终态一起提交，进程退出后接管方能跳过已发布的文件。"""
+    file.processing_task_id = None
+    file.error_message = None
+    task.results = [*task.results, {"file_id": file.file_id, "success": True, **details}]
 
-    await knowledge_files.update_status(
-        knowledge_file,
-        status="parsing",
-    )
+
+async def _fail_file(db, lease, uid, kb_id, file_id, operation, status, exc):
+    await db.rollback()
+    task, file = await lease.file(db, uid, kb_id, file_id, operation)
+    file.status, file.processing_task_id = status, None
+    file.error_message = str(exc)[:2000] or type(exc).__name__
+    task.results = [*task.results, {"file_id": file_id, "success": False, "error": file.error_message[:1000]}]
     await db.commit()
 
-    markdown_object_name = (
-        f"knowledge-files/{uid}/{kb_id}/{file_id}/parsed/document.md"
+
+async def _replace_markdown(db, uid, file, object_name, *, previously_indexed):
+    if file.markdown_object_name:
+        enqueue_cleanup(db, "object", name=file.markdown_object_name)
+    if previously_indexed:
+        binding = await _require_binding(db, uid, file.kb_id)
+        _discard_generation(db, binding.collection_name, file.index_generation or file.file_id)
+    file.markdown_object_name = object_name
+    file.markdown_revision += 1
+    file.index_generation = None
+    file.status, file.error_message = "parsed", None
+
+
+def _discard_generation(db, collection_name, generation, *, token=None):
+    return enqueue_cleanup(
+        db, "vectors", collection_name=collection_name, filter=f'id like "{generation}:%"', wait_for_token=token
     )
-    if lease:
-        markdown_object_name = f"knowledge-files/{uid}/{kb_id}/{file_id}/parsed/{uuid4().hex}.md"
+
+
+async def _lock_for_publication(db, lease, uid, kb_id, file_id, operation, provisional):
+    try:
+        return await lease.file(db, uid, kb_id, file_id, operation)
+    except (LeaseLost, LookupError):
+        await restore_cleanup(db, provisional)
+        raise
+
+
+async def parse_file(db: AsyncSession, *, uid: str, kb_id: str, file_id: str, lease: TaskLease):
+    """解析到独立对象，确认租约和修订后发布。"""
+    task, file = await lease.file(db, uid, kb_id, file_id, "parse", start=True)
+    if "expected_revision" in task.payload:
+        check_revision(file, task.payload["expected_revision"])
+    elif file.status not in {"uploaded", "failed"}:
+        raise ValueError(f"知识文件当前状态不允许解析：{file.status}")
+    failure_status = task.payload.get("source_status", "failed")
+    file.status, file.error_message, task.stage = "parsing", None, "downloading"
+    name = f"knowledge-files/{uid}/{kb_id}/{file_id}/parsed/{uuid4().hex}.md"
+    provisional = enqueue_cleanup(db, "object", name=name, wait_for_token=lease.token)
+    await db.commit()
     try:
         storage = get_storage()
-        pipeline = Pipeline()
-        content = await storage.adownload_file(
-            _KNOWLEDGE_BUCKET,
-            knowledge_file.original_object_name,
-        )
-        if lease:
-            await lease.progress(db, "parsing")
-        document = await pipeline.parse_document(
-            content,
-            file_name=knowledge_file.original_file_name,
-        )
+        content = await storage.adownload_file(_KNOWLEDGE_BUCKET, file.original_object_name)
+        await lease.progress(db, "parsing")
+        document = await Pipeline().parse_document(content, file_name=file.original_file_name)
         if not document.markdown.strip():
             raise ValueError("Parser 未生成有效 Markdown")
-
-        if lease:
-            await lease.progress(db, "saving")
-        await storage.aupload_file(
-            _KNOWLEDGE_BUCKET,
-            markdown_object_name,
-            document.markdown.encode(),
-            "text/markdown",
-        )
-        if lease:
-            await lease.lock(db)
-        await knowledge_files.update_status(
-            knowledge_file,
-            status="parsed",
-            markdown_object_name=markdown_object_name,
-        )
+        await lease.progress(db, "saving")
+        await storage.aupload_file(_KNOWLEDGE_BUCKET, name, document.markdown.encode(), "text/markdown")
+        task, file = await _lock_for_publication(db, lease, uid, kb_id, file_id, "parse", provisional)
+        await _replace_markdown(db, uid, file, name, previously_indexed=failure_status == "indexed")
+        await db.delete(provisional)
+        _complete_file(task, file, revision=file.markdown_revision)
         await db.commit()
-        return knowledge_file
+        return file
     except LeaseLost:
         raise
     except Exception as exc:
-        await db.rollback()
-        if lease:
-            await lease.lock(db)
-        knowledge_file = await knowledge_files.get_for_user(
-            uid=uid,
-            kb_id=kb_id,
-            file_id=file_id,
-        )
-        if knowledge_file is not None:
-            await knowledge_files.update_status(
-                knowledge_file,
-                status="failed",
-                error_message=str(exc)[:2000],
-            )
-            await db.commit()
+        await _fail_file(db, lease, uid, kb_id, file_id, "parse", failure_status, exc)
         raise
 
 
-async def index_file(
-    db: AsyncSession,
-    *,
-    uid: str,
-    kb_id: str,
-    file_id: str,
-) -> dict[str, Any]:
-    """将用户确认后的 Markdown 分块、向量化并写入 Milvus。"""
-    knowledge_files = KnowledgeFileRepository(db)
-    bindings = KnowledgeEmbeddingBindingRepository(db)
-    file_record = await knowledge_files.get_for_user(
-        uid=uid,
-        kb_id=kb_id,
-        file_id=file_id,
-    )
-    if file_record is None:
-        raise LookupError("知识库文件不存在")
-    if file_record.status != "parsed":
-        raise ValueError("只有 parsed 状态的文件可以执行索引")
-    if not file_record.markdown_object_name:
-        raise ValueError("知识库文件缺少已解析的 Markdown")
-
-    settings = await _workspace_settings(db, uid, kb_id)
-    await knowledge_files.update_status(
-        file_record,
-        status="indexing",
-        error_message=None,
-    )
-    await db.commit()
-
+async def save_markdown(db, *, uid, kb_id, file_id, markdown, expected_revision):
+    if not markdown.strip():
+        raise ValueError("Markdown 不能为空")
+    repo = KnowledgeWorkspaceRepository(db)
+    await repo.require_base(uid, kb_id)
+    check_revision((await repo.files(kb_id, [file_id]))[0], expected_revision)
+    name = f"knowledge-files/{uid}/{kb_id}/{file_id}/parsed/{uuid4().hex}.md"
     storage = get_storage()
-    pipeline = Pipeline()
+    await storage.aupload_file(_KNOWLEDGE_BUCKET, name, markdown.encode(), "text/markdown")
     try:
-        markdown = await storage.adownload_file(
-            _KNOWLEDGE_BUCKET,
-            file_record.markdown_object_name,
+        await guard_manual_operation(db, uid, kb_id, file_id)
+        file = (await repo.files(kb_id, [file_id], lock=True))[0]
+        check_revision(file, expected_revision)
+        await _replace_markdown(db, uid, file, name, previously_indexed=file.status == "indexed")
+        await db.commit()
+    except Exception:
+        await _discard_failed_upload(db, storage, uid, kb_id, file_id, name)
+        raise
+    return {"file_id": file_id, "revision": file.markdown_revision, "markdown": markdown}
+
+
+async def _index_binding(db, uid, kb_id, file_id, lease, spec, dimension, batch_size):
+    # 首次入库的多个文件可以并行计算向量，绑定模型时才串行。
+    base = await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id, lock=True)
+    await lease.file(db, uid, kb_id, file_id, "index")
+    bindings = KnowledgeEmbeddingBindingRepository(db)
+    binding = await bindings.get(uid=uid, kb_id=kb_id)
+    if binding is None:
+        requested = KnowledgeSettings.model_validate(base.settings).embedding_model_spec
+        if requested and requested != spec:
+            raise ValueError("入库期间 Embedding 配置已改变，请重试")
+        # 先在同库互斥区内建集合，避免并行首批文件同时建表。大批向量写入在锁外。
+        name = _collection_name(uid, kb_id)
+        await _get_knowledge("milvus").ensure_chunk_collection(name, dimension)
+        binding = await bindings.create(
+            uid=uid,
+            kb_id=kb_id,
+            collection_name=name,
+            embedding_model_spec=spec,
+            embedding_dimension=dimension,
+            embedding_batch_size=batch_size,
         )
-        document = await pipeline.parse_document(
-            markdown,
-            file_name="document.md",
+    elif (binding.embedding_model_spec, binding.embedding_dimension) != (spec, dimension):
+        raise ValueError("向量与知识库绑定的模型或维度不匹配")
+    return binding
+
+
+async def index_file(db: AsyncSession, *, uid: str, kb_id: str, file_id: str, lease: TaskLease):
+    """业务 chunk_id 保持稳定，物理主键每次领取独立分配。"""
+    task, file = await lease.file(db, uid, kb_id, file_id, "index", start=True)
+    if file.status != "parsed" or not file.markdown_object_name:
+        raise ValueError("只有已解析且具有 Markdown 的文件可以执行索引")
+    settings = await _workspace_settings(db, uid, kb_id)
+    file.status, file.error_message, task.stage = "indexing", None, "chunking"
+    await db.commit()
+    try:
+        markdown = await get_storage().adownload_file(_KNOWLEDGE_BUCKET, file.markdown_object_name)
+        pipeline = Pipeline()
+        document = await pipeline.parse_document(markdown, file_name="document.md")
+        chunks = await asyncio.to_thread(
+            pipeline.chunk_document,
+            document,
+            chunker=settings.chunker,
+            title_method=settings.title_method,
+            target_level=settings.target_level,
+            chunk_token_size=settings.chunk_token_size,
         )
-        chunks = pipeline.chunk_document(document, chunker=settings.chunker, title_method=settings.title_method, target_level=settings.target_level, chunk_token_size=settings.chunk_token_size)
         if not chunks:
             raise ValueError("Markdown 分块结果不能为空")
-
-        records = []
-        for chunk_index, chunk in enumerate(chunks):
-            chunk_id = f"{file_id}:{chunk_index}"
-            records.append(
-                {
-                    "id": chunk_id,
-                    "content": chunk.text,
-                    "metadata": {
-                        **chunk.metadata,
-                        "uid": uid,
-                        "kb_id": kb_id,
-                        "file_id": file_id,
-                        "file_name": file_record.original_file_name,
-                        "chunk_id": chunk_id,
-                        "chunk_index": chunk_index,
-                    },
-                }
-            )
-
-        binding = await bindings.get(uid=uid, kb_id=kb_id)
-        binding_created = binding is None
-        embedding, resolved_spec, batch_size = await _create_embedding_service(db,
-            binding.embedding_model_spec if binding is not None else settings.embedding_model_spec,
-            expected_dimension=(
-                binding.embedding_dimension if binding is not None else None
-            ),
-            batch_size=(
-                binding.embedding_batch_size if binding is not None else None
-            ),
+        await lease.progress(db, "embedding")
+        current = await KnowledgeEmbeddingBindingRepository(db).get(uid=uid, kb_id=kb_id)
+        embedding, spec, batch_size = await _create_embedding_service(
+            db,
+            current.embedding_model_spec if current else settings.embedding_model_spec,
+            expected_dimension=current.embedding_dimension if current else None,
+            batch_size=current.embedding_batch_size if current else None,
         )
-        contents = [record["content"].strip() for record in records]
+        contents = [chunk.text.strip() for chunk in chunks]
         vectors = await embedding.embed_texts(contents)
-        dimension = embedding.dimension
-        if dimension is None:
-            raise RuntimeError("Embedding 模型未返回向量维度")
-
-        if binding is None:
-            binding = await bindings.create(
-                uid=uid,
-                kb_id=kb_id,
-                collection_name=_collection_name(uid, kb_id),
-                embedding_model_spec=resolved_spec,
-                embedding_dimension=dimension,
-                embedding_batch_size=batch_size,
-            )
-
-        knowledge_records = [
+        if not embedding.dimension:
+            raise ValueError("Embedding 模型未返回向量维度")
+        generation = uuid4().hex
+        records = [
             KnowledgeRecord(
-                id=record["id"],
+                id=f"{generation}:{i}",
                 content=content,
                 vector=vector,
-                metadata=record["metadata"],
+                metadata={
+                    **chunk.metadata,
+                    "uid": uid,
+                    "kb_id": kb_id,
+                    "file_id": file_id,
+                    "file_name": file.original_file_name,
+                    "chunk_id": f"{file_id}:{i}",
+                    "chunk_index": i,
+                },
             )
-            for record, content, vector in zip(
-                records,
-                contents,
-                vectors,
-                strict=True,
-            )
+            for i, (chunk, content, vector) in enumerate(zip(chunks, contents, vectors, strict=True))
         ]
+        binding = await _index_binding(db, uid, kb_id, file_id, lease, spec, embedding.dimension, batch_size)
+        provisional = _discard_generation(db, binding.collection_name, generation, token=lease.token)
+        await lease.progress(db, "indexing")
         await _get_knowledge("milvus").build_file_index(
             collection_name=binding.collection_name,
             file_id=file_id,
             dimension=binding.embedding_dimension,
-            records=knowledge_records,
+            records=records,
         )
-        if binding_created:
-            await db.commit()
-
-        await knowledge_files.update_status(
-            file_record,
-            status="indexed",
-            error_message=None,
-        )
+        task, file = await _lock_for_publication(db, lease, uid, kb_id, file_id, "index", provisional)
+        file.index_generation, file.status = generation, "indexed"
+        await db.delete(provisional)
+        _complete_file(task, file, chunk_count=len(records))
         await db.commit()
         return {
             "kb_id": kb_id,
             "file_id": file_id,
             "status": "indexed",
-            "chunk_count": len(chunks),
+            "chunk_count": len(records),
             "collection_name": binding.collection_name,
-            "embedding_model_spec": binding.embedding_model_spec,
-            "embedding_dimension": binding.embedding_dimension,
+            "embedding_model_spec": spec,
+            "embedding_dimension": embedding.dimension,
         }
-    except Exception as exc:
-        await db.rollback()
-        file_record = await knowledge_files.get_for_user(
-            uid=uid,
-            kb_id=kb_id,
-            file_id=file_id,
-        )
-        if file_record is not None:
-            await knowledge_files.update_status(
-                file_record,
-                status="parsed",
-                error_message=str(exc),
-            )
-            await db.commit()
+    except LeaseLost:
         raise
+    except Exception as exc:
+        await _fail_file(db, lease, uid, kb_id, file_id, "index", "parsed", exc)
+        raise
+
+
+async def _published_hits(db, uid, kb_id, store, collection_name, vector, limit):
+    # 未发布或刚被删除的向量可能仍占用候选位置，按需扩大召回，始终先过滤再重排。
+    count = limit
+    while True:
+        raw = await store.search(collection_name=collection_name, vector=vector, limit=count)
+        ids = {hit["entity"]["file_id"] for hit in raw}
+        published = await KnowledgeFileRepository(db).published(uid, kb_id, ids)
+        hits = []
+        for hit in raw:
+            entity = hit["entity"]
+            file = published.get(entity["file_id"])
+            if not file or str(hit["id"]) != f"{file.index_generation or file.file_id}:{entity['chunk_index']}":
+                continue
+            metadata = {**(entity.get("metadata") or {}), "file_name": file.original_file_name}
+            hits.append({**hit, "id": entity["chunk_id"], "entity": {**entity, "metadata": metadata}})
+            if len(hits) == limit:
+                return hits
+        if len(raw) < count or count >= 4096:
+            return hits
+        count = min(count * 2, 4096)
 
 
 async def search(
@@ -401,11 +422,8 @@ async def search(
         if rerank_model_spec
         else limit
     )
-    hits = await _get_knowledge(knowledge_type).search(
-        collection_name=binding.collection_name,
-        vector=vector,
-        limit=candidate_limit,
-    )
+    hits = await _published_hits(db, uid, kb_id, _get_knowledge(knowledge_type),
+                                 binding.collection_name, vector, candidate_limit)
     threshold = settings.min_score if min_score is None else min_score
     if threshold is not None:
         hits = [hit for hit in hits if (_chunk_hit(hit)["score"] is not None and _chunk_hit(hit)["score"] >= threshold)]
@@ -466,9 +484,13 @@ async def delete_records(
         raise ValueError("待删除记录 ID 不能为空")
 
     binding = await _require_binding(db, uid, kb_id)
+    keys = [item.rpartition(":") for item in record_ids]
+    files = await KnowledgeFileRepository(db).published(uid, kb_id, {key[0] for key in keys})
+    if any(file_id not in files or not index.isdecimal() for file_id, _, index in keys):
+        raise ValueError("分块不属于当前库的已发布文件")
     result = await _get_knowledge(knowledge_type).delete(
         collection_name=binding.collection_name,
-        record_ids=record_ids,
+        record_ids=[f"{files[file_id].index_generation or file_id}:{index}" for file_id, _, index in keys],
     )
     return _binding_result(binding, result=result)
 
@@ -520,48 +542,17 @@ async def delete_knowledge_base(
     kb_id: str,
 ) -> dict[str, Any]:
     """删除知识库及其文件、向量与图谱数据。"""
-    knowledge_base = await KnowledgeBaseRepository(db).get_for_user(
-        uid=uid,
-        kb_id=kb_id,
-    )
-    if knowledge_base is None:
-        raise LookupError(f"知识库不存在：{kb_id}")
-
-    files = await KnowledgeFileRepository(db).list_for_user(
-        uid=uid,
-        kb_id=kb_id,
-    )
-    binding = await KnowledgeEmbeddingBindingRepository(db).get(
-        uid=uid,
-        kb_id=kb_id,
-    )
-    # 外部数据清理尽力而为，PostgreSQL 删除为准。
-    knowledge = _get_knowledge("milvus")
-    if binding is not None:
-        for collection_name in (
-            binding.collection_name,
-            _entity_collection_name(uid, kb_id),
-        ):
-            try:
-                await knowledge.drop_collection(
-                    collection_name=collection_name
-                )
-            except Exception:
-                logger.exception(
-                    "知识库 Milvus 集合删除失败：%s", collection_name
-                )
-    try:
-        await get_graph_store().delete_by_kb(kb_id=kb_id)
-    except Exception:
-        logger.exception("知识库 Neo4j 图谱删除失败：%s", kb_id)
-    try:
-        await get_storage().adelete_objects_by_prefix(
-            _KNOWLEDGE_BUCKET,
-            f"knowledge-files/{uid}/{kb_id}/",
-        )
-    except Exception:
-        logger.exception("知识库 RustFS 对象删除失败：%s", kb_id)
-
+    repo = KnowledgeWorkspaceRepository(db)
+    knowledge_base = await repo.require_base(uid, kb_id, lock=True)
+    # ORM 级联先删文件再删库。先按 worker 的顺序锁定活动任务，避免任务行和文件行反序。
+    await repo.lock_tasks_for_deletion(kb_id)
+    files = await KnowledgeFileRepository(db).list_for_user(uid=uid, kb_id=kb_id)
+    binding = await KnowledgeEmbeddingBindingRepository(db).get(uid=uid, kb_id=kb_id)
+    if binding:
+        for name in (binding.collection_name, _entity_collection_name(uid, kb_id)):
+            enqueue_cleanup(db, "collection", collection_name=name)
+    enqueue_cleanup(db, "graph", kb_id=kb_id)
+    enqueue_cleanup(db, "prefix", prefix=f"knowledge-files/{uid}/{kb_id}/")
     await db.delete(knowledge_base)
     await db.commit()
     return {"kb_id": kb_id, "deleted_file_count": len(files)}
@@ -593,42 +584,33 @@ async def delete_file(
     uid: str,
     kb_id: str,
     file_id: str,
+    lease: TaskLease | None = None,
 ) -> dict[str, Any]:
-    """删除知识文件及其解析、索引与图谱数据。"""
-    knowledge_files = KnowledgeFileRepository(db)
-    file_record = await knowledge_files.get_for_user(
-        uid=uid,
-        kb_id=kb_id,
-        file_id=file_id,
-    )
-    if file_record is None:
-        raise LookupError(f"知识文件不存在：{file_id}")
-    if file_record.status in {"parsing", "indexing", "extracting"}:
-        raise ValueError(f"知识文件正在处理中，无法删除：{file_record.status}")
-
-    knowledge = _get_knowledge("milvus")
-    binding = await KnowledgeEmbeddingBindingRepository(db).get(
-        uid=uid,
-        kb_id=kb_id,
-    )
-    if binding is not None:
-        for collection_name in (
-            binding.collection_name,
-            _entity_collection_name(uid, kb_id),
-        ):
-            await knowledge.delete(
-                collection_name=collection_name,
-                filter=f'file_id == "{file_id}"',
-            )
-    await get_graph_store().delete_by_file(kb_id=kb_id, file_id=file_id)
-    await get_storage().adelete_objects_by_prefix(
-        _KNOWLEDGE_BUCKET,
-        f"knowledge-files/{uid}/{kb_id}/{file_id}/",
-    )
-
-    await db.delete(file_record)
+    """文件删除和三个外部存储的回收意图一次提交。"""
+    repo = KnowledgeWorkspaceRepository(db)
+    await repo.require_base(uid, kb_id, lock=True)
+    if lease:
+        task, file = await lease.file(db, uid, kb_id, file_id, "delete", start=True)
+        _complete_file(task, file)
+    else:
+        file = (await repo.files(kb_id, [file_id], lock=True))[0]
+    binding = await KnowledgeEmbeddingBindingRepository(db).get(uid=uid, kb_id=kb_id)
+    if binding:
+        for name in (binding.collection_name, _entity_collection_name(uid, kb_id)):
+            enqueue_cleanup(db, "vectors", collection_name=name, filter=f'file_id == "{file_id}"')
+    enqueue_cleanup(db, "graph", kb_id=kb_id, file_id=file_id)
+    enqueue_cleanup(db, "prefix", prefix=f"knowledge-files/{uid}/{kb_id}/{file_id}/")
+    await db.delete(file)
     await db.commit()
     return {"file_id": file_id}
+
+
+async def download_file(db, *, uid: str, kb_id: str, file_id: str):
+    file = await KnowledgeFileRepository(db).get_for_user(uid=uid, kb_id=kb_id, file_id=file_id)
+    if file is None:
+        raise LookupError("文件不存在")
+    content = await get_storage().adownload_file(_KNOWLEDGE_BUCKET, file.original_object_name)
+    return file.original_file_name, file.content_type, content
 
 
 async def get_file_markdown(
@@ -655,6 +637,7 @@ async def get_file_markdown(
     )
     return {
         "file_id": file_id,
+        "revision": file_record.markdown_revision,
         "markdown": markdown.decode(errors="ignore"),
     }
 
@@ -681,37 +664,24 @@ async def extract_file(
     uid: str,
     kb_id: str,
     file_id: str,
+    lease: TaskLease,
     model_ref: str | None = None,
 ) -> dict[str, Any]:
     """抽取知识文件实体关系并写入 Neo4j 与 Milvus 实体集合。"""
-    knowledge_files = KnowledgeFileRepository(db)
-    file_record = await knowledge_files.get_for_user(
-        uid=uid,
-        kb_id=kb_id,
-        file_id=file_id,
-    )
-    if file_record is None:
-        raise LookupError(f"知识文件不存在：{file_id}")
+    task, file_record = await lease.file(db, uid, kb_id, file_id, "extract", start=True)
     if file_record.status not in {"indexed", "extracted"}:
-        raise ValueError(
-            f"知识文件当前状态不允许抽取：{file_record.status}"
-        )
+        raise ValueError(f"知识文件当前状态不允许抽取：{file_record.status}")
     if not file_record.markdown_object_name:
         raise ValueError("知识文件缺少已解析的 Markdown")
     re_extract = file_record.status == "extracted"
 
-    await knowledge_files.update_status(
-        file_record,
-        status="extracting",
-        error_message=None,
-    )
+    file_record.status, file_record.error_message = "extracting", None
     await db.commit()
-
-    storage = get_storage()
-    entity_store = _get_knowledge("milvus")
-    graph_store = get_graph_store()
-    entity_collection = _entity_collection_name(uid, kb_id)
     try:
+        storage = get_storage()
+        entity_store = _get_knowledge("milvus")
+        graph_store = get_graph_store()
+        entity_collection = _entity_collection_name(uid, kb_id)
         markdown = await storage.adownload_file(
             _KNOWLEDGE_BUCKET,
             file_record.markdown_object_name,
@@ -727,9 +697,7 @@ async def extract_file(
         chat_model_ref = await _require_chat_model_ref(db, model_ref)
         provider_id, model_id = chat_model_ref.split(":", 1)
         result = await GraphExtractor(
-            model=await load_chat_model(
-                provider_id=provider_id, model_id=model_id, db=db
-            )
+            model=await load_chat_model(provider_id=provider_id, model_id=model_id, db=db)
         ).extract(markdown_text)
 
         entities = []
@@ -741,28 +709,26 @@ async def extract_file(
             seen_names.add(key)
             entities.append(entity)
 
-        if re_extract:
-            await entity_store.delete(
-                collection_name=entity_collection,
-                filter=f'file_id == "{file_id}"',
-            )
-            await graph_store.delete_by_file(kb_id=kb_id, file_id=file_id)
-
         name_to_id: dict[str, str] = {}
         new_entities: list[dict[str, Any]] = []
         entity_rows: list[dict[str, Any]] = []
-        binding = (
-            await _require_binding(db, uid, kb_id) if entities else None
-        )
+        binding = await _require_binding(db, uid, kb_id) if entities else None
         if binding is not None:
-            embedding, _, _ = await _create_embedding_service(db,
+            embedding, _, _ = await _create_embedding_service(
+                db,
                 binding.embedding_model_spec,
                 expected_dimension=binding.embedding_dimension,
                 batch_size=binding.embedding_batch_size,
             )
-            vectors = await embedding.embed_texts(
-                [entity.name for entity in entities]
-            )
+            vectors = await embedding.embed_texts([entity.name for entity in entities])
+
+        # 图谱为原地更新。只在外部投影阶段串行同库写入，模型推理期间不持有库锁。
+        await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id, lock=True)
+        task, file_record = await lease.file(db, uid, kb_id, file_id, "extract")
+        if re_extract:
+            await entity_store.delete(collection_name=entity_collection, filter=f'file_id == "{file_id}"')
+            await graph_store.delete_by_file(kb_id=kb_id, file_id=file_id)
+        if binding is not None:
             for entity, vector in zip(entities, vectors, strict=True):
                 name_key = entity.name.strip().casefold()
                 hits = await entity_store.search_entities(
@@ -770,12 +736,12 @@ async def extract_file(
                     vector=vector,
                     limit=1,
                 )
-                if (
-                    hits
-                    and hits[0]["distance"] >= _ENTITY_DEDUPE_THRESHOLD
-                ):
-                    name_to_id[name_key] = hits[0]["id"]
-                    continue
+                if hits and hits[0]["distance"] >= _ENTITY_DEDUPE_THRESHOLD:
+                    # 旧向量的删除可能还在重试，不要把新关系挂到已失效的实体。
+                    source = hits[0]["entity"]["file_id"]
+                    if await KnowledgeFileRepository(db).published(uid, kb_id, [source], graph=True):
+                        name_to_id[name_key] = hits[0]["id"]
+                        continue
                 entity_id = uuid4().hex
                 name_to_id[name_key] = entity_id
                 new_entities.append(
@@ -834,33 +800,16 @@ async def extract_file(
                 relations=relations,
             )
 
-        await knowledge_files.update_status(
-            file_record,
-            status="extracted",
-            error_message=None,
-        )
+        task, file_record = await lease.file(db, uid, kb_id, file_id, "extract")
+        file_record.status = "extracted"
+        counts = {"entity_count": len(entities), "relation_count": len(relations)}
+        _complete_file(task, file_record, **counts)
         await db.commit()
-        return {
-            "kb_id": kb_id,
-            "file_id": file_id,
-            "status": "extracted",
-            "entity_count": len(entities),
-            "relation_count": len(relations),
-        }
+        return {"kb_id": kb_id, "file_id": file_id, "status": "extracted", **counts}
+    except LeaseLost:
+        raise
     except Exception as exc:
-        await db.rollback()
-        file_record = await knowledge_files.get_for_user(
-            uid=uid,
-            kb_id=kb_id,
-            file_id=file_id,
-        )
-        if file_record is not None:
-            await knowledge_files.update_status(
-                file_record,
-                status="indexed",
-                error_message=str(exc)[:2000],
-            )
-            await db.commit()
+        await _fail_file(db, lease, uid, kb_id, file_id, "extract", "indexed", exc)
         raise
 
 
@@ -879,12 +828,23 @@ async def get_graph(
         raise LookupError(f"知识库不存在：{kb_id}")
 
     graph = await get_graph_store().get_graph(kb_id=kb_id)
+    ids = {node["file_id"] for node in graph["nodes"]} | {edge.get("file_id") for edge in graph["edges"]}
+    visible = await KnowledgeFileRepository(db).published(uid, kb_id, ids - {None}, graph=True)
+    nodes = [node for node in graph["nodes"] if node["file_id"] in visible]
+    entity_ids = {node["entity_id"] for node in nodes}
+    edges = [
+        edge
+        for edge in graph["edges"]
+        if edge["source_entity_id"] in entity_ids
+        and edge["target_entity_id"] in entity_ids
+        and edge.get("file_id") in visible
+    ]
     return {
         "kb_id": kb_id,
-        "nodes": graph["nodes"],
-        "edges": graph["edges"],
-        "entity_count": len(graph["nodes"]),
-        "relation_count": len(graph["edges"]),
+        "nodes": nodes,
+        "edges": edges,
+        "entity_count": len(nodes),
+        "relation_count": len(edges),
     }
 
 
@@ -898,7 +858,8 @@ async def search_entities(
 ) -> dict[str, Any]:
     """使用实体向量检索知识库实体。"""
     binding = await _require_binding(db, uid, kb_id)
-    embedding, _, _ = await _create_embedding_service(db,
+    embedding, _, _ = await _create_embedding_service(
+        db,
         binding.embedding_model_spec,
         expected_dimension=binding.embedding_dimension,
         batch_size=binding.embedding_batch_size,
@@ -908,6 +869,9 @@ async def search_entities(
         collection_name=_entity_collection_name(uid, kb_id),
         vector=vector,
         limit=limit,
+    )
+    visible = await KnowledgeFileRepository(db).published(
+        uid, kb_id, {hit["entity"]["file_id"] for hit in hits}, graph=True
     )
     return {
         "kb_id": kb_id,
@@ -921,6 +885,7 @@ async def search_entities(
                 "similarity": hit["distance"],
             }
             for hit in hits
+            if hit["entity"]["file_id"] in visible
         ],
     }
 
@@ -1162,12 +1127,13 @@ async def list_file_chunks(
         uid=uid,
         kb_id=kb_id,
     )
-    if binding is None:
+    if binding is None or file_record.status not in {"indexed", "extracting", "extracted"}:
         return {"file_id": file_id, "chunks": [], "has_more": False}
 
     rows = await _get_knowledge("milvus").list_chunks(
         collection_name=binding.collection_name,
         file_id=file_id,
+        generation=file_record.index_generation or file_id,
         limit=limit + 1,
         offset=offset,
     )
@@ -1177,7 +1143,7 @@ async def list_file_chunks(
             "chunk_id": str(row.get("chunk_id") or row.get("id") or ""),
             "chunk_index": int(row.get("chunk_index") or 0),
             "content": str(row.get("chunk") or ""),
-            "metadata": dict(row.get("metadata") or {}),
+            "metadata": {**(row.get("metadata") or {}), "file_name": file_record.original_file_name},
         }
         for row in rows[:limit]
     ]
@@ -1187,6 +1153,20 @@ async def list_file_chunks(
 async def _workspace_settings(db, uid: str, kb_id: str) -> KnowledgeSettings:
     base = await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id)
     return KnowledgeSettings.model_validate(base.settings)
+
+
+async def agent_search(db, *, uid, thread_id, run_id, query, kb_id=None, limit=8):
+    """工具入参只选择业务库。模型、向量集合和当前权限都从后端读取。"""
+    if not query.strip() or len(query) > 2000 or not 1 <= limit <= 50:
+        raise ValueError("请输入有效查询，返回条数应在 1 到 50 之间")
+    bases = await KnowledgeBaseRepository(db).selected_for_run(uid=uid, thread_id=thread_id, run_id=run_id)
+    if not bases or (kb_id is not None and kb_id not in bases):
+        raise LookupError("当前会话未选择该知识库或已无权访问")
+    if kb_id is None:
+        if len(bases) > 1:
+            return {"available_bases": bases, "message": "请从当前会话已选择的知识库中指定 kb_id"}
+        kb_id = next(iter(bases))
+    return await search_chunks(db, uid=uid, kb_id=kb_id, query=query.strip(), limit=limit)
 
 
 async def search_chunks(

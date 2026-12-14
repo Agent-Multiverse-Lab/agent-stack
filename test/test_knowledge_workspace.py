@@ -8,7 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.api.entities.knowledge_workspace import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
-from backend.database.models import KnowledgeBase, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeTask, User
+from backend.database.models import KnowledgeBase, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeTask, User
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.service import knowledge_workspace_service as service
 from backend.service import task_service
@@ -33,7 +33,7 @@ class AsyncSessionAdapter:
 class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = create_engine('sqlite://')
-        tables = [model.__table__ for model in (User, KnowledgeBase, KnowledgeFolder, KnowledgeFile, KnowledgeEmbeddingBinding, KnowledgeTask)]
+        tables = [model.__table__ for model in (User, KnowledgeBase, KnowledgeFolder, KnowledgeFile, KnowledgeEmbeddingBinding, KnowledgeTask, KnowledgeCleanup)]
         KnowledgeBase.metadata.create_all(self.engine, tables=tables)
         self.session = Session(self.engine, expire_on_commit=False)
         self.db = AsyncSessionAdapter(self.session)
@@ -85,15 +85,17 @@ class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         @asynccontextmanager
         async def context(): yield self.db
 
-        parse = AsyncMock(side_effect=[ValueError('broken PDF'), object()])
-        with patch.object(task_worker, 'get_session_maker', return_value=context), patch.object(task_worker.knowledge_service, 'parse_file', parse):
+        storage = AsyncMock()
+        storage.adownload_file.side_effect = [ValueError('broken PDF'), b"valid text"]
+        with patch.object(task_worker, 'get_session_maker', return_value=context), patch.object(task_worker.knowledge_service, 'get_storage', return_value=storage):
             self.assertTrue(await task_worker.work_once())
             self.assertFalse(await task_worker.work_once())
         row = await KnowledgeWorkspaceRepository(self.db).task(task['task_id'])
         self.assertEqual(row.status, 'failed')
         self.assertEqual([item['success'] for item in row.results], [False, True])
         self.assertEqual(row.results[0]['error'], 'broken PDF')
-        self.assertEqual(parse.await_count, 2)
+        self.assertEqual(storage.adownload_file.await_count, 2)
+        self.assertEqual(self.session.get(KnowledgeFile, "f2").status, "parsed")
         retry = await task_service.retry_parse(self.db, "u1", task["task_id"])
         self.assertEqual(retry["file_ids"], ["f1"])
         self.assertNotEqual(retry["task_id"], task["task_id"])

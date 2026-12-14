@@ -125,6 +125,9 @@ class Parser:
         }
         self._config = {suffix: config for config in configs.values() for suffix in config["suffix"]}
 
+    def supports(self, file_name: str) -> bool:
+        return Path(file_name).suffix.lower() in self._config
+
     async def _pdf(
         self,
         file_source: str | Path | bytes | BinaryIO,

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from backend.service import knowledge_service as knowledge_service_module
 from backend.configs import config as sys_config
 from backend.model import (
     BaseReranker,
@@ -19,6 +18,7 @@ from backend.model import (
     load_reranker,
 )
 from backend.model.model_provider import reranker as reranker_module
+from backend.service import knowledge_service as knowledge_service_module
 
 
 class FakeReranker(BaseReranker):
@@ -278,7 +278,7 @@ class FakeKnowledge:
         self.limit = limit
         return [
             {
-                "id": "chunk-a",
+                "id": "v1:0",
                 "distance": 0.9,
                 "entity": {
                     "chunk_id": "chunk-a",
@@ -289,7 +289,7 @@ class FakeKnowledge:
                 },
             },
             {
-                "id": "chunk-b",
+                "id": "v2:1",
                 "distance": 0.8,
                 "entity": {
                     "chunk_id": "chunk-b",
@@ -324,7 +324,13 @@ class KnowledgeRerankServiceTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """服务应扩大初召回并返回带双分数的最终结果。"""
         knowledge = FakeKnowledge()
+        files = AsyncMock()
+        files.published.return_value = {
+            name: SimpleNamespace(file_id=name, original_file_name=f"{name}.txt", index_generation=generation)
+            for name, generation in (("file-a", "v1"), ("file-b", "v2"))
+        }
         with (
+            patch.object(knowledge_service_module, "KnowledgeFileRepository", return_value=files),
             patch.object(
                 knowledge_service_module,
                 "_workspace_settings",

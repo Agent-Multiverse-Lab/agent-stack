@@ -8,6 +8,7 @@ from backend.database.repositories.task_repository import LEASE_SECONDS, LeaseLo
 from backend.knowledge.rag_eval.evaluator import RetrievalEvaluator
 from backend.knowledge.rag_eval.types import RetrievalDataset
 from backend.service import knowledge_service
+from backend.service.knowledge_cleanup_service import cleanup_once
 from backend.utils import logger
 
 
@@ -31,6 +32,8 @@ async def _check_cancel(lease):
 async def _append_result(lease, result):
     async with get_session_maker()() as db:
         row = await lease.lock(db)
+        if "file_id" in result and any(item["file_id"] == result["file_id"] for item in row.results):
+            return
         row.results = [*row.results, result]
         await db.commit()
 
@@ -64,15 +67,14 @@ async def _files(task, lease):
         await _check_cancel(lease)
         try:
             async with get_session_maker()() as db:
-                kwargs = {"lease": lease} if task.operation == "parse" else {}
-                await operation(db, uid=task.uid, kb_id=task.kb_id, file_id=file_id, **kwargs)
-            result = {"file_id": file_id, "success": True}
+                await operation(db, uid=task.uid, kb_id=task.kb_id, file_id=file_id, lease=lease)
         except LeaseLost:
             raise
         except Exception as exc:
             logger.exception("处理知识文件失败：task=%s file=%s", task.task_id, file_id)
             result = {"file_id": file_id, "success": False, "error": str(exc)[:1000]}
-        await _append_result(lease, result)
+            # 领到文件前就失败（例如排队期间被删除），也要在该批次留下记录。
+            await _append_result(lease, result)
 
 
 async def process_task(task):
@@ -102,26 +104,43 @@ async def work_once():
     if task is None:
         return False
     # 续租失败时 TaskGroup 取消执行，异常退出时由其他消费者检查到期租约。
-    async with asyncio.TaskGroup() as group:
-        heartbeat = group.create_task(_heartbeat(TaskLease(task.task_id, task.lease_token)))
-        try:
-            async with asyncio.timeout(config.task_timeout_seconds):
-                await process_task(task)
-        finally:
-            heartbeat.cancel()
+    try:
+        async with asyncio.TaskGroup() as group:
+            heartbeat = group.create_task(_heartbeat(TaskLease(task.task_id, task.lease_token)))
+            try:
+                async with asyncio.timeout(config.task_timeout_seconds):
+                    await process_task(task)
+            finally:
+                heartbeat.cancel()
+    except* LeaseLost:
+        # 任务已经被接管，或随知识库一起删除。旧进程不再写入结果。
+        logger.info("知识任务已失去执行权：task=%s", task.task_id)
     return True
+
+
+async def _clean():
+    while True:
+        try:
+            async with get_session_maker()() as db:
+                if await cleanup_once(db):
+                    continue
+        except Exception:
+            logger.exception("知识库清理执行异常，稍后重试")
+        await asyncio.sleep(2)
 
 
 async def run():
     try:
         await postgres_manager.initialize()
-        while True:
-            try:
-                if await work_once():
-                    continue
-            except Exception:
-                logger.exception("知识任务执行异常，稍后重试")
-            await asyncio.sleep(2)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(_clean())
+            while True:
+                try:
+                    if await work_once():
+                        continue
+                except Exception:
+                    logger.exception("知识任务执行异常，稍后重试")
+                await asyncio.sleep(2)
     finally:
         await postgres_manager.dispose()
 

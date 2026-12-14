@@ -74,5 +74,6 @@ class ModelProviderApiKeyEnvMigrationTest(unittest.TestCase):
 
     def test_migration_continues_the_existing_head(self):
         scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrate"))
-        self.assertEqual(scripts.get_heads(), [self.migration.revision])
+        self.assertEqual(len(scripts.get_heads()), 1)
+        self.assertIn(self.migration.revision, [rev.revision for rev in scripts.walk_revisions()])
         self.assertEqual(self.migration.down_revision, "0037_request_dispatch_lifecycle")

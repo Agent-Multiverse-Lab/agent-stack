@@ -32,24 +32,6 @@ export interface KnowledgeFile {
   updated_at?: string | null
 }
 
-export interface KnowledgeIndexResult {
-  kb_id: string
-  file_id: string
-  status: string
-  chunk_count: number
-  collection_name: string
-  embedding_model_spec: string
-  embedding_dimension: number
-}
-
-export interface KnowledgeExtractResult {
-  kb_id: string
-  file_id: string
-  status: string
-  entity_count: number
-  relation_count: number
-}
-
 export interface KnowledgeGraphNode {
   entity_id: string
   name: string
@@ -102,6 +84,7 @@ export interface KnowledgeEntitySearchResponse {
 
 export interface KnowledgeFileMarkdownResponse {
   file_id: string
+  revision: number
   markdown: string
 }
 
@@ -179,7 +162,7 @@ export const uploadKnowledgeFile = (kbId: string, file: File, folderId?: string 
   const form = new FormData()
   form.append("file", file)
   if (folderId) form.append("folder_id", folderId)
-  return apiClient.apiPost<KnowledgeFile, FormData>(
+  return apiClient.apiPost<KnowledgeFile & { task_id: string | null }, FormData>(
     `/api/knowledge/bases/${encode(kbId)}/files`,
     form,
     { requiresAuth: true }
@@ -214,10 +197,10 @@ export const getKnowledgeFileMarkdown = (kbId: string, fileId: string) =>
  * 触发对指定知识库文件的文档解析。
  * @param kbId 知识库 ID。
  * @param fileId 文件 ID。
- * @returns 更新状态后的文件信息。
+ * @returns 可在任务中心跟踪的后台任务。
  */
 export const parseKnowledgeFile = (kbId: string, fileId: string) =>
-  apiClient.apiPost<KnowledgeFile, undefined>(
+  apiClient.apiPost<KnowledgeTask, undefined>(
     `/api/knowledge/bases/${encode(kbId)}/files/${encode(fileId)}/parse`,
     undefined,
     { requiresAuth: true }
@@ -227,10 +210,10 @@ export const parseKnowledgeFile = (kbId: string, fileId: string) =>
  * 对已解析的知识库文件执行分块与向量索引。
  * @param kbId 知识库 ID。
  * @param fileId 文件 ID。
- * @returns 索引结果与分块统计信息。
+ * @returns 可在任务中心跟踪的后台任务。
  */
 export const indexKnowledgeFile = (kbId: string, fileId: string) =>
-  apiClient.apiPost<KnowledgeIndexResult, undefined>(
+  apiClient.apiPost<KnowledgeTask, undefined>(
     `/api/knowledge/bases/${encode(kbId)}/files/${encode(fileId)}/index`,
     undefined,
     { requiresAuth: true }
@@ -240,10 +223,10 @@ export const indexKnowledgeFile = (kbId: string, fileId: string) =>
  * 对指定知识库文件执行知识图谱实体与关系抽取。
  * @param kbId 知识库 ID。
  * @param fileId 文件 ID。
- * @returns 抽取出的实体和关系计数。
+ * @returns 可在任务中心跟踪的后台任务。
  */
 export const extractKnowledgeFile = (kbId: string, fileId: string) =>
-  apiClient.apiPost<KnowledgeExtractResult, undefined>(
+  apiClient.apiPost<KnowledgeTask, undefined>(
     `/api/knowledge/bases/${encode(kbId)}/files/${encode(fileId)}/extract`,
     undefined,
     { requiresAuth: true }

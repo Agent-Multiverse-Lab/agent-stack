@@ -22,22 +22,27 @@ VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
 ## 知识任务和定时计划
 
-升级时先停止接收新知识任务，等旧版 ARQ 知识任务结束后停掉旧 Worker。执行 `uv run --no-sync alembic upgrade head` 更新表结构，再启动新版 API、Agent Worker 和独立任务进程。Compose 内访问自带 RustFS 时，开发环境使用 `MINIO_ENDPOINT=rustfs:9000`。API 和任务进程必须指向同一个数据库和对象存储。
+已有数据库升级时先暂停知识库写入，等在途任务结束后停止旧 Worker。检查同一用户下的库名、同目录下的文件名和文件夹名是否各自唯一。[迁移 0040](../../migrate/versions/0040_knowledge_publication.py) 遇到重名会停止并提示表和分组字段，确认要保留的名称并改名后再升级。回退前须处理已发布的新代次索引并等待外部清理完成。
+
+执行 `uv run --no-sync alembic upgrade head` 更新表结构，再启动新版 API、Agent Worker 和独立任务进程。Compose 内访问自带 RustFS 时，开发环境使用 `MINIO_ENDPOINT=rustfs:9000`。API 和任务进程必须指向同一个数据库和对象存储。
 
 ```bash
 uv run --no-sync python -m backend.worker.task_worker
 ```
 
-- 上传到 `POST /api/knowledge/bases/{kb_id}/files` 后保存响应的 `task_id`。表单传入 `auto_parse=false` 可只保存原文件。已有任务的文件等待任务结束或取消后再手动操作。
+- 上传到 `POST /api/knowledge/bases/{kb_id}/files` 后保存响应的 `task_id`。表单传入 `auto_parse=false` 可只保存原文件。默认解析完成后需要显式确认入库。
+- 以下路径相对 `/api/knowledge/bases/{kb_id}`。向 `files/{file_id}/parse`、`files/{file_id}/index` 或 `files/{file_id}/extract` 提交 POST 请求时，返回 202 和任务详情。向 `tasks/pending/parse` 或 `tasks/pending/index` 提交 POST 请求可处理登记时未被占用的待办。具体复用条件见[任务与发布边界](decisions/implemented/2026-12-14-knowledge-publication.md)。
+- 从 `GET files/{file_id}/markdown` 取得 `revision`。编辑时向同一路径 PUT 提交 `markdown` 和 `expected_revision`。从原文件重新生成时向 `POST files/{file_id}/reparse` 提交 `expected_revision`。仅允许状态为 `parsed` 或 `indexed` 且无活动任务的文件。收到 409 后重新读取文档和任务状态。成功后需重新入库。
+- 使用内置 `knowledge_search` 时，在 `POST /api/chat/thread` 或 `PATCH /api/chat/thread/{thread_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
-- 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析任务可以由其他进程接管。
+- 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
 - API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/agent/schedules` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
 - `GET /api/agent/schedules` 查看计划，向 `/api/agent/schedules/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据 `last_request_id` 访问 `GET /api/agent/runs/requests/{request_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
 
-将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[定时计划与任务中心测试](../../test/test_task_service.py)和原有批处理测试。
+将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
 
 ```bash
-uv run --no-sync python -m pytest -q test/test_task_service.py test/test_knowledge_workspace.py
+uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge_storage.py test/test_knowledge_workspace.py
 ```
 
 ## Sandbox Service
@@ -177,7 +182,7 @@ uv sync --locked
 bash .github/workflows/scripts/test_backend.sh offline
 ```
 
-[后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 按文件分配集成测试。离线测试通过 [已知失败清单](../../.github/workflows/scripts/known-failures.txt) 暂时排除 [#19](https://github.com/Agent-Multiverse-Lab/agent-stack/issues/19) 中仍待修复的知识库用例，同文件的其他测试继续运行。修复后删除对应条目。真实模型冒烟测试需要单独提供测试账号和模型配置。
+[后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 在离线阶段运行知识库用例，服务集成阶段使用 PostgreSQL 验证领取、发布和清理。真实模型冒烟测试需要单独提供测试账号和模型配置。
 
 集成测试在 Linux 上运行。准备独立的 PostgreSQL 测试库、Redis 测试实例和可访问临时目录的本机 Docker Engine。下面的连接串使用示例凭据和端口。
 

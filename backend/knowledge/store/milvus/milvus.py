@@ -97,6 +97,7 @@ class MilvusKnowledge(BaseKnowledge):
         *,
         collection_name: str,
         file_id: str,
+        generation: str,
         limit: int,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -112,7 +113,7 @@ class MilvusKnowledge(BaseKnowledge):
 
         rows = await self.milvus_client.query(
             collection_name=collection_name,
-            filter=f'file_id == "{file_id}"',
+            filter=f'file_id == "{file_id}" and id like "{generation}:%"',
             output_fields=[
                 "chunk",
                 "chunk_id",

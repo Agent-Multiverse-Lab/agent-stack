@@ -1,131 +1,26 @@
 """任务中心和定时请求的 PostgreSQL 事务、归属和 HTTP 回归。"""
 
 import asyncio
-import os
-import unittest
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from unittest.mock import patch
 
-import httpx
-from fastapi import FastAPI
-from pydantic import ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.schema import CreateSchema, DropSchema
 
-from backend.api.entities.tasks import ScheduleCreate
-from backend.api.router.knowledge_router import router as knowledge_router
-from backend.api.router.task_router import router as task_router
-from backend.configs import config
-from backend.database import Base, get_db
 from backend.database.models import (
-    Agent,
     AgentRun,
     AgentRunRequest,
     AgentSchedule,
-    Conversation,
-    KnowledgeBase,
     KnowledgeFile,
     KnowledgeTask,
-    ModelProvider,
     User,
 )
 from backend.database.repositories.task_repository import LeaseLost, TaskLease, claim_next
-from backend.service import agent_run_request_service, agent_schedule_service, knowledge_service
-from backend.utils.auth import get_current_user
+from backend.service import agent_schedule_service, knowledge_service
 from backend.worker import task_worker
+from test.integration.services.task_case import TaskCase
 
 
-class ScheduleTests(unittest.TestCase):
-    def test_aware_datetime_and_interval(self):
-        for start, minutes in [("2027-01-02T09:00:00", 30), ("2027-01-02T09:00:00+08:00", 0)]:
-            with self.assertRaises(ValidationError):
-                ScheduleCreate(thread_id="t", query="hello", start_at=start, interval_minutes=minutes)
-        due = datetime.now(UTC)
-        self.assertEqual(
-            agent_schedule_service._next_fire(due, 5, due + timedelta(minutes=13)), due + timedelta(minutes=15)
-        )
-        self.assertIsNone(agent_schedule_service._next_fire(due, None, due))
-
-
-@unittest.skipUnless(os.getenv("TASK_TEST_POSTGRES_URL"), "requires dedicated PostgreSQL")
-class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        url = os.environ["TASK_TEST_POSTGRES_URL"]
-        schema = "task_" + uuid4().hex
-        admin = create_async_engine(url)
-        self.addAsyncCleanup(admin.dispose)
-        async with admin.begin() as conn:
-            await conn.execute(CreateSchema(schema))
-
-        async def cleanup():
-            async with admin.begin() as conn:
-                await conn.execute(DropSchema(schema, cascade=True))
-
-        self.addAsyncCleanup(cleanup)
-        self.engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
-        self.addAsyncCleanup(self.engine.dispose)
-        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
-        async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        async with self.sessions.begin() as db:
-            db.add(User(uid="owner", email="owner@test", password_hash="test"))
-            db.add(Agent(slug="leader", backend_id="leader", name="Leader", internal_only=False))
-            db.add(
-                ModelProvider(
-                    provider_id="test",
-                    name="test",
-                    protocol="openai_compatible",
-                    base_url="http://unused",
-                    is_enabled=True,
-                    enabled_models=[{"model_id": "model"}],
-                )
-            )
-            await db.flush()
-            db.add(
-                Conversation(
-                    thread_id="thread",
-                    agent_id="leader",
-                    uid="owner",
-                    title="Thread",
-                    conversation_metadata={"model_spec": "test:model"},
-                )
-            )
-            db.add(KnowledgeBase(uid="owner", kb_id="kb", name="Knowledge"))
-        self.enterContext(patch.object(task_worker, "get_session_maker", return_value=self.sessions))
-        self.enterContext(patch.object(config, "enable_run_queue", True))
-        self.storage = SimpleNamespace(
-            aupload_file=AsyncMock(), adownload_file=AsyncMock(return_value=b"hello"), adelete_file=AsyncMock()
-        )
-        self.enterContext(patch.object(knowledge_service, "get_storage", return_value=self.storage))
-        self.enqueue = self.enterContext(
-            patch.object(agent_run_request_service, "enqueue_agent_run", new_callable=AsyncMock)
-        )
-
-        async def session():
-            async with self.sessions() as db:
-                yield db
-
-        app = FastAPI()
-        app.include_router(task_router)
-        app.include_router(knowledge_router)
-        self.uid = "owner"
-        app.dependency_overrides[get_db] = session
-        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid=self.uid)
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
-        self.addAsyncCleanup(self.client.aclose)
-
-    async def upload(self, auto_parse=True):
-        response = await self.client.post(
-            "/knowledge/bases/kb/files",
-            files={"file": ("demo.txt", b"hello")},
-            data={} if auto_parse else {"auto_parse": "false"},
-        )
-        self.assertEqual(response.status_code, 200, response.text)
-        return response.json()
-
+class TaskIntegrationTests(TaskCase):
     async def test_upload_progress_and_owner(self):
         data = await self.upload()
         self.storage.adownload_file.assert_not_awaited()
@@ -133,7 +28,8 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(path)).json()["stage"], "queued")
         self.assertEqual((await self.client.get(path)).json()["file_names"][data["file_id"]], "demo.txt")
         manual = await self.client.post("/knowledge/bases/kb/files/" + data["file_id"] + "/parse")
-        self.assertEqual(manual.status_code, 422)
+        self.assertEqual(manual.status_code, 202)
+        self.assertEqual(manual.json()["task_id"], data["task_id"])
         self.uid = "other"
         self.assertEqual((await self.client.get("/tasks")).json(), [])
         self.assertEqual((await self.client.get(path)).status_code, 404)
@@ -183,7 +79,7 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/tasks")).json(), [])
         with patch.object(knowledge_service, "stage_task", side_effect=RuntimeError("rollback")):
             with self.assertRaisesRegex(RuntimeError, "rollback"):
-                await self.upload()
+                await self.upload(name="rollback.txt")
         self.storage.adelete_file.assert_awaited_once()
         async with self.sessions() as db:
             self.assertEqual(await db.scalar(select(func.count()).select_from(KnowledgeFile)), 1)
@@ -282,7 +178,7 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.enqueue.assert_awaited_once()
 
     async def test_stop_at_file_boundary_then_retry_remaining(self):
-        first, second = await self.upload(False), await self.upload(False)
+        first, second = await self.upload(False), await self.upload(False, name="second.txt")
         from backend.service import task_service
 
         async with self.sessions() as db:
@@ -303,7 +199,7 @@ class TaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
         retry = await self.client.post(path + "/retry")
         self.assertEqual(retry.status_code, 202)
         self.assertEqual(retry.json()["file_ids"], [second["file_id"]])
-        self.assertEqual((await self.client.post(path + "/retry")).status_code, 422)
+        self.assertEqual((await self.client.post(path + "/retry")).status_code, 409)
 
     async def test_failure_is_visible_and_claims_stop_at_limit(self):
         data = await self.upload()

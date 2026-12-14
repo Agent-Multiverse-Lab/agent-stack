@@ -7,10 +7,8 @@ from fastapi import (
     Depends,
     File,
     Form,
-    HTTPException,
     Query,
     UploadFile,
-    status,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,16 +23,18 @@ from backend.api.entities.knowledge import (
     KnowledgeDeleteRequest,
     KnowledgeEntitySearchRequest,
     KnowledgeEntitySearchResponse,
-    KnowledgeExtractResponse,
     KnowledgeFileChunksResponse,
     KnowledgeFileDeleteResponse,
     KnowledgeFileMarkdownResponse,
     KnowledgeFileResponse,
     KnowledgeGraphResponse,
-    KnowledgeIndexResponse,
+    KnowledgeMarkdownUpdate,
+    KnowledgeRevision,
     KnowledgeSearchRequest,
     KnowledgeUploadResponse,
 )
+from backend.api.entities.tasks import TaskDetail
+from backend.api.router.knowledge_response import respond
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
 from backend.utils.auth import AuthenticatedUser
@@ -49,11 +49,13 @@ async def create_knowledge_base(
     db: AsyncSession = Depends(get_db),
 ):
     """创建当前用户的逻辑知识库。"""
-    knowledge_base = await knowledge_service.create_knowledge_base(
-        db,
-        uid=current_user.uid,
-        name=payload.name,
-        description=payload.description,
+    knowledge_base = await respond(
+        knowledge_service.create_knowledge_base(
+            db,
+            uid=current_user.uid,
+            name=payload.name,
+            description=payload.description,
+        )
     )
     return KnowledgeBaseResponse(
         kb_id=knowledge_base.kb_id,
@@ -91,23 +93,19 @@ async def get_knowledge_base(
     db: AsyncSession = Depends(get_db),
 ):
     """读取当前用户的指定知识库。"""
-    try:
-        knowledge_base = await knowledge_service.get_knowledge_base(
+    knowledge_base = await respond(
+        knowledge_service.get_knowledge_base(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
         )
-        return KnowledgeBaseResponse(
-            kb_id=knowledge_base.kb_id,
-            name=knowledge_base.name,
-            description=knowledge_base.description,
-            status=knowledge_base.status,
-        )
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeBaseResponse(
+        kb_id=knowledge_base.kb_id,
+        name=knowledge_base.name,
+        description=knowledge_base.description,
+        status=knowledge_base.status,
+    )
 
 
 @router.delete("/bases/{kb_id}", response_model=KnowledgeBaseDeleteResponse)
@@ -117,21 +115,14 @@ async def delete_knowledge_base(
     db: AsyncSession = Depends(get_db),
 ):
     """删除知识库及其全部文件、向量与图谱数据。"""
-    try:
-        await task_service.guard_manual_operation(db, current_user.uid, kb_id)
-        result = await knowledge_service.delete_knowledge_base(
+    result = await respond(
+        knowledge_service.delete_knowledge_base(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
         )
-        return KnowledgeBaseDeleteResponse(**result)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeBaseDeleteResponse(**result)
 
 
 @router.get("/bases/{kb_id}/files", response_model=list[KnowledgeFileResponse])
@@ -141,20 +132,14 @@ async def list_knowledge_files(
     db: AsyncSession = Depends(get_db),
 ):
     """列出当前用户知识库中的全部文件。"""
-    try:
-        knowledge_files = await knowledge_service.list_files(
+    knowledge_files = await respond(
+        knowledge_service.list_files(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
         )
-        return [
-            _knowledge_file_response(item) for item in knowledge_files
-        ]
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    )
+    return [_knowledge_file_response(item) for item in knowledge_files]
 
 
 @router.post("/bases/{kb_id}/files", response_model=KnowledgeUploadResponse)
@@ -167,10 +152,10 @@ async def upload_knowledge_file(
     db: AsyncSession = Depends(get_db),
 ):
     """上传后默认交由任务服务解析 Markdown，索引仍需显式确认。"""
-    try:
-        task_id = uuid4().hex if auto_parse else None
-        content = await file.read()
-        knowledge_file = await knowledge_service.upload_file(
+    task_id = uuid4().hex if auto_parse else None
+    content = await file.read()
+    knowledge_file = await respond(
+        knowledge_service.upload_file(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
@@ -180,81 +165,24 @@ async def upload_knowledge_file(
             folder_id=folder_id,
             parse_task_id=task_id,
         )
-        return KnowledgeUploadResponse(**_knowledge_file_response(knowledge_file).model_dump(), task_id=task_id)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeUploadResponse(**_knowledge_file_response(knowledge_file).model_dump(), task_id=task_id)
 
 
-@router.post(
-    "/bases/{kb_id}/files/{file_id}/parse",
-    response_model=KnowledgeFileResponse,
-)
+@router.post("/bases/{kb_id}/files/{file_id}/parse", status_code=202, response_model=TaskDetail)
 async def parse_knowledge_file(
-    kb_id: str,
-    file_id: str,
-    current_user: AuthenticatedUser,
-    db: AsyncSession = Depends(get_db),
+    kb_id: str, file_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)
 ):
-    """解析原文件并保存 Markdown，等待用户确认索引。"""
-    try:
-        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
-        knowledge_file = await knowledge_service.parse_file(
-            db,
-            uid=current_user.uid,
-            kb_id=kb_id,
-            file_id=file_id,
-        )
-        return _knowledge_file_response(knowledge_file)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    """提交后台任务，解析原文件并生成 Markdown。"""
+    return await respond(task_service.create_task(db, current_user.uid, kb_id, "parse", {"file_ids": [file_id]}))
 
 
-@router.post(
-    "/bases/{kb_id}/files/{file_id}/index",
-    response_model=KnowledgeIndexResponse,
-)
+@router.post("/bases/{kb_id}/files/{file_id}/index", status_code=202, response_model=TaskDetail)
 async def index_knowledge_file(
-    kb_id: str,
-    file_id: str,
-    current_user: AuthenticatedUser,
-    db: AsyncSession = Depends(get_db),
-) -> KnowledgeIndexResponse:
-    """确认解析结果后执行分块、向量化和 Milvus 入库。"""
-    try:
-        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
-        result = await knowledge_service.index_file(
-            db,
-            uid=current_user.uid,
-            kb_id=kb_id,
-            file_id=file_id,
-        )
-        return KnowledgeIndexResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    kb_id: str, file_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)
+):
+    """提交后台任务，确认 Markdown 后分块并入库。"""
+    return await respond(task_service.create_task(db, current_user.uid, kb_id, "index", {"file_ids": [file_id]}))
 
 
 @router.delete(
@@ -268,25 +196,15 @@ async def delete_knowledge_file(
     db: AsyncSession = Depends(get_db),
 ):
     """删除知识文件及其解析、索引与图谱数据。"""
-    try:
-        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
-        result = await knowledge_service.delete_file(
+    result = await respond(
+        knowledge_service.delete_file(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
             file_id=file_id,
         )
-        return KnowledgeFileDeleteResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeFileDeleteResponse(**result)
 
 
 @router.get(
@@ -300,19 +218,51 @@ async def get_knowledge_file_markdown(
     db: AsyncSession = Depends(get_db),
 ):
     """读取知识文件已解析的 Markdown 产物。"""
-    try:
-        result = await knowledge_service.get_file_markdown(
+    result = await respond(
+        knowledge_service.get_file_markdown(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
             file_id=file_id,
         )
-        return KnowledgeFileMarkdownResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeFileMarkdownResponse(**result)
+
+
+@router.put("/bases/{kb_id}/files/{file_id}/markdown", response_model=KnowledgeFileMarkdownResponse)
+async def save_markdown(
+    kb_id: str,
+    file_id: str,
+    payload: KnowledgeMarkdownUpdate,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+):
+    """只保存基于当前修订的编辑，重新入库需用户确认。"""
+    return await respond(
+        knowledge_service.save_markdown(
+            db, uid=current_user.uid, kb_id=kb_id, file_id=file_id, **payload.model_dump()
+        )
+    )
+
+
+@router.post("/bases/{kb_id}/files/{file_id}/reparse", status_code=202, response_model=TaskDetail)
+async def reparse_file(
+    kb_id: str,
+    file_id: str,
+    payload: KnowledgeRevision,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+):
+    """按当前修订重新解析原文件。"""
+    return await respond(
+        task_service.create_task(
+            db,
+            current_user.uid,
+            kb_id,
+            "parse",
+            {"file_ids": [file_id], "expected_revision": payload.expected_revision},
+        )
+    )
 
 
 @router.get(
@@ -328,8 +278,8 @@ async def list_knowledge_file_chunks(
     db: AsyncSession = Depends(get_db),
 ):
     """只读列出知识文件已入库的分块。"""
-    try:
-        result = await knowledge_service.list_file_chunks(
+    result = await respond(
+        knowledge_service.list_file_chunks(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
@@ -337,17 +287,8 @@ async def list_knowledge_file_chunks(
             limit=limit,
             offset=offset,
         )
-        return KnowledgeFileChunksResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeFileChunksResponse(**result)
 
 
 @router.post(
@@ -361,8 +302,8 @@ async def search_knowledge_chunks(
     db: AsyncSession = Depends(get_db),
 ):
     """检索知识库分块并返回归一化命中。"""
-    try:
-        result = await knowledge_service.search_chunks(
+    result = await respond(
+        knowledge_service.search_chunks(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
@@ -370,49 +311,18 @@ async def search_knowledge_chunks(
             limit=payload.limit,
             min_score=payload.min_score,
         )
-        return KnowledgeChunkSearchResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeChunkSearchResponse(**result)
 
 
-@router.post(
-    "/bases/{kb_id}/files/{file_id}/extract",
-    response_model=KnowledgeExtractResponse,
-)
+@router.post("/bases/{kb_id}/files/{file_id}/extract", status_code=202, response_model=TaskDetail)
 async def extract_knowledge_file(
-    kb_id: str,
-    file_id: str,
-    current_user: AuthenticatedUser,
-    db: AsyncSession = Depends(get_db),
+    kb_id: str, file_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)
 ):
-    """抽取文件实体关系并写入 Neo4j 与 Milvus 实体集合。"""
-    try:
-        await task_service.guard_manual_operation(db, current_user.uid, kb_id, file_id)
-        result = await knowledge_service.extract_file(
-            db,
-            uid=current_user.uid,
-            kb_id=kb_id,
-            file_id=file_id,
-        )
-        return KnowledgeExtractResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    """提交后台任务，抽取图谱实体和关系。"""
+    return await respond(
+        task_service.create_task(db, current_user.uid, kb_id, "extract", {"file_ids": [file_id]})
+    )
 
 
 @router.get(
@@ -425,18 +335,14 @@ async def get_knowledge_graph(
     db: AsyncSession = Depends(get_db),
 ):
     """读取知识库全量实体与关系图谱。"""
-    try:
-        result = await knowledge_service.get_graph(
+    result = await respond(
+        knowledge_service.get_graph(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
         )
-        return KnowledgeGraphResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeGraphResponse(**result)
 
 
 @router.post(
@@ -450,25 +356,16 @@ async def search_knowledge_entities(
     db: AsyncSession = Depends(get_db),
 ):
     """使用实体向量检索知识库实体。"""
-    try:
-        result = await knowledge_service.search_entities(
+    result = await respond(
+        knowledge_service.search_entities(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
             query=payload.query,
             limit=payload.limit,
         )
-        return KnowledgeEntitySearchResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeEntitySearchResponse(**result)
 
 
 @router.post(
@@ -482,25 +379,16 @@ async def chat_with_knowledge_base(
     db: AsyncSession = Depends(get_db),
 ):
     """基于知识库检索结果同步生成带引用的回答。"""
-    try:
-        result = await knowledge_service.chat(
+    result = await respond(
+        knowledge_service.chat(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
             query=payload.query,
             limit=payload.limit,
         )
-        return KnowledgeChatResponse(**result)
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
+    return KnowledgeChatResponse(**result)
 
 
 @router.post("/{knowledge_type}/search")
@@ -511,8 +399,8 @@ async def search_knowledge_records(
     db: AsyncSession = Depends(get_db),
 ):
     """按知识库绑定模型执行向量检索。"""
-    try:
-        return await knowledge_service.search(
+    return await respond(
+        knowledge_service.search(
             db,
             uid=current_user.uid,
             kb_id=payload.kb_id,
@@ -520,16 +408,7 @@ async def search_knowledge_records(
             limit=payload.limit,
             knowledge_type=knowledge_type,
         )
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
 
 
 @router.delete("/{knowledge_type}/records")
@@ -540,24 +419,15 @@ async def delete_knowledge_records(
     db: AsyncSession = Depends(get_db),
 ):
     """删除绑定知识库中的指定记录。"""
-    try:
-        return await knowledge_service.delete_records(
+    return await respond(
+        knowledge_service.delete_records(
             db,
             uid=current_user.uid,
             kb_id=payload.kb_id,
             record_ids=payload.record_ids,
             knowledge_type=knowledge_type,
         )
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
 
 
 @router.get("/{knowledge_type}/status")
@@ -568,23 +438,14 @@ async def get_knowledge_status(
     db: AsyncSession = Depends(get_db),
 ):
     """读取当前用户绑定知识库的集合状态。"""
-    try:
-        return await knowledge_service.status(
+    return await respond(
+        knowledge_service.status(
             db,
             uid=current_user.uid,
             kb_id=kb_id,
             knowledge_type=knowledge_type,
         )
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+    )
 
 
 def _knowledge_file_response(knowledge_file) -> KnowledgeFileResponse:

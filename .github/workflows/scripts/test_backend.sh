@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 integration=(
+  test/integration/services
   test/test_sandbox_docker.py
   test/test_agent_run_execution_schema.py
   test/test_agent_run_request_dispatch.py
@@ -12,12 +13,11 @@ export TAVILY_API_KEY=offline-test HF_HUB_OFFLINE=1
 
 case "${1:-}" in
   offline)
-    # #19 仅排除清单中的知识库用例，保留同文件内的其他测试。
     export REDIS_URL=redis://127.0.0.1:6379/0
     export COVERAGE_FILE="${RUNNER_TEMP:-.pytest_cache}/.coverage"
     mkdir -p "$(dirname "$COVERAGE_FILE")"
     uv run --no-sync coverage run --source=backend -m pytest -q -rs --tb=short test \
-      "${integration[@]/#/--ignore=}" @.github/workflows/scripts/known-failures.txt
+      "${integration[@]/#/--ignore=}"
     uv run --no-sync coverage report --skip-empty
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       echo "后端离线测试行覆盖率 $(uv run --no-sync coverage report --format=total)%" >> "$GITHUB_STEP_SUMMARY"
