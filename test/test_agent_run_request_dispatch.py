@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session
 
 from backend.api.entities.agent import RejectedAgentRunResponse
 from backend.configs import config
-from backend.database.base import Base
 from backend.database.models import (
     Agent,
     AgentRun,
@@ -43,6 +42,7 @@ from backend.service import (
     agent_run_request_service,
     attachment_service,
 )
+from test.schema import create_test_tables
 
 MIGRATION_PATH = Path(__file__).resolve().parents[1] / "migrate/versions/0028_agent_run_request.py"
 spec = importlib.util.spec_from_file_location("run_request_migration", MIGRATION_PATH)
@@ -74,9 +74,7 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.engine.dispose)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-            Base.metadata.create_all(connection, tables=[
-                model.__table__ for model in (Project, Conversation, Message, ToolCall, AgentRun, AgentRunRequest)
-            ])
+            create_test_tables(connection, Project, Conversation, Message, ToolCall, AgentRun, AgentRunRequest)
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
         self.db.add(Conversation(
@@ -273,12 +271,10 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.dispose)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         async with self.engine.begin() as connection:
-            await connection.run_sync(lambda db: Base.metadata.create_all(db, tables=[
-                model.__table__ for model in (
-                    User, Agent, Project, Conversation, Message, AgentRun, AgentRunExecution,
-                    Attachment, MessageAttachment, ToolCall,
-                )
-            ]))
+            await connection.run_sync(
+                create_test_tables, User, Agent, Project, Conversation, Message, AgentRun, AgentRunExecution,
+                Attachment, MessageAttachment, ToolCall,
+            )
             await connection.run_sync(self.migrate, "upgrade")
             await connection.run_sync(self.migrate_queue, "upgrade")
             await connection.run_sync(self.migrate_model_config, "upgrade")

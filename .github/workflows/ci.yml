@@ -28,6 +28,7 @@ jobs:
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           enable-cache: true
+          save-cache: ${{ github.job == 'backend-quality' }}
       - &install
         name: Install locked Python dependencies
         run: uv sync --locked
@@ -35,7 +36,7 @@ jobs:
         run: uv run --no-sync python -m compileall -q backend
       - name: Lint Python and check sandbox formatting
         run: |
-          uv run --no-sync ruff check backend .github/workflows/scripts \
+          uv run --no-sync ruff check backend .github/workflows/scripts test/schema.py \
             test/test_{repository_guards,entity_schema_boundaries,chunker_*}.py \
             test/test_{sandbox_*,cube_sandbox_backend,composite_backend}.py \
             test/test_agent_run_{execution_schema,request_dispatch,created_by_migration}.py

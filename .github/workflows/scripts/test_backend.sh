@@ -3,10 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 integration=(
+  test/test_sandbox_docker.py
   test/test_agent_run_execution_schema.py
   test/test_agent_run_request_dispatch.py
   test/test_agent_run_created_by_migration.py
-  test/test_sandbox_docker.py
 )
 export TAVILY_API_KEY=offline-test HF_HUB_OFFLINE=1
 

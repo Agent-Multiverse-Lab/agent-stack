@@ -16,8 +16,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import configure_mappers
 
 from backend.database import AgentRunExecution
-from backend.database.base import Base
 from backend.database.models import AgentRun, Conversation, Message, Project, User
+from test.schema import create_test_tables
 
 POSTGRES_URL = os.environ.get("AGENT_STACK_SCHEMA_TEST_POSTGRES_URL")
 MIGRATION_PATH = (
@@ -58,10 +58,7 @@ class RunExecutionSchemaTest(DatabaseTestCase):
     def setUp(self):
         super().setUp()
         configure_mappers()
-        Base.metadata.create_all(self.db, tables=[
-            User.__table__, Project.__table__, Conversation.__table__, Message.__table__,
-            AgentRun.__table__, AgentRunExecution.__table__,
-        ])
+        create_test_tables(self.db, User, Project, Conversation, Message, AgentRun, AgentRunExecution)
         self.run = AgentRun.__table__
         self.execution = AgentRunExecution.__table__
         self.db.execute(User.__table__.insert().values(
