@@ -46,7 +46,7 @@ class MilvusKnowledge(BaseKnowledge):
         if not records:
             return {"upsert_count": 0}
 
-        await self._get_milvus_collection(collection_name, dimension)
+        await self.ensure_chunk_collection(collection_name, dimension)
         rows = [
             self._normalize_record(record, position, file_id)
             for position, record in enumerate(records)
@@ -238,7 +238,7 @@ class MilvusKnowledge(BaseKnowledge):
             db_name=self.milvus_db or "",
         )
 
-    async def _get_milvus_collection(
+    async def ensure_chunk_collection(
         self,
         collection_name: str,
         dimension: int,
@@ -314,7 +314,7 @@ class MilvusKnowledge(BaseKnowledge):
             FieldSchema(
                 name="entity_embeding",
                 dtype=DataType.FLOAT_VECTOR,
-                dimension=dimension,
+                dim=dimension,
                 description="实体稠密向量",
             ),
         ]
@@ -386,7 +386,7 @@ class MilvusKnowledge(BaseKnowledge):
             FieldSchema(
                 name="chunk_embeding",
                 dtype=DataType.FLOAT_VECTOR,
-                dimension=dimension,
+                dim=dimension,
                 description="分块稠密向量",
             ),
         ]
