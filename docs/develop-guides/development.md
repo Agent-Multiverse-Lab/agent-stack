@@ -141,25 +141,40 @@ git diff --check
 
 ## CI 等价检查
 
-GitHub Actions 对 `main` 的 Pull Request 和 push 执行以下核心检查：
+[CI 工作流](../../.github/workflows/ci.yml) 在所有 Pull Request、向 `main` 推送、手动触发和每周一北京时间 04:17 运行。四个任务并行执行。
+
+| 任务 | 验证范围 |
+| --- | --- |
+| Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
+| Backend Tests | 自动发现后端离线测试，包含仓库约束与 Cube 模拟测试。覆盖率仅统计离线测试执行的后端代码行。 |
+| Sandbox Integration | 真实 Docker、PostgreSQL、Redis 和 ARQ。验证 Run 结构迁移、派发、取消、容器复用、终态通知与崩溃巡检。任一测试跳过时检查失败。 |
+| Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
+
+在仓库根目录安装锁定的依赖并运行离线测试。
 
 ```bash
-uv sync --frozen --no-dev
-uv run --no-sync python -m compileall -q backend
-uv run --no-sync ruff check backend .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
-uv run --no-sync python -m unittest discover -s test -p test_repository_guards.py
-uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
-uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
-uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
+uv sync --locked
+bash .github/workflows/scripts/test_backend.sh offline
+```
 
+[后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 按文件分配集成测试。离线测试通过 [已知失败清单](../../.github/workflows/scripts/known-failures.txt) 暂时排除 [#19](https://github.com/Agent-Multiverse-Lab/agent-stack/issues/19) 中仍待修复的知识库用例，同文件的其他测试继续运行。修复后删除对应条目。真实模型冒烟测试需要单独提供测试账号和模型配置。
+
+集成测试在 Linux 上运行。准备独立的 PostgreSQL 测试库、Redis 测试实例和可访问临时目录的本机 Docker Engine。下面的连接串使用示例凭据和端口。
+
+```bash
+docker pull python:3.13-slim
+export SANDBOX_TEST_POSTGRES_URL='postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:5432/postgres'
+export SANDBOX_TEST_REDIS_URL='redis://127.0.0.1:6379/0'
+bash .github/workflows/scripts/test_backend.sh integration
+```
+
+前端检查在 `frontend/` 下运行。
+
+```bash
 cd frontend
 npm ci
 npm run lint
 npm run test:lint
 npm test
 npm run build
-cd ..
-git diff --check
 ```
-
-具体检查以 [CI 工作流](../../.github/workflows/ci.yml) 为准。以上包括源码检查、组件回归、前端测试与构建；数据库并发、外部服务与部署行为需要单独验证。

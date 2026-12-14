@@ -2,21 +2,64 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 20 * * 0'  # 北京时间周一 04:17
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: Backend
+  backend-quality:
+    name: Backend Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - &setup-uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+      - &install
+        name: Install locked Python dependencies
+        run: uv sync --locked
+      - name: Compile Python sources
+        run: uv run --no-sync python -m compileall -q backend
+      - name: Lint Python and check sandbox formatting
+        run: |
+          uv run --no-sync ruff check backend .github/workflows/scripts \
+            test/test_{repository_guards,entity_schema_boundaries,chunker_*}.py \
+            test/test_{sandbox_*,cube_sandbox_backend,composite_backend}.py \
+            test/test_agent_run_{execution_schema,request_dispatch,created_by_migration}.py
+          uv run --no-sync ruff format --check backend/sandbox backend/workspace
+      - name: Check sandbox, workspace and lease types
+        run: uv run --no-sync ty check backend/sandbox backend/workspace backend/worker/lease.py
+      - name: Check patch whitespace
+        run: git diff --check HEAD^ HEAD
+
+  backend-tests:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - *setup-uv
+      - *install
+      - name: Test offline backend and report line coverage
+        run: bash .github/workflows/scripts/test_backend.sh offline
+
+  sandbox-integration:
+    name: Sandbox Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -25,38 +68,27 @@ jobs:
         ports:
           - 5432/tcp
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          enable-cache: true
-      - name: Install dependencies
-        run: uv sync --frozen --no-dev
-      - name: Compile Python sources
-        run: uv run --no-sync python -m compileall -q backend
-      - name: Lint Python sources
-        run: uv run --no-sync ruff check backend .github/workflows/scripts/check_repository.py test/test_repository_guards.py test/test_chunker_invariants.py test/test_chunker_outline.py
-      - name: Check repository contracts
-        run: |
-          uv run --no-sync python -m unittest discover -s test -p test_repository_guards.py
-          uv run --no-sync python -m unittest discover -s test -p test_entity_schema_boundaries.py
-          uv run --no-sync python -m unittest discover -s test -p test_chunker_invariants.py
-          uv run --no-sync python -m unittest discover -s test -p test_chunker_outline.py
-      - name: Test Docker sandbox lifecycle
+      - *setup-uv
+      - *install
+      - name: Test Docker, PostgreSQL and the Redis/ARQ queue
         env:
-          RUN_DOCKER_SANDBOX_TEST: '1'
           SANDBOX_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          SANDBOX_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
         run: |
           docker pull python:3.13-slim
-          uv run --no-sync python -m unittest discover -s test -p test_sandbox_docker.py
-      - name: Check patch whitespace
-        run: git diff --check HEAD^ HEAD
+          bash .github/workflows/scripts/test_backend.sh integration
 
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
