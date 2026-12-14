@@ -72,6 +72,31 @@ RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m unittest discover -s test -
 将 `SANDBOX_RUNNER_SECRET` 的原值移至 `SANDBOX_SERVICE_SECRET`。生产环境使用对应的
 `--env-file` 和 `-f` 参数。升级无需清空数据卷或迁移工作区文件。
 
+## Skill 安装与运行验证
+
+已有数据库升级时，先备份并执行 `uv run --no-sync alembic upgrade head`，检查迁移链包含 `0039_skill_installation`。
+升级 API、Agent Worker 和 Sandbox Service 时使用相同版本。API 和 Worker 需要共享可写的
+`SAVE_DIR/skill-views`。原有的 `SAVE_DIR/skills` 继续保存只读内置包。源码部署和 Compose 均需确保共享盘支持文件锁与目录重命名。
+已有 Skill 记录不自动分配给 Agent。请先核对其正文符合包格式，再设置关联。
+
+1. 将下面内容保存为 `SKILL.md`。带附件时上传 ZIP，其中只包含一个技能目录，正文和附件都放在该目录下。
+2. 在设置的技能页导入文件，核对正文并选择主智能体或子智能体。确认后刷新页面，检查分配结果。
+3. 在主智能体的输入框键入 `@`，选择已分配的技能。发出请求，检查模型读取 `/skill/data-check/SKILL.md` 的工具调用。
+4. 停用技能，再在同一会话发送新问题。确认候选和只读文件均已撤下。历史消息可能保留先前的读取结果。
+
+```markdown
+---
+name: data-check
+description: 检查表格列名与缺失值
+---
+先列出表头，再按列统计缺失值并说明统计口径。
+```
+
+上传包最多 8 MiB，解压后最多 8 MiB 和 128 个文件，正文最多 256 KiB。脚本由用户审阅后再决定是否交给沙箱执行。
+共享安装需要 `ADMIN_EMAILS` 中的管理员。读取和修改统一通过 [Skill 路由](../../backend/api/router/skill_router.py)。
+更新请求把读取到的 `revision` 作为 `expected_revision` 提交，删除使用同名查询参数。收到 409 时重新读取并核对差异。
+发布与撤权时序见 [Skill 安装、授权与 Agent 读取](decisions/implemented/2026-12-14-agent-skills.md)。
+
 ## 网页搜索
 
 `web_search` 使用 Tavily，读取 `.env` 中的 `TAVILY_API_KEY`，每次返回最多 5 条搜索结果。

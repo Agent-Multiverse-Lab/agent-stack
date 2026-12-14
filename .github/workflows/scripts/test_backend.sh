@@ -7,6 +7,7 @@ integration=(
   test/test_agent_run_execution_schema.py
   test/test_agent_run_request_dispatch.py
   test/test_agent_run_created_by_migration.py
+  test/integration/test_skill_postgres.py
 )
 export TAVILY_API_KEY=offline-test HF_HUB_OFFLINE=1
 

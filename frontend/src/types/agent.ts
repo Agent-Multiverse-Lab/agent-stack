@@ -9,6 +9,7 @@ export interface AgentContext {
   tools: unknown[]
   mcps: string[]
   skill_root: string | null
+  skills: string[]
 }
 
 export interface Agent {

@@ -45,6 +45,7 @@ from backend.service.agent_run_request_queue_service import get_thread_queue_sta
 from backend.service.input_message_service import AgentInputMsg
 from backend.service.langfuse_service import with_langfuse_config
 from backend.service.model_message_audit_service import ModelMessageAuditCollector
+from backend.service.skill_service import SkillService
 from backend.service.tool_message_audit_service import ToolMessageAuditCollector
 from backend.storage import get_storage
 from backend.storage.minio import ATTACHMENT_BUCKET_NAME
@@ -656,6 +657,20 @@ async def _build_agent_runtime(
     agent_instance = agent_class()
 
     return agent_record, agent_instance, model_spec
+
+
+async def _agent_run_defaults(
+    db: AsyncSession, agent_item: Agent, uid: str, thread_id: str
+) -> dict[str, Any]:
+    """新 Run 和恢复 Run 共用同一套授权与只读目录装配逻辑。"""
+    defaults = agent_item.agent_config or {}
+    root = await SkillService(db).prepare_for_run(
+        uid=str(uid),
+        thread_id=thread_id,
+        agent_slug=str(agent_item.slug),
+        builtin_root=defaults.get("skill_root"),
+    )
+    return {**defaults, "skill_root": root}
 
 
 async def _build_agent_runtime_context(
@@ -1605,13 +1620,14 @@ async def stream_agent_response(
             uid=current_user.uid,
             agent_item=agent_item,
         )
+        defaults = await _agent_run_defaults(session, agent_item, str(current_user.uid), thread_id)
     agent_runtime_context = await _build_agent_runtime_context(
         uid=current_user.uid,  # ty:ignore[invalid-argument-type]
         run_id=run_id,
         thread_id=thread_id,
         request_id=runtime_metadata["request_id"],
         model_spec=model_spec,
-        defaults=agent_item.agent_config,
+        defaults=defaults,
         created_by_run_id=runtime_metadata.get("created_by_run_id"),
     )
     agent_context = agent_instance.agent_context()
@@ -1818,6 +1834,7 @@ async def resume_agent_response(
                 run_type="resume",
                 model_spec=runtime_metadata["model_spec"],
             )
+            defaults = await _agent_run_defaults(session, agent_item, str(current_user.uid), thread_id)
         model_audit = _build_model_message_audit_collector(
             runtime_metadata,
             thread_id=thread_id,
@@ -1832,7 +1849,7 @@ async def resume_agent_response(
             thread_id=thread_id,
             request_id=runtime_metadata["request_id"],
             model_spec=model_spec,
-            defaults=agent_item.agent_config,
+            defaults=defaults,
         )
         agent_context = agent_instance.agent_context()
         agent_context.update_context(agent_runtime_context)

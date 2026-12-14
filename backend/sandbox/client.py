@@ -20,7 +20,7 @@ from backend.sandbox.transport import (
     run_owner,
     serialize,
 )
-from backend.workspace.paths import workspace_paths
+from backend.workspace.paths import is_skill_view, workspace_paths
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ async def execute(context, command: str, timeout: int | None) -> dict:
     if not command.strip() or (timeout is not None and timeout <= 0):
         raise ValueError("Invalid command or timeout")
     _, skills = workspace_paths(context.uid, context.thread_id, context.skill_root)
+    projected = is_skill_view(skills, context.uid)
     command_id = uuid4().hex
     request = ExecutionRequest(
         command_id=command_id,
@@ -57,7 +58,8 @@ async def execute(context, command: str, timeout: int | None) -> dict:
         thread_id=context.thread_id,
         command=command,
         timeout=min(timeout or config.sandbox_execute_timeout_seconds, config.sandbox_execute_timeout_seconds),
-        skill_dir=skills.relative_to(Path(config.save_dir).resolve() / "skills").as_posix(),
+        skill_dir=skills.name if projected else skills.relative_to(Path(config.save_dir).resolve() / "skills").as_posix(),
+        skill_view=projected,
     )
     payload = codec().encrypt(request.model_dump_json().encode())
     queue = config.sandbox_queue_name

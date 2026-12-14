@@ -4,10 +4,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.base_context import BaseContext
 from backend.api.entities.agent import AgentContext
+from backend.database.models import User
 from backend.database.repositories import AgentRepository
+from backend.service.skill_service import SkillService
 
 
-async def get_agent_context(db: AsyncSession, agent_id: str) -> AgentContext | None:
+async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> AgentContext | None:
     """用数据库配置覆盖 BaseContext 默认值，返回详情所需的配置字段。"""
     stored = await AgentRepository(db).get_agent_config(agent_id)
     if stored is None:
@@ -16,7 +18,7 @@ async def get_agent_context(db: AsyncSession, agent_id: str) -> AgentContext | N
     values = {
         key: stored.get(key, getattr(defaults, key))
         for key in AgentContext.model_fields
-        if key not in {"model", "provider_id"}
+        if key not in {"model", "provider_id", "skill_root", "skills"}
     }
     model_spec = stored.get("model_spec")
     values["provider_id"], values["model"] = (
@@ -24,8 +26,9 @@ async def get_agent_context(db: AsyncSession, agent_id: str) -> AgentContext | N
         if model_spec
         else (defaults.provider_id, defaults.model)
     )
-    if values["skill_root"] is not None:
-        values["skill_root"] = str(values["skill_root"])
+    skills = await SkillService(db).list_skills(user, accessible=True, agent_slug=agent_id)
+    values["skills"] = [skill.slug for skill in skills]
+    values["skill_root"] = "/skill"
     return AgentContext(**values)
 
 

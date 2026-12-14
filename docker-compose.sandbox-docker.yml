@@ -3,6 +3,7 @@
 x-docker-volumes: &docker-volumes
   - &workspaces ${SANDBOX_DOCKER_HOST_SAVE_DIR:-${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}}/workspaces:/app/save/workspaces
   - &skills ${SANDBOX_DOCKER_HOST_SAVE_DIR:-${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}}/skills:/app/save/skills:ro
+  - &skill-views ${SANDBOX_DOCKER_HOST_SAVE_DIR:-${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}}/skill-views:/app/save/skill-views
 
 services:
   api:
@@ -22,6 +23,7 @@ services:
     volumes:
       - *workspaces
       - *skills
+      - *skill-views
       - type: bind
         source: ${SANDBOX_DOCKER_SOCKET:-/var/run/docker.sock}
         target: /var/run/docker.sock

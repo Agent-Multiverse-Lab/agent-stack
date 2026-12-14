@@ -57,7 +57,7 @@ async def read_agent_context(
     db: AsyncSession = Depends(get_db),
 ) -> AgentContext:
     """读取已认证用户查看的 Agent 基础配置。"""
-    context = await agent_service.get_agent_context(db, agent_id)
+    context = await agent_service.get_agent_context(db, agent_id, current_user)
     if context is None:
         raise HTTPException(status_code=404, detail="Agent 不存在")
     return context

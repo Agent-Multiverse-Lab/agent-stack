@@ -1,5 +1,4 @@
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
-from deepagents.middleware.skills import SkillsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     ModelRetryMiddleware,
@@ -23,6 +22,7 @@ from backend.agents.buildin.leader.prompt import TODO_MIDDLEWARE_SYSTEM_PROMPT, 
 from backend.agents.buildin.leader.tools import ask_user, calculator
 from backend.agents.middlewares.memory_middleware import create_memory_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
+from backend.agents.middlewares.skill_middleware import SkillsMiddleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.subagent_middlware import create_subagent_middleware
 from backend.agents.middlewares.summary_middleware import (
@@ -58,7 +58,7 @@ class LeaderAgent(BaseAgent):
             ),
             SkillsMiddleware(
                 backend=backend,
-                sources=[(ROUTE_SKILL, "Shared")],
+                sources=[(ROUTE_SKILL, "Agent")],
             ),
             create_memory_middleware(),
             *([delegation] if delegation is not None else []),

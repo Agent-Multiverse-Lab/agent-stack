@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from backend.api.router.agent_router import agent_router
 from backend.utils.auth import get_current_user
 from backend.database import get_db
-from backend.database.models import Agent
+from backend.database.models import Agent, Skill, SkillAgent
 from backend.database.repositories.agent_repository import AgentRepository
 
 
@@ -36,7 +36,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         self.engine = engine
-        Agent.__table__.create(engine)
+        for table in (Agent, Skill, SkillAgent):
+            table.__table__.create(engine)
         session = Session(engine)
         self.addCleanup(session.close)
         self.db = SessionAdapter(session)
@@ -149,6 +150,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["summary_keep_messages"], 10)
         self.assertEqual(context["summary_tool_result_token_limit"], 300)
         self.assertEqual(context["mcps"], ["documents"])
+        self.assertEqual(context["skill_root"], "/skill")
+        self.assertEqual(context["skills"], [])
         self.assertTrue({"uid", "thread_id", "run_id", "request_id"}.isdisjoint(context))
         app = self.create_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:

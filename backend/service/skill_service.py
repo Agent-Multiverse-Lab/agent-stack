@@ -1,31 +1,245 @@
-from dataclasses import dataclass, field
+"""Skill 安装、授权、修订校验及 Run 解析。"""
+
+import asyncio
+import base64
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.api.entities.skill import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
+from backend.configs import config
+from backend.database.models import Skill, SkillInstallDraft, User
+from backend.database.repositories.skill_repository import SkillRepository
+from backend.service import skill_projection
+from backend.service.skill_package import MAX_BYTES, SkillPackage
+from backend.utils.auth import is_admin_user
 
 
-@dataclass(frozen=True)
-class SkillDescriptor:
-    name: str
-    description: str = ""
-    path: Path | None = None
-    metadata: dict[str, str] = field(default_factory=dict)
-    enabled: bool = True
+class SkillConflict(Exception):
+    """已有同名安装或持有的修订已失效。"""
+
+
+class ExpiredDraft(Exception):
+    """安装草稿已超过有效期。"""
+
+
+def _can_read(skill: Skill, uid: str) -> bool:
+    if skill.visibility == "private":
+        return uid == skill.uid
+    allowed = skill.share_config.get("allowed_uids")
+    return skill.visibility == "shared" and (allowed is None or uid in allowed)
+
+
+def _can_manage(skill: Skill, user: User) -> bool:
+    if skill.visibility == "private":
+        return skill.uid == str(user.uid)
+    return skill.visibility == "shared" and is_admin_user(user)
+
+
+def _summary(skill: Skill, user: User) -> SkillSummary:
+    return SkillSummary(
+        slug=skill.slug,
+        name=skill.name,
+        description=skill.description,
+        visibility=skill.visibility,
+        source_type=skill.source_type,
+        enabled=skill.enabled,
+        version=skill.version,
+        content_hash=skill.content_hash,
+        revision=skill.revision,
+        updated_at=skill.updated_at,
+        agent_slugs=[str(a.slug) for a in skill.agents],
+        can_manage=_can_manage(skill, user),
+    )
+
+
+def _detail(skill: Skill, user: User) -> SkillDetail:
+    summary = _summary(skill, user)
+    return SkillDetail(
+        **summary.model_dump(),
+        content=skill.instruction,
+        files=sorted(skill.skill_assets),
+        allowed_uids=skill.share_config.get("allowed_uids") if summary.can_manage else None,
+    )
+
+
+def _set_package(skill: Skill, package: SkillPackage) -> None:
+    if skill.slug != package.slug:
+        raise ValueError("已安装 Skill 的 name 不能修改")
+    skill.name = package.slug
+    skill.description = package.description
+    skill.instruction = package.content
+    skill.skill_assets = package.assets
+    skill.version = package.version
+    skill.content_hash = package.content_hash
+
+
+def _set_sharing(skill: Skill, allowed: list[str] | None) -> None:
+    if allowed is not None and skill.visibility != "shared":
+        raise ValueError("个人 Skill 不支持授权")
+    skill.share_config = {"allowed_uids": sorted(set(allowed))} if allowed is not None else {}
 
 
 class SkillService:
-    """Skill 服务提供skill的增删查
-    """
+    def __init__(self, db: AsyncSession):
+        self.db = db
+        self.repo = SkillRepository(db)
 
-    def __init__(self) -> None:
-        self._skills: dict[str, SkillDescriptor] = {}
+    async def list_skills(
+        self, user: User, *, accessible: bool = False, agent_slug: str | None = None
+    ) -> list[SkillSummary]:
+        rows = await self.repo.list_for_user(str(user.uid), agent_slug=agent_slug)
+        return [
+            _summary(row, user)
+            for row in rows
+            if (row.enabled and _can_read(row, str(user.uid))) or (not accessible and _can_manage(row, user))
+        ]
 
-    def register_skill(self, skill: SkillDescriptor) -> None:
-        self._skills[skill.name] = skill
+    async def prepare(self, user: User, filename: str, data: bytes) -> SkillDraft:
+        package = await asyncio.to_thread(SkillPackage.upload, filename, data)
+        now = datetime.now(UTC)
+        await self.repo.expire_drafts(now)
+        draft = SkillInstallDraft(
+            uid=str(user.uid),
+            instruction=package.content,
+            skill_assets=package.assets,
+            expires_at=now + timedelta(hours=1),
+        )
+        self.db.add(draft)
+        await self.db.flush()
+        result = SkillDraft(
+            id=draft.id,
+            slug=package.slug,
+            description=package.description,
+            version=package.version,
+            content_hash=package.content_hash,
+            content=package.content,
+            files=sorted(package.assets),
+            expires_at=draft.expires_at,
+        )
+        await self.db.commit()
+        return result
 
-    def get_skill(self, name: str) -> SkillDescriptor | None:
-        return self._skills.get(name)
+    async def install(self, user: User, draft_id: str, options: SkillInstall, *, shared: bool) -> SkillDetail:
+        if shared and not is_admin_user(user):
+            raise PermissionError("只有管理员可以安装共享 Skill")
+        draft = await self.repo.draft(str(user.uid), draft_id)
+        if draft is None:
+            raise LookupError("安装草稿不存在")
+        if draft.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC):
+            raise ExpiredDraft("安装草稿已过期，请重新上传")
+        package = await asyncio.to_thread(SkillPackage.parse, draft.instruction, draft.skill_assets)
+        if (Path(config.save_dir) / "skills" / package.slug / "SKILL.md").exists():
+            raise SkillConflict("与内置 Skill 同名")
+        skill = Skill(
+            slug=package.slug,
+            uid=str(user.uid),
+            visibility="shared" if shared else "private",
+            created_by=str(user.uid),
+            updated_by=str(user.uid),
+            enabled=options.enabled,
+            agents=await self.repo.agents(options.agent_slugs),
+        )
+        _set_package(skill, package)
+        _set_sharing(skill, options.allowed_uids)
+        self.db.add(skill)
+        await self.db.delete(draft)
+        try:
+            await self.db.flush()
+            result = _detail(skill, user)
+            await self.db.commit()
+        except IntegrityError as exc:
+            await self.db.rollback()
+            if getattr(exc.orig, "sqlstate", None) != "23505" and "UNIQUE constraint failed: skill.slug" not in str(
+                exc.orig
+            ):
+                raise
+            raise SkillConflict("Skill 名称已被使用，请修改 name 后重新上传") from exc
+        return result
 
-    def list_skills(self, *, enabled_only: bool = True) -> list[SkillDescriptor]:
-        skills = self._skills.values()
-        if enabled_only:
-            skills = [skill for skill in skills if skill.enabled]
-        return sorted(skills, key=lambda skill: skill.name)
+    async def _get(self, user: User, slug: str, *, expected_revision: str | None = None) -> Skill:
+        write = expected_revision is not None
+        row = await self.repo.get(slug, write=write)
+        if not row or not (_can_manage(row, user) or (row.enabled and _can_read(row, str(user.uid)))):
+            raise LookupError("Skill 不存在")
+        if write:
+            if not _can_manage(row, user) or row.source_type == "builtin":
+                raise PermissionError("无权修改此 Skill")
+            if row.revision != expected_revision:
+                raise SkillConflict("Skill 已变化，请重新加载后再操作")
+        return row
+
+    async def detail(self, user: User, slug: str) -> SkillDetail:
+        return _detail(await self._get(user, slug), user)
+
+    async def package(self, user: User, slug: str) -> SkillPackage:
+        row = await self._get(user, slug)
+        return await asyncio.to_thread(SkillPackage.parse, row.instruction, row.skill_assets)
+
+    async def update(self, user: User, slug: str, patch: SkillPatch) -> SkillDetail:
+        fields = patch.model_fields_set - {"expected_revision"}
+        if not fields or any(getattr(patch, f) is None for f in fields - {"allowed_uids"}):
+            raise ValueError("请提供有效的更新字段")
+        row = await self._get(user, slug, expected_revision=patch.expected_revision)
+        if patch.agent_slugs is not None:
+            row.agents = await self.repo.agents(patch.agent_slugs)
+        if patch.enabled is not None:
+            row.enabled = patch.enabled
+        if "allowed_uids" in fields:
+            _set_sharing(row, patch.allowed_uids)
+        # 旧表没有内容摘要。首次关联前验证原包并补齐摘要，避免到 Run 时才发现不可读。
+        if "content" in fields or "files" in fields or (patch.agent_slugs and not row.content_hash):
+            if sum(len(value.encode()) for value in (patch.files or {}).values() if value) > MAX_BYTES:
+                raise ValueError("Skill 内容超过 8 MiB")
+            assets = dict(row.skill_assets)
+            for path, content in (patch.files or {}).items():
+                if content is None:
+                    if path not in assets:
+                        raise LookupError("文件不存在")
+                    del assets[path]
+                else:
+                    assets[path] = base64.b64encode(content.encode()).decode("ascii")
+            content = patch.content if patch.content is not None else row.instruction
+            _set_package(row, await asyncio.to_thread(SkillPackage.parse, content, assets))
+        row.updated_by = str(user.uid)
+        row.revision = uuid4().hex
+        await self.db.flush()
+        await self.db.refresh(row, ["updated_at"])
+        if fields & {"agent_slugs", "enabled", "allowed_uids"}:
+            await self._invalidate(row, retain_access=True)
+        result = _detail(row, user)
+        await self.db.commit()
+        return result
+
+    async def _invalidate(self, row: Skill, *, retain_access: bool = False):
+        retained = {str(a.slug) for a in row.agents} if retain_access and row.enabled else set()
+        await skill_projection.finish_io(
+            skill_projection.invalidate,
+            row.slug,
+            row.uid if row.visibility == "private" else None,
+            retained,
+            row.share_config.get("allowed_uids"),
+        )
+
+    async def delete(self, user: User, slug: str, expected_revision: str) -> None:
+        row = await self._get(user, slug, expected_revision=expected_revision)
+        await self._invalidate(row)
+        await self.db.delete(row)
+        await self.db.commit()
+
+    async def prepare_for_run(
+        self, *, uid: str, thread_id: str, agent_slug: str, builtin_root: str | None = None
+    ) -> str:
+        """在短事务中读取并发布，持有共享行锁直至文件操作完成。"""
+        await self.repo.lock_view(uid, agent_slug)
+        rows = await self.repo.list_for_user(uid, agent_slug=agent_slug, runtime=True)
+        allowed = [row for row in rows if _can_read(row, uid) and agent_slug in {str(a.slug) for a in row.agents}]
+        cached = await asyncio.to_thread(skill_projection.cached_revisions, uid, thread_id, agent_slug)
+        packages = await self.repo.load_packages([s.id for s in allowed if cached.get(s.slug) != s.revision])
+        versions = {s.slug: (s.revision, s.content_hash) for s in allowed}
+        return await skill_projection.finish_io(
+            skill_projection.publish, uid, thread_id, agent_slug, builtin_root, versions, packages
+        )

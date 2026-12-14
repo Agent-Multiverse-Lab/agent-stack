@@ -8,11 +8,12 @@
 - **Redis / Redis Stream / ARQ**：仅作运行时通道与可重建缓存（ARQ 队列、取消信号、append-only 事件流、已启用脱敏模型目录缓存），不承接状态真相。
 - **RustFS / Milvus / Neo4j**：RustFS 存原始上传文件与解析产物；Milvus 存知识分块与实体向量；Neo4j 存知识图谱节点与关系。
 - **Workspace** 按用户持久保存文件。API 和 Agent 文件工具直接读写同一目录，文件生命周期独立于 Run 和 VM。
-- **Sandbox Service** 通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。Cube 按用户复用 MicroVM。Docker 为首次执行命令的 Run 创建容器，用容器名和标签关联 Run。Run 进入终态后，沙箱服务通过回收通知或后台巡检删除容器。API 和 Agent Worker 无需访问 Docker Socket。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
+- **Sandbox Service** 通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。Cube 按用户和挂载的 Agent 技能视图复用 MicroVM。Docker 为首次执行命令的 Run 创建容器，用容器名和标签关联 Run。Run 进入终态后，沙箱服务通过回收通知或后台巡检删除容器。API 和 Agent Worker 无需访问 Docker Socket。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
 
 ## 核心域不变量
 
 - **Agent**：`LeaderAgent` 统一编排工具与子代理；子角色复用共享子代理执行图，经由 Run 系统委派与追踪，不直接读写业务数据库或队列。
+- **Skill** 的内容、授权和 Agent 关联保存在 PostgreSQL。Worker 为当前用户和角色准备只读 `/skill`，文件工具和命令沙箱使用同一份内容。详见 [Skill 安装、授权与 Agent 读取](docs/develop-guides/decisions/implemented/2026-12-14-agent-skills.md)。
 - **Run**：长耗时执行由独立 ARQ Worker 异步消费；同一时刻一个 Run 仅由单一有效租约 Worker 执行，终态单向收敛（`completed` / `failed` / `cancelled` / `interrupted`）。队列与 `steer` / `reject` / Request SSE 边界见 [请求分发与等待队列生命周期](docs/develop-guides/decisions/implemented/2026-11-29-request-dispatch-lifecycle.md)。
 - **Model**：显式使用 `provider_id:model_id` 选型并校验可用性，**不做静默降级**；请求接收时冻结运行配置快照供 Run 消费，详见 [请求配置与模型标识边界](docs/develop-guides/decisions/implemented/2026-11-27-request-model-config.md)。 密钥优先使用明文，内置供应商可回退到固定部署配置，取值规则见[供应商密钥来源](docs/develop-guides/decisions/implemented/2026-12-01-provider-api-key-env.md)。
 - **Knowledge**：每个知识库显式绑定 Embedding 模型与维度；聊天附件与知识库文件分属独立边界。

@@ -1,3 +1,7 @@
+from datetime import datetime
+from typing import Literal
+from uuid import uuid4
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -15,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.base import Base
 
@@ -433,22 +437,45 @@ class Agent(Base):
 class Skill(Base):
     __tablename__ = "skill"
 
-    id = Column(Integer, primary_key=True, autoincrement=True, comment="技能ID")
-    uid = Column(String(64), ForeignKey("user.uid", ondelete="SET NULL"), nullable=True, comment="创建用户ID")
-    slug = Column(String(128), unique=True, index=True, nullable=False, comment="URL 友好的稳定标识")
-    name = Column(String(128), nullable=False, comment="技能名称")
-    skill_type = Column(String(32), nullable=False, default="general", comment="技能类型")
-    description = Column(Text, nullable=False, default="", comment="技能描述")
-    instruction = Column(Text, nullable=False, default="", comment="技能说明")
-    skill_assets = Column(JSON, nullable=False, default=dict, comment="示例、规则、模板等技能资产")
-    visibility = Column(String(16), nullable=False, default="private", comment="可见范围")
-    enabled = Column(Boolean, nullable=False, default=True, comment="是否启用")
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
-    created_by = Column(String(64), nullable=True, comment="skill创建记录")
-    updated_by = Column(String(64), nullable=True, comment="skill修改记录")
-        
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="技能ID")
+    uid: Mapped[str | None] = mapped_column(String(64), ForeignKey("user.uid", ondelete="SET NULL"), nullable=True, comment="创建用户ID")
+    slug: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False, comment="URL 友好的稳定标识")
+    name: Mapped[str] = mapped_column(String(128), nullable=False, comment="技能名称")
+    skill_type: Mapped[str] = mapped_column(String(32), nullable=False, default="general", comment="技能类型")
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="技能描述")
+    instruction: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="技能说明")
+    skill_assets: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict, comment="示例、规则、模板等技能资产")
+    visibility: Mapped[Literal["private", "shared"]] = mapped_column(String(16), nullable=False, default="private", comment="private 个人，shared 共享")
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="upload", server_default="upload")
+    version: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="包声明的版本")
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="完整文件树 SHA256")
+    revision: Mapped[str] = mapped_column(String(32), nullable=False, default=lambda: uuid4().hex, comment="写入校验令牌")
+    share_config: Mapped[dict[str, list[str]]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}", comment="共享读取用户范围")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="是否启用")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="skill创建记录")
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="skill修改记录")
+
     user = relationship("User")
+    agents: Mapped[list[Agent]] = relationship("Agent", secondary="skill_agent", order_by="Agent.slug", lazy="raise")
+
+
+class SkillAgent(Base):
+    __tablename__ = "skill_agent"
+
+    skill_id: Mapped[int] = mapped_column(Integer, ForeignKey("skill.id", ondelete="CASCADE"), primary_key=True)
+    agent_id: Mapped[int] = mapped_column(Integer, ForeignKey("agent.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class SkillInstallDraft(Base):
+    __tablename__ = "skill_install_draft"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    uid: Mapped[str] = mapped_column(String(64), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
+    instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_assets: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class Attachment(Base):

@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import i18n from "@/i18n";
 import { SettingsExtensions } from "./SettingsExtensions";
-import { Skill } from "./settings-extensions/Skill";
 import { Mcp } from "./settings-extensions/Mcp";
 import type { ExtensionKind } from "./settings-extensions/extension-preview-data";
 import { installBrowserStubs } from "@/test/browserStubs";
@@ -340,9 +339,9 @@ it("preserves edits on both MCP tabs and reveals the tab containing an invalid f
   expect((within(reopened).getByRole("textbox", { name: "Server address" }) as HTMLInputElement).value).toBe("https://mcp.example.invalid/changed");
 });
 
-it.each(["skills", "mcp"] as const)("provides the %s section through its named list component", (kind) => {
-  render(kind === "skills" ? <Skill /> : <Mcp />);
+it("provides the MCP section through its named list component", () => {
+  render(<Mcp />);
   expect(screen.getByText("Management unavailable")).toBeTruthy();
   enterPreview();
-  expect(within(screen.getByRole("list", { name: kind === "skills" ? "Example skills" : "Example MCP services" })).getAllByRole("listitem")).toHaveLength(3);
+  expect(within(screen.getByRole("list", { name: "Example MCP services" })).getAllByRole("listitem")).toHaveLength(3);
 });

@@ -107,16 +107,16 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
             </div>
           )}
         </div>
-        <Field>
-          <FieldLabel htmlFor={`${id}-skills`}>{t("Skill directory")}</FieldLabel>
-          <Input
-            id={`${id}-skills`}
-            value={configuration.skill_root ?? ""}
-            readOnly
-            placeholder={empty}
-            className="h-8 bg-muted/30 font-mono text-xs"
-          />
-        </Field>
+        <div className="space-y-1.5">
+          <p className="text-xs text-muted-foreground">{t("Assigned skills")}</p>
+          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+            {configuration.skills.length ? configuration.skills.map((slug) => (
+              <Badge key={slug} variant="secondary" className="rounded-md font-mono text-[11px] font-normal">
+                {slug}
+              </Badge>
+            )) : <span className="text-xs text-muted-foreground">{empty}</span>}
+          </div>
+        </div>
         <div className="space-y-1.5">
           <p className="text-xs text-muted-foreground">{t("MCP servers")}</p>
           <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">

@@ -14,14 +14,16 @@ type Filter = "all" | "enabled" | "disabled";
 interface Selection { item: ExtensionPreview; isNew: boolean; session: number }
 
 /** Each section starts from the real, server-managed state. Sample data requires opt-in. */
-export function SettingsExtensions({ kind }: { kind: ExtensionKind }) {
-  return <ExtensionSettings key={kind} kind={kind} />;
+type PreviewProps = { kind: ExtensionKind; onExit?: () => void };
+
+export function SettingsExtensions({ kind, onExit }: PreviewProps) {
+  return <ExtensionSettings key={kind} kind={kind} onExit={onExit} />;
 }
 
-function ExtensionSettings({ kind }: { kind: ExtensionKind }) {
+function ExtensionSettings({ kind, onExit }: PreviewProps) {
   const { t } = useTranslation();
-  const [isPreview, setIsPreview] = useState(false);
-  const [items, setItems] = useState<ExtensionPreview[]>([]);
+  const [isPreview, setIsPreview] = useState(Boolean(onExit));
+  const [items, setItems] = useState<ExtensionPreview[]>(() => onExit ? createPreviewItems(kind, t) : []);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -83,6 +85,7 @@ function ExtensionSettings({ kind }: { kind: ExtensionKind }) {
             <RotateCcw aria-hidden="true" />{t("Reset preview")}
           </Button>
           <Button variant="ghost" size="sm" onClick={() => {
+            if (onExit) return onExit();
             setItems([]); setSearch(""); setFilter("all"); setSelection(null); setIsDialogOpen(false); setIsPreview(false);
             setAnnouncement("");
             requestAnimationFrame(() => previewButtonRef.current?.focus());

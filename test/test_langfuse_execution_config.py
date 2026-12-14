@@ -90,6 +90,7 @@ class _ThreadAgent:
 
 class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch("backend.service.skill_service.SkillService.prepare_for_run", AsyncMock(return_value="/skills/run")))
         self.conversation = SimpleNamespace(uid="user-1", thread_id="thread-1", deleted_at=None)
 
     async def test_chat_and_resume_put_trace_values_in_runnable_config(self):

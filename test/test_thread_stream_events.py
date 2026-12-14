@@ -57,6 +57,7 @@ class FakeAgent:
 
 class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
         # 本组验证流协议；持久化和审计 SQL 由独立测试验证。
         for current in (
             patch.object(thread_service, "_build_model_message_audit_collector", return_value=None),

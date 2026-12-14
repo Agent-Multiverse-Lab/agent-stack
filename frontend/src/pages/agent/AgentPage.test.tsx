@@ -58,7 +58,7 @@ beforeEach(() => {
   vi.mocked(getAgentContext).mockResolvedValue({
     provider_id: "provider", model: "model", system_prompt: "Persisted system prompt", summary_threshold: 64,
     summary_keep_messages: 8, summary_tool_result_token_limit: 250, summary_prompt: "Summarize findings",
-    tools: ["search"], mcps: ["documents"], skill_root: "/skills",
+    tools: ["search"], mcps: ["documents"], skill_root: "/skill", skills: ["research-brief"],
   })
   vi.mocked(createModelProvider).mockResolvedValue({
     provider_id: "custom",
@@ -196,6 +196,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   expect(prompt.readOnly).toBe(true)
   expect(mainDetails.getByText("64 K tokens")).toBeTruthy()
   expect(mainDetails.getByText("documents")).toBeTruthy()
+  expect(mainDetails.getByText("research-brief")).toBeTruthy()
   expect(getAgentContext).toHaveBeenCalledWith("LeaderAgent", expect.any(AbortSignal))
 
   fireEvent.keyDown(mainDialog, { key: "Escape", code: "Escape" })

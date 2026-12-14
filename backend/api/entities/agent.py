@@ -25,6 +25,7 @@ class AgentContext(BaseModel):
     tools: list[Any]
     mcps: list[str]
     skill_root: str | None
+    skills: list[str]
 
 
 class AgentResponse(BaseModel):

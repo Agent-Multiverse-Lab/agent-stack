@@ -49,7 +49,7 @@ class SandboxDeploymentTest(unittest.TestCase):
         self.assertEqual(socket["target"], sandbox["environment"]["SANDBOX_DOCKER_SOCKET"])
         self.assertFalse(socket["bind"]["create_host_path"])
         root = sandbox["environment"]["SANDBOX_DOCKER_HOST_SAVE_DIR"]
-        self.assertEqual(shares, [f"{root}/workspaces:/app/save/workspaces", f"{root}/skills:/app/save/skills:ro"])
+        self.assertEqual(shares, [f"{root}/workspaces:/app/save/workspaces", f"{root}/skills:/app/save/skills:ro", f"{root}/skill-views:/app/save/skill-views"])
         for name in ("api", "agent-worker"):
             self.assertEqual(services[name]["volumes"], shares)
         for name in base:

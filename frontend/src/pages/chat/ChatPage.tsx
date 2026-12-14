@@ -1065,6 +1065,7 @@ export default function ChatPage() {
               modelsLoading={modelsLoading}
               placement={docked ? "top" : "bottom"}
               threadId={threadState.thread?.thread_id}
+              agentId={threadState.thread?.agent_id ?? "LeaderAgent"}
               selectModel={selectModel}
               upload={(files) => void attachments.uploadFiles(files)}
               removeAttachment={attachments.removeAttachment}

@@ -263,6 +263,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from backend.service import thread_service
 
+        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
         self.saved = AsyncMock(return_value=None)
         self.require = AsyncMock(return_value=SimpleNamespace(
@@ -358,6 +359,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def consume(self, interrupted, save_error=None):
         from backend.service import thread_service
 
+        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
         order = []
         async def events(*_args, **_kwargs):
             return
