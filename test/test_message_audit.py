@@ -16,6 +16,7 @@ from backend.database.models import (
     AgentRun,
     AgentRunExecution,
     AgentSession,
+    AgentTurn,
     Message,
     ToolCall,
     User,
@@ -438,6 +439,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             tables=[
                 User.__table__,
                 AgentSession.__table__,
+                AgentTurn.__table__,
                 Message.__table__,
                 ToolCall.__table__,
                 AgentRun.__table__,

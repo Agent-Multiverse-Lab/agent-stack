@@ -126,6 +126,13 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
 
+    async def test_existing_runs_require_turn_migration_before_bootstrap(self):
+        self.db.execute("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        self.db.execute("CREATE TABLE agent_run (id TEXT PRIMARY KEY, agent_session_id INTEGER)")
+        with self.assertRaisesRegex(RuntimeError, "0040_agent_turn"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)

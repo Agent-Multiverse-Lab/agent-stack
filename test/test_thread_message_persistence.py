@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import configure_mappers
 
 from backend.api.entities.thread import ThreadMessageResponse
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message, Project, ToolCall, User
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall, User
 from backend.database.repositories.agent_run_repository import (
     AgentRunRepository,
     RunTerminalResult,
@@ -527,6 +527,7 @@ class MessagePersistenceSchemaTest(unittest.TestCase):
             User.__table__,
             Project.__table__,
             AgentSession.__table__,
+            AgentTurn.__table__,
             AgentRun.__table__,
             AgentRunExecution.__table__,
             Message.__table__,

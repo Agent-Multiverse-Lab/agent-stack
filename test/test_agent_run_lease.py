@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message, User
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
 from backend.database.repositories.agent_run_repository import (
     DEFAULT_RUN_LEASE_SECONDS,
     AgentRunRepository,
@@ -20,6 +20,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         AgentRun.metadata.create_all(engine, tables=[
             User.__table__,
             AgentSession.__table__,
+            AgentTurn.__table__,
             Message.__table__,
             AgentRun.__table__,
             AgentRunExecution.__table__,

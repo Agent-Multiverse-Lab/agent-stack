@@ -5,7 +5,7 @@ import io
 import os
 import unittest
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +16,7 @@ from alembic.operations import Operations
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import configure_mappers
 
-from backend.database import AgentRunExecution
+from backend.database import AgentRunExecution, AgentTurn
 from backend.database.models import AgentRun, AgentSession, Message, Project, User
 from test.schema import create_test_tables
 
@@ -59,7 +59,7 @@ class RunExecutionSchemaTest(DatabaseTestCase):
     def setUp(self):
         super().setUp()
         configure_mappers()
-        create_test_tables(self.db, User, Project, AgentSession, Message, AgentRun, AgentRunExecution)
+        create_test_tables(self.db, User, Project, AgentSession, AgentTurn, Message, AgentRun, AgentRunExecution)
         self.run = AgentRun.__table__
         self.execution = AgentRunExecution.__table__
         self.db.execute(User.__table__.insert().values(
@@ -78,6 +78,69 @@ class RunExecutionSchemaTest(DatabaseTestCase):
         self.db.execute(self.execution.insert().values(
             id=execution_id, run_id=run_id, execution_no=execution_no, worker_id="worker-1", status="running", **changes,
         ))
+
+    def test_turn_stays_exclusive_while_waiting_and_cancelling_then_keeps_history(self):
+        turns = AgentTurn.__table__
+        self.db.execute(turns.insert().values(agent_session_id=1))
+        current = self.db.execute(sa.select(turns)).one()
+        self.assertEqual(current.status, "running")
+        for status in ("running", "waiting", "cancel_requested"):
+            self.db.execute(turns.update().where(turns.c.id == current.id).values(status=status))
+            self.assert_integrity_error(turns.insert().values(agent_session_id=1))
+        self.db.execute(turns.update().values(status="cancelled", finished_at=sa.func.now()))
+        self.db.execute(turns.insert().values(agent_session_id=1))
+        self.assertCountEqual(self.db.scalars(sa.select(turns.c.status)), ["running", "cancelled"])
+
+    def test_turn_validates_session_status_and_completion_time(self):
+        insert = AgentTurn.__table__.insert()
+        now = datetime.now(UTC)
+        self.assert_integrity_error(insert.values(agent_session_id=999))
+        for status in ("completed", "failed", "cancelled"):
+            self.assert_integrity_error(insert.values(agent_session_id=1, status=status))
+            self.db.execute(insert.values(agent_session_id=1, status=status, created_at=now, finished_at=now))
+        for status in ("running", "waiting", "cancel_requested", "unknown"):
+            self.assert_integrity_error(insert.values(agent_session_id=1, status=status, created_at=now, finished_at=now))
+        self.assert_integrity_error(insert.values(
+            agent_session_id=1, status="completed", created_at=now, finished_at=now - timedelta(seconds=1),
+        ))
+
+    def test_delegated_turn_has_its_own_session_and_keeps_resume_in_that_turn(self):
+        self.db.execute(AgentSession.__table__.insert().values(
+            id=2, uid="user-1", thread_id="thread-2", agent_id="agent", title="delegated",
+        ))
+        turns = AgentTurn.__table__
+        self.db.execute(turns.insert().values(id="turn-1", agent_session_id=1))
+        self.db.execute(turns.insert().values(
+            id="turn-2", agent_session_id=2, parent_turn_id="turn-1", status="waiting",
+        ))
+        self.db.execute(self.run.update().where(self.run.c.id == "run-1").values(
+            turn_id="turn-1", thread_id="thread-1",
+        ))
+        child = self.run.update().where(self.run.c.id == "run-2").values(
+            thread_id="thread-2", agent_session_id=2, agent_status="interrupted", created_by_run_id="run-1",
+        )
+        self.assert_integrity_error(child.values(turn_id="turn-1"))
+        self.db.execute(child.values(turn_id="turn-2"))
+        self.db.execute(turns.update().where(turns.c.id == "turn-2").values(status="running"))
+        self.db.execute(self.run.insert().values(
+            id="answer", uid="user-1", agent_id="agent", thread_id="thread-2", agent_session_id=2,
+            turn_id="turn-2", run_type="resume", created_by_run_id="run-2", agent_status="running",
+        ))
+        delegated_runs = sa.select(self.run.c.id).select_from(
+            self.run.join(turns, self.run.c.turn_id == turns.c.id)
+        ).where(turns.c.parent_turn_id == "turn-1")
+        self.assertCountEqual(self.db.scalars(delegated_runs), ["run-2", "answer"])
+
+    def test_parent_cannot_be_missing_self_or_removed_while_referenced(self):
+        turns = AgentTurn.__table__
+        self.assert_integrity_error(turns.insert().values(id="a", agent_session_id=1, parent_turn_id="missing"))
+        self.assert_integrity_error(turns.insert().values(id="a", agent_session_id=1, parent_turn_id="a"))
+        self.db.execute(AgentSession.__table__.insert().values(
+            id=2, uid="user-1", thread_id="thread-2", agent_id="agent", title="delegated",
+        ))
+        self.db.execute(turns.insert().values(id="a", agent_session_id=1))
+        self.db.execute(turns.insert().values(id="b", agent_session_id=2, parent_turn_id="a"))
+        self.assert_integrity_error(turns.delete().where(turns.c.id == "a"))
 
     def test_old_run_insert_leaves_worker_null_and_no_history(self):
         self.assertNotIn("current_attempt_id", self.run.c)
@@ -200,6 +263,44 @@ class AgentSessionMigrationTest(DatabaseTestCase):
 
 @unittest.skipUnless(POSTGRES_URL, "未配置独立 PostgreSQL 结构测试数据库")
 class PostgresAgentSessionMigrationTest(AgentSessionMigrationTest):
+    database_url = POSTGRES_URL
+
+
+class AgentTurnMigrationTest(DatabaseTestCase):
+    def test_upgrade_and_rollback_keep_existing_runs_and_execution_history(self):
+        sql = self.db.exec_driver_sql
+        sql("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        sql("CREATE TABLE agent_run (id VARCHAR(64) PRIMARY KEY, agent_status VARCHAR(32) NOT NULL, "
+            "agent_session_id INTEGER NOT NULL REFERENCES agent_session(id))")
+        sql("CREATE TABLE agent_run_execution (run_id VARCHAR(64) REFERENCES agent_run(id) ON DELETE CASCADE)")
+        sql("CREATE TABLE message (agent_run_id VARCHAR(64) REFERENCES agent_run(id) ON DELETE SET NULL)")
+        sql("INSERT INTO agent_session VALUES (1), (2)")
+        sql("INSERT INTO agent_run VALUES ('old', 'completed', 1)")
+        sql("INSERT INTO agent_run_execution VALUES ('old')")
+        sql("INSERT INTO message VALUES ('old')")
+        revision = import_module("migrate.versions.0040_agent_turn")
+        with patch.object(revision, "op", Operations(MigrationContext.configure(self.db))):
+            revision.upgrade()
+            self.assertIsNone(sql("SELECT turn_id FROM agent_run WHERE id='old'").scalar_one())
+            sql("INSERT INTO agent_turn (id, agent_session_id, status) VALUES ('t1', 1, 'waiting')")
+            self.assert_integrity_error(sa.text("INSERT INTO agent_turn (id, agent_session_id) VALUES ('t2', 1)"))
+            self.assert_integrity_error(sa.text("UPDATE agent_turn SET status='completed'"))
+            self.assert_integrity_error(sa.text("UPDATE agent_run SET turn_id='missing'"))
+            sql("INSERT INTO agent_turn (id, agent_session_id, parent_turn_id) VALUES ('child', 2, 't1')")
+            self.assert_integrity_error(sa.text("UPDATE agent_run SET turn_id='child'"))
+            sql("UPDATE agent_turn SET status='completed', finished_at=CURRENT_TIMESTAMP WHERE id='t1'")
+            sql("INSERT INTO agent_turn (id, agent_session_id) VALUES ('t2', 1)")
+            sql("INSERT INTO agent_run (id, agent_status, agent_session_id, turn_id) VALUES ('new', 'running', 1, 't2')")
+            revision.downgrade()
+        self.assertNotIn("agent_turn", sa.inspect(self.db).get_table_names())
+        self.assertEqual(sql("SELECT * FROM agent_run ORDER BY id").all(), [("new", "running", 1), ("old", "completed", 1)])
+        self.assertEqual(sql("SELECT run_id FROM agent_run_execution").scalar_one(), "old")
+        self.assertEqual(sql("SELECT agent_run_id FROM message").scalar_one(), "old")
+        self.assert_integrity_error(sa.text("INSERT INTO agent_run_execution VALUES ('missing')"))
+
+
+@unittest.skipUnless(POSTGRES_URL, "未配置独立 PostgreSQL 结构测试数据库")
+class PostgresAgentTurnMigrationTest(AgentTurnMigrationTest):
     database_url = POSTGRES_URL
 
 

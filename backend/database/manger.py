@@ -173,6 +173,12 @@ class PostgreManger:
             # 旧库必须先原地升级，避免 create_all 创建一套与历史消息脱节的空表。
             if await connection.scalar(text("SELECT to_regclass('conversation') IS NOT NULL")):
                 raise RuntimeError("检测到旧会话表，请先执行 alembic upgrade head 完成 0039_agent_session 迁移")
+            # create_all 可以新建 agent_turn，但不会为既有 agent_run 添加 turn_id。
+            if await connection.scalar(text(
+                "SELECT to_regclass('agent_session') IS NOT NULL "
+                "AND to_regclass('agent_run') IS NOT NULL AND to_regclass('agent_turn') IS NULL"
+            )):
+                raise RuntimeError("缺少 Agent Turn 结构，请先执行 alembic upgrade head 完成 0040_agent_turn 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,

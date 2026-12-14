@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message, User
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
 from backend.database.repositories.agent_run_repository import AgentRunRepository
 
 
@@ -155,7 +155,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         AgentRun.metadata.create_all(engine, tables=[
-            User.__table__, AgentSession.__table__, Message.__table__, AgentRun.__table__,
+            User.__table__, AgentSession.__table__, AgentTurn.__table__, Message.__table__, AgentRun.__table__,
             AgentRunExecution.__table__,
         ])
         self.db = Session(engine, expire_on_commit=False)

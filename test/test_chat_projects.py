@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from backend.api.router.project_router import router as project_router
 from backend.api.router.thread_router import router as thread_router
 from backend.database import get_db
-from backend.database.models import AgentRun, AgentSession, Message, Project, SubAgentSessionRelation
+from backend.database.models import AgentRun, AgentSession, AgentTurn, Message, Project, SubAgentSessionRelation
 from backend.database.repositories import AgentSessionRepository, ProjectRepository
 from backend.service import project_service, thread_service
 from backend.utils.auth import get_current_user
@@ -30,7 +30,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = sa.create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        for model in (Project, AgentSession, AgentRun, Message, SubAgentSessionRelation):
+        for model in (Project, AgentSession, AgentTurn, AgentRun, Message, SubAgentSessionRelation):
             model.__table__.create(self.engine)
         self.session = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.session.close)

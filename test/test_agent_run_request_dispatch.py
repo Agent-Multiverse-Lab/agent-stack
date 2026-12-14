@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import os
 import unittest
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -23,6 +24,7 @@ from backend.database.models import (
     AgentRunExecution,
     AgentRunRequest,
     AgentSession,
+    AgentTurn,
     Attachment,
     Message,
     MessageAttachment,
@@ -71,6 +73,7 @@ session_spec = importlib.util.spec_from_file_location(
 )
 session_migration = importlib.util.module_from_spec(session_spec)
 session_spec.loader.exec_module(session_migration)
+turn_migration = import_module("migrate.versions.0040_agent_turn")
 
 
 class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
@@ -81,7 +84,7 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.engine.dispose)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-            create_test_tables(connection, Project, AgentSession, Message, ToolCall, AgentRun, AgentRunRequest)
+            create_test_tables(connection, Project, AgentSession, AgentTurn, Message, ToolCall, AgentRun, AgentRunRequest)
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
         self.db.add(AgentSession(
@@ -279,16 +282,16 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         async with self.engine.begin() as connection:
             await connection.run_sync(
-                create_test_tables, User, Agent, Project, AgentSession, Message, AgentRun, AgentRunExecution,
+                create_test_tables, User, Agent, Project, AgentSession, AgentTurn, Message, AgentRun, AgentRunExecution,
                 Attachment, MessageAttachment, ToolCall, SubAgentSessionRelation,
             )
             # 历史迁移按对应版本的表名执行。
-            await connection.run_sync(self.migrate_agent_session, "downgrade")
+            await connection.run_sync(self.migrate_session_and_turn, "downgrade")
             await connection.run_sync(self.migrate, "upgrade")
             await connection.run_sync(self.migrate_queue, "upgrade")
             await connection.run_sync(self.migrate_model_config, "upgrade")
             await connection.run_sync(self.migrate_lifecycle, "upgrade")
-            await connection.run_sync(self.migrate_agent_session, "upgrade")
+            await connection.run_sync(self.migrate_session_and_turn, "upgrade")
         self.file_id = str(uuid4())
         self.source = f"save/attachments/{self.file_id}"
         self.target = f"save/thread-1/attachments/{self.file_id}"
@@ -354,9 +357,11 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             getattr(lifecycle_migration, action)()
 
     @staticmethod
-    def migrate_agent_session(connection, action):
-        with patch.object(session_migration, "op", Operations(MigrationContext.configure(connection))):
-            getattr(session_migration, action)()
+    def migrate_session_and_turn(connection, action):
+        revisions = (session_migration, turn_migration)
+        for revision in reversed(revisions) if action == "downgrade" else revisions:
+            with patch.object(revision, "op", Operations(MigrationContext.configure(connection))):
+                getattr(revision, action)()
 
     async def submit(self, request_id="request-1", *, db=None, **changes):
         input_values = {
@@ -648,7 +653,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
                 "dispatch_policy", "status", "queue_seq", "agent_request_config",
                 "dispatched_run_id", "dispatched_at", "error", "updated_at",
             })
-            await connection.run_sync(self.migrate_agent_session, "downgrade")
+            await connection.run_sync(self.migrate_session_and_turn, "downgrade")
             await connection.run_sync(self.migrate_lifecycle, "downgrade")
             await connection.run_sync(self.migrate_lifecycle, "upgrade")
             self.assertEqual(await connection.scalar(select(AgentRunRequest.request_id)), "request-1")
@@ -661,7 +666,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
             await connection.run_sync(self.migrate_queue, "upgrade")
             await connection.run_sync(self.migrate_model_config, "upgrade")
             await connection.run_sync(self.migrate_lifecycle, "upgrade")
-            await connection.run_sync(self.migrate_agent_session, "upgrade")
+            await connection.run_sync(self.migrate_session_and_turn, "upgrade")
             self.assertEqual(await connection.scalar(select(func.count()).select_from(AgentRunRequest)), 0)
         self.assertEqual((await self.submit()).id, run.id)
 

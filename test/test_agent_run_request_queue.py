@@ -15,6 +15,7 @@ from backend.database.models import (
     AgentRun,
     AgentRunRequest,
     AgentSession,
+    AgentTurn,
     Message,
     Project,
     ToolCall,
@@ -73,6 +74,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
                     for model in (
                         Project,
                         AgentSession,
+                        AgentTurn,
                         Message,
                         ToolCall,
                         AgentRun,
@@ -262,6 +264,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
                     for model in (
                         Project,
                         AgentSession,
+                        AgentTurn,
                         Message,
                         ToolCall,
                         AgentRun,

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from backend.database.models import (
     AgentRun,
     AgentSession,
+    AgentTurn,
     Message,
     Project,
     SubAgentSessionRelation,
@@ -41,6 +42,7 @@ class SubagentSessionRelationTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.engine.dispose)
         Project.__table__.create(self.engine)
         AgentSession.__table__.create(self.engine)
+        AgentTurn.__table__.create(self.engine)
         AgentRun.__table__.create(self.engine)
         Message.__table__.create(self.engine)
         SubAgentSessionRelation.__table__.create(self.engine)

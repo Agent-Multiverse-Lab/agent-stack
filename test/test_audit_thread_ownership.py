@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, Message
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message
 from backend.database.repositories.model_message_audit_repository import (
     ModelMessageAuditRepository,
 )
@@ -34,6 +34,7 @@ class AuditThreadOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
         AgentSession.__table__.create(self.engine)
+        AgentTurn.__table__.create(self.engine)
         AgentRun.__table__.create(self.engine)
         Message.__table__.create(self.engine)
         AgentRunExecution.__table__.create(self.engine)

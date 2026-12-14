@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -6,6 +8,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -122,6 +125,50 @@ class AgentSession(Base):
     deleted_at = Column(DateTime(timezone=True), nullable=True, comment="软删除时间")
 
     messages = relationship("Message", back_populates="agent_session", cascade="all, delete-orphan", order_by="Message.created_at")
+
+
+class AgentTurn(Base):
+    """一个会话的一轮任务。委派到另一会话时，目标轮次关联发起轮次。"""
+
+    __tablename__ = "agent_turn"
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid4()), comment="轮次ID")
+    agent_session_id = Column(
+        Integer,
+        ForeignKey("agent_session.id", name="fk_agent_turn_session", ondelete="CASCADE"),
+        nullable=False,
+        comment="所属会话ID",
+    )
+    parent_turn_id = Column(
+        String(64),
+        ForeignKey("agent_turn.id", name="fk_agent_turn_parent"),
+        nullable=True,
+        comment="直接委派本轮的 Turn ID，独立任务为空",
+    )
+    status = Column(String(32), nullable=False, server_default="running", comment="整轮任务状态")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
+    finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
+
+    __table_args__ = (
+        # Run 的复合外键同时校验轮次和会话归属。
+        UniqueConstraint("id", "agent_session_id", name="uq_agent_turn_id_session"),
+        CheckConstraint("parent_turn_id <> id", name="ck_agent_turn_not_self"),
+        CheckConstraint(
+            "(status IN ('running', 'waiting', 'cancel_requested') AND finished_at IS NULL) OR "
+            "(status IN ('completed', 'failed', 'cancelled') AND finished_at IS NOT NULL)",
+            name="ck_agent_turn_status_finished",
+        ),
+        CheckConstraint("finished_at >= created_at", name="ck_agent_turn_time_order"),
+        Index("ix_agent_turn_parent", "parent_turn_id"),
+        Index(
+            "uq_agent_turn_one_open_per_session",
+            "agent_session_id",
+            unique=True,
+            postgresql_where=text("finished_at IS NULL"),
+            sqlite_where=text("finished_at IS NULL"),
+        ),
+        Index("ix_agent_turn_session_history", agent_session_id, created_at.desc(), id.desc()),
+    )
 
 
 class SubAgentSessionRelation(Base):
@@ -304,6 +351,12 @@ class AgentRunRequest(Base):
 class AgentRun(Base):
     __tablename__ = "agent_run"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["turn_id", "agent_session_id"],
+            ["agent_turn.id", "agent_turn.agent_session_id"],
+            name="fk_agent_run_turn",
+        ),
+        Index("ix_agent_run_turn_status", "turn_id", "agent_status"),
         Index(
             "ix_agent_run_agent_session_status",
             "agent_session_id",
@@ -323,6 +376,7 @@ class AgentRun(Base):
     )
 
     id = Column(String(64), primary_key=True, comment="运行ID")
+    turn_id = Column(String(64), nullable=True, comment="所属轮次ID")
     thread_id = Column(String(64), index=True, nullable=False, comment="会话ID")
     agent_session_id = Column(Integer, ForeignKey("agent_session.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
     uid = Column(String(64), nullable=False, comment="运行发生时的用户归属快照")
