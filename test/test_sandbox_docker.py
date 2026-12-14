@@ -8,12 +8,15 @@ import runpy
 import struct
 import tempfile
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+from arq.jobs import Job
 from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -22,11 +25,12 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from backend.configs import config
 from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, Project, ToolCall
 from backend.database.repositories import AgentRunRepository
-from backend.sandbox import service, worker
+from backend.sandbox import client, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
 from backend.sandbox.providers.docker.provider import RUN_LABEL, SCOPE_LABEL, DockerProvider
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
+from test.schema import create_test_tables
 
 
 def finish_run_and_crash(url, schema, run_id, owner):
@@ -146,10 +150,9 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         return await service.execute(self.req, provider=self.provider, locks=self.locks, claim=self.claim)
 
     def use_real_engine(self, *run_ids):
-        with patch.object(config, "sandbox_docker_host_save_dir", str(self.root)), patch.object(
-            config, "sandbox_docker_socket", os.getenv("SANDBOX_DOCKER_SOCKET", "/var/run/docker.sock")
-        ):
-            self.provider = DockerProvider()
+        self.enterContext(patch.object(config, "sandbox_docker_host_save_dir", str(self.root)))
+        self.enterContext(patch.object(config, "sandbox_docker_socket", os.getenv("SANDBOX_DOCKER_SOCKET", "/var/run/docker.sock")))
+        self.provider = DockerProvider()
         self.addAsyncCleanup(self.provider.shutdown_async)
 
         async def cleanup():
@@ -349,9 +352,8 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         db_engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
         self.addAsyncCleanup(db_engine.dispose)
         sessions = async_sessionmaker(db_engine, expire_on_commit=False)
-        tables = [m.__table__ for m in (Project, Conversation, Message, ToolCall, AgentRun, AgentRunExecution)]
         async with db_engine.begin() as conn:
-            await conn.run_sync(AgentRun.metadata.create_all, tables=tables)
+            await conn.run_sync(create_test_tables, Project, Conversation, Message, ToolCall, AgentRun, AgentRunExecution)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
             db.add(Conversation(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
@@ -469,6 +471,55 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertEqual(await self.provider.run_containers(rid), {})
         if real_engine:
             self.assertEqual((self.root / "workspaces/alice/outputs/report.csv").read_text(), "saved")
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL") and os.getenv("SANDBOX_TEST_REDIS_URL"), "requires test PostgreSQL and Redis")
+    async def test_arq_exec_and_terminal_release_without_sweep(self):
+        """真实 ARQ 投递、消费和回执。停用巡检，保证只有终态通知能删除容器。"""
+        from backend.worker import lease
+
+        sessions, url, _, rid = await self.postgres_run()
+        real_engine = os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1"
+        if real_engine:
+            self.use_real_engine(rid)
+        else:
+            self.enterContext(patch.object(worker, "create_provider", return_value=self.provider))
+        for key, value in {
+            "database_url": url,
+            "redis_url": os.environ["SANDBOX_TEST_REDIS_URL"],
+            "sandbox_service_secret": SecretStr(uuid4().hex),
+            "sandbox_queue_name": f"arq:sandbox-test:{rid}",
+        }.items():
+            self.enterContext(patch.object(config, key, value))
+        self.enterContext(patch.object(worker, "_reap_sandboxes", new_callable=AsyncMock))
+        with patch.object(worker, "Worker", partial(worker.Worker, handle_signals=False)):
+            consumer = worker.build_worker()
+        task = asyncio.create_task(consumer.async_run())
+        token = transport.run_owner.set(self.req.owner)
+        try:
+            async with asyncio.timeout(30):
+                while consumer.pool is None or not await consumer.pool.exists(consumer.health_check_key):
+                    if task.done():
+                        await task
+                        self.fail("ARQ stopped before becoming healthy")
+                    await asyncio.sleep(0.05)
+                context = SimpleNamespace(uid=self.req.uid, thread_id=self.req.thread_id, run_id=rid, skill_root=self.root / "skills/tool")
+                reply = await client.execute(context, "printf queued > outputs/result && cat outputs/result", 10)
+                self.assertEqual(reply["exit_code"], 0 if real_engine else 7, reply)
+                self.assertEqual(reply["output"], "queued" if real_engine else "out\nerr")
+                self.assertIn(rid, await self.provider.run_containers(rid))
+                with patch.object(lease.postgres_manager, "get_async_session_context", sessions.begin):
+                    status, changed = await lease.set_run_terminal(rid, status="completed", worker_id=self.req.owner)
+                self.assertEqual((status, changed), ("completed", True))
+                release = Job(f"sandbox-release:{rid}", consumer.pool, _queue_name=consumer.queue_name, _deserializer=transport.deserialize)
+                await release.result(timeout=10, poll_delay=0.05)
+                self.assertEqual(await self.provider.run_containers(rid), {})
+                if real_engine:
+                    self.assertEqual((self.root / "workspaces/alice/outputs/result").read_text(), "queued")
+        finally:
+            transport.run_owner.reset(token)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await consumer.close()
 
     @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1", "requires local Docker and pre-pulled python:3.13-slim")
     async def test_real_engine_workspace_and_exit(self):

@@ -51,9 +51,7 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
     async with asyncio.timeout(SETUP_SECONDS) as setup, lock:
         if not await _authorized(request):
             raise PermissionError("Inactive Run")
-        async with provider.prepare(
-            request.uid, request.thread_id, run_id=request.run_id, skill_root=skills, command=request.command, timeout=timeout
-        ) as start:
+        async with provider.prepare(request.uid, request.thread_id, run_id=request.run_id, skill_root=skills, command=request.command, timeout=timeout) as start:
             if not await _authorized(request):
                 raise PermissionError("Run expired during sandbox preparation")
             # 两种后端都必须等到原子领取成功才可以启动命令。
