@@ -809,7 +809,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             finalizer.await_args.kwargs["error_type"],
         )
         self.assertEqual(
-            ["status", "finalize", "end", "end"],
+            ["status", "finalize", "end"],
             [event[0] for event in events],
         )
         self.assertEqual("failed", events[-1][1]["status"])
@@ -851,7 +851,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             finalizer.await_args.kwargs["payload"]["status"],
         )
         self.assertEqual(
-            ["status", "finalize", "end", "end"],
+            ["status", "finalize", "end"],
             [event[0] for event in events],
         )
         self.assertEqual("completed", events[-1][1]["status"])
@@ -882,7 +882,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize", "end", "end", "custom"],
+            ["status", "finalize", "end", "custom"],
             [event[0] for event in events],
         )
 

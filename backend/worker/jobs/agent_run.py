@@ -90,7 +90,7 @@ async def finalize_run(
 
     end_payload = dict(payload or {}) if status == agent_status else {}
     end_payload["status"] = agent_status
-    if error is not None:
+    if error is not None and status == agent_status:
         end_payload["error"] = error
 
     try:
@@ -329,23 +329,15 @@ async def process_agent_run(ctx, run_id: str):
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
                             )
                         elif status == "error":
-                            agent_status, changed = await finalize_run(
+                            agent_status, _ = await finalize_run(
                                 run_id,
                                 worker_id=worker_id,
                                 status="failed",
+                                payload={"chunk": strem_agent_chunk},
                                 thread_id=str(thread_id),
                                 error=strem_agent_chunk.get("error"),
                                 error_type=strem_agent_chunk.get("error_type"),
                             )
-                            if changed:
-                                await write_end_stream_event(
-                                    run_id,
-                                    {
-                                        "status": agent_status,
-                                        "chunk": strem_agent_chunk,
-                                    },
-                                    current_thread_id,
-                                )
                             terminal_flag = (
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
                             )
@@ -355,18 +347,9 @@ async def process_agent_run(ctx, run_id: str):
                                 worker_id=worker_id,
                                 status="completed",
                                 thread_id=str(thread_id),
-                                payload=strem_agent_chunk,
+                                payload={**strem_agent_chunk, "chunk": strem_agent_chunk},
                             )
-                            if changed:
-                                dispatch_on_exit = True
-                                await write_end_stream_event(
-                                    run_id,
-                                    {
-                                        "status": agent_status,
-                                        "chunk": strem_agent_chunk,
-                                    },
-                                    current_thread_id,
-                                )
+                            dispatch_on_exit = changed and agent_status == "completed"
                             terminal_flag = (
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
                             )

@@ -473,12 +473,14 @@ class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
         controller = SimpleNamespace(start=Mock(), close=AsyncMock(), is_cancelled=AsyncMock(return_value=cancelled),
                                      wait_cancel_signal=wait_cancel)
-        finalize = AsyncMock(side_effect=lambda *args, **kwargs: (kwargs["status"], True))
+        finalize = AsyncMock(wraps=worker_job.finalize_run)
+        persist = AsyncMock(side_effect=lambda *args, **kwargs: (kwargs["status"], kwargs["status"] != "interrupted"))
         patches = {
             "_get_agent_run": AsyncMock(return_value=run), "_get_user": AsyncMock(return_value=SimpleNamespace(uid="user-1")),
             "_get_agent_input_msg": AsyncMock(side_effect=AssertionError("Resume must not load HumanMessage")),
             "set_run_running": AsyncMock(return_value=SimpleNamespace(agent_status="running")),
             "AgentRunController": Mock(return_value=controller), "resume_agent_response": stream,
+            "set_run_terminal": persist, "clear_agent_run_cancel_signal": AsyncMock(),
             "finalize_run": finalize, "write_stream_event": AsyncMock(), "write_end_stream_event": AsyncMock(),
         }
         with patch.multiple(worker_job, **patches), patch.object(worker_job.postgres_manager, "get_async_session_context", session):
@@ -490,7 +492,7 @@ class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
         payload = {"name": "ask_user", "questions": QUESTIONS}
         finalize, end = await self.run_stream([{"status": "ask_human", "pending_interrupt": payload}])
         finalize.assert_awaited_once_with("resume-run", worker_id=ANY, thread_id="thread-1", status="interrupted", payload=payload)
-        self.assertEqual(end.await_args.args[1]["status"], "interrupted")
+        end.assert_awaited_once_with("resume-run", {**payload, "status": "interrupted"}, "thread-1")
 
     async def test_empty_stream_is_failed_and_cancellation_is_awaited(self):
         finalize, _ = await self.run_stream([])
