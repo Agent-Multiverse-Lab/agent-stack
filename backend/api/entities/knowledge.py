@@ -41,16 +41,8 @@ class KnowledgeFileResponse(BaseModel):
     updated_at: datetime | None = None
 
 
-class KnowledgeIndexResponse(BaseModel):
-    """知识文件索引结果。"""
-
-    kb_id: str
-    file_id: str
-    status: str
-    chunk_count: int
-    collection_name: str
-    embedding_model_spec: str
-    embedding_dimension: int
+class KnowledgeUploadResponse(KnowledgeFileResponse):
+    task_id: str | None
 
 
 class KnowledgeSearchRequest(BaseModel):
@@ -85,17 +77,16 @@ class KnowledgeFileMarkdownResponse(BaseModel):
     """知识文件解析产物。"""
 
     file_id: str
+    revision: int
     markdown: str
 
 
-class KnowledgeExtractResponse(BaseModel):
-    """知识图谱抽取结果。"""
+class KnowledgeRevision(BaseModel):
+    expected_revision: int = Field(ge=0)
 
-    kb_id: str
-    file_id: str
-    status: str
-    entity_count: int
-    relation_count: int
+
+class KnowledgeMarkdownUpdate(KnowledgeRevision):
+    markdown: str = Field(min_length=1)
 
 
 class KnowledgeGraphNode(BaseModel):

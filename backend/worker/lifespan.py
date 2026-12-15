@@ -6,12 +6,14 @@ from backend.agents.repositories import AgentRepository
 from backend.agents.services.request_queue_service import (
     recover_ready_queued_requests,
 )
+from backend.configs import config
 from backend.database import postgres_manager
 from backend.utils import logger
 from backend.worker.lease import (
     reconcile_expired_run_leases,
     recover_unclaimed_pending_runs,
 )
+from backend.worker.scheduler import run_scheduler
 
 LEASE_REAPER_INTERVAL_SECONDS = 30.0
 LEASE_REAPER_CTX_KEY = "lease_reaper"
@@ -42,6 +44,8 @@ async def worker_startup(ctx) -> None:
         await recover_unclaimed_pending_runs()
         await recover_ready_queued_requests()
         ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper())
+        if config.enable_run_queue:
+            ctx["agent_scheduler"] = asyncio.create_task(run_scheduler())
     except Exception:
         logger.exception("Worker 启动资源初始化失败")
         await postgres_manager.dispose()
@@ -51,10 +55,11 @@ async def worker_startup(ctx) -> None:
 async def worker_shutdown(ctx) -> None:
     """释放 Worker 自己持有的 PostgreSQL 资源。"""
 
-    reaper = ctx.pop(LEASE_REAPER_CTX_KEY, None) if isinstance(ctx, dict) else None
-    if reaper is not None:
-        reaper.cancel()
-        await asyncio.gather(reaper, return_exceptions=True)
+    for key in ("agent_scheduler", LEASE_REAPER_CTX_KEY):
+        task = ctx.pop(key, None) if isinstance(ctx, dict) else None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     await postgres_manager.dispose()
 
 

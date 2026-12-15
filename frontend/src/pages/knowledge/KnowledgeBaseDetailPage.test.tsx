@@ -70,6 +70,7 @@ beforeEach(() => {
     status: "active"
   })
   vi.mocked(getKnowledgeFileMarkdown).mockResolvedValue({
+    revision: 1,
     file_id: "file-1",
     markdown: "# Doc"
   })
@@ -183,7 +184,7 @@ it("uploads supported files and skips unsupported files", async () => {
   const file = new File(["document"], "guide.pdf", { type: "application/pdf" })
   Object.defineProperty(file, "webkitRelativePath", { value: "" })
   const unsupported = new File(["binary"], "program.exe")
-  fireEvent.change(screen.getByLabelText("Choose files to upload"), { target: { files: [file, unsupported] } })
+  fireEvent.change(screen.getByLabelText("Choose files to upload"), { target: { files: [file, unsupported, new File(["legacy"], "old.xls"), new File(["legacy"], "old.ppt")] } })
   await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenCalledTimes(1))
   expect(uploadKnowledgeFile).toHaveBeenCalledWith("kb-1", file, null)
 })
