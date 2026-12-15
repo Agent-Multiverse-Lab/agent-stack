@@ -2,7 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from backend.service import knowledge_service
 
@@ -23,37 +23,6 @@ class FakeSession:
         self.rollbacks += 1
 
 
-class FakeKnowledgeFileRepository:
-    """在内存中维护知识文件状态。"""
-
-    def __init__(self) -> None:
-        self.file = SimpleNamespace(
-            file_id="file-1",
-            kb_id="kb-1",
-            original_file_name="manual.pdf",
-            markdown_object_name="parsed/document.md",
-            status="parsed",
-            error_message=None,
-        )
-
-    async def get_for_user(self, **kwargs):
-        """返回测试知识文件。"""
-        return self.file
-
-    async def update_status(
-        self,
-        file_record,
-        *,
-        status,
-        markdown_object_name=None,
-        error_message=None,
-    ):
-        """更新测试知识文件状态。"""
-        file_record.status = status
-        file_record.error_message = error_message
-        return file_record
-
-
 class FakeStorage:
     """返回已经解析并保存的 Markdown。"""
 
@@ -69,7 +38,7 @@ class FakePipeline:
         """恢复测试 ParsedDocument。"""
         return SimpleNamespace(markdown=content.decode())
 
-    def chunk_document(self, document):
+    def chunk_document(self, document, **settings):
         """返回两个固定分块。"""
         return [
             SimpleNamespace(text="Title", metadata={"title_path": ["Title"]}),
@@ -109,6 +78,7 @@ class FakeKnowledge:
     def __init__(self) -> None:
         self.file_id = None
         self.records = []
+        self.ensure_chunk_collection = AsyncMock()
 
     async def build_file_index(
         self,
@@ -130,7 +100,19 @@ class KnowledgeIndexServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_index_file_chunks_and_upserts_parsed_markdown(self) -> None:
         """索引成功后写入稳定分块 ID 并更新文件状态。"""
         session = FakeSession()
-        knowledge_files = FakeKnowledgeFileRepository()
+        file = SimpleNamespace(
+            file_id="file-1",
+            status="parsed",
+            markdown_object_name="parsed/doc.md",
+            original_file_name="manual.pdf",
+        )
+        task = SimpleNamespace(results=[])
+        lease = AsyncMock(token="owner")
+        lease.file.return_value = (task, file)
+        workspace = AsyncMock()
+        workspace.require_base.return_value = SimpleNamespace(settings={})
+        session.add = Mock()
+        session.delete = AsyncMock()
         bindings = FakeBindingRepository()
         knowledge = FakeKnowledge()
         with (
@@ -146,8 +128,8 @@ class KnowledgeIndexServiceTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(
                 knowledge_service,
-                "KnowledgeFileRepository",
-                return_value=knowledge_files,
+                "KnowledgeWorkspaceRepository",
+                return_value=workspace,
             ),
             patch.object(
                 knowledge_service,
@@ -167,6 +149,7 @@ class KnowledgeIndexServiceTest(unittest.IsolatedAsyncioTestCase):
         ):
             result = await knowledge_service.index_file(
                 session,
+                lease=lease,
                 uid="user-1",
                 kb_id="kb-1",
                 file_id="file-1",
@@ -174,16 +157,19 @@ class KnowledgeIndexServiceTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             ["file-1:0", "file-1:1"],
-            [item.id for item in knowledge.records],
+            [item.metadata["chunk_id"] for item in knowledge.records],
         )
         self.assertEqual("file-1", knowledge.file_id)
         self.assertEqual(
             "file-1",
             knowledge.records[0].metadata["file_id"],
         )
-        self.assertEqual("indexed", knowledge_files.file.status)
+        self.assertEqual("indexed", file.status)
         self.assertEqual(2, result["chunk_count"])
-        self.assertEqual(3, session.commits)
+        self.assertEqual(
+            [item.id for item in knowledge.records], [f"{file.index_generation}:{i}" for i in range(2)]
+        )
+        self.assertEqual(task.results, [{"file_id": "file-1", "success": True, "chunk_count": 2}])
 
 
 if __name__ == "__main__":

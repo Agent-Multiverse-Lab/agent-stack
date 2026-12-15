@@ -1,11 +1,16 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from backend.database.models import (
+    AgentRun,
+    AgentSession,
+    AgentSessionRelation,
     Knowledge,
     KnowledgeBase,
     KnowledgeEmbeddingBinding,
     KnowledgeFile,
+    User,
 )
 
 
@@ -39,22 +44,79 @@ class KnowledgeBaseRepository:
         *,
         uid: str,
         kb_id: str,
+        lock: bool = False,
     ) -> KnowledgeBase | None:
         """读取属于指定用户的知识库。"""
-        result = await self.session.execute(
-            select(KnowledgeBase).where(
-                KnowledgeBase.kb_id == kb_id,
-                KnowledgeBase.uid == uid,
+        statement = select(KnowledgeBase).where(KnowledgeBase.kb_id == kb_id, KnowledgeBase.uid == uid)
+        if lock:
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(statement)
+        return result.scalar_one_or_none()
+
+    async def selected_for_run(self, *, uid: str, thread_id: str, run_id: str):
+        """协作会话仅继承有效上级会话的选择。人工恢复沿用当前会话。"""
+        relation = AgentSessionRelation
+        parent = aliased(AgentSession)
+        query = (
+            select(
+                AgentSession.agent_session_metadata,
+                AgentRun.run_type,
+                relation.id,
+                parent.agent_session_metadata,
+                select(AgentSessionRelation.id)
+                .where(AgentSessionRelation.child_agent_session_id == AgentSession.id)
+                .correlate(AgentSession)
+                .exists(),
+            )
+            .select_from(AgentRun)
+            .join(User, User.uid == AgentRun.uid)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
+            .outerjoin(
+                relation,
+                (relation.child_agent_session_id == AgentSession.id)
+                & (relation.uid == uid)
+                & relation.deleted_at.is_(None),
+            )
+            .outerjoin(
+                parent,
+                (parent.id == relation.parent_agent_session_id)
+                & (parent.uid == uid)
+                & parent.deleted_at.is_(None),
+            )
+            .where(
+                AgentRun.id == run_id,
+                AgentRun.uid == uid,
+                AgentRun.agent_status == "running",
+                AgentRun.thread_id == thread_id,
+                AgentSession.thread_id == thread_id,
+                AgentSession.uid == uid,
+                AgentSession.deleted_at.is_(None),
+                User.is_active.is_(True),
             )
         )
-        return result.scalar_one_or_none()
+        row = (await self.session.execute(query)).one_or_none()
+        if row is None:
+            return {}
+        own, run_type, relation_id, inherited, had_relation = row
+        if not relation_id and (had_relation or run_type == "subagent"):
+            return {}
+        metadata = inherited if relation_id else own
+        selected = (metadata or {}).get("knowledge_base_ids")
+        if not isinstance(selected, list) or not selected or not all(isinstance(k, str) for k in selected):
+            return {}
+        rows = await self.session.execute(
+            select(KnowledgeBase.kb_id, KnowledgeBase.name).where(
+                KnowledgeBase.uid == uid,
+                KnowledgeBase.status == "active",
+                KnowledgeBase.kb_id.in_(selected),
+            )
+        )
+        return dict(rows.all())
 
     async def list_for_user(self, *, uid: str) -> list[KnowledgeBase]:
         """按创建时间倒序列出用户知识库。"""
         result = await self.session.execute(
-            select(KnowledgeBase)
-            .where(KnowledgeBase.uid == uid)
-            .order_by(KnowledgeBase.created_at.desc())
+            select(KnowledgeBase).where(KnowledgeBase.uid == uid).order_by(KnowledgeBase.created_at.desc())
         )
         return list(result.scalars().all())
 
@@ -74,6 +136,7 @@ class KnowledgeFileRepository:
         original_object_name: str,
         content_type: str,
         file_size: int,
+        folder_id: str | None = None,
     ) -> KnowledgeFile:
         """创建已上传的知识文件记录。"""
         knowledge_file = KnowledgeFile(
@@ -83,6 +146,7 @@ class KnowledgeFileRepository:
             original_object_name=original_object_name,
             content_type=content_type,
             file_size=file_size,
+            folder_id=folder_id,
             status="uploaded",
         )
         self.session.add(knowledge_file)
@@ -132,21 +196,22 @@ class KnowledgeFileRepository:
         )
         return list(result.scalars().all())
 
-    async def update_status(
-        self,
-        knowledge_file: KnowledgeFile,
-        *,
-        status: str,
-        markdown_object_name: str | None = None,
-        error_message: str | None = None,
-    ) -> KnowledgeFile:
-        """更新文件状态及解析产物。"""
-        knowledge_file.status = status
-        knowledge_file.error_message = error_message
-        if markdown_object_name is not None:
-            knowledge_file.markdown_object_name = markdown_object_name
-        await self.session.flush()
-        return knowledge_file
+    async def published(self, uid, kb_id, file_ids, *, graph=False):
+        """按命中文件读取最新发布信息，不使用会话缓存中的 ORM 对象。"""
+        if not file_ids:
+            return {}
+        columns = (KnowledgeFile.file_id, KnowledgeFile.index_generation, KnowledgeFile.original_file_name)
+        query = (
+            select(*columns)
+            .join(KnowledgeBase, KnowledgeBase.kb_id == KnowledgeFile.kb_id)
+            .where(
+                KnowledgeBase.uid == uid,
+                KnowledgeFile.kb_id == kb_id,
+                KnowledgeFile.status.in_(["extracted"] if graph else ["indexed", "extracting", "extracted"]),
+                KnowledgeFile.file_id.in_(file_ids),
+            )
+        )
+        return {row.file_id: row for row in await self.session.execute(query)}
 
 
 class KnowledgeRepository:

@@ -71,6 +71,17 @@ class KnowledgeFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(2, chunks[0].metadata["heading_level"])
         self.assertEqual(["第1章 总则"], chunks[0].metadata["heading_path"])
 
+    def test_compact_chapters_preserve_explicit_part_level(self) -> None:
+        document = ParsedDocument(
+            name="parts.txt", suffix=".txt",
+            blocks=[DocumentBlock(text=line) for line in ("第一编 基础", "第一章总则", "范围", "第二章定义", "术语")],
+        )
+        chunks = TitleChunker(method="group", target_level=2).chunk(document)
+        self.assertEqual(
+            [["第一编 基础"], ["第一编 基础", "第一章总则"], ["第一编 基础", "第二章定义"]],
+            [chunk.metadata["heading_path"] for chunk in chunks],
+        )
+
     def test_title_chunkers_share_regex_frequency_resolution(self) -> None:
         """Group 与 Hierarchy 应复用同一套正则频率层级解析。"""
         document = ParsedDocument(

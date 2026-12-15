@@ -71,6 +71,7 @@ class KnowledgeChatServiceTest(unittest.IsolatedAsyncioTestCase):
         model = FakeModel()
         with (
             self._patch_search(hits=self._build_hits()),
+            patch.object(knowledge_service, "_require_chat_model_ref", AsyncMock(return_value="test:chat")),
             patch.object(
                 knowledge_service,
                 "load_chat_model",

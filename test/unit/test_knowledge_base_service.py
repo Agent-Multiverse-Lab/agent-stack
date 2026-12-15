@@ -2,7 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from backend.service import knowledge_service
 
@@ -14,6 +14,10 @@ class FakeSession:
         self.commits = 0
         self.rollbacks = 0
         self.deleted = []
+        self.added = []
+
+    def add(self, row):
+        self.added.append(row)
 
     async def commit(self) -> None:
         """记录提交。"""
@@ -65,44 +69,6 @@ class FakeBindingRepository:
         return self.binding
 
 
-class FakeKnowledge:
-    """记录 Milvus 集合删除调用，可注入失败。"""
-
-    def __init__(self, *, fail=False) -> None:
-        self.dropped = []
-        self.fail = fail
-
-    async def drop_collection(self, *, collection_name):
-        """记录集合删除。"""
-        if self.fail:
-            raise RuntimeError("milvus down")
-        self.dropped.append(collection_name)
-        return {"dropped": True, "exists": True}
-
-
-class FakeGraphStore:
-    """记录 Neo4j 清理调用。"""
-
-    def __init__(self) -> None:
-        self.deleted_kbs = []
-
-    async def delete_by_kb(self, *, kb_id):
-        """记录知识库图谱删除。"""
-        self.deleted_kbs.append(kb_id)
-
-
-class FakeStorage:
-    """记录 RustFS 前缀删除调用。"""
-
-    def __init__(self) -> None:
-        self.deleted_prefixes = []
-
-    async def adelete_objects_by_prefix(self, bucket_name, prefix):
-        """记录前缀删除。"""
-        self.deleted_prefixes.append((bucket_name, prefix))
-        return 2
-
-
 class KnowledgeBaseServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_list_returns_user_knowledge_bases(self) -> None:
         """列出当前用户全部知识库。"""
@@ -133,122 +99,32 @@ class KnowledgeBaseServiceTest(unittest.IsolatedAsyncioTestCase):
                     kb_id="kb-9",
                 )
 
-    async def test_delete_cleans_external_data_then_postgres(self) -> None:
-        """删除知识库依次清理 Milvus、Neo4j、RustFS，最后删除 PG 行。"""
+    async def test_delete_records_each_cleanup_in_business_transaction(self) -> None:
         session = FakeSession()
-        binding = SimpleNamespace(
-            kb_id="kb-1",
-            collection_name="kb_collection",
-            embedding_model_spec="mock/model",
-            embedding_dimension=3,
-            embedding_batch_size=8,
-        )
-        knowledge = FakeKnowledge()
-        graph_store = FakeGraphStore()
-        storage = FakeStorage()
+        workspace = AsyncMock()
+        binding = SimpleNamespace(collection_name="kb_collection")
         with (
+            patch.object(knowledge_service, "KnowledgeWorkspaceRepository", return_value=workspace),
             patch.object(
-                knowledge_service,
-                "KnowledgeBaseRepository",
-                return_value=FakeKnowledgeBaseRepository(),
-            ),
-            patch.object(
-                knowledge_service,
-                "KnowledgeFileRepository",
-                return_value=FakeKnowledgeFileRepository(),
+                knowledge_service, "KnowledgeFileRepository", return_value=FakeKnowledgeFileRepository()
             ),
             patch.object(
                 knowledge_service,
                 "KnowledgeEmbeddingBindingRepository",
                 return_value=FakeBindingRepository(binding=binding),
             ),
-            patch.object(
-                knowledge_service,
-                "_get_knowledge",
-                return_value=knowledge,
-            ),
-            patch.object(
-                knowledge_service,
-                "get_graph_store",
-                return_value=graph_store,
-            ),
-            patch.object(
-                knowledge_service,
-                "get_storage",
-                return_value=storage,
-            ),
         ):
-            result = await knowledge_service.delete_knowledge_base(
-                session,
-                uid="user-1",
-                kb_id="kb-1",
-            )
+            result = await knowledge_service.delete_knowledge_base(session, uid="user-1", kb_id="kb-1")
 
-        self.assertEqual(
-            ["kb_collection", knowledge_service._entity_collection_name("user-1", "kb-1")],
-            knowledge.dropped,
-        )
-        self.assertEqual(["kb-1"], graph_store.deleted_kbs)
-        self.assertEqual(
-            [("knowledgebases", "knowledge-files/user-1/kb-1/")],
-            storage.deleted_prefixes,
-        )
-        self.assertEqual(1, len(session.deleted))
-        self.assertEqual(1, session.commits)
         self.assertEqual(2, result["deleted_file_count"])
-
-    async def test_delete_tolerates_external_failures(self) -> None:
-        """外部存储清理失败不阻断 PostgreSQL 删除。"""
-        session = FakeSession()
-        binding = SimpleNamespace(
-            kb_id="kb-1",
-            collection_name="kb_collection",
-            embedding_model_spec="mock/model",
-            embedding_dimension=3,
-            embedding_batch_size=8,
+        self.assertEqual(session.deleted, [workspace.require_base.return_value])
+        self.assertCountEqual(
+            [(item.kind, item.payload) for item in session.added],
+            [
+                ("collection", {"collection_name": "kb_collection"}),
+                ("collection", {"collection_name": knowledge_service._entity_collection_name("user-1", "kb-1")}),
+                ("graph", {"kb_id": "kb-1"}),
+                ("prefix", {"prefix": "knowledge-files/user-1/kb-1/"}),
+            ],
         )
-        with (
-            patch.object(
-                knowledge_service,
-                "KnowledgeBaseRepository",
-                return_value=FakeKnowledgeBaseRepository(),
-            ),
-            patch.object(
-                knowledge_service,
-                "KnowledgeFileRepository",
-                return_value=FakeKnowledgeFileRepository(),
-            ),
-            patch.object(
-                knowledge_service,
-                "KnowledgeEmbeddingBindingRepository",
-                return_value=FakeBindingRepository(binding=binding),
-            ),
-            patch.object(
-                knowledge_service,
-                "_get_knowledge",
-                return_value=FakeKnowledge(fail=True),
-            ),
-            patch.object(
-                knowledge_service,
-                "get_graph_store",
-                return_value=FakeGraphStore(),
-            ),
-            patch.object(
-                knowledge_service,
-                "get_storage",
-                return_value=FakeStorage(),
-            ),
-        ):
-            result = await knowledge_service.delete_knowledge_base(
-                session,
-                uid="user-1",
-                kb_id="kb-1",
-            )
-
-        self.assertEqual(1, len(session.deleted))
         self.assertEqual(1, session.commits)
-        self.assertEqual(2, result["deleted_file_count"])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -88,6 +88,7 @@ class Neo4jGraphStore:
             MATCH (s:Entity {{kb_id: $kb_id}})-[r:{_RELATION_TYPE} {{kb_id: $kb_id}}]->(t)
             RETURN r.relation_id AS relation_id,
                    r.type AS rel_type,
+                   r.file_id AS file_id,
                    s.entity_id AS source_entity_id,
                    t.entity_id AS target_entity_id
             """,
@@ -110,6 +111,7 @@ class Neo4jGraphStore:
                 "source_entity_id": record["source_entity_id"],
                 "target_entity_id": record["target_entity_id"],
                 "type": record["rel_type"],
+                "file_id": record["file_id"],
             }
             for record in edge_result.records
         ]
@@ -119,6 +121,9 @@ class Neo4jGraphStore:
         """删除指定文件抽取出的实体节点及其全部关系。"""
         await self._get_driver().execute_query(
             """
+            MATCH ()-[r:RELATED_TO {kb_id: $kb_id, file_id: $file_id}]->()
+            DELETE r
+            WITH count(*) AS removed
             MATCH (n:Entity {kb_id: $kb_id, file_id: $file_id})
             DETACH DELETE n
             """,

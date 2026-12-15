@@ -5,8 +5,8 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend.service import knowledge_service
 from backend.knowledge.graph import GraphExtractionResult
+from backend.service import knowledge_service
 
 
 class FakeSession:
@@ -25,7 +25,7 @@ class FakeSession:
         self.rollbacks += 1
 
 
-class FakeKnowledgeFileRepository:
+class FileFixture:
     """在内存中维护知识文件状态。"""
 
     def __init__(self, *, status="indexed") -> None:
@@ -37,23 +37,6 @@ class FakeKnowledgeFileRepository:
             status=status,
             error_message=None,
         )
-
-    async def get_for_user(self, **kwargs):
-        """返回测试知识文件。"""
-        return self.file
-
-    async def update_status(
-        self,
-        file_record,
-        *,
-        status,
-        markdown_object_name=None,
-        error_message=None,
-    ):
-        """更新测试知识文件状态。"""
-        file_record.status = status
-        file_record.error_message = error_message
-        return file_record
 
 
 class FakeStorage:
@@ -172,17 +155,22 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
     ):
         """组装抽取流程所需的全量依赖补丁。"""
         stack = ExitStack()
+        self.published = AsyncMock(return_value={"file-0": True})
+        stack.enter_context(patch.object(knowledge_service.KnowledgeFileRepository, "published", self.published))
+        self.lease = AsyncMock()
+        self.lease.file.return_value = (SimpleNamespace(results=[]), files.file)
+        stack.enter_context(
+            patch.object(knowledge_service, "_require_chat_model_ref", AsyncMock(return_value="mock:chat"))
+        )
         for target, fake in (
-            ("KnowledgeFileRepository", files),
+            ("KnowledgeWorkspaceRepository", AsyncMock()),
             ("KnowledgeEmbeddingBindingRepository", FakeBindingRepository()),
             ("get_storage", FakeStorage()),
             ("GraphExtractor", extractor),
             ("_get_knowledge", entity_store),
             ("get_graph_store", graph_store),
         ):
-            stack.enter_context(
-                patch.object(knowledge_service, target, return_value=fake)
-            )
+            stack.enter_context(patch.object(knowledge_service, target, return_value=fake))
         stack.enter_context(
             patch.object(
                 knowledge_service,
@@ -202,7 +190,7 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_extract_writes_entities_relations_and_vectors(self) -> None:
         """抽取成功写入 Neo4j 与 Milvus 并更新状态。"""
         session = FakeSession()
-        files = FakeKnowledgeFileRepository()
+        files = FileFixture()
         entity_store = FakeEntityStore()
         graph_store = FakeGraphStore()
         with self._patch_context(
@@ -212,7 +200,8 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
             files=files,
         ):
             result = await knowledge_service.extract_file(
-                session,
+                lease=self.lease,
+                db=session,
                 uid="user-1",
                 kb_id="kb-1",
                 file_id="file-1",
@@ -229,7 +218,7 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_extract_rejects_non_indexed_file(self) -> None:
         """只有 indexed/extracted 状态的文件可以抽取。"""
-        files = FakeKnowledgeFileRepository(status="parsed")
+        files = FileFixture(status="parsed")
         with self._patch_context(
             extractor=FakeExtractor(),
             entity_store=FakeEntityStore(),
@@ -238,7 +227,8 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(ValueError, "不允许抽取"):
                 await knowledge_service.extract_file(
-                    FakeSession(),
+                    lease=self.lease,
+                    db=FakeSession(),
                     uid="user-1",
                     kb_id="kb-1",
                     file_id="file-1",
@@ -247,7 +237,7 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_extract_failure_reverts_to_indexed(self) -> None:
         """抽取失败回退 indexed 并记录错误信息。"""
         session = FakeSession()
-        files = FakeKnowledgeFileRepository()
+        files = FileFixture()
         with self._patch_context(
             extractor=FakeExtractor(error=RuntimeError("llm down")),
             entity_store=FakeEntityStore(),
@@ -256,7 +246,8 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(RuntimeError):
                 await knowledge_service.extract_file(
-                    session,
+                    lease=self.lease,
+                    db=session,
                     uid="user-1",
                     kb_id="kb-1",
                     file_id="file-1",
@@ -268,7 +259,7 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_re_extract_cleans_previous_graph_data(self) -> None:
         """重抽取前清理该文件旧实体与向量。"""
-        files = FakeKnowledgeFileRepository(status="extracted")
+        files = FileFixture(status="extracted")
         entity_store = FakeEntityStore()
         graph_store = FakeGraphStore()
         with self._patch_context(
@@ -278,20 +269,47 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
             files=files,
         ):
             await knowledge_service.extract_file(
-                FakeSession(),
+                lease=self.lease,
+                db=FakeSession(),
                 uid="user-1",
                 kb_id="kb-1",
                 file_id="file-1",
             )
 
-        expected_collection = knowledge_service._entity_collection_name(
-            "user-1", "kb-1"
-        )
+        expected_collection = knowledge_service._entity_collection_name("user-1", "kb-1")
         self.assertEqual(
             [(expected_collection, 'file_id == "file-1"')],
             entity_store.deletes,
         )
         self.assertEqual([("kb-1", "file-1")], graph_store.file_deletes)
+
+    async def test_deleted_source_cannot_absorb_new_entities(self):
+        store = FakeEntityStore(
+            search_hits=[
+                {
+                    "id": "orphan",
+                    "distance": 0.99,
+                    "entity": {"file_id": "removed"},
+                }
+            ]
+        )
+        graph = FakeGraphStore()
+        with self._patch_context(
+            extractor=FakeExtractor(result=_build_result()),
+            entity_store=store,
+            graph_store=graph,
+            files=FileFixture(),
+        ):
+            self.published.return_value = {}
+            await knowledge_service.extract_file(
+                db=FakeSession(),
+                lease=self.lease,
+                uid="user-1",
+                kb_id="kb-1",
+                file_id="file-1",
+            )
+        self.assertEqual(len(store.upserts[0][2]), 2)
+        self.assertNotEqual(graph.relation_writes[0][2][0]["source_entity_id"], "orphan")
 
     async def test_similar_entity_merges_into_existing(self) -> None:
         """相似实体合并到已有实体，不新建节点。"""
@@ -315,10 +333,11 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
             extractor=FakeExtractor(result=_build_result()),
             entity_store=entity_store,
             graph_store=graph_store,
-            files=FakeKnowledgeFileRepository(),
+            files=FileFixture(),
         ):
             result = await knowledge_service.extract_file(
-                FakeSession(),
+                lease=self.lease,
+                db=FakeSession(),
                 uid="user-1",
                 kb_id="kb-1",
                 file_id="file-1",
