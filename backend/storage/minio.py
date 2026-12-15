@@ -230,12 +230,12 @@ class MinioStorage:
         ]
         if not names:
             return 0
-        errors = list(client.remove_objects(bucket_name, names))
+        from minio.deleteobjects import DeleteObject
+
+        errors = list(client.remove_objects(bucket_name, (DeleteObject(name) for name in names)))
         if errors:
-            logger.warning(
-                f"bucket:{bucket_name} 前缀:{prefix} 下 {len(errors)} 个对象删除失败"
-            )
-        return len(names) - len(errors)
+            raise RuntimeError(f"前缀 {prefix} 下有 {len(errors)} 个对象删除失败")
+        return len(names)
 
     async def adelete_objects_by_prefix(
         self,

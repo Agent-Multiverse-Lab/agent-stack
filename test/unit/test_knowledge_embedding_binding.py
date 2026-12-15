@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.embeddings import Embeddings
 
-from backend.service import knowledge_service
 from backend.configs import config as sys_config
+from backend.service import knowledge_service
 
 
 class FakeEmbeddings(Embeddings):
@@ -59,14 +59,14 @@ class FakeKnowledge:
     async def search(self, *, collection_name, vector, limit):
         """记录查询向量。"""
         self.search_vector = vector
-        return [{"id": "1"}]
+        return [{"id": "file:0", "entity": {"file_id": "file", "chunk_index": 0, "chunk_id": "file:0"}}]
 
 
 class KnowledgeEmbeddingBindingTest(unittest.IsolatedAsyncioTestCase):
     async def test_search_uses_persisted_model_contract(self) -> None:
         session = FakeSession()
         knowledge = FakeKnowledge()
-        provider = SimpleNamespace(batch_size=99)
+
         binding = SimpleNamespace(
             uid="user-1",
             kb_id="kb-1",
@@ -77,8 +77,12 @@ class KnowledgeEmbeddingBindingTest(unittest.IsolatedAsyncioTestCase):
         )
         bindings = FakeBindingRepository(session)
         bindings.binding = binding
+        files = AsyncMock()
+        files.published.return_value = {"file": SimpleNamespace(file_id="file", index_generation=None, original_file_name="legacy.txt")}
 
         with (
+            patch.object(knowledge_service, "KnowledgeFileRepository", return_value=files),
+            patch.object(knowledge_service, "_workspace_settings", AsyncMock(return_value=knowledge_service.KnowledgeSettings())),
             patch(
                 "backend.service.knowledge_service.KnowledgeFactory.create",
                 return_value=knowledge,
@@ -110,6 +114,7 @@ class KnowledgeEmbeddingBindingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([1.0, 2.0, 3.0], knowledge.search_vector)
         self.assertEqual("mock/bound", result["embedding_model_spec"])
         self.assertEqual(3, result["embedding_dimension"])
+        self.assertEqual("file:0", result["hits"][0]["id"])
 
 
 if __name__ == "__main__":

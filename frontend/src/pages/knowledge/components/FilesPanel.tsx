@@ -22,7 +22,8 @@ import { FileChunksDialog } from "@/pages/knowledge/components/FileChunksDialog"
 import { formatDateTime, formatFileSize } from "@/pages/knowledge/lib/format"
 import type { KnowledgeFile, KnowledgeFileStatus, KnowledgeFolder, KnowledgeOperation } from "@/api/knowledge"
 
-const supported = new Set(["pdf", "doc", "docx", "txt", "md", "markdown", "csv", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "webp"])
+const supported = new Set(["pdf", "doc", "docx", "txt", "md", "markdown", "csv", "xlsx", "pptx", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "html", "htm"])
+const acceptedFiles = Array.from(supported, extension => `.${extension}`).join(",")
 const PROCESSING: KnowledgeFileStatus[] = ["parsing", "indexing", "extracting"]
 const canParse = (file: KnowledgeFile) => file.status === "uploaded" || file.status === "failed"
 const canExtract = (file: KnowledgeFile) => file.status === "indexed" || file.status === "extracted"
@@ -290,7 +291,7 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
             ref={fileInput}
             type="file"
             multiple
-            accept=".pdf,.doc,.docx,.txt,.md,.markdown,.csv,.xls,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.webp"
+            accept={acceptedFiles}
             aria-label={t("Choose files to upload")}
             className="hidden"
             onChange={(event) => {

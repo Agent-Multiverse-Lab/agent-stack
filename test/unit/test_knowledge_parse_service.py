@@ -2,10 +2,10 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from backend.service import knowledge_service
 from backend.knowledge.flow import ParsedDocument
+from backend.service import knowledge_service
 
 
 class FakeSession:
@@ -62,21 +62,6 @@ class FakeKnowledgeFileRepository:
         """返回当前知识库中的文件。"""
         return self.files
 
-    async def update_status(
-        self,
-        knowledge_file,
-        *,
-        status,
-        markdown_object_name=None,
-        error_message=None,
-    ):
-        """更新内存文件状态。"""
-        knowledge_file.status = status
-        knowledge_file.error_message = error_message
-        if markdown_object_name is not None:
-            knowledge_file.markdown_object_name = markdown_object_name
-        return knowledge_file
-
 
 class FakeStorage:
     """记录 RustFS 下载和上传。"""
@@ -92,9 +77,7 @@ class FakeStorage:
         content_type=None,
     ):
         """记录上传内容。"""
-        self.uploads.append(
-            (bucket_name, object_name, content_data, content_type)
-        )
+        self.uploads.append((bucket_name, object_name, content_data, content_type))
 
     async def adownload_file(self, bucket_name, object_name):
         """返回固定原文件。"""
@@ -205,15 +188,25 @@ class KnowledgeParseServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.knowledge_files.knowledge_file = knowledge_file
 
+        knowledge_file.markdown_revision = 0
+        knowledge_file.index_generation = None
+        task = SimpleNamespace(payload={}, results=[])
+        lease = AsyncMock(token="owner")
+        lease.file.return_value = (task, knowledge_file)
+        session.add = Mock()
+        session.delete = AsyncMock()
         result = await knowledge_service.parse_file(
             session,
+            lease=lease,
             uid="user-1",
             kb_id="kb-1",
             file_id="file-1",
         )
 
         self.assertEqual("parsed", result.status)
-        self.assertTrue(result.markdown_object_name.endswith("/document.md"))
+        self.assertTrue(result.markdown_object_name.endswith(".md"))
+        self.assertEqual(result.markdown_object_name, self.storage.uploads[0][1])
+        self.assertEqual(task.results, [{"file_id": "file-1", "revision": 1, "success": True}])
         self.assertEqual(
             b"# Parsed\n\ncontent",
             self.storage.uploads[0][2],

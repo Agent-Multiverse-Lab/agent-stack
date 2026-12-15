@@ -55,6 +55,7 @@ class FakeGraphStore:
             "edges": [
                 {
                     "relation_id": "r1",
+                    "file_id": "f1",
                     "source_entity_id": "e1",
                     "target_entity_id": "e2",
                     "type": "发布",
@@ -109,6 +110,11 @@ class FakeEntityStore:
 
 
 class KnowledgeGraphServiceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        files = AsyncMock()
+        files.published.return_value = {"f1": object(), "f2": object()}
+        self.enterContext(patch.object(knowledge_service, "KnowledgeFileRepository", return_value=files))
+
     async def test_get_graph_maps_nodes_and_edges(self) -> None:
         """图谱查询返回节点边及统计数量。"""
         with (

@@ -46,7 +46,7 @@ class MilvusKnowledge(BaseKnowledge):
         if not records:
             return {"upsert_count": 0}
 
-        await self._get_milvus_collection(collection_name, dimension)
+        await self.ensure_chunk_collection(collection_name, dimension)
         rows = [
             self._normalize_record(record, position, file_id)
             for position, record in enumerate(records)
@@ -97,6 +97,7 @@ class MilvusKnowledge(BaseKnowledge):
         *,
         collection_name: str,
         file_id: str,
+        generation: str,
         limit: int,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -112,7 +113,7 @@ class MilvusKnowledge(BaseKnowledge):
 
         rows = await self.milvus_client.query(
             collection_name=collection_name,
-            filter=f'file_id == "{file_id}"',
+            filter=f'file_id == "{file_id}" and id like "{generation}:%"',
             output_fields=[
                 "chunk",
                 "chunk_id",
@@ -238,7 +239,7 @@ class MilvusKnowledge(BaseKnowledge):
             db_name=self.milvus_db or "",
         )
 
-    async def _get_milvus_collection(
+    async def ensure_chunk_collection(
         self,
         collection_name: str,
         dimension: int,
@@ -314,7 +315,7 @@ class MilvusKnowledge(BaseKnowledge):
             FieldSchema(
                 name="entity_embeding",
                 dtype=DataType.FLOAT_VECTOR,
-                dimension=dimension,
+                dim=dimension,
                 description="实体稠密向量",
             ),
         ]
@@ -386,7 +387,7 @@ class MilvusKnowledge(BaseKnowledge):
             FieldSchema(
                 name="chunk_embeding",
                 dtype=DataType.FLOAT_VECTOR,
-                dimension=dimension,
+                dim=dimension,
                 description="分块稠密向量",
             ),
         ]

@@ -1,15 +1,12 @@
 from typing import Any
 
+from langchain.tools import ToolRuntime
 from langchain_tavily import TavilySearch
 
 from backend.configs import config as sys_config
+from backend.database import get_session_maker
 from backend.extensions.tools.registry import ToolMetadata, register, register_tool
-from backend.knowledge import KnowledgeFactory, KnowledgeSearch
-from backend.knowledge.store.milvus.config import (
-    DEFAULT_COLLECTION_NAME,
-    DEFAULT_SIMILARITY_THRESHOLD,
-    DEFAULT_TOP_K,
-)
+from backend.service.knowledge_service import agent_search
 
 
 def _build_tavily_tool(max_results: int = 5) -> TavilySearch:
@@ -32,46 +29,28 @@ web_search = register_tool(
 
 
 @register(
-    description="Search the local Milvus knowledge base with a dense vector.",
+    description="用自然语言检索当前会话选择的知识库。只选一个库时可省略 kb_id，多个库时可先省略以查看可选范围。",
     category="knowledge",
     tags=["知识库"],
     display_name="知识库检索",
 )
 async def knowledge_search(
-    vector: list[float],
-    collection_name: str = DEFAULT_COLLECTION_NAME,
-    limit: int = DEFAULT_TOP_K,
-    similarity_threshold: float | None = DEFAULT_SIMILARITY_THRESHOLD,
+    query: str,
+    runtime: ToolRuntime,
+    kb_id: str | None = None,
+    limit: int = 8,
 ) -> dict[str, Any]:
-    knowledge = KnowledgeFactory.create("milvus")
-    result = await knowledge.search(
-        KnowledgeSearch(
-            vector=vector,
-            limit=limit,
-            options={
-                "collection_name": collection_name,
-                "similarity_threshold": similarity_threshold,
-            },
-        )
-    )
-    return {
-        "reference_context": {
-            "project_history": [],
-            "material_refs": [],
-            "knowledge_refs": [
-                {
-                    "collection_name": collection_name,
-                    "vector_dimension": len(vector),
-                    "content": result,
-                }
-            ],
-            "web_refs": [],
-            "local_file_refs": [],
-        },
-        "recommended_usage": {
-            "must_follow": [],
-            "can_use": ["Use knowledge_refs as local Milvus reference context."],
-            "avoid": [],
-        },
-        "search_notes": [],
-    }
+    context = runtime.context
+    try:
+        async with get_session_maker()() as db:
+            return await agent_search(
+                db,
+                uid=context.uid,
+                thread_id=context.thread_id,
+                run_id=context.run_id,
+                query=query,
+                kb_id=kb_id,
+                limit=limit,
+            )
+    except (ValueError, LookupError) as exc:
+        return {"error": str(exc)}

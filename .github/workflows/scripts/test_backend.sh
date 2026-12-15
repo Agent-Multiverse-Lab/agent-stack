@@ -12,8 +12,6 @@ fi
 case "$suite" in
   unit|offline)
     export REDIS_URL=redis://127.0.0.1:6379/0
-    # #19 只排除清单中的知识库用例，其余测试继续执行。
-    args+=(@.github/workflows/scripts/known-failures.txt)
     if [[ "$suite" == unit ]]; then
       exec uv run --no-sync python -m pytest "${args[@]}" test/unit
     fi
