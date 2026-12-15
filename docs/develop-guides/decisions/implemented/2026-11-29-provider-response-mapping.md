@@ -37,4 +37,4 @@ Service 列表与详情的内部返回类型为 ORM 记录，调用方通过属�
 - 请求实体保持输入字段与保存行为，响应字段别名仅用于读取记录。
 - 服务层测试按 ORM 返回值验证，HTTP 测试验证输出契约。
 
-验证入口：[列表、详情与保存](../../../../test/test_model_settings.py)、[预置读取](../../../../test/test_model_provider_presets.py)、[实体分层](../../../../test/test_entity_schema_boundaries.py)。
+验证入口：[列表、详情与保存](../../../../test/integration/test_model_settings.py)、[预置读取](../../../../test/integration/test_model_provider_presets.py)、[实体分层](../../../../test/unit/test_entity_schema_boundaries.py)。

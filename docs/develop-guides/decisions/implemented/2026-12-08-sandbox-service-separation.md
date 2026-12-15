@@ -38,7 +38,7 @@ Owner：Workspace、Agent Worker、Sandbox Service
 
 ## 验证
 
-- `test/test_sandbox_workspace_service.py` 和 `test/test_composite_backend.py` 覆盖文件操作、路径边界与主子 Agent 路由。
-- `test/test_sandbox_service.py` 覆盖命令领取、租约失效、执行回执与失败处理。
-- `test/test_sandbox_docker.py` 覆盖领取后取消、启动与取消排序、并发创建、同一 Run 连续执行、Run 间隔离和重复回收。集成测试让 Worker 子进程在 PostgreSQL 提交终态后、投递回收任务前退出，验证巡检和持久产物。
-- `test/test_sandbox_deployment.py` 检查进程依赖和配置隔离。端到端验证步骤见[开发指南](../../development.md#sandbox-service)。
+- `test/integration/test_sandbox_workspace_service.py` 和 `test/integration/test_composite_backend.py` 覆盖文件操作、路径边界与主子 Agent 路由。
+- `test/integration/test_sandbox_service.py` 覆盖命令领取、租约失效、执行回执与失败处理。
+- `test/integration/services/test_sandbox_docker.py` 覆盖领取后取消、启动与取消排序、并发创建、同一 Run 连续执行、Run 间隔离和重复回收。集成测试让 Worker 子进程在 PostgreSQL 提交终态后、投递回收任务前退出，验证巡检和持久产物。
+- `test/integration/test_sandbox_deployment.py` 检查进程依赖和配置隔离。端到端验证步骤见[开发指南](../../development.md#sandbox-service)。

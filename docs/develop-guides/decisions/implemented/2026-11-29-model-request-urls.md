@@ -40,4 +40,4 @@ Owner：模型供应商 HTTP 输入与运行时适配器
 - 预设为缺失供应商填入完整 URL，保留已有供应商配置。
 - Chat 专用分支与默认分支、模型目录和自定义模型加载均通过聚焦测试。
 
-验证入口：[运行时与加载器](../../../../test/test_model_runtime.py)、[Rerank 请求](../../../../test/test_reranker.py)、[预置与持久配置](../../../../test/test_model_provider_presets.py)、[Chat 目录](../../../../test/test_model_cache.py)。
+验证入口：[运行时与加载器](../../../../test/integration/test_model_runtime.py)、[Rerank 请求](../../../../test/integration/test_reranker.py)、[预置与持久配置](../../../../test/integration/test_model_provider_presets.py)、[Chat 目录](../../../../test/integration/test_model_cache.py)。

@@ -36,10 +36,9 @@ jobs:
         run: uv run --no-sync python -m compileall -q backend
       - name: Lint Python and check sandbox formatting
         run: |
-          uv run --no-sync ruff check backend .github/workflows/scripts test/schema.py \
-            test/test_{repository_guards,entity_schema_boundaries,chunker_*}.py \
-            test/test_{sandbox_*,cube_sandbox_backend,composite_backend}.py \
-            test/test_agent_run_{execution_schema,request_dispatch,created_by_migration}.py
+          uv run --no-sync ruff check backend .github/workflows/scripts test/support test/e2e test/integration/services \
+            test/unit/test_{repository_guards,entity_schema_boundaries,chunker_*,sandbox_middleware,run_stream_contract}.py \
+            test/integration/test_{sandbox_*,cube_sandbox_backend,composite_backend}.py
           uv run --no-sync ruff format --check backend/sandbox backend/workspace
       - name: Check sandbox, workspace and lease types
         run: uv run --no-sync ty check backend/sandbox backend/workspace backend/worker/lease.py
@@ -54,7 +53,9 @@ jobs:
       - uses: actions/checkout@v6
       - *setup-uv
       - *install
-      - name: Test offline backend and report line coverage
+      - name: Verify E2E discovery without calling the live API
+        run: uv run --no-sync python -m pytest -q --collect-only test/e2e
+      - name: Run unit and local integration tests with line coverage
         run: bash .github/workflows/scripts/test_backend.sh offline
 
   sandbox-integration:
@@ -84,7 +85,7 @@ jobs:
           SANDBOX_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
         run: |
           docker pull python:3.13-slim
-          bash .github/workflows/scripts/test_backend.sh integration
+          bash .github/workflows/scripts/test_backend.sh services
 
   frontend:
     name: Frontend

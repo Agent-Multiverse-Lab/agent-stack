@@ -34,7 +34,7 @@ Owner：模型配置、HTTP 接口与供应商管理页面
 
 ## 验证
 
-- `test/test_model_service.py`、`test/test_model_settings.py`：明文优先、内置配置回退、历史环境变量名隔离、HTTP 请求拒绝环境变量字段、响应脱敏和地址变更凭据确认。
-- `test/test_model_runtime.py`：配置对象加载 `.env` 与进程环境，以及 Chat、Embedding、Rerank 加载器的一致取值。
+- `test/integration/test_model_service.py`、`test/integration/test_model_settings.py`：明文优先、内置配置回退、历史环境变量名隔离、HTTP 请求拒绝环境变量字段、响应脱敏和地址变更凭据确认。
+- `test/integration/test_model_runtime.py`：配置对象加载 `.env` 与进程环境，以及 Chat、Embedding、Rerank 加载器的一致取值。
 - `frontend/src/layouts/MainLayout/components/SettingsModels.test.tsx`、`frontend/src/pages/agent/AgentPage.test.tsx`：表单与保存、发现、测试请求仅提交明文密钥。
 - 原有模型迁移测试继续验证双字段迁移与降级行为。
