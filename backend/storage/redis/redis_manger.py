@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from backend.configs import config as sys_config
 
@@ -37,11 +37,13 @@ async def get_async_redis_client() -> Redis:
         async with _redis_client_lock:
             if _redis_client is None:
                 config = RedisConfig.from_config()
-                _redis_client = Redis.from_url(
+                pool = BlockingConnectionPool.from_url(
                     config.default_url,
                     max_connections=config.max_connections,
                     decode_responses=False,
+                    timeout=sys_config.run_stream_poll_timeout_ms / 1000 + 5,
                 )
+                _redis_client = Redis.from_pool(pool)
     return _redis_client
 
 

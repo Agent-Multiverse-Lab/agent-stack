@@ -192,7 +192,7 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
         <DialogHeader>
           <DialogTitle>{t(dialog?.action === "delete" ? "Delete project" : dialog?.action === "rename" ? "Rename project" : "New project")}</DialogTitle>
           <DialogDescription className={dialog?.action === "delete" ? "" : "sr-only"}>
-            {dialog?.action === "delete" ? t("Delete {{name}}? Its conversations will remain in your history.", { name: dialog.project?.name }) : t("Project name")}
+            {dialog?.action === "delete" ? t("Delete {{name}}? Its sessions will remain in your history.", { name: dialog.project?.name }) : t("Project name")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); void submit() }}>

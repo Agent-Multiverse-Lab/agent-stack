@@ -15,7 +15,7 @@ Owner：Workspace、Agent Worker、Sandbox Service
 - Workspace 沿用 `SAVE_DIR/workspaces/{uid}`，同一用户的会话共用文件。API 先检查会话归属，再访问用户目录。主、子 Agent 共用工作区和只读技能目录。
 - Agent 和 API 共用工作区文件操作。逐层打开目录并使用目录描述符访问普通文件，禁止跟随符号链接。若 `outputs` 已被同名文件占用，保留其内容，其他文件仍可访问。
 - 保留现有文件接口和虚拟路径。文件面板的 `sandbox_id` 表示逻辑工作区，返回的状态不反映 VM 是否运行。
-- `execute` 向独立 ARQ 队列提交命令，Worker 限时等待回执。沙箱服务在启动时按部署配置选择后端。Cube 按用户发现和复用 VM。Docker 在 Run 的首次命令到来时准备容器，每条通过启动检查的命令在该容器内启动单独的进程。两者都将用户目录挂载到 `/workspace`，将选定的技能目录只读挂载到 `/skill`。
+- `execute` 向独立 ARQ 队列提交命令，Worker 限时等待回执。沙箱服务在启动时按部署配置选择后端。Cube 按用户和[Agent 技能视图](2026-12-14-agent-skills.md)发现和复用 VM。Docker 在 Run 的首次命令到来时准备容器，每条通过启动检查的命令在该容器内启动单独的进程。两者都将用户目录挂载到 `/workspace`，将选定的技能目录只读挂载到 `/skill`。
 - 对于单机 Docker，使用全局唯一的 Run ID 生成容器名 `agent-stack-run-<run_id>`。Docker 分配物理容器 ID，并保存 Run 标签。并发创建遇到同名冲突时，先核对现有容器的标签和挂载，再使用其物理 ID 执行命令。避免在 Docker 和 Redis 之间双写一份映射。
 - Agent Worker 提交终态后向沙箱队列投递回收通知。沙箱服务查询 PostgreSQL 核实终态，按物理 ID 删除容器。它也在启动时和运行期间巡检带 Run 标签的容器。Worker 在提交后退出、队列丢失通知或删除暂时失败时，巡检会再次核对。终态包括 `completed`、`failed`、`cancelled`、`interrupted`。
 - Worker 与沙箱服务使用共享密钥加密并认证命令和回执。队列参数只包含命令编号。沙箱服务先用 `GETEX` 读取请求，在准备执行环境前后检查 Run、用户、会话与 Worker 租约。命令启动前用 `GETDEL` 原子领取并核对原始密文。

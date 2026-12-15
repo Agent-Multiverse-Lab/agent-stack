@@ -1,16 +1,18 @@
 import asyncio
 import json
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
-from langgraph.types import Command
+from langgraph.types import Command, StateSnapshot
 
-from backend.service import thread_service
+from backend.agents.base_agent import AgentStreamEnd
+from backend.agents.base_context import BaseContext
 from backend.agents.buildin.subagents import SubAgentContext
+from backend.agents.services import session_service as thread_service
 
 
 async def no_interrupt(**kwargs):
@@ -23,18 +25,20 @@ async def fake_session():
     yield object()
 
 
-class FakeContext:
-    def update_context(self, values: dict) -> None:
-        for key, value in values.items():
-            setattr(self, key, value)
+def raw_event(method, data):
+    return {"method": method, "params": {"data": data}}
 
 
 class FakeAgent:
-    agent_context = FakeContext
+    agent_context = BaseContext
 
     def __init__(self, events=(), error: Exception | None = None) -> None:
         self.events = events
         self.error = error
+        self.final_snapshot = StateSnapshot(
+            values={}, next=(), config={}, metadata=None, created_at=None,
+            parent_config=None, tasks=(), interrupts=(),
+        )
 
     async def stream_messages_with_event(self, *_args, **_kwargs):
         self.runtime_context = _kwargs["runtime_context"]
@@ -42,6 +46,7 @@ class FakeAgent:
             raise self.error
         for event in self.events:
             yield event
+        yield AgentStreamEnd("agent_checkpoint", self.final_snapshot)
 
     async def stream_message_by_resume(self, resume_input, **_kwargs):
         self.resume_input = resume_input
@@ -50,13 +55,37 @@ class FakeAgent:
             raise self.error
         for event in self.events:
             yield event
+        yield AgentStreamEnd("agent_checkpoint", self.final_snapshot)
 
     async def get_agent(self, context):
         return SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(tasks=(SimpleNamespace(interrupts=(object(),)),))))
 
 
+@contextmanager
+def use_agent(agent, *, slug="test-agent", agent_session_metadata=None):
+    """替换仓储和执行实例，保留实际的会话绑定和运行上下文构造。"""
+    agent_session = SimpleNamespace(agent_id=slug, agent_session_metadata=agent_session_metadata or {})
+    agent_sessions = SimpleNamespace(
+        get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
+    )
+    record = SimpleNamespace(
+        slug=slug, name="测试角色", backend_id="LeaderAgent", role="orchestrator",
+        is_subagent=False, agent_config={"model_spec": "preset:model"},
+    )
+    agents = SimpleNamespace(get_by_slug_for_run_type=AsyncMock(return_value=record))
+    with (
+        patch.object(thread_service, "AgentSessionRepository", return_value=agent_sessions),
+        patch.object(thread_service, "AgentRepository", return_value=agents),
+        patch.object(thread_service.agent, "get_agent_class", return_value=Mock(
+            agent_context=agent.agent_context, return_value=agent,
+        )),
+    ):
+        yield
+
+
 class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
         # 本组验证流协议；持久化和审计 SQL 由独立测试验证。
         for current in (
             patch.object(thread_service, "_build_model_message_audit_collector", return_value=None),
@@ -67,13 +96,9 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_build_agent_runtime_looks_up_uuid_thread_for_user(self):
         thread_id = "b2308e62-68a3-433e-b051-7e0c218a9249"
-        conversation_repository = SimpleNamespace(
-            get_conversation_by_thread_id_for_user=AsyncMock(
-                return_value=SimpleNamespace(
-                    uid="user-1",
-                    conversation_metadata={"model_spec": "dashscope:qwen3.8-max"},
-                )
-            )
+        agent_session = SimpleNamespace(uid="user-1", agent_id="test-agent")
+        agent_session_repository = SimpleNamespace(
+            get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
         )
         agent_item = SimpleNamespace(
             slug="test-agent",
@@ -81,8 +106,6 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
             name="测试角色",
             description="test",
             agent_config={},
-            role="subagent",
-            is_subagent=True,
         )
         agent_repository = SimpleNamespace(get_by_slug_for_run_type=AsyncMock(return_value=agent_item))
         agent_instance = object()
@@ -90,11 +113,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "backend.service.thread_service.ConversationRepository",
-                return_value=conversation_repository,
+                "backend.agents.services.session_service.AgentSessionRepository",
+                return_value=agent_session_repository,
             ),
             patch(
-                "backend.service.thread_service.AgentRepository",
+                "backend.agents.services.session_service.AgentRepository",
                 return_value=agent_repository,
             ),
             patch.object(
@@ -108,19 +131,51 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 user=SimpleNamespace(uid="user-1"),
                 thread_id=thread_id,
                 db=db,
+                run_id="run-1", request_id="request-1",
+                run_type="subagent", created_by_run_id="parent-run",
                 model_spec="dashscope:qwen3.8-max",
             )
 
-        self.assertEqual((agent_item, agent_instance, "dashscope:qwen3.8-max"), result)
+        self.assertEqual((agent_session, agent_item, agent_instance), result[:3])
+        context = result[3]
+        self.assertIsInstance(context, SubAgentContext)
+        self.assertEqual(context.created_by_run_id, "parent-run")
+        self.assertEqual((context.provider_id, context.model), ("dashscope", "qwen3.8-max"))
         resolve_class.assert_called_once_with(agent_item.backend_id)
         resolve_class.return_value.assert_called_once_with()
-        conversation_repository.get_conversation_by_thread_id_for_user.assert_awaited_once_with(
+        agent_session_repository.get_agent_session_by_thread_id_for_user.assert_awaited_once_with(
             thread_id=thread_id,
             user_id="user-1",
         )
 
+    async def test_resume_uses_owned_thread_agent_and_rejects_a_different_slug(self):
+        agent_session = SimpleNamespace(agent_id="custom-leader")
+        agent_sessions = SimpleNamespace(get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session))
+        agent_item = SimpleNamespace(
+            slug="custom-leader", name="自定义角色", backend_id="LeaderAgent",
+            agent_config={},
+        )
+        agents = SimpleNamespace(get_by_slug_for_run_type=AsyncMock(return_value=agent_item))
+        runtime_args = dict(
+            user=SimpleNamespace(uid="user-1"), thread_id="thread-1", db=object(),
+            run_type="resume", model_spec="test:model", run_id="run-1", request_id="request-1",
+        )
+        with (
+            patch.object(thread_service, "AgentSessionRepository", return_value=agent_sessions),
+            patch.object(thread_service, "AgentRepository", return_value=agents),
+        ):
+            bound_thread, bound_agent, _, _ = await thread_service._build_agent_runtime(
+                agent_slug=None, **runtime_args,
+            )
+            self.assertIs(bound_thread, agent_session)
+            self.assertIs(bound_agent, agent_item)
+            agent_sessions.get_agent_session_by_thread_id_for_user.assert_awaited_once_with(user_id="user-1", thread_id="thread-1")
+            with self.assertRaisesRegex(ValueError, "未绑定智能体"):
+                await thread_service._build_agent_runtime(agent_slug="other", **runtime_args)
+        agents.get_by_slug_for_run_type.assert_awaited_once_with(slug="custom-leader", run_type="resume")
+
     async def test_runtime_context_includes_selected_model(self):
-        context = await thread_service._build_agent_runtime_context(
+        context = BaseContext.from_run(
             uid="user-1",
             run_id="run-1",
             thread_id="thread-1",
@@ -128,11 +183,13 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
             model_spec="dashscope:qwen3.8-max",
         )
 
-        self.assertEqual("dashscope", context["provider_id"])
-        self.assertEqual("qwen3.8-max", context["model"])
+        self.assertEqual("dashscope", context.provider_id)
+        self.assertEqual("qwen3.8-max", context.model)
 
-    async def collect_events(self, agent: FakeAgent, *, conversation_metadata=None, model_spec="dashscope:qwen3.8-max") -> list[dict]:
-        agent_item = SimpleNamespace(slug="test-agent", agent_config={"model_spec": "dashscope:qwen3.8-max"})
+    async def collect_events(
+        self, agent: FakeAgent, *, agent_session_metadata=None,
+        model_spec="dashscope:qwen3.8-max", interrupt_handler=no_interrupt,
+    ) -> list[dict]:
         input_message = SimpleNamespace(
             content="hello",
             image_content=None,
@@ -143,34 +200,23 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         current_user = SimpleNamespace(uid="user-1")
         save_messages = AsyncMock(return_value=None)
         self.save_messages = save_messages
+        self.save_partial = AsyncMock()
 
         with (
+            use_agent(agent, agent_session_metadata=agent_session_metadata),
             patch(
-                "backend.service.thread_service._build_agent_runtime",
-                new_callable=AsyncMock,
-                return_value=(agent_item, agent, model_spec),
-            ),
-            patch(
-                "backend.service.thread_service.ConversationRepository",
-                return_value=object(),
-            ),
-            patch(
-                "backend.service.thread_service._check_conv_status",
-                new_callable=AsyncMock,
-                return_value=SimpleNamespace(conversation_metadata=conversation_metadata or {}),
-            ),
-            patch(
-                "backend.service.thread_service.save_message_from_langgraph_state",
+                "backend.agents.services.session_service.save_message_from_langgraph_state",
                 new=save_messages,
             ),
             patch(
-                "backend.service.thread_service.check_agent_interrupt_handler",
-                new=no_interrupt,
+                "backend.agents.services.session_service.check_agent_interrupt_handler",
+                new=interrupt_handler,
             ),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
-            patch.object(thread_service, "save_partial_message", AsyncMock()),
-            patch.object(thread_service, "_persist_agent_state", AsyncMock()),
+            patch.object(thread_service, "save_partial_message", self.save_partial),
+            patch.object(thread_service, "_persist_agent_state", AsyncMock()) as persist,
         ):
+            self.persist_state = persist
             return [
                 json.loads(chunk)
                 async for chunk in thread_service.stream_agent_response(
@@ -190,11 +236,10 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
             ]
 
     async def test_stream_error_saves_partial_message(self) -> None:
-        class PartialAgent:
-            agent_context = FakeContext
+        class PartialAgent(FakeAgent):
 
             async def stream_messages_with_event(self, *_args, **_kwargs):
-                yield (
+                yield raw_event(
                     "messages",
                     (
                         {
@@ -208,18 +253,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("stream boom")
 
         with (
-            patch.object(
-                thread_service, "_build_agent_runtime",
-                AsyncMock(return_value=(
-                    SimpleNamespace(slug="test-agent", agent_config={}),
-                    PartialAgent(),
-                    "dashscope:qwen3.8-max",
-                )),
-            ),
-            patch.object(
-                thread_service, "_check_conv_status",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={})),
-            ),
+            use_agent(PartialAgent()),
             patch.object(thread_service, "check_agent_interrupt_handler", new=no_interrupt),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
             patch.object(thread_service, "save_partial_message", AsyncMock()) as partial,
@@ -259,11 +293,10 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
     async def test_stream_cancel_saves_partial_message(self) -> None:
         started = asyncio.Event()
 
-        class BlockingAgent:
-            agent_context = FakeContext
+        class BlockingAgent(FakeAgent):
 
             async def stream_messages_with_event(self, *_args, **_kwargs):
-                yield (
+                yield raw_event(
                     "messages",
                     (
                         {
@@ -301,18 +334,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                 pass
 
         with (
-            patch.object(
-                thread_service, "_build_agent_runtime",
-                AsyncMock(return_value=(
-                    SimpleNamespace(slug="test-agent", agent_config={}),
-                    BlockingAgent(),
-                    "dashscope:qwen3.8-max",
-                )),
-            ),
-            patch.object(
-                thread_service, "_check_conv_status",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={})),
-            ),
+            use_agent(BlockingAgent()),
             patch.object(thread_service, "check_agent_interrupt_handler", new=no_interrupt),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
             patch.object(thread_service, "save_partial_message", AsyncMock()) as partial,
@@ -332,7 +354,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         order = []
         class PartialResume(FakeAgent):
             async def stream_message_by_resume(self, *_args, **_kwargs):
-                yield "messages", ({"event": "content-block-delta", "index": 0, "delta": {"type": "text-delta", "text": "恢复半句"}}, {"run_id": "model-1"})
+                yield raw_event("messages", ({"event": "content-block-delta", "index": 0, "delta": {"type": "text-delta", "text": "恢复半句"}}, {"run_id": "model-1"}))
                 raise asyncio.CancelledError()
 
         async def save_checkpoint(**kwargs):
@@ -343,8 +365,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["full_msg"].content, "恢复半句")
 
         with (
-            patch.object(thread_service, "_build_agent_runtime", AsyncMock(return_value=(SimpleNamespace(agent_config={}, slug="a"), PartialResume(), "test:model"))),
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))),
+            use_agent(PartialResume(), slug="a"),
             patch.object(thread_service, "save_message_from_langgraph_state", save_checkpoint),
             patch.object(thread_service, "save_partial_message", save_partial),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
@@ -362,7 +383,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         events = await self.collect_events(
             FakeAgent(
                 events=(
-                    (
+                    raw_event(
                         "messages",
                         (
                             {
@@ -373,7 +394,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                             metadata,
                         ),
                     ),
-                    (
+                    raw_event(
                         "messages",
                         (
                             {
@@ -404,7 +425,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         events = await self.collect_events(
             FakeAgent(
                 events=(
-                    (
+                    raw_event(
                         "messages",
                         (
                             {
@@ -415,7 +436,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                             metadata,
                         ),
                     ),
-                    (
+                    raw_event(
                         "messages",
                         (
                             {
@@ -453,12 +474,12 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
     async def test_v2_messages_and_empty_chunks_do_not_abort_stream(self):
         for message in (AIMessage(content="OK"), AIMessageChunk(content="OK"), AIMessageChunk(content="")):
             with self.subTest(message=message):
-                events = await self.collect_events(FakeAgent(events=(("messages", (message, {})),)))
+                events = await self.collect_events(FakeAgent(events=(raw_event("messages", (message, {})),)))
                 self.assertEqual(events[-1]["status"], "finished")
                 loading = [event for event in events if event["status"] == "loading"]
                 self.assertEqual([event["response"] for event in loading], ["OK"] if message.content else [])
     async def test_invalid_values_payload_yields_error_chunk(self) -> None:
-        events = await self.collect_events(FakeAgent(events=(("values", None),)))
+        events = await self.collect_events(FakeAgent(events=(raw_event("values", None),)))
 
         self.assertEqual("error", events[-1]["status"])
         self.assertEqual("unexpected_error", events[-1]["error_type"])
@@ -468,19 +489,63 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         events = await self.collect_events(
             FakeAgent(
                 events=(
-                    (
-                        "agent_execute_event",
-                        {
-                            "stream_namesapce": [],
-                            "stream_data": {"event": "tool-completed", "output": command},
-                        },
-                    ),
+                    raw_event("tools", {"event": "tool-completed", "output": command}),
                 )
             )
         )
         output = events[0]["event"]["stream_data"]["output"]
         self.assertEqual(output["update"]["messages"][0]["content"], "child result")
         self.assertEqual(events[-1]["status"], "finished")
+
+    async def test_stream_without_checkpoint_does_not_finish(self):
+        class IncompleteAgent(FakeAgent):
+            async def stream_messages_with_event(self, *_args, **_kwargs):
+                yield raw_event("messages", (AIMessageChunk(content="部分输出"), {}))
+
+        events = await self.collect_events(IncompleteAgent())
+        self.assertEqual([event["status"] for event in events], ["loading", "error"])
+        self.assertIn("agent_checkpoint", events[-1]["error"])
+
+    async def test_checkpoint_read_failure_keeps_original_error_and_partial_body(self):
+        class BrokenAgent(FakeAgent):
+            async def stream_messages_with_event(self, *_args, **_kwargs):
+                yield raw_event("messages", (AIMessageChunk(content="已收到"), {}))
+                raise RuntimeError("model disconnected")
+
+        agent = BrokenAgent()
+        graph = SimpleNamespace(aget_state=AsyncMock(side_effect=RuntimeError("checkpoint offline")))
+        agent.get_agent = AsyncMock(return_value=graph)
+        events = await self.collect_events(agent)
+
+        self.assertEqual([event["status"] for event in events], ["loading", "error"])
+        self.assertIn("model disconnected", events[-1]["error"])
+        self.save_messages.assert_not_awaited()
+        self.save_partial.assert_awaited_once()
+        saved = self.save_partial.await_args.kwargs
+        self.assertEqual(saved["full_msg"].content, "已收到")
+        self.assertEqual(saved["worker_id"], "worker-1")
+
+    async def test_thread_supplies_run_and_worker_for_root_todos(self):
+        todos = [{"content": "Read", "status": "pending"}]
+        agent = FakeAgent(events=[raw_event("values", {"todos": todos})])
+        events = await self.collect_events(agent)
+        self.persist_state.assert_awaited_once_with("run-1", "worker-1", {"agent_todo": todos})
+        self.assertEqual(events[0]["response"], {"agent_todo": todos})
+
+    async def test_error_after_checkpoint_saves_emitted_snapshot_without_another_read(self):
+        agent = FakeAgent()
+        graph = SimpleNamespace(aget_state=AsyncMock())
+        agent.get_agent = AsyncMock(return_value=graph)
+        interrupt_handler = Mock(side_effect=RuntimeError("interrupt check failed"))
+
+        events = await self.collect_events(agent, interrupt_handler=interrupt_handler)
+
+        self.assertEqual([event["status"] for event in events], ["error"])
+        self.assertIn("interrupt check failed", events[-1]["error"])
+        self.assertIs(interrupt_handler.call_args.kwargs["checkpoint"], agent.final_snapshot)
+        self.save_messages.assert_awaited_once()
+        self.assertIs(self.save_messages.await_args.kwargs["checkpoint"], agent.final_snapshot)
+        graph.aget_state.assert_not_awaited()
 
     async def test_agent_stream_error_yields_error_chunk(self) -> None:
         events = await self.collect_events(FakeAgent(error=RuntimeError("model failed")))
@@ -494,36 +559,25 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         await self.collect_events(
             agent,
             model_spec="deepseek:deepseek-v4-flash",
-            conversation_metadata={"model_spec": "dashscope:qwen3.8-max"},
+            agent_session_metadata={"model_spec": "dashscope:qwen3.8-max"},
         )
-        self.assertEqual(agent.runtime_context["provider_id"], "deepseek")
-        self.assertEqual(agent.runtime_context["model"], "deepseek-v4-flash")
+        self.assertEqual(agent.runtime_context.provider_id, "deepseek")
+        self.assertEqual(agent.runtime_context.model, "deepseek-v4-flash")
 
     async def test_resume_stream_passes_command_without_human_message(self) -> None:
         agent = FakeAgent()
-        agent_item = SimpleNamespace(slug="test-agent", agent_config={})
         current_user = SimpleNamespace(uid="user-1")
 
         with (
+            use_agent(agent, agent_session_metadata={"model_spec": "deepseek:deepseek-v4-flash"}),
             patch(
-                "backend.service.thread_service._build_agent_runtime",
-                new_callable=AsyncMock,
-                return_value=(agent_item, agent, "dashscope:qwen3.8-max"),
-            ),
-            patch(
-                "backend.service.thread_service._check_conv_status",
-                new_callable=AsyncMock,
-                return_value=SimpleNamespace(conversation_metadata={}),
-            ),
-            patch(
-                "backend.service.thread_service.save_message_from_langgraph_state",
+                "backend.agents.services.session_service.save_message_from_langgraph_state",
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "backend.service.thread_service.check_agent_interrupt_handler",
+                "backend.agents.services.session_service.check_agent_interrupt_handler",
                 new=no_interrupt,
             ),
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "deepseek:deepseek-v4-flash"}))),
         ):
             events = [
                 json.loads(chunk)
@@ -536,6 +590,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                         "model_spec": "dashscope:qwen3.8-max",
                         "worker_id": "worker-1",
                         "run_type": "resume",
+                        "agent_slug": "test-agent",
                         "resume": {"answer": "PostgreSQL"},
                     },
                     current_user=current_user,
@@ -545,26 +600,15 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual({"answer": "PostgreSQL"}, agent.resume_input.resume)
         self.assertEqual("finished", events[-1]["status"])
-        self.assertEqual(agent.runtime_context["provider_id"], "dashscope")
-        self.assertEqual(agent.runtime_context["model"], "qwen3.8-max")
+        self.assertEqual(agent.runtime_context.provider_id, "dashscope")
+        self.assertEqual(agent.runtime_context.model, "qwen3.8-max")
 
     async def test_resume_stream_error_yields_error_chunk(self) -> None:
         agent = FakeAgent(error=RuntimeError("resume failed"))
-        agent_item = SimpleNamespace(slug="test-agent", agent_config={})
         current_user = SimpleNamespace(uid="user-1")
 
         with (
-            patch(
-                "backend.service.thread_service._build_agent_runtime",
-                new_callable=AsyncMock,
-                return_value=(agent_item, agent, "dashscope:qwen3.8-max"),
-            ),
-            patch(
-                "backend.service.thread_service._check_conv_status",
-                new_callable=AsyncMock,
-                return_value=SimpleNamespace(conversation_metadata={}),
-            ),
-            patch.object(thread_service, "_require_thread", AsyncMock(return_value=SimpleNamespace(conversation_metadata={}))),
+            use_agent(agent),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
             patch.object(thread_service, "save_partial_message", AsyncMock()),
         ):
@@ -579,6 +623,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
                         "request_id": "resume-request",
                         "worker_id": "worker-1",
                         "run_type": "resume",
+                        "agent_slug": "test-agent",
                         "resume": {"answer": "PostgreSQL"},
                     },
                     current_user=current_user,

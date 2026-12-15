@@ -5,4 +5,4 @@ import runpy
 from test import PROJECT_ROOT
 
 # 单独加载工具定义，避免导入 LeaderAgent 时加载模型、数据库和其他服务。
-ask_user = runpy.run_path(str(PROJECT_ROOT / "backend/agents/buildin/leader/tools.py"))["ask_user"]
+ask_user = runpy.run_path(str(PROJECT_ROOT / "backend/extensions/tools/builtin/ask_user.py"))["ask_user"]

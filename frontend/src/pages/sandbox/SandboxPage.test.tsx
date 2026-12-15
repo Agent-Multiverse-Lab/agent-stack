@@ -53,7 +53,7 @@ beforeEach(() => {
   vi.mocked(listThreads).mockResolvedValue({
     items: [{
       thread_id: "thread-1",
-      title: "Sandbox conversation",
+      title: "Sandbox session",
       project_id: null,
       pinned: false,
       pinned_at: null,
@@ -130,7 +130,7 @@ it("filters the flat file list", async () => {
   render(<SandboxPage />);
   await screen.findByText("README.md");
   expect(screen.getByRole("heading", { name: "Workspace" })).toBeTruthy();
-  expect(screen.queryByRole("combobox", { name: "Conversation" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Session" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Filter this folder" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Filter this folder" }), { target: { value: "readme" } });
   const files = within(screen.getByRole("list", { name: "Workspace files" }));
@@ -206,10 +206,10 @@ it("shows a file read error inside the drawer", async () => {
   expect(screen.getByRole("button", { name: "Close preview" })).toBeTruthy();
 });
 
-it("does not request a sandbox without a conversation", async () => {
+it("does not request a sandbox without a session", async () => {
   vi.mocked(listThreads).mockResolvedValue({ items: [], next_cursor: null, has_more: false });
   render(<SandboxPage />);
-  expect(await screen.findByText("No conversations")).toBeTruthy();
+  expect(await screen.findByText("No sessions")).toBeTruthy();
   expect(listSandboxWorkspace).not.toHaveBeenCalled();
 });
 

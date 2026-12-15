@@ -1,5 +1,4 @@
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
-from deepagents.middleware.skills import SkillsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     ModelRetryMiddleware,
@@ -18,32 +17,34 @@ from backend.agents.backends.composite_backend import (
 from backend.agents.base_agent import BaseAgent
 from backend.agents.base_state import BaseState
 from backend.agents.buildin.leader.context import LeaderAgentContext
-from backend.agents.buildin.leader.present_artifacts import present_artifacts
 from backend.agents.buildin.leader.prompt import TODO_MIDDLEWARE_SYSTEM_PROMPT, build_prompt
-from backend.agents.buildin.leader.tools import ask_user, calculator
 from backend.agents.middlewares.memory_middleware import create_memory_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
-from backend.agents.middlewares.subagent_middlware import create_subagent_middleware
 from backend.agents.middlewares.summary_middleware import (
     create_summary_middleware_from_context,
 )
-from backend.knowledge.tools import web_search
+from backend.extensions.mcp.service import get_mcp_tools
+from backend.extensions.skills.middleware import SkillsMiddleware
+from backend.extensions.tools.builtin.ask_user import ask_user
+from backend.extensions.tools.builtin.calculator import calculator
+from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
+from backend.extensions.tools.builtin.knowledge import web_search
+from backend.extensions.tools.builtin.present_artifacts import present_artifacts
 from backend.model import load_chat_model
-from backend.service.mcp_service import get_mcp_tools
 
 
 class LeaderAgent(BaseAgent):
-    """负责规划、委派的顶层 Agent。"""
+    """具备规划、交付与协作工具的通用执行图。"""
 
     name = "leader_agent"
     description = "通用多智能体编排器"
     context = LeaderAgentContext
     agent_context = LeaderAgentContext
+    builtin_tools = (*COLLABORATION_TOOLS, ask_user, calculator, present_artifacts, web_search)
 
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):
         backend = create_composite_backend(context)
-        delegation = await create_subagent_middleware(parent_context=context)
         return [
             SteerStopMiddleware(),
             create_sandbox_middleware(),
@@ -58,10 +59,9 @@ class LeaderAgent(BaseAgent):
             ),
             SkillsMiddleware(
                 backend=backend,
-                sources=[(ROUTE_SKILL, "Shared")],
+                sources=[(ROUTE_SKILL, "Agent")],
             ),
             create_memory_middleware(),
-            *([delegation] if delegation is not None else []),
             PatchToolCallsMiddleware(),
             ModelRetryMiddleware(max_retries=3, on_failure="continue"),
             ToolRetryMiddleware(max_retries=5),
@@ -78,7 +78,7 @@ class LeaderAgent(BaseAgent):
         )
         return await self._build_agent(
             runtime_context,
-            tools=[*mcp_tools, ask_user, calculator, present_artifacts, web_search],
+            tools=[*self.builtin_tools, *mcp_tools],
             chat_model=chat_model,
         )
 

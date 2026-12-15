@@ -31,7 +31,7 @@ def get_langfuse_handler() -> CallbackHandler | None:
 def with_langfuse_config(
     *,
     user_id: str,
-    conversation_id: str,
+    thread_id: str,
     agent_id: str,
     user_message_id: str,
     message_type: str,
@@ -40,7 +40,7 @@ def with_langfuse_config(
 ) -> dict[str, Any]:
     metadata = {
         "user_id": user_id,
-        "conversation_id": conversation_id,
+        "thread_id": thread_id,
         "agent_id": agent_id,
         "user_message_id": user_message_id,
         "message_type": message_type,
@@ -52,7 +52,7 @@ def with_langfuse_config(
         "metadata": {
             **metadata,
             "langfuse_user_id": user_id,
-            "langfuse_session_id": conversation_id,
+            "langfuse_session_id": thread_id,
             "langfuse_trace_name": f"chat:{agent_id}",
         },
     }

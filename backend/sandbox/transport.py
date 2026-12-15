@@ -29,6 +29,7 @@ class ExecutionRequest(BaseModel):
     command: str = Field(min_length=1)
     timeout: int = Field(gt=0)
     skill_dir: str
+    skill_view: bool = False
 
 
 def codec() -> Fernet:

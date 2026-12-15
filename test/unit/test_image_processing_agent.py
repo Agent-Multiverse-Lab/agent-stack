@@ -26,6 +26,8 @@ class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
         get_tools.assert_awaited_once_with(["image_server"])
         load_model.assert_awaited_once_with(provider_id="test-provider", model_id="test/model")
         self.assertIs(create_agent.call_args.kwargs["model"], sentinel.model)
+        from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
+        self.assertTrue(all(tool in create_agent.call_args.kwargs["tools"] for tool in COLLABORATION_TOOLS))
         self.assertIn(sentinel.image_tool, create_agent.call_args.kwargs["tools"])
         self.assertIs(create_agent.call_args.kwargs["checkpointer"], sentinel.checkpointer)
         self.assertIs(create_agent.call_args.kwargs["store"], sentinel.store)

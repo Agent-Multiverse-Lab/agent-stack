@@ -13,7 +13,7 @@ from cubesandbox import Config
 
 from backend.sandbox.providers.cube import provider_service as service
 from backend.sandbox.providers.cube.cube_client import CubeClient
-from backend.workspace.paths import workspace_paths
+from backend.workspace.paths import skill_view_path, workspace_paths
 
 
 class FakeRedis:
@@ -120,6 +120,23 @@ def deployment(tmp_path, monkeypatch):
             for _ in range(state.references):
                 provider.release(sid)
         provider.shutdown()
+
+
+def test_cube_reuses_only_the_same_users_agent_view(deployment):
+    server, new = deployment
+    provider = new()
+    first = skill_view_path("alice", "LeaderAgent")
+    second = skill_view_path("alice", "SearchAgent")
+    sid = provider.acquire("alice", "first", skill_root=first)
+    assert provider.acquire("alice", "second", skill_root=first) == sid
+    other = provider.acquire("alice", "first", skill_root=second)
+    assert sid != other
+    assert json.loads(server.mounts[sid])[0] == json.loads(server.mounts[other])[0]
+    assert json.loads(server.mounts[sid])[1]["hostPath"].endswith(f"/alice/{first.name}")
+    with pytest.raises(ValueError):
+        provider.acquire("bob", "first", skill_root=first)
+    assert provider.destroy(sid)
+    assert other in server.rows
 
 
 def test_discovery_after_restart_and_user_isolation(deployment):

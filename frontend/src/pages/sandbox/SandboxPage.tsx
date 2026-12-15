@@ -64,7 +64,7 @@ export default function SandboxPage() {
           <Button variant="ghost" size="icon-sm" aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}><RefreshCw /></Button>
         </header>
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-          <p role={error ? "alert" : "status"}>{error || t("No conversations")}</p>
+          <p role={error ? "alert" : "status"}>{error || t("No sessions")}</p>
         </div>
       </main>
     );

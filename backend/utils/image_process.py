@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from backend.storage import build_file_key, get_storage
+from backend.storage.minio import build_object_name, get_storage
 
 THUMBNAIL_MAX_SIZE = (256, 256)
 THUMBNAIL_CONTENT_TYPE = "image/png"
@@ -50,25 +50,25 @@ def _generate_thumbnail_bytes(content: bytes) -> bytes | None:
 
 async def store_image_assets(
     *,
-    conversation_id: str | int,
+    agent_session_id: str | int,
     filename: str,
     content: bytes,
     content_type: str,
 ) -> StoredImageAsset:
     """存储原图并尝试生成缩略图。"""
-    file_key = build_file_key(
-        conversation_id=conversation_id,
+    file_key = build_object_name(
+        agent_session_id=agent_session_id,
         category="image",
         filename=filename,
     )
-    await get_storage().upload_file("knowledgebases", file_key, content, content_type)
+    await get_storage().aupload_file("knowledgebases", file_key, content, content_type)
     uploaded_keys = [file_key]
 
     thumb_file_key: str | None = None
     thumbnail_bytes = await run_in_threadpool(_generate_thumbnail_bytes, content)
     if thumbnail_bytes:
         thumb_file_key = build_thumbnail_file_key(file_key)
-        await get_storage().upload_file(
+        await get_storage().aupload_file(
             "knowledgebases",
             thumb_file_key,
             thumbnail_bytes,

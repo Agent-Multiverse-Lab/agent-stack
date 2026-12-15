@@ -10,54 +10,20 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.services import request_queue_service as agent_run_request_queue_service
 from backend.database.base import Base
 from backend.database.models import (
     AgentRun,
     AgentRunRequest,
-    Conversation,
+    AgentSession,
+    AgentTurn,
     Message,
     Project,
     ToolCall,
 )
-from backend.database.repositories import (
-    AgentRunRepository,
-    AgentRunRequestQueueRepository,
-    AgentRunRequestRepository,
-    ConversationRepository,
-)
 from backend.exception import AgentRunConflictError
-from backend.service import agent_run_request_queue_service
-
-
-def _sqlite_async_adapter(db: Session):
-    class AsyncSessionAdapter:
-        def add(self, value):
-            db.add(value)
-
-        async def get(self, model, key):
-            return db.get(model, key)
-
-        async def execute(self, statement):
-            return db.execute(statement)
-
-        async def scalar(self, statement):
-            return db.scalar(statement)
-
-        async def flush(self):
-            db.flush()
-
-        async def commit(self):
-            db.commit()
-
-        async def rollback(self):
-            db.rollback()
-
-        @asynccontextmanager
-        async def begin_nested(self):
-            with db.begin_nested():
-                yield
-
-    return AsyncSessionAdapter()
+from test.support.sqlite import AsyncSessionAdapter as _sqlite_async_adapter
 
 
 class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
@@ -72,7 +38,8 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
                     model.__table__
                     for model in (
                         Project,
-                        Conversation,
+                        AgentSession,
+                        AgentTurn,
                         Message,
                         ToolCall,
                         AgentRun,
@@ -82,22 +49,22 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             )
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
-        self.conversation = Conversation(
+        self.agent_session = AgentSession(
             id=1,
             uid="user-1",
             thread_id="thread-1",
             agent_id="leader",
             title="test",
-            conversation_metadata={"model_spec": "test:initial"},
+            agent_session_metadata={"model_spec": "test:initial"},
         )
-        self.db.add(self.conversation)
+        self.db.add(self.agent_session)
         self.db.flush()
         self.session = _sqlite_async_adapter(self.db)
         self.requests = AgentRunRequestRepository(self.session)
         self.queue = AgentRunRequestQueueRepository(self.session)
 
     def _add_message(self, content: str, *, status: str = "queued") -> Message:
-        msg = Message(conversation_id=1, role="user", content=content, status=status)
+        msg = Message(agent_session_id=1, role="user", content=content, status=status)
         self.db.add(msg)
         self.db.flush()
         return msg
@@ -154,7 +121,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         await AgentRunRepository(self.session).create_run(
             run_id="run-active",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_slug="leader",
             request_id="blocking",
@@ -194,9 +161,9 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         # 活跃 Run 冲突时 dispatch_request_to_run 捕获唯一约束冲突并保留 queued
         popped_conflict = await self.queue.pop_next_queued_for_thread("thread-1")
         self.assertIsNone(
-            await self.queue.dispatch_request_to_run(
+            await agent_run_request_queue_service.dispatch_request_to_run(self.session,
                 request=popped_conflict,
-                conversation=self.conversation,
+                agent_session=self.agent_session,
                 run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
                 run_id="run-conflict",
             )
@@ -209,9 +176,9 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
 
         popped = await self.queue.pop_next_queued_for_thread("thread-1")
         self.assertEqual(popped.request_id, "req-3")
-        promoted_run = await self.queue.dispatch_request_to_run(
+        promoted_run = await agent_run_request_queue_service.dispatch_request_to_run(self.session,
             request=popped,
-            conversation=self.conversation,
+            agent_session=self.agent_session,
             run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
             run_id="run-promoted",
         )
@@ -230,17 +197,19 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed.error, "模型已停用")
         self.db.commit()
         self.assertEqual(self.db.get(Message, msg_1.id).status, "failed")
-        visible = await ConversationRepository(self.session).list_messages(
-            conversation_id=1, limit=10
+        visible = await AgentSessionRepository(self.session).list_messages(
+            agent_session_id=1, limit=10
         )
         self.assertNotIn(msg_1.id, [item.id for item in visible])
 
         # 非 queued 请求直接转换仅绑定 Message.agent_run_id
         self.db.get(AgentRun, "run-promoted").agent_status = "completed"
+        turn = self.db.get(AgentTurn, promoted_run.turn_id)
+        turn.status, turn.finished_at = "completed", turn.created_at
         self.db.commit()
-        direct_run = await self.queue.dispatch_request_to_run(
+        direct_run = await agent_run_request_queue_service.dispatch_request_to_run(self.session,
             request=req_4,
-            conversation=self.conversation,
+            agent_session=self.agent_session,
             run_metadata={"model_spec": "test:initial", "request_id": "req-4"},
             run_id="run-direct",
         )
@@ -261,7 +230,8 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
                     model.__table__
                     for model in (
                         Project,
-                        Conversation,
+                        AgentSession,
+                        AgentTurn,
                         Message,
                         ToolCall,
                         AgentRun,
@@ -273,21 +243,21 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.db.close)
         self.db.add_all(
             [
-                Conversation(
+                AgentSession(
                     id=1,
                     uid="user-1",
                     thread_id="thread-1",
                     agent_id="leader",
                     title="test",
-                    conversation_metadata={"model_spec": "test:initial"},
+                    agent_session_metadata={"model_spec": "test:initial"},
                 ),
-                Conversation(
+                AgentSession(
                     id=2,
                     uid="user-1",
                     thread_id="thread-2",
                     agent_id="leader",
                     title="test-2",
-                    conversation_metadata={"model_spec": "test:initial"},
+                    agent_session_metadata={"model_spec": "test:initial"},
                 ),
             ]
         )
@@ -319,7 +289,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         request_id: str,
         *,
         thread_id: str = "thread-1",
-        conversation_id: int = 1,
+        agent_session_id: int = 1,
         content: str = "queued",
         queue_seq: int = 1,
         policy: str = "enqueue",
@@ -327,7 +297,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         created_at: datetime | None = None,
     ) -> AgentRunRequest:
         msg = Message(
-            conversation_id=conversation_id, role="user", content=content, status="queued"
+            agent_session_id=agent_session_id, role="user", content=content, status="queued"
         )
         self.db.add(msg)
         self.db.flush()
@@ -354,7 +324,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         blocker = await AgentRunRepository(self.session).create_run(
             run_id="run-active",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_slug="leader",
             request_id="blocking",
@@ -421,8 +391,8 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         # 阻塞 Run 完成后，dispatch_next_queued_request 优先派发 req-2 并沿用冻结模型
         blocker.agent_status = "completed"
         blocker.finished_at = datetime.now(UTC)
-        conversation = self.db.get(Conversation, 1)
-        conversation.conversation_metadata = {"model_spec": "test:changed"}
+        agent_session = self.db.get(AgentSession, 1)
+        agent_session.agent_session_metadata = {"model_spec": "test:changed"}
         self.db.commit()
         dispatched_run = await agent_run_request_queue_service.dispatch_next_queued_request(
             "thread-1"
@@ -456,7 +426,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         interrupted = await AgentRunRepository(self.session).create_run(
             run_id="run-int",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_slug="leader",
             request_id="req-int",
@@ -534,7 +504,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         failed_run = await AgentRunRepository(self.session).create_run(
             run_id="run-fail-1",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_slug="leader",
             request_id="req-fail-1",
@@ -546,7 +516,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         await self._add_queued(
             "req-old-steer",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             queue_seq=1,
             policy="steer",
             created_at=failed_at - timedelta(seconds=10),
@@ -554,7 +524,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         await self._add_queued(
             "req-newer",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             queue_seq=2,
             policy="enqueue",
             created_at=failed_at + timedelta(seconds=5),
@@ -563,7 +533,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         done_run = await AgentRunRepository(self.session).create_run(
             run_id="run-done-2",
             uid="user-1",
-            conversation_id=2,
+            agent_session_id=2,
             thread_id="thread-2",
             agent_slug="leader",
             request_id="req-done-2",
@@ -574,7 +544,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         await self._add_queued(
             "req-t2-ready",
             thread_id="thread-2",
-            conversation_id=2,
+            agent_session_id=2,
             queue_seq=1,
             created_at=failed_at - timedelta(seconds=2),
         )
@@ -628,7 +598,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         await AgentRunRepository(self.session).create_run(
             run_id="run-sse-2",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_slug="leader",
             request_id="req-sse-2",

@@ -4,7 +4,7 @@ import json
 
 import httpx
 
-from test.support.agent_stream import DEFAULT_AGENT_ID, DEFAULT_QUERY, run_smoke
+from test.support.agent_stream import DEFAULT_AGENT_ID, DEFAULT_QUERY, _check_collaboration, run_smoke
 
 
 def test_run_stream_contract() -> None:
@@ -42,3 +42,34 @@ def test_run_stream_contract() -> None:
         assert all(request.method == "GET" for request in requests[2:])
         assert json.loads(requests[0].content) == {"agent_id": DEFAULT_AGENT_ID, "metadata": {"model_spec": "test:model"}}
         assert json.loads(requests[1].content) == {"agent_id": DEFAULT_AGENT_ID, "thread_id": "t1", "query": DEFAULT_QUERY}
+
+
+def test_collaboration_requires_two_independent_turns() -> None:
+    """离线校验验收条件，拒绝未调用工具、误复用轮次或等待结果缺失。"""
+    import pytest
+
+    first = {"thread_id": "peer", "turn_id": "t1", "run_id": "r1"}
+    second = {"thread_id": "peer", "turn_id": "t2", "run_id": "r2"}
+    first_result = {**first, "status": "completed", "result": "ALPHA-SUCCESS"}
+    second_result = {**second, "status": "completed", "result": "BETA-SUCCESS"}
+
+    def check(receipt: dict, result: dict) -> None:
+        events = [
+            ("list_agents", []), ("spawn_agent", first), ("wait_for_turns", [first_result]),
+            ("get_turn", first_result), ("send_task", receipt), ("wait_for_turns", [result]),
+        ]
+        calls = [
+            {"name": name, "status": "completed", "output": {"content": json.dumps(value)}}
+            for name, value in events
+        ]
+        _check_collaboration([{"run": {"run_id": "r0"}, "tool_calls": calls}], "root", "r0")
+
+    check(second, second_result)
+    with pytest.raises(AssertionError, match="缺少 list_agents"):
+        _check_collaboration([], "root", "r0")
+    with pytest.raises(AssertionError, match="独立会话"):
+        check({**second, "thread_id": "other"}, second_result)
+    with pytest.raises(AssertionError, match="新建 Turn"):
+        check(first, first_result)
+    with pytest.raises(AssertionError, match="BETA-SUCCESS"):
+        check(second, {**second_result, "status": "failed"})

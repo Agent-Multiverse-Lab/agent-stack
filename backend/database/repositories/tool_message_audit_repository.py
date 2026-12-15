@@ -14,8 +14,9 @@ from typing import Any, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.repositories.agent_run_repository import AgentRunRepository
+from backend.agents.repositories.agent_turn_repository import get_turn_wait
 from backend.database.models import TOOL_AUDIT_MESSAGE_TYPE, Message
-from backend.database.repositories.agent_run_repository import AgentRunRepository
 
 
 class ToolMessageAuditRepository:
@@ -61,19 +62,37 @@ class ToolMessageAuditRepository:
         if existing is not None:
             self._require_same_owner(
                 existing,
-                conversation_id=int(run.conversation_id),
+                agent_session_id=int(run.agent_session_id),
                 request_id=request_id,
+            )
+            # LangGraph 恢复检查点后从头编号，只有该检查点的等待调用可以跨执行重放。
+            wait = get_turn_wait(run)
+            resuming_wait = (
+                normalized_name == "wait_for_turns"
+                and existing.execution_status == "running"
+                and wait is not None
+                and any(group.get("tool_call_id") == operation_id for group in wait["groups"])
             )
             self._require_same_start(
                 existing,
                 tool_name=normalized_name,
                 tool_input=tool_input,
                 sequence=sequence,
+                resuming_wait=resuming_wait,
             )
+            if resuming_wait and existing.msg_metadata.get("awaiting_run_terminal"):
+                # 挂起时收到的 tool-error 是临时记录，终态和结束时间以真正返回的结果为准。
+                existing.msg_metadata = {
+                    key: value for key, value in existing.msg_metadata.items()
+                    if key not in {"error_message", "finished_sequence", "awaiting_run_terminal"}
+                }
+                existing.finished_at = None
+                existing.duration_ms = None
+                await self.db.flush()
             return existing, False
 
         message = Message(
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             agent_run_id=run.id,
             role="tool",
             content="",
@@ -197,7 +216,7 @@ class ToolMessageAuditRepository:
             raise ValueError("Tool error 缺少对应的 start 事实")
         self._require_same_owner(
             message,
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             request_id=request_id,
         )
         metadata = dict(message.msg_metadata or {})
@@ -271,7 +290,7 @@ class ToolMessageAuditRepository:
             raise ValueError("Tool terminal 缺少对应的 start 事实")
         self._require_same_owner(
             message,
-            conversation_id=int(run.conversation_id),
+            agent_session_id=int(run.agent_session_id),
             request_id=request_id,
         )
 
@@ -330,7 +349,7 @@ class ToolMessageAuditRepository:
             run_id,
             uid=uid,
             worker_id=worker_id,
-            conversation_thread_id=thread_id,
+            agent_session_thread_id=thread_id,
             request_id=request_id,
         )
         if run is None:
@@ -341,15 +360,15 @@ class ToolMessageAuditRepository:
     def _require_same_owner(
         message: Message,
         *,
-        conversation_id: int,
+        agent_session_id: int,
         request_id: str,
     ) -> None:
         if (
-            int(message.conversation_id) != conversation_id
+            int(message.agent_session_id) != agent_session_id
             or message.request_id != request_id
             or message.role != "tool"
         ):
-            raise ValueError("Tool 审计消息必须属于同一 Run、request 和 conversation")
+            raise ValueError("Tool 审计消息必须属于同一 Run、request 和 agent_session")
 
     @staticmethod
     def _require_same_start(
@@ -358,12 +377,13 @@ class ToolMessageAuditRepository:
         tool_name: str,
         tool_input: dict[str, Any],
         sequence: int,
+        resuming_wait: bool,
     ) -> None:
         metadata = message.msg_metadata if isinstance(message.msg_metadata, dict) else {}
         if (
             metadata.get("tool_name") != tool_name
             or metadata.get("input") != tool_input
-            or message.sequence != sequence
+            or (message.sequence != sequence and not resuming_wait)
         ):
             raise ValueError("重复 Tool start 与已持久化事实不一致")
 

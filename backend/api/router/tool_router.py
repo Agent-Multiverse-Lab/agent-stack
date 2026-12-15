@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from backend.api.entities.tool import ToolCatalogResponse, ToolOptionsResponse
-from backend.service.tool_service import list_tool_options, list_tools
+from backend.extensions.tools.service import list_tool_options, list_tools
 from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(prefix="/system/tools", tags=["tools"])

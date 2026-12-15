@@ -23,6 +23,7 @@ x-application-volumes: &application-volumes
   - ./logs:/app/logs
   - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/workspaces:/app/save/workspaces
   - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skills:/app/save/skills:ro
+  - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skill-views:/app/save/skill-views
 
 x-cube-control: &cube-control
   restart: unless-stopped

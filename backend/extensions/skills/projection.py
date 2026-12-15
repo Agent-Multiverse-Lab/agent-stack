@@ -1,0 +1,133 @@
+"""只读 /skill 的宿主副本。挂载根目录保持不变，按完整包替换子目录。"""
+
+import asyncio
+import json
+import shutil
+from collections.abc import Callable
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from backend.configs import config
+from backend.extensions.skills.package import MANIFEST, SLUG, SkillPackage
+from backend.workspace.paths import is_skill_view, skill_view_path, validate_identity, workspace_paths
+
+
+async def finish_io[T](operation: Callable[..., T], *args) -> T:
+    """取消时等待写线程结束，再归还数据库行锁。"""
+    task = asyncio.create_task(asyncio.to_thread(operation, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
+
+
+@contextmanager
+def _locked(root: Path):
+    import fcntl
+
+    root.mkdir(parents=True, exist_ok=True)
+    with root.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def builtin_dirs(source: Path) -> dict[str, Path]:
+    if not source.is_dir():
+        return {}
+    return {p.name: p for p in source.iterdir() if not p.is_symlink() and (p / MANIFEST).is_file()}
+
+
+def _copy_builtin(source: Path, target: Path):
+    # 内置目录由部署者提供；跳过链接，避免将源目录之外的内容放入投影。
+    shutil.copytree(
+        source, target, ignore=lambda parent, names: [name for name in names if (Path(parent) / name).is_symlink()]
+    )
+
+
+def cached_revisions(uid: str, thread_id: str, agent_slug: str) -> dict[str, str]:
+    _, root = workspace_paths(uid, thread_id, skill_view_path(uid, agent_slug))
+    index = root.with_suffix(".json")
+    if not index.is_file():
+        return {}
+    return {name: rev for name, rev in json.loads(index.read_text()).items() if (root / name / MANIFEST).is_file()}
+
+
+def publish(
+    uid: str,
+    thread_id: str,
+    agent_slug: str,
+    builtin_root: str | None,
+    versions: dict[str, tuple[str, str | None]],
+    packages: dict[str, tuple[str, dict[str, str]]],
+) -> str:
+    _, source = workspace_paths(uid, thread_id, builtin_root)
+    if is_skill_view(source, uid):
+        raise ValueError("不能将 Skill 投影作为内置源")
+    _, root = workspace_paths(uid, thread_id, skill_view_path(uid, agent_slug))
+    builtins = builtin_dirs(source)
+    managed = {name: info for name, info in versions.items() if name not in builtins}
+    index = root.with_suffix(".json")
+    with _locked(root), TemporaryDirectory(dir=root.parent) as tmp:
+        previous = json.loads(index.read_text()) if index.exists() else {}
+        revisions = {}
+        for name in [*builtins, *managed]:
+            target = root / name
+            staged = Path(tmp) / uuid4().hex
+            if name in builtins:
+                _copy_builtin(builtins[name], staged)
+            else:
+                revision, content_hash = managed[name]
+                revisions[name] = revision
+                if previous.get(name) == revision and (target / MANIFEST).is_file():
+                    continue
+                package = SkillPackage.parse(*packages[name])
+                if name != package.slug or content_hash != package.content_hash:
+                    raise ValueError("Skill 文件摘要或名称不一致")
+                for path, data in package.files().items():
+                    file = staged / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(data)
+            if target.exists():
+                target.rename(Path(tmp) / uuid4().hex)
+            staged.rename(target)
+        for stale in root.iterdir():
+            if stale.name not in managed and stale.name not in builtins:
+                stale.rename(Path(tmp) / uuid4().hex)
+        pending = Path(tmp) / "index.json"
+        pending.write_text(json.dumps(revisions))
+        pending.replace(index)
+    return str(root)
+
+
+def invalidate(slug: str, owner: str | None, retained_agents: set[str], allowed_uids: list[str] | None) -> None:
+    """调用者持有 Skill 写锁。在提交前撤下旧副本，避免删到同名重装的新版本。"""
+    if not SLUG.fullmatch(slug):
+        raise ValueError("无效的 Skill 名称")
+    views = Path(config.save_dir).resolve() / "skill-views"
+    if views.is_symlink():
+        raise ValueError("无效的 Skill 投影目录")
+    if not views.exists():
+        return
+    if owner:
+        validate_identity(owner, "view")
+    users = [views / owner] if owner else views.iterdir()
+    for user in users:
+        if user.is_symlink() or not user.is_dir():
+            continue
+        retained = set()
+        if allowed_uids is None or user.name in allowed_uids:
+            retained = {skill_view_path(user.name, agent) for agent in retained_agents}
+        for root in user.iterdir():
+            if root in retained:
+                continue
+            if not is_skill_view(root, user.name) or root.is_symlink() or not root.is_dir():
+                continue
+            with _locked(root):
+                target = root / slug
+                # 进程可能在目录发布后、索引替换前退出，撤权必须以实际目录为准。
+                if target.exists():
+                    with TemporaryDirectory(dir=user) as tmp:
+                        target.rename(Path(tmp) / "old")

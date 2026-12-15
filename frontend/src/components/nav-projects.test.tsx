@@ -53,7 +53,7 @@ function mockThreads() {
   vi.mocked(renameThread).mockResolvedValue({ ...thread, title: "New title" })
 }
 
-it("collapses and expands the conversation history", async () => {
+it("collapses and expands the session history", async () => {
   installBrowserStubs()
   mockThreads()
   render(
@@ -63,7 +63,7 @@ it("collapses and expands the conversation history", async () => {
   )
 
   expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
-  const toggle = screen.getByRole("button", { name: "Conversations" })
+  const toggle = screen.getByRole("button", { name: "Sessions" })
   expect(toggle.getAttribute("aria-expanded")).toBe("true")
   fireEvent.click(toggle)
   expect(toggle.getAttribute("aria-expanded")).toBe("false")
@@ -89,7 +89,7 @@ it("refreshes the sidebar after an automatic title update", async () => {
   expect(await screen.findByRole("link", { name: "Generated title" })).toBeTruthy()
 })
 
-it("renames a conversation from the shadcn sidebar", async () => {
+it("renames a session from the shadcn sidebar", async () => {
   installBrowserStubs()
   mockThreads()
 
@@ -109,11 +109,11 @@ it("renames a conversation from the shadcn sidebar", async () => {
   expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
   fireEvent.click(
     screen.getByRole("button", {
-      name: "Conversation actions: Old title",
+      name: "Session actions: Old title",
     }),
   )
   fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
-  fireEvent.change(screen.getByRole("textbox", { name: "Conversation title" }), {
+  fireEvent.change(screen.getByRole("textbox", { name: "Session title" }), {
     target: { value: "New title" },
   })
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
@@ -122,7 +122,7 @@ it("renames a conversation from the shadcn sidebar", async () => {
   expect(renameThread).toHaveBeenCalledWith("thread-1", "New title")
 })
 
-it("opens conversation search dialog from the sidebar header search button", async () => {
+it("opens session search dialog from the sidebar header search button", async () => {
   installBrowserStubs()
   vi.mocked(listProjects).mockResolvedValue([])
   vi.mocked(listThreads).mockImplementation(async (options) => ({
@@ -143,7 +143,7 @@ it("opens conversation search dialog from the sidebar header search button", asy
   expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
   expect(screen.getByRole("link", { name: "Release plan" })).toBeTruthy()
 
-  const searchButton = screen.getByRole("button", { name: "Search conversations" })
+  const searchButton = screen.getByRole("button", { name: "Search sessions" })
   const sidebarTrigger = screen.getAllByRole("button", { name: "Toggle Sidebar" })[0]
   expect(
     searchButton.compareDocumentPosition(sidebarTrigger) & Node.DOCUMENT_POSITION_FOLLOWING,

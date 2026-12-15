@@ -304,6 +304,21 @@ describe("AgentMessageComposer", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("inserts an explicit skill reference without adding its contents to the user message", () => {
+    const setDraft = vi.fn();
+    const mention = {
+      knowledgeBases: [], agents: [],
+      skills: [{ type: "skill" as const, value: "data-check", label: "data-check", description: "Check data" }],
+    };
+    const props = { ...baseProps, mention, setDraft };
+    const { rerender } = render(<AgentMessageComposer {...props} />);
+    const editor = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(editor, { target: { value: "@data", selectionStart: 5 } });
+    rerender(<AgentMessageComposer {...props} draft="@data" />);
+    fireEvent.click(screen.getByRole("option", { name: /data-check/ }));
+    expect(setDraft).toHaveBeenLastCalledWith("@skill:data-check ");
+  });
+
   it("deletes an entire @mention token atomically on Backspace", () => {
     const setDraft = vi.fn();
     const draft = "Read @file:/workspace/report.md";

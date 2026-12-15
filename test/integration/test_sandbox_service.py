@@ -216,13 +216,18 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
             transport.deserialize(payload)
 
     async def test_run_owner_identity_and_status_are_checked(self):
-        request = SimpleNamespace(run_id="r1", owner="owner", uid="u1", thread_id="t1")
+        request = SimpleNamespace(run_id="r1", owner="owner", uid="u1", thread_id="t1", skill_view=False)
         with patch.object(service, "get_session_maker"), patch.object(service, "AgentRunRepository") as factory:
             repo = factory.return_value
-            repo.get_run = AsyncMock(return_value=SimpleNamespace(agent_status="running", uid="u1", thread_id="t1"))
+            repo.get_run = AsyncMock(return_value=SimpleNamespace(agent_status="running", uid="u1", thread_id="t1", agent_id="LeaderAgent"))
             repo.check_run_stopped = AsyncMock(return_value=SimpleNamespace(stopped=False))
             self.assertTrue(await self.auth_original(request))
             repo.check_run_stopped.assert_awaited_once_with("r1", worker_id="owner")
+            request.skill_view = True
+            request.skill_dir = service.skill_view_path("u1", "child").name
+            self.assertFalse(await self.auth_original(request))
+            request.skill_dir = service.skill_view_path("u1", "LeaderAgent").name
+            self.assertTrue(await self.auth_original(request))
             repo.check_run_stopped.return_value.stopped = True
             self.assertFalse(await self.auth_original(request))
             repo.check_run_stopped.return_value.stopped = False

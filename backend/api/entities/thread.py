@@ -53,6 +53,7 @@ class ThreadRunMetadataResponse(BaseModel):
     """一条消息对应的 Agent Run 元数据。"""
 
     run_id: str
+    turn_id: str | None = None
     run_type: str
     status: str
     created_by_run_id: str | None

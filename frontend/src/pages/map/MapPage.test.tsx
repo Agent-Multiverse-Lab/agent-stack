@@ -23,7 +23,7 @@ it("shows honest live-map and service setup boundaries", () => {
   expect(screen.getByRole("main", {name: "Map"})).toBeTruthy()
   expect(screen.getByText("Map unavailable")).toBeTruthy()
   expect(screen.queryByText("Catalog search is not connected")).toBeNull()
-  expect(screen.queryByText("Map conversation is not connected")).toBeNull()
+  expect(screen.queryByText("Map session is not connected")).toBeNull()
   expect(screen.queryByText(/VITE_MAPBOX_ACCESS_TOKEN/)).toBeNull()
   expect(screen.getByRole("button", {name: "Zoom in"}).hasAttribute("disabled")).toBe(true)
 })

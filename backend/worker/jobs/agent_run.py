@@ -6,19 +6,20 @@ from typing import Any
 from arq.worker import RetryJob
 from sqlalchemy import select
 
-from backend.database import postgres_manager
-from backend.database.models import AgentRun, Message, User
-from backend.database.repositories import AgentRunRepository
-from backend.database.repositories.agent_run_repository import (
+from backend.agents.repositories import AgentRunRepository
+from backend.agents.repositories.agent_run_repository import (
     AGENT_RUN_TERMINAL_STATUSES,
 )
-from backend.sandbox.transport import run_owner
-from backend.service.agent_run_request_queue_service import (
+from backend.agents.repositories.agent_turn_repository import get_turn_wait
+from backend.agents.services.input_message_service import build_agent_input_msg
+from backend.agents.services.request_queue_service import (
     dispatch_next_queued_request,
 )
+from backend.agents.services.session_service import resume_agent_response, stream_agent_response
+from backend.database import postgres_manager
+from backend.database.models import AgentRun, Message, User
+from backend.sandbox.transport import run_owner
 from backend.service.arq_queue_servcie import clear_agent_run_cancel_signal
-from backend.service.input_message_service import build_agent_input_msg
-from backend.service.thread_service import resume_agent_response, stream_agent_response
 from backend.utils import logger
 from backend.worker.lease import (
     WORKER_MAX_TRIES,
@@ -27,6 +28,7 @@ from backend.worker.lease import (
     release_run_for_retry,
     set_run_running,
     set_run_terminal,
+    suspend_for_turns,
 )
 from backend.worker.stream import (
     StreamEventSmoother,
@@ -86,7 +88,7 @@ async def finalize_run(
         error_type=terminal_error_type,
     )
 
-    end_payload = dict(payload or {})
+    end_payload = dict(payload or {}) if status == agent_status else {}
     end_payload["status"] = agent_status
     if error is not None:
         end_payload["error"] = error
@@ -94,7 +96,7 @@ async def finalize_run(
     try:
         # 中断终态已随 checkpoint 消息提交，仍需发布对应流事件。
         if (changed and agent_status) or (
-            status == "interrupted" and agent_status == "interrupted"
+            status == "interrupted" and agent_status in {"interrupted", "cancelled"}
         ):
             if agent_status == "interrupted":
                 event_type, interaction_payload = map_stream_event(
@@ -116,7 +118,7 @@ async def finalize_run(
             raise
         logger.exception(f"Agent run 错误事件发布失败：{run_id}")
     finally:
-        if changed and agent_status == "cancelled":
+        if (changed or status == "interrupted") and agent_status == "cancelled":
             await clear_agent_run_cancel_signal(run_id)
 
     return agent_status, changed
@@ -160,6 +162,8 @@ async def process_agent_run(ctx, run_id: str):
             await clear_agent_run_cancel_signal(run_id)
             return
 
+        # 认领时重新读取等待标记，不能使用领取前的旧快照。
+        turn_wait = get_turn_wait(running_run)
         # 构建agent内部的参数
         uid = agent_run_event.uid
         agent_slug = agent_run_event.agent_id
@@ -168,7 +172,7 @@ async def process_agent_run(ctx, run_id: str):
 
         run_type = str(agent_run_event.run_type)
         agent_input_message_formatted = None
-        if run_type != "resume":
+        if run_type != "resume" and not turn_wait:
             agent_input_message = await _get_agent_input_msg(
                 message_id=agent_run_event.trigger_message_id
             )
@@ -223,6 +227,7 @@ async def process_agent_run(ctx, run_id: str):
             "thread_id": thread_id,
             "uid": user.uid,  # ty:ignore[unresolved-attribute]
             "run_type": run_type,
+            "turn_id": getattr(agent_run_event, "turn_id", None),
             "created_by_run_id": getattr(agent_run_event, "created_by_run_id", None),
         }
 
@@ -243,9 +248,10 @@ async def process_agent_run(ctx, run_id: str):
                 character_limit=512,
                 interval_ms=100,
             )
-            if run_type == "resume":
+            if run_type == "resume" or turn_wait:
+                answers = {item["id"]: True for item in turn_wait["groups"]} if turn_wait else metadata["resume"]["answers"]
                 stream_thread_events: AsyncIterator = resume_agent_response(
-                    resume_input=metadata["resume"]["answers"],
+                    resume_input=answers,
                     thread_id=thread_id,
                     runtime_metadata=metadata,
                     current_user=user,
@@ -298,10 +304,13 @@ async def process_agent_run(ctx, run_id: str):
                                     current_thread_id,
                                 )
 
-                        # 这里判断是否已经暂停了
-                        if await run_controller.is_cancelled():
+                        # 提问在会话事务中已写入终态，由 finalize_run 按数据库的最终裁决发布事件。
+                        if status != "ask_human" and await run_controller.is_cancelled():
                             raise asyncio.CancelledError(f"当前 Agent run： {run_id}已取消")
 
+                        elif status == "waiting_for_turns":
+                            await suspend_for_turns(run_id, worker_id, strem_agent_chunk["groups"])
+                            return {"run_id": run_id, "status": "waiting_for_turns"}
                         elif status == "ask_human":
                             interrupt_payload = strem_agent_chunk.get("pending_interrupt")
                             if not isinstance(interrupt_payload, dict):
@@ -316,15 +325,6 @@ async def process_agent_run(ctx, run_id: str):
                                 status="interrupted",
                                 payload=interrupt_payload,
                             )
-                            if changed:
-                                await write_end_stream_event(
-                                    run_id,
-                                    {
-                                        "status": agent_status,
-                                        "chunk": strem_agent_chunk,
-                                    },
-                                    current_thread_id,
-                                )
                             terminal_flag = (
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
                             )

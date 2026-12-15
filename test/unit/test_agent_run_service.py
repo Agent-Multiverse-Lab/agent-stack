@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from backend.api.entities.agent import AgentRunCreateRequest
-from backend.service import agent_run_service
+from backend.agents.services import run_service as agent_run_service
 from backend.service.arq_queue_servcie import build_agent_chunk_envolope
 from backend.utils.agent_run_utils import format_agent_run_sse
 
@@ -78,7 +78,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         fields = {b"event": json.dumps(envelope).encode()}
 
         with patch(
-            "backend.service.agent_run_service.read_recent_agent_run_stream_events",
+            "backend.agents.services.run_service.read_recent_agent_run_stream_events",
             return_value=[(b"1-0", fields)],
         ):
             progress = await agent_run_service.read_subagent_progress(run_id="r1")
@@ -99,12 +99,12 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
         repo = SimpleNamespace(
             get_user_run=AsyncMock(return_value=sub_run),
-            cascade_cancel_descendants=AsyncMock(return_value=[]),
+            cascade_cancel_descendants=AsyncMock(return_value=([], [])),
             request_cancel=AsyncMock(),
         )
         db = SimpleNamespace(commit=AsyncMock())
         with patch(
-            "backend.service.agent_run_service.AgentRunRepository",
+            "backend.agents.services.run_service.AgentRunRepository",
             return_value=repo,
         ):
             with self.assertRaisesRegex(
@@ -138,18 +138,18 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
         repo = SimpleNamespace(
             get_user_run=AsyncMock(return_value=interrupted_run),
-            cascade_cancel_descendants=AsyncMock(return_value=[]),
+            cascade_cancel_descendants=AsyncMock(return_value=([], [])),
             request_cancel=AsyncMock(return_value=cancelled_run),
         )
         db = SimpleNamespace(commit=AsyncMock())
         publish_mock = AsyncMock()
         with (
             patch(
-                "backend.service.agent_run_service.AgentRunRepository",
+                "backend.agents.services.run_service.AgentRunRepository",
                 return_value=repo,
             ),
             patch(
-                "backend.service.agent_run_service.publish_agent_run_cancel_signal",
+                "backend.agents.services.run_service.publish_agent_run_cancel_signal",
                 publish_mock,
             ),
         ):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
 
-from backend.database.repositories import AgentRunRepository, AgentRunRequestQueueRepository
+from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository
 from backend.database.session import session_context
 
 

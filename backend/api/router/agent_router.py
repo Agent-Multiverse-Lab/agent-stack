@@ -4,6 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.repositories import AgentRepository, AgentRunRepository
+from backend.agents.services import agent_service
+from backend.agents.services import request_queue_service as agent_run_request_queue_service
+from backend.agents.services import request_service as agent_run_request_service
+from backend.agents.services import run_service as agent_run_service
 from backend.api.entities.agent import (
     AgentContext,
     AgentResponse,
@@ -16,14 +21,7 @@ from backend.api.entities.agent import (
 )
 from backend.configs import config
 from backend.database import get_db
-from backend.database.repositories import AgentRepository, AgentRunRepository
 from backend.exception import AgentRunConflictError
-from backend.service import (
-    agent_run_request_queue_service,
-    agent_run_request_service,
-    agent_run_service,
-    agent_service,
-)
 from backend.utils.auth import AuthenticatedUser
 
 agent_router = APIRouter(prefix="/agent", tags=["agent_router"])
@@ -36,17 +34,16 @@ async def list_agents(
 ) -> list[AgentResponse]:
     """读取已认证用户可查看的数据库 Agent 列表。"""
     repository = AgentRepository(db)
-    agents = await repository.list_main_agents()
-    subagents = await repository.list_subagents()
+    agents = await repository.list_agents(include_disabled=True)
     return [
         AgentResponse(
             id=agent.slug,
             name=agent.name,
             description=agent.description,
-            is_subagent=agent.is_subagent,
+            internal_only=agent.internal_only,
             enabled=agent.enabled,
         )
-        for agent in (*agents, *subagents)
+        for agent in agents
     ]
 
 
@@ -57,7 +54,7 @@ async def read_agent_context(
     db: AsyncSession = Depends(get_db),
 ) -> AgentContext:
     """读取已认证用户查看的 Agent 基础配置。"""
-    context = await agent_service.get_agent_context(db, agent_id)
+    context = await agent_service.get_agent_context(db, agent_id, current_user)
     if context is None:
         raise HTTPException(status_code=404, detail="Agent 不存在")
     return context
@@ -85,7 +82,7 @@ async def update_agent(
         id=agent.slug,
         name=agent.name,
         description=agent.description,
-        is_subagent=agent.is_subagent,
+        internal_only=agent.internal_only,
         enabled=agent.enabled,
     )
 
@@ -140,6 +137,7 @@ async def create_agent_run(
 
     return {
         "run_id": run.id,
+        "turn_id": getattr(run, "turn_id", None),
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
@@ -218,6 +216,7 @@ async def continue_thread_queued_requests(
 
     return {
         "run_id": run.id,
+        "turn_id": getattr(run, "turn_id", None),
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
@@ -381,6 +380,7 @@ async def resume_agent_run(
 
     return {
         "run_id": run.id,
+        "turn_id": getattr(run, "turn_id", None),
         "run_type": run.run_type,
         "created_by_run_id": run.created_by_run_id,
         "thread_id": run.thread_id,

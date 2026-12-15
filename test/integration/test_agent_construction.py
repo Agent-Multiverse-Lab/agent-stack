@@ -1,3 +1,4 @@
+from test import PROJECT_ROOT
 import asyncio
 import importlib.util
 import unittest
@@ -9,6 +10,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 from sqlalchemy import create_engine, inspect, select, text
@@ -24,16 +26,13 @@ from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
 from backend.agents.library import AgentLibrary
 from backend.agents.library.leader import LEADER_AGENT
 from backend.agents.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
-from backend.agents.middlewares.subagent_middlware import (
-    SubAgentMiddleware,
-    create_subagent_middleware,
-)
+from backend.agents.repositories.agent_repository import AgentRepository
+from backend.agents.services import run_service as agent_run_service
+from backend.agents.services import session_service as thread_service
 from backend.database.models import Agent
-from backend.database.repositories.agent_repository import AgentRepository
 from backend.exception import AgentRunTimeOut
-from backend.service import agent_run_service, thread_service
+from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lifespan as worker_lifespan
-from test import PROJECT_ROOT
 
 
 class SessionAdapter:
@@ -67,51 +66,42 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         self.db = SessionAdapter(session)
         self.repository = AgentRepository(self.db)
         for definition in (SEARCH_AGENT, CITATION_AGENT):
-            await self.repository.ensure_agent(definition=definition, role="subagent", internal_only=True)
+            await self.repository.ensure_agent(definition=definition)
         await self.repository.ensure_agent(definition=LEADER_AGENT)
 
     async def runtime(self, slug, run_type="subagent"):
-        conversations = SimpleNamespace(
-            get_conversation_by_thread_id_for_user=AsyncMock(
-                return_value=SimpleNamespace(conversation_metadata={"model_spec": "dashscope:qwen3.5-plus"})
-            )
+        agent_session = SimpleNamespace(agent_id=slug)
+        agent_sessions = SimpleNamespace(
+            get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
         )
         with (
-            patch.object(thread_service, "ConversationRepository", return_value=conversations),
+            patch.object(thread_service, "AgentSessionRepository", return_value=agent_sessions),
+            patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")),
         ):
-            record, instance, _model_id = await thread_service._build_agent_runtime(
+            _, record, instance, _ = await thread_service._build_agent_runtime(
                 agent_slug=slug,
                 user=SimpleNamespace(uid="user-1"),
                 thread_id="thread-1",
                 db=self.db,
+                run_id="run-1", request_id="request-1",
                 run_type=run_type,
                 model_spec="dashscope:qwen3.5-plus",
             )
         return record, instance
 
-    async def delegation_middleware(self):
-        @asynccontextmanager
-        async def session_context():
-            yield self.db
-
-        with patch("backend.agents.middlewares.subagent_middlware.session_context", session_context):
-            return await create_subagent_middleware(parent_context=SubAgentContext())
-
     async def test_worker_creates_missing_agents_and_preserves_all_existing_fields(self):
         existing = {}
         for definition in (SEARCH_AGENT, LEADER_AGENT):
-            row = await self.repository._get_by_slug(definition.slug)
+            row = await self.repository.get_by_slug(definition.slug)
             row.name = f"custom {definition.slug}"
             row.description = "database description"
             row.agent_config = {"system_prompt": "database prompt", "model_spec": "custom:model"}
             row.backend_id = "LeaderAgent" if definition is SEARCH_AGENT else "SubAgentGraph"
-            row.role = "orchestrator" if definition is SEARCH_AGENT else "subagent"
-            row.is_subagent = row.role == "subagent"
-            row.internal_only = row.is_subagent
+            row.internal_only = definition is LEADER_AGENT
             row.enabled = definition is LEADER_AGENT
         self.db.session.flush()
         for definition in (SEARCH_AGENT, LEADER_AGENT):
-            row = await self.repository._get_by_slug(definition.slug)
+            row = await self.repository.get_by_slug(definition.slug)
             existing[row.slug] = {column.name: getattr(row, column.name) for column in Agent.__table__.columns}
 
         @asynccontextmanager
@@ -135,13 +125,11 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
                 for definition in SUBAGENTS:
                     if definition.slug in existing:
                         continue
-                    row = await self.repository._get_by_slug(definition.slug)
+                    row = await self.repository.get_by_slug(definition.slug)
                     self.assertEqual(row.backend_id, definition.backend_id)
                     self.assertEqual(row.name, definition.name)
                     self.assertEqual(row.description, definition.description)
                     self.assertEqual(row.agent_config, definition.context)
-                    self.assertEqual(row.role, "subagent")
-                    self.assertTrue(row.is_subagent)
                     self.assertTrue(row.internal_only)
                     self.assertTrue(row.enabled)
 
@@ -152,44 +140,43 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(first, SubAgentGraph)
         self.assertIs(type(first), type(second))
         self.assertIsNot(first, third)
-        self.assertTrue(first_record.is_subagent)
-        self.assertTrue(second_record.is_subagent)
+        self.assertTrue(first_record.internal_only)
+        self.assertTrue(second_record.internal_only)
         self.assertNotEqual(first_record.agent_config["system_prompt"], second_record.agent_config["system_prompt"])
-        context = await thread_service._build_agent_runtime_context(
+        context = SubAgentContext.from_run(
             uid="user-1", run_id="run-1", thread_id="thread-1", request_id="request-1",
             model_spec="dashscope:qwen3.5-plus",
             defaults=first_record.agent_config,
         )
-        context["system_prompt"] = "local mutation"
+        context.system_prompt = "local mutation"
         fresh_record, _ = await self.runtime(SEARCH_AGENT.slug)
         self.assertEqual(fresh_record.agent_config, SEARCH_AGENT.context)
 
     async def test_public_list_and_delegation_only_include_enabled_roles(self):
-        row = await self.repository._get_by_slug(CITATION_AGENT.slug)
+        row = await self.repository.get_by_slug(CITATION_AGENT.slug)
         row.enabled = False
         self.db.session.flush()
-        public = await self.repository.list_agents(role="orchestrator", internal_only=False)
+        public = await self.repository.list_agents(public_only=True)
         self.assertEqual([item.slug for item in public], [LEADER_AGENT.slug])
-        self.assertFalse(public[0].is_subagent)
+        self.assertFalse(public[0].internal_only)
         for run_type in ("chat", "resume"):
             with patch.object(AgentRepository, "list_agents", side_effect=AssertionError("runtime loaded other agents")):
                 _, leader = await self.runtime(LEADER_AGENT.slug, run_type)
             self.assertIsInstance(leader, LeaderAgent)
-        middleware = await self.delegation_middleware()
-        self.assertEqual(middleware.subagent_slugs, {SEARCH_AGENT.slug})
-        row = await self.repository._get_by_slug(SEARCH_AGENT.slug)
+        self.assertEqual({a.slug for a in await self.repository.list_agents()}, {LEADER_AGENT.slug, SEARCH_AGENT.slug})
+        row = await self.repository.get_by_slug(SEARCH_AGENT.slug)
         row.enabled = False
         self.db.session.flush()
-        self.assertIsNone(await self.delegation_middleware())
+        self.assertEqual([a.slug for a in await self.repository.list_agents()], [LEADER_AGENT.slug])
 
     async def test_runtime_uses_database_attributes_without_agent_library(self):
         custom = Agent(
             slug="database_only_agent", backend_id="SubAgentGraph", name="数据库子角色",
-            description="数据库中的子角色描述", role="subagent", is_subagent=True,
+            description="数据库中的子角色描述",
             internal_only=True, enabled=True, agent_config={"system_prompt": "数据库中的 Prompt"},
         )
         self.db.session.add(custom)
-        leader_record = await self.repository._get_by_slug(LEADER_AGENT.slug)
+        leader_record = await self.repository.get_by_slug(LEADER_AGENT.slug)
         leader_record.name = "数据库中的主角色"
         leader_record.description = "数据库中的主角色描述"
         self.db.session.flush()
@@ -200,81 +187,80 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(current_record.name, leader_record.name)
             self.assertEqual(current_record.description, leader_record.description)
             self.assertIsInstance(leader, LeaderAgent)
-            middleware = await self.delegation_middleware()
-            self.assertIn("- database_only_agent (数据库子角色): 数据库中的子角色描述", middleware._system_prompt())
+            self.assertIn(custom.slug, [a.slug for a in await self.repository.list_agents()])
             self.assertIsInstance(child, SubAgentGraph)
-            context = await thread_service._build_agent_runtime_context(
+            context = SubAgentContext.from_run(
                 uid="user-1", run_id="child-1", thread_id="child-thread", request_id="request-1",
                 model_spec="dashscope:qwen3.5-plus",
                 defaults=record.agent_config,
             )
-            self.assertEqual(context["system_prompt"], "数据库中的 Prompt")
-            middleware._subagents[custom.slug]["description"] = "local mutation"
-            fresh = await self.delegation_middleware()
-            self.assertEqual(fresh._subagents[custom.slug]["description"], custom.description)
+            self.assertEqual(context.system_prompt, "数据库中的 Prompt")
 
     async def test_context_preserves_defaults_without_sharing_nested_values(self):
         defaults = {"model_spec": "preset:model", "mcps": ["configured-server"], "tools": [["a"]]}
         values = dict(uid="user-1", run_id="run-1", thread_id="thread-1", request_id="request-1", defaults=defaults)
-        first = await thread_service._build_agent_runtime_context(**values, model_spec="first:model")
-        second = await thread_service._build_agent_runtime_context(**values, model_spec="chosen:model")
-        first["mcps"].append("local")
-        first["tools"][0].append("b")
-        self.assertEqual(first["provider_id"], "first")
-        self.assertEqual(second["provider_id"], "chosen")
-        self.assertEqual(first["model"], "model")
-        self.assertEqual(second["model"], "model")
-        self.assertNotIn("model_spec", second)
-        self.assertEqual(second["mcps"], ["configured-server"])
+        first = SubAgentContext.from_run(**values, model_spec="first:model")
+        second = SubAgentContext.from_run(**values, model_spec="chosen:model")
+        first.mcps.append("local")
+        first.tools[0].append("b")
+        self.assertEqual(first.provider_id, "first")
+        self.assertEqual(second.provider_id, "chosen")
+        self.assertEqual(first.model, "model")
+        self.assertEqual(second.model, "model")
+        self.assertFalse(hasattr(second, "model_spec"))
+        self.assertEqual(second.mcps, ["configured-server"])
         self.assertEqual(defaults["tools"], [["a"]])
         self.assertEqual(defaults["model_spec"], "preset:model")
 
-    async def test_runtime_context_requires_explicit_model_and_overrides_run_identity(self):
+    async def test_runtime_context_requires_explicit_model_and_trusted_run_identity(self):
         values = dict(uid="user-1", run_id="run-1", thread_id="thread-1", request_id="request-1")
         with self.assertRaises(TypeError):
-            await thread_service._build_agent_runtime_context(
-                **values, defaults={"uid": "ignored", "model_spec": "preset:model"}, created_by_run_id="parent-1",
+            SubAgentContext.from_run(
+                **values, defaults={"model_spec": "preset:model"}, created_by_run_id="parent-1",
             )
-        context = await thread_service._build_agent_runtime_context(
+        with self.assertRaisesRegex(ValueError, "Run 身份"):
+            SubAgentContext.from_run(**values, model_spec="run:model", defaults={"uid": "other"})
+        with self.assertRaisesRegex(ValueError, "request_id"):
+            SubAgentContext.from_run(**{**values, "request_id": ""}, model_spec="run:model")
+        for invalid_model in ("provider", ":model", "provider:"):
+            with self.subTest(invalid_model=invalid_model), self.assertRaisesRegex(ValueError, "provider_id:model_id"):
+                SubAgentContext.from_run(**values, model_spec=invalid_model)
+        context = SubAgentContext.from_run(
             **values,
             model_spec="configured:model",
-            defaults={"uid": "ignored", "model_spec": "preset:model"},
+            defaults={"model_spec": "preset:model"},
             created_by_run_id="parent-1",
         )
-        self.assertEqual(context["provider_id"], "configured")
-        self.assertEqual(context["model"], "model")
-        agent_context = SubAgentContext()
-        agent_context.update_context(context)
-        self.assertEqual(agent_context.provider_id, "configured")
-        self.assertEqual(agent_context.model, "model")
-        self.assertEqual(context["uid"], "user-1")
-        self.assertEqual(context["created_by_run_id"], "parent-1")
+        self.assertEqual(context.provider_id, "configured")
+        self.assertEqual(context.model, "model")
+        self.assertIsInstance(context, SubAgentContext)
+        self.assertEqual(context.uid, "user-1")
+        self.assertEqual(context.created_by_run_id, "parent-1")
 
     async def test_context_uses_run_snapshot_without_agent_model_fallback(self):
         identity = dict(uid="user-1", run_id="run-1", thread_id="thread-1", request_id="request-1")
-        runtime = await thread_service._build_agent_runtime_context(
+        context = SubAgentContext.from_run(
             **identity, model_spec="run:model:variant", defaults={"model_spec": "agent:default"},
         )
-        context = SubAgentContext()
-        context.update_context(runtime)
         self.assertEqual(context.provider_id, "run")
         self.assertEqual(context.model, "model:variant")
-        self.assertNotIn("model_spec", runtime)
+        self.assertFalse(hasattr(context, "model_spec"))
 
     async def test_new_agent_does_not_inject_default_model_or_mutate_definition(self):
         definition = AgentLibrary(
             slug="configured-agent", name="Configured", description="", backend_id="SubAgentGraph",
             context={"system_prompt": "Prompt"},
         )
-        await self.repository.ensure_agent(definition=definition, role="subagent", internal_only=True)
+        await self.repository.ensure_agent(definition=definition)
         context = BaseContext()
-        row = await self.repository._get_by_slug(definition.slug)
+        row = await self.repository.get_by_slug(definition.slug)
+        self.assertFalse(row.internal_only)
         self.assertNotIn("model", row.agent_config)
         self.assertEqual(context.model, "")
         self.assertNotIn("model", definition.context)
 
     async def test_unknown_backend_and_context_are_rejected_before_execution(self):
-        row = await self.repository._get_by_slug(SEARCH_AGENT.slug)
+        row = await self.repository.get_by_slug(SEARCH_AGENT.slug)
         for config, error in (
             ({"unrecognized_field": True}, "未知 Agent Context"),
             ({"uid": "forged"}, "Run 身份"),
@@ -294,12 +280,14 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Run 身份"):
             AgentLibrary(slug="bad", name="bad", description="", backend_id="SubAgentGraph", context={"uid": "forged"})
 
-    async def test_role_flags_must_match_backend(self):
-        row = await self.repository._get_by_slug(SEARCH_AGENT.slug)
-        row.is_subagent = False
+    async def test_public_specialist_and_delegated_generalist(self):
+        row = await self.repository.get_by_slug(SEARCH_AGENT.slug)
+        row.internal_only = False
         self.db.session.flush()
-        with self.assertRaisesRegex(ValueError, "配置不一致"):
-            await self.runtime(row.slug)
+        _, specialist = await self.runtime(row.slug, "chat")
+        _, generalist = await self.runtime(LEADER_AGENT.slug, "subagent")
+        self.assertIsInstance(specialist, SubAgentGraph)
+        self.assertIsInstance(generalist, LeaderAgent)
 
     async def test_common_graph_executes_each_role_with_its_own_prompt_and_checkpoint(self):
         calls = []
@@ -352,75 +340,31 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
                 patch(f"{module}.create_composite_backend"),
                 patch(f"{module}.create_custom_filesystem_middleware"),
                 patch(f"{module}.create_summary_middleware_from_context") as summary,
-                patch(f"{module}.create_subagent_middleware", AsyncMock(return_value=None)) as delegation,
                 patch(f"{module}.SkillsMiddleware"),
                 patch.object(leader, "get_checkpointer", return_value=None),
                 patch.object(leader, "get_store", return_value=None),
             ):
                 await leader.get_agent(context)
             load_model.assert_awaited_once_with(provider_id="provider", model_id=model_id)
-            delegation.assert_awaited_once_with(parent_context=context)
+            self.assertTrue(all(tool in create_agent.call_args.kwargs["tools"] for tool in COLLABORATION_TOOLS))
             self.assertIs(create_agent.call_args.kwargs["model"], model)
             self.assertIs(summary.call_args.kwargs["model"], model)
 
-    async def test_start_delegates_by_slug_without_waiting_using_created_by_run_identity(self):
-        middleware = SubAgentMiddleware(
-            subagents=[{"slug": SEARCH_AGENT.slug, "name": SEARCH_AGENT.name, "description": SEARCH_AGENT.description}],
-            parent_context=SubAgentContext(uid="user-1", run_id="parent-1", request_id="request-1"),
-        )
-        service = SimpleNamespace(
-            create_subagent_record=AsyncMock(
-                return_value={
-                    "run_id": "child-1",
-                    "thread_id": "child-thread",
-                    "status": "pending",
-                }
-            )
-        )
-        runtime = SimpleNamespace(tool_call_id="call-1")
-        module = "backend.agents.middlewares.subagent_middlware"
-        with (
-            patch(f"{module}.session_context", fake_session),
-            patch(f"{module}._subagent_run_service", return_value=service),
-            patch(f"{module}.wait_agent_run_result", AsyncMock(return_value="child result")) as wait,
-        ):
-            start = next(tool for tool in middleware.tools if tool.name == "subagent_start")
-            result = await start.coroutine(description="search", subagent_slug=SEARCH_AGENT.slug, runtime=runtime)
-            self.assertEqual(result.update["messages"][0].additional_kwargs["subagent_status"], "pending")
-            wait.assert_not_awaited()
-        values = service.create_subagent_record.await_args.kwargs
-        self.assertEqual((values["agent_slug"], values["created_by_run_id"], values["uid"]), (SEARCH_AGENT.slug, "parent-1", "user-1"))
+    async def test_start_delegates_by_slug_without_waiting_using_runtime_identity(self):
+        runtime = SimpleNamespace(context=BaseContext(uid="user-1", thread_id="thread", run_id="parent-1"), tool_call_id="call-1", state={})
+        start = next(tool for tool in COLLABORATION_TOOLS if tool.name == "spawn_agent")
+        with patch("backend.agents.services.collaboration_service.CollaborationService.submit", autospec=True, return_value={"turn_id":"task"}) as submit:
+            result = await start.coroutine(SEARCH_AGENT.slug, "调查资料", runtime)
+        self.assertEqual(result["turn_id"], "task")
+        self.assertEqual(submit.await_args.args[0].run_id, "parent-1")
+        self.assertEqual(submit.await_args.kwargs, {"agent_slug": SEARCH_AGENT.slug, "description": "调查资料", "tool_call_id": "call-1"})
 
-    async def test_subagent_start_rejects_parallel_ask_user_call(self):
-        middleware = SubAgentMiddleware(
-            subagents=[{"slug": SEARCH_AGENT.slug, "name": SEARCH_AGENT.name, "description": SEARCH_AGENT.description}],
-            parent_context=SubAgentContext(uid="user-1", run_id="parent-1", request_id="request-1"),
-        )
-        service = SimpleNamespace(create_subagent_record=AsyncMock())
-        ai_message = SimpleNamespace(
-            tool_calls=[
-                {"id": "call-subagent", "name": "subagent_start"},
-                {"id": "call-ask", "name": "ask_user"},
-            ]
-        )
-        runtime = SimpleNamespace(tool_call_id="call-subagent", state={"messages": [ai_message]})
-        module = "backend.agents.middlewares.subagent_middlware"
-        with (
-            patch(f"{module}.session_context", fake_session),
-            patch(f"{module}._subagent_run_service", return_value=service),
-        ):
-            start = next(tool for tool in middleware.tools if tool.name == "subagent_start")
-            result = await start.coroutine(description="search", subagent_slug=SEARCH_AGENT.slug, runtime=runtime)
-            msg = result.update["messages"][0]
-            self.assertEqual(msg.status, "error")
-            self.assertIn("ask_user", msg.content)
-            service.create_subagent_record.assert_not_awaited()
-
-
-
-@asynccontextmanager
-async def fake_session():
-    yield object()
+    async def test_spawn_rejects_parallel_ask_user_call(self):
+        calls = [{"name": "ask_user"}, {"name": "spawn_agent"}]
+        runtime = SimpleNamespace(state={"messages": [SimpleNamespace(tool_calls=calls)]})
+        start = next(tool for tool in COLLABORATION_TOOLS if tool.name == "spawn_agent")
+        with self.assertRaisesRegex(ToolException, "等待用户"):
+            await start.coroutine(SEARCH_AGENT.slug, "调查资料", runtime)
 
 
 class AgentSubagentMigrationTest(unittest.TestCase):
@@ -470,6 +414,11 @@ class AgentSubagentMigrationTest(unittest.TestCase):
                     connection.execute(text("SELECT id, slug, role, enabled FROM agent WHERE id <= 4 ORDER BY id")).all(),
                     original,
                 )
+
+
+@asynccontextmanager
+async def fake_session():
+    yield object()
 
 
 class AgentResultWaitTest(unittest.IsolatedAsyncioTestCase):

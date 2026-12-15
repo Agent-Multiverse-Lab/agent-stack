@@ -21,8 +21,8 @@ class SandboxWorkspaceServiceTest(IsolatedAsyncioTestCase):
         self.save = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(self.save)))
         self.owner = AsyncMock(return_value=object())
-        repository = self.enterContext(patch.object(service, "ConversationRepository"))
-        repository.return_value.get_conversation_by_thread_id_for_user = self.owner
+        repository = self.enterContext(patch.object(service, "AgentSessionRepository"))
+        repository.return_value.get_agent_session_by_thread_id_for_user = self.owner
         self.args = dict(db=MagicMock(), uid="alice", thread_id="thread")
         self.root = ensure_workspace("alice", "thread")
         self.path = "/workspace/report.txt"

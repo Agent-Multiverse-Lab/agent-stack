@@ -54,7 +54,7 @@ async function menu(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }))
 }
 
-it("creates and renames projects, then deletes a project without deleting its conversations", async () => {
+it("creates and renames projects, then deletes a project without deleting its sessions", async () => {
   threads[0].project_id = "proj-1"
   mount()
   await menu("Project actions")
@@ -75,7 +75,7 @@ it("creates and renames projects, then deletes a project without deleting its co
   await waitFor(() => expect(screen.queryByRole("button", { name: "Research" })).toBeNull())
 })
 
-it("hides the project list when empty and collapses or expands projects like conversations", async () => {
+it("hides the project list when empty and collapses or expands projects like sessions", async () => {
   projects = []
   mount()
   expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
@@ -104,10 +104,10 @@ it("hides the project list when empty and collapses or expands projects like con
   expect(screen.getByRole("button", { name: "Roadmap" })).toBeTruthy()
 })
 
-it("synchronizes project and conversation pins and keeps them after remount", async () => {
+it("synchronizes project and session pins and keeps them after remount", async () => {
   const view = mount()
   expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
-  await menu("Conversation actions: Analysis")
+  await menu("Session actions: Analysis")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Pin" }))
   expect(await screen.findByRole("button", { name: "Unpin Analysis" })).toBeTruthy()
   await menu("Project actions: Research")
@@ -124,11 +124,11 @@ it("synchronizes project and conversation pins and keeps them after remount", as
   await waitFor(() => expect(screen.queryByRole("button", { name: "Pinned" })).toBeNull())
 })
 
-it("moves conversations between the unassigned list and project list, and allows creating a project from Add to project when empty", async () => {
+it("moves sessions between the unassigned list and project list, and allows creating a project from Add to project when empty", async () => {
   projects = []
   mount()
   expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
-  await menu("Conversation actions: Analysis")
+  await menu("Session actions: Analysis")
   const addTrigger = await screen.findByRole("menuitem", { name: "Add to project" })
   expect(addTrigger.getAttribute("aria-disabled")).not.toBe("true")
   fireEvent.click(addTrigger)
@@ -138,13 +138,13 @@ it("moves conversations between the unassigned list and project list, and allows
   expect(await screen.findByRole("button", { name: "Research", expanded: true })).toBeTruthy()
   expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
   expect(listThreads).toHaveBeenCalledWith(expect.objectContaining({ project_id: "proj-2", unassigned: false }))
-  await menu("Conversation actions: Analysis")
+  await menu("Session actions: Analysis")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from project" }))
   await waitFor(() => {
-    const history = screen.getByRole("button", { name: "Conversations" }).closest('[aria-label="Conversation history"]') as HTMLElement
+    const history = screen.getByRole("button", { name: "Sessions" }).closest('[aria-label="Session history"]') as HTMLElement
     expect(within(history).getByRole("link", { name: "Analysis" })).toBeTruthy()
   })
-  await menu("Conversation actions: Analysis")
+  await menu("Session actions: Analysis")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
   expect(await screen.findByRole("menuitem", { name: "New project" })).toBeTruthy()
   fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
@@ -154,10 +154,10 @@ it("moves conversations between the unassigned list and project list, and allows
   })
 })
 
-it("shows a failed pin in place and keeps the original conversation", async () => {
+it("shows a failed pin in place and keeps the original session", async () => {
   vi.mocked(updateThread).mockRejectedValueOnce(new Error("Save failed"))
   mount()
-  await menu("Conversation actions: Analysis")
+  await menu("Session actions: Analysis")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Pin" }))
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Save failed")
   expect(screen.getByRole("link", { name: "Analysis" })).toBeTruthy()

@@ -42,12 +42,12 @@ def sanitize_filename(filename: str) -> str:
     return sanitized or "file"
 
 
-def build_object_name(conversation_id: str | int, category: str, filename: str) -> str:
+def build_object_name(agent_session_id: str | int, category: str, filename: str) -> str:
     """构建唯一的文件存储路径。"""
     safe_filename = sanitize_filename(filename)
     now = datetime.now(UTC)
     folder = "images" if category == "image" else "documents"
-    return f"conversations/{conversation_id}/{folder}/{now:%Y}/{now:%m}/{uuid4()}_{safe_filename}"
+    return f"agent_sessions/{agent_session_id}/{folder}/{now:%Y}/{now:%m}/{uuid4()}_{safe_filename}"
 
 
 class MinioStorage:

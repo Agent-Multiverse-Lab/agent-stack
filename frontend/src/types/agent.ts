@@ -9,13 +9,14 @@ export interface AgentContext {
   tools: unknown[]
   mcps: string[]
   skill_root: string | null
+  skills: string[]
 }
 
 export interface Agent {
   id: string
   name: string
   description: string
-  is_subagent: boolean
+  internal_only: boolean
   enabled: boolean
   context?: AgentContext | null
 }

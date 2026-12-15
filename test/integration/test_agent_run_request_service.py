@@ -17,21 +17,19 @@ from backend.database.models import (
     AgentRun,
     AgentRunExecution,
     AgentRunRequest,
+    AgentSession,
+    AgentTurn,
     Attachment,
-    Conversation,
     Message,
     MessageAttachment,
     Project,
     ToolCall,
     User,
 )
-from backend.database.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
 from backend.exception import AgentRunConflictError
-from backend.service import (
-    agent_run_request_queue_service,
-    agent_run_request_service,
-    attachment_service,
-)
+from backend.agents.services import request_queue_service as agent_run_request_queue_service, request_service as agent_run_request_service
+from backend.service import attachment_service
 
 
 def _sqlite_async_adapter(db: Session):
@@ -82,7 +80,8 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                         User,
                         Agent,
                         Project,
-                        Conversation,
+                        AgentSession,
+                        AgentTurn,
                         Message,
                         Attachment,
                         MessageAttachment,
@@ -117,38 +116,36 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     slug="leader",
                     backend_id="test",
                     name="Leader",
-                    role="orchestrator",
-                    is_subagent=False,
                     internal_only=False,
                     enabled=True,
                     agent_config={"model_spec": "test:initial"},
                 ),
-                Conversation(
+                AgentSession(
                     id=1,
                     uid="user-1",
                     thread_id="thread-1",
                     agent_id="leader",
                     title="test",
-                    conversation_metadata={
+                    agent_session_metadata={
                         "model_spec": "test:initial",
                         "workspace": "demo",
                     },
                 ),
-                Conversation(
+                AgentSession(
                     id=2,
                     uid="user-1",
                     thread_id="thread-2",
                     agent_id="leader",
                     title="test-2",
-                    conversation_metadata={"model_spec": "test:initial"},
+                    agent_session_metadata={"model_spec": "test:initial"},
                 ),
-                Conversation(
+                AgentSession(
                     id=3,
                     uid="user-2",
                     thread_id="thread-other",
                     agent_id="leader",
                     title="other",
-                    conversation_metadata={"model_spec": "test:initial"},
+                    agent_session_metadata={"model_spec": "test:initial"},
                 ),
             ]
         )
@@ -245,8 +242,8 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.db.expire_all()
 
-        conversation = self.db.get(Conversation, 1)
-        self.assertEqual(conversation.conversation_metadata["model_spec"], "test:switched")
+        agent_session = self.db.get(AgentSession, 1)
+        self.assertEqual(agent_session.agent_session_metadata["model_spec"], "test:switched")
         request = self.db.get(AgentRunRequest, "req-idle")
         self.assertEqual(request.agent_request_config, {"model_spec": "test:switched"})
         self.assertEqual(request.status, "dispatched")
@@ -274,11 +271,11 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.enqueue_mock.assert_awaited_once_with(str(run.id))
 
     async def test_create_agent_run_request_direct_sets_queue_seq_for_active_run(self):
-        conversation = self.db.get(Conversation, 1)
+        agent_session = self.db.get(AgentSession, 1)
         blocker = await AgentRunRepository(self.session).create_run(
             run_id="run-active",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             uid="user-1",
             agent_slug="leader",
             request_id="blocking",
@@ -288,7 +285,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         copied: list[tuple[str, str]] = []
         queued_req, resolved_model_ref = await agent_run_request_service.create_agent_run_request(
             db=self.session,
-            conversation=conversation,
+            agent_session=agent_session,
             uid="user-1",
             user_id=7,
             agent_id="leader",
@@ -314,7 +311,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         await AgentRunRepository(self.session).create_run(
             run_id="blocker",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             uid="user-1",
             agent_slug="leader",
             request_id="blocking",
@@ -389,7 +386,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         blocker = await AgentRunRepository(self.session).create_run(
             run_id="blocker",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             uid="user-1",
             agent_slug="leader",
             request_id="blocking",
@@ -413,7 +410,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._counts(), (1, 1, 1, 0))
         self.storage.acopy_file.assert_not_awaited()
         self.assertEqual(
-            self.db.get(Conversation, 1).conversation_metadata["model_spec"],
+            self.db.get(AgentSession, 1).agent_session_metadata["model_spec"],
             "test:initial",
         )
         # 幂等重放返回同一 rejected 视图
@@ -439,7 +436,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         failed_run = await AgentRunRepository(self.session).create_run(
             run_id="run-failed",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             uid="user-1",
             agent_slug="leader",
             request_id="req-0",
@@ -448,7 +445,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         failed_at = datetime.now(UTC)
         failed_run.finished_at = failed_at
-        old_msg = Message(conversation_id=1, role="user", content="older", status="queued")
+        old_msg = Message(agent_session_id=1, role="user", content="older", status="queued")
         self.db.add(old_msg)
         self.db.flush()
         old_req = await AgentRunRequestRepository(self.session).create_agent_run_request(
@@ -496,7 +493,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         pending_run = await AgentRunRepository(self.session).create_run(
             run_id="run-pending",
             thread_id="thread-2",
-            conversation_id=2,
+            agent_session_id=2,
             uid="user-1",
             agent_slug="leader",
             request_id="req-t2-p",
@@ -532,21 +529,21 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         for forbidden_key in ("model", "model_spec"):
             with self.subTest(forbidden_key=forbidden_key), self.assertRaisesRegex(ValueError, "顶层 model_spec"):
                 await self._submit(request_metadata={"type": "chat", forbidden_key: "test:initial"})
-        conversation = self.db.get(Conversation, 2)
-        conversation.conversation_metadata = {}
+        agent_session = self.db.get(AgentSession, 2)
+        agent_session.agent_session_metadata = {}
         self.db.commit()
         with self.assertRaisesRegex(ValueError, "未指定模型"):
             await self._submit(
                 thread_id="thread-2",
                 request_metadata={"type": "chat", "request_id": "req-no-model"},
             )
-        conversation.conversation_metadata = {"model_spec": "test:initial"}
+        agent_session.agent_session_metadata = {"model_spec": "test:initial"}
         self.db.commit()
 
         existing = await AgentRunRepository(self.session).create_run(
             run_id="run-done",
             thread_id="thread-1",
-            conversation_id=1,
+            agent_session_id=1,
             uid="user-1",
             agent_slug="leader",
             request_id="req-done",
@@ -554,7 +551,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             agent_status="completed",
         )
         msg = Message(
-            conversation_id=1, role="user", content="cancelled", status="cancelled"
+            agent_session_id=1, role="user", content="cancelled", status="cancelled"
         )
         self.db.add(msg)
         self.db.flush()
@@ -612,7 +609,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._counts(), (0, 0, 0, 0))
         self.assertEqual(self.db.get(Attachment, 1).object_name, self.source)
         self.assertEqual(
-            self.db.get(Conversation, 1).conversation_metadata["model_spec"], "test:initial"
+            self.db.get(AgentSession, 1).agent_session_metadata["model_spec"], "test:initial"
         )
         self.storage.adelete_file.assert_awaited_once_with(
             attachment_service.ATTACHMENT_BUCKET_NAME,

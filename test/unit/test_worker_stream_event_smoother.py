@@ -586,6 +586,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
         final_status: str,
         changed: bool = True,
         has_cancel_signal: bool = False,
+        turn_wait: dict | None = None,
     ):
         events: list[tuple] = []
         agent_run = SimpleNamespace(
@@ -595,14 +596,18 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             agent_id="leader-agent",
             request_id="request-1",
             thread_id="thread-1",
-            run_type="resume",
+            run_type="chat" if turn_wait else "resume",
             run_metadata={"resume": {"answers": {"question": "PostgreSQL"}}},
             trigger_message_id=None,
         )
         user = SimpleNamespace(uid="user-1")
-        running_run = SimpleNamespace(agent_status="running")
+        running_run = SimpleNamespace(
+            agent_status="running", run_metadata={"turn_wait": turn_wait} if turn_wait else {},
+        )
 
         async def stream_response(**_kwargs):
+            if turn_wait:
+                events.append(("resume", _kwargs["resume_input"]))
             for chunk in chunks:
                 chunk.setdefault("thread_id", "thread-1")
                 yield (json.dumps(chunk) + "\n").encode("utf-8")
@@ -679,11 +684,6 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
                 new_callable=AsyncMock,
             ),
             patch(
-                "backend.worker.lease.has_agent_run_cancel_signal",
-                new_callable=AsyncMock,
-                return_value=False,
-            ),
-            patch(
                 "backend.worker.lease._check_run_stopped",
                 new_callable=AsyncMock,
                 return_value=SimpleNamespace(stopped=False, reason=None),
@@ -708,6 +708,28 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         return result, finalizer, events
 
+    async def test_wait_releases_worker_and_uses_checkpoint_without_replaying_chat_input(self) -> None:
+        groups = [{"id": "interrupt-1", "turn_ids": ["other"], "mode": "all"}]
+        with patch("backend.worker.jobs.agent_run.suspend_for_turns", new_callable=AsyncMock) as suspend:
+            result, finalizer, events = await self._run_process(
+                [{"status": "waiting_for_turns", "groups": groups}], final_status="failed"
+            )
+        suspend.assert_awaited_once()
+        self.assertEqual(suspend.await_args.args[0], "run-1")
+        self.assertEqual(suspend.await_args.args[2], groups)
+        self.assertEqual(result["status"], "waiting_for_turns")
+        finalizer.assert_not_awaited()
+        self.assertNotIn("end", [event[0] for event in events])
+
+        with patch("backend.worker.jobs.agent_run._get_agent_input_msg", new_callable=AsyncMock) as get_input:
+            _, finalizer, events = await self._run_process(
+                [{"status": "finished"}], final_status="completed", turn_wait={"groups": groups, "token": "v1"}
+            )
+        get_input.assert_not_awaited()
+        self.assertIn(("resume", {"interrupt-1": True}), events)
+        finalizer.assert_awaited_once()
+        self.assertEqual(finalizer.await_args.kwargs["status"], "completed")
+
     async def test_interrupted_status_uses_finalizer(self) -> None:
         interrupt = {
             "name": "ask_user",
@@ -723,7 +745,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize", "interrupt", "end", "end"],
+            ["status", "finalize", "interrupt", "end"],
             [event[0] for event in events],
         )
         self.assertEqual(
@@ -731,10 +753,9 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             finalizer.await_args.kwargs["payload"],
         )
         self.assertEqual("interrupted", events[-1][1]["status"])
-        self.assertEqual("ask_human", events[-1][1]["chunk"]["status"])
-        self.assertEqual(interrupt, events[-1][1]["chunk"]["pending_interrupt"])
+        self.assertEqual(interrupt["question"], events[-1][1]["question"])
 
-    async def test_unchanged_interrupted_status_does_not_publish(self) -> None:
+    async def test_persisted_interrupt_still_publishes_when_controller_reports_stopped(self) -> None:
         result, finalizer, events = await self._run_process(
             [
                 {
@@ -748,6 +769,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
                 }
             ],
             final_status="interrupted",
+            has_cancel_signal=True,
             changed=False,
         )
 
@@ -757,6 +779,15 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             [event[0] for event in events],
         )
         finalizer.assert_awaited_once()
+
+    async def test_cancel_wins_interrupt_race_without_leaking_question(self):
+        _, finalizer, events = await self._run_process(
+            [{"status": "ask_human", "pending_interrupt": {"name": "ask_user", "question": "选择"}}],
+            final_status="cancelled", changed=False, has_cancel_signal=True,
+        )
+        finalizer.assert_awaited_once()
+        self.assertEqual([event[0] for event in events], ["status", "finalize", "end"])
+        self.assertEqual(events[-1][1], {"status": "cancelled"})
 
     async def test_error_status_maps_to_failed(self) -> None:
         result, finalizer, events = await self._run_process(

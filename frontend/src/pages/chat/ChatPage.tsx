@@ -27,7 +27,7 @@ import {
   ChatWorkspaceSidebar,
   type ChatSidebarTab,
 } from "@/pages/chat/components/ChatWorkspaceSidebar";
-import { ConversationMessages } from "@/pages/chat/components/ConversationMessages";
+import { AgentSessionMessages } from "@/pages/chat/components/AgentSessionMessages";
 import { Thinking } from "@/pages/chat/components/Thinking";
 import { useAgentRun } from "@/pages/chat/hooks/useAgentRun";
 import { useAttachments } from "@/pages/chat/hooks/useAttachments";
@@ -115,6 +115,25 @@ export default function ChatPage() {
   const [titleDraft, setTitleDraft] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("state");
+
+  const [entryAgentId, setEntryAgentId] = useState<string>();
+
+  // 首次输入时的 Skill 清单和首次提交使用同一个公开 Agent。
+  useEffect(() => {
+    if (threadId) return;
+    let current = true;
+    async function loadEntryAgent() {
+      try {
+        const agents = await listChatAgents();
+        if (current) setEntryAgentId(agents[0]?.id);
+      } catch {
+        // 预加载失败时在提交阶段重试，由发送流程展示错误。
+        if (current) setEntryAgentId(undefined);
+      }
+    }
+    void loadEntryAgent();
+    return () => { current = false; };
+  }, [threadId]);
 
   /** 关闭不再需要或全部的 Request SSE 订阅。 */
   const abortRequestStreams = (keepIds?: Set<string>) => {
@@ -641,10 +660,10 @@ export default function ChatPage() {
     try {
       let currentThread = thread.getState().thread;
       if (!currentThread) {
-        const agents = await listChatAgents();
-        const leader = agents.find((agent) => agent.id === "LeaderAgent");
-        if (!leader) throw new Error(t("Leader agent is unavailable"));
-        const created = await createThread(leader.id, selectedModelId || undefined);
+        const agentId = entryAgentId ?? (await listChatAgents())[0]?.id;
+        if (operation.current !== expected) return;
+        if (!agentId) throw new Error(t("No agent is available for chat"));
+        const created = await createThread(agentId, selectedModelId || undefined);
         if (operation.current !== expected) return;
         currentThread = created;
         thread.setThread(currentThread);
@@ -825,7 +844,7 @@ export default function ChatPage() {
       }
       window.dispatchEvent(new Event("thread-title-updated"));
     } catch (caught) {
-      console.error("Failed to update conversation title", caught);
+      console.error("Failed to update session title", caught);
     }
   }
 
@@ -887,9 +906,9 @@ export default function ChatPage() {
     submitting;
   const docked = threadState.messages.length > 0 || Boolean(pending);
   const displayedError = attachmentState.uploadError || error;
-  const conversationTitle =
+  const agentSessionTitle =
     threadState.thread?.title ||
-    (threadId ? t("Untitled Conversation") : t("New chat"));
+    (threadId ? t("Untitled Session") : t("New chat"));
   const statusLabel = active
     ? t("In progress")
     : pending
@@ -927,7 +946,7 @@ export default function ChatPage() {
                   if (event.key === "Escape") setEditingTitle(false);
                 }}
                 autoFocus
-                aria-label={t("Conversation title")}
+                aria-label={t("Session title")}
                 className="h-7 w-[min(42vw,360px)] text-sm"
               />
             ) : (
@@ -938,12 +957,12 @@ export default function ChatPage() {
                   className="h-auto max-w-full truncate rounded-sm p-0 text-left text-sm font-medium hover:bg-transparent hover:text-foreground/80"
                   title={
                     threadState.thread
-                      ? t("Rename conversation")
-                      : conversationTitle
+                      ? t("Rename session")
+                      : agentSessionTitle
                   }
                   onClick={startTitleEdit}
                 >
-                  {conversationTitle}
+                  {agentSessionTitle}
                 </Button>
               </h2>
             )}
@@ -975,9 +994,9 @@ export default function ChatPage() {
         >
           <div className="mx-auto grid w-full max-w-[800px] content-start gap-6 px-8 py-4">
             {loading ? (
-              <Thinking label="Loading conversation" />
+              <Thinking label="Loading session" />
             ) : (
-              <ConversationMessages
+              <AgentSessionMessages
                 messages={threadState.messages}
                 threadId={threadState.thread?.thread_id}
                 currentRunId={runState.runId}
@@ -1065,6 +1084,7 @@ export default function ChatPage() {
               modelsLoading={modelsLoading}
               placement={docked ? "top" : "bottom"}
               threadId={threadState.thread?.thread_id}
+              agentId={threadState.thread?.agent_id ?? entryAgentId}
               selectModel={selectModel}
               upload={(files) => void attachments.uploadFiles(files)}
               removeAttachment={attachments.removeAttachment}
@@ -1081,7 +1101,7 @@ export default function ChatPage() {
         onTabChange={setSidebarTab}
         onClose={() => setSidebarOpen(false)}
         threadId={threadState.thread?.thread_id}
-        agentId={threadState.thread?.agent_id}
+        agentId={threadState.thread?.agent_id ?? entryAgentId}
         modelId={selectedModelId}
         runId={runState.runId}
         runStatus={runState.runStatus}

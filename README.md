@@ -12,12 +12,13 @@
 
 ## 当前系统
 
-Web 端提供登录、会话和聊天界面。FastAPI 创建 Agent Run，Redis/ARQ Worker 执行任务，Redis Stream 承载运行事件并由 API 通过 SSE 返回给前端。PostgreSQL 保存用户、会话、消息和 Run 状态。
+Web 端提供登录、会话和聊天界面。FastAPI 接收请求，派发时创建 Turn 和 Run，Redis/ARQ Worker 执行任务，Redis Stream 承载运行事件并由 API 通过 SSE 返回给前端。PostgreSQL 保存用户、会话、消息和 Run 状态。
 
-`LeaderAgent` 通过子智能体中间件委派任务，当前接入以下内部子智能体：
+每个 Agent 都可以通过同一组工具发起协作，使用独立会话和检查点执行任务。入口可见性由 `internal_only` 控制。新对话默认使用可用公开列表中的首个 Agent，已有会话沿用原绑定。
 
-| 子智能体 | 当前职责 |
+| 预设 Agent | 当前职责 |
 | --- | --- |
+| `LeaderAgent` | 默认对话入口，按需调用工具与其他 Agent |
 | `SearchAgent` | 网络与知识库检索 |
 | `CitationAgent` | 核对回答声明与检索证据 |
 | `ImageProcessingAgent` | 装配已配置的图像处理 MCP 工具，并校验工具返回的内嵌单帧图像能否完整解码 |
@@ -43,10 +44,15 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Leader[LeaderAgent] --> Delegate[SubAgent Middleware]
-    Delegate --> Search[SearchAgent]
-    Delegate --> Citation[CitationAgent]
-    Delegate --> Image[ImageProcessingAgent]
+    A[当前会话] -->|spawn_agent| B[新会话]
+    A -->|send_task| C[已有空闲会话]
+    B --> T[新 Turn]
+    C --> T
+    T --> R[首个 Run]
+    R -->|人工中断后恢复| S[同一 Turn 的新 Run]
+    R -->|完成| E[轮次结果]
+    S -->|完成| E
+    E -->|唤醒等待者| A
 ```
 
 ### 数据与工具
@@ -68,7 +74,8 @@ flowchart TB
 | `backend/worker/` | ARQ Worker 与任务入口 |
 | `backend/sandbox/` | 沙箱命令消费与执行 |
 | `backend/workspace/` | 工作区路径与文件操作 |
-| `backend/agents/` | LeaderAgent、子智能体、工具与中间件 |
+| `backend/agents/` | Agent 定义和执行图、会话、请求、Turn、Run 与协作服务 |
+| `backend/extensions/` | 工具、Skill、MCP 各自的服务和仓储 |
 | `backend/knowledge/` | 文件处理和知识检索 |
 | `backend/database/`、`backend/storage/` | 数据库仓储与基础设施适配 |
 | `docker/cube/` | CubeSandbox 部署、预检和运行验收 |

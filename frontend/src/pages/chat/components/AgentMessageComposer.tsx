@@ -35,6 +35,7 @@ import { listAgents } from "@/api/agent";
 import type { UploadedAttachmentResponse } from "@/api/attachment";
 import { listKnowledgeBases } from "@/api/knowledge";
 import { listSandboxWorkspace } from "@/api/sandbox";
+import { listAccessibleSkills } from "@/api/skill";
 import { AgentAvatar } from "@/components/common/AgentAvatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -77,6 +78,7 @@ type AgentMessageComposerProps = {
   modelsLoading: boolean;
   placement: "top" | "bottom";
   threadId?: string;
+  agentId?: string;
   mention?: MentionSources;
   selectModel: (id: string) => void;
   upload: (files: File[]) => void;
@@ -171,6 +173,7 @@ export function AgentMessageComposer({
   modelsLoading,
   placement,
   threadId,
+  agentId,
   mention,
   selectModel,
   upload,
@@ -201,6 +204,7 @@ export function AgentMessageComposer({
   const [mentionSelectedIndex, setMentionSelectedIndex] = useState(0);
   const [remoteKnowledge, setRemoteKnowledge] = useState<MentionItem[]>([]);
   const [remoteAgents, setRemoteAgents] = useState<MentionItem[]>([]);
+  const [remoteSkills, setRemoteSkills] = useState<MentionItem[]>([]);
   const [remoteFiles, setRemoteFiles] = useState<MentionItem[]>([]);
   const loadedCatalogRef = useRef(false);
   const loadedThreadFilesRef = useRef<string | null>(null);
@@ -338,6 +342,22 @@ export function AgentMessageComposer({
     document.addEventListener("pointerdown", handlePointerDown);
     return () => document.removeEventListener("pointerdown", handlePointerDown);
   }, [activeMention, mentionOpen]);
+
+  useEffect(() => {
+    setRemoteSkills([]);
+    if (!mentionOpen || !agentId || mention?.skills) return;
+    const controller = new AbortController();
+    void listAccessibleSkills(agentId, controller.signal).then((skills) => {
+      if (controller.signal.aborted) return;
+      setRemoteSkills(skills.map((skill) => ({
+        type: "skill",
+        value: skill.slug,
+        label: skill.name,
+        description: skill.description,
+      })));
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [mentionOpen, agentId, mention?.skills]);
 
   useEffect(() => {
     if (!mentionOpen) return;
@@ -502,11 +522,14 @@ export function AgentMessageComposer({
 
   const filteredAgents = (mention?.agents ?? remoteAgents).filter(matchesQuery);
 
-  const flatMentionItems: MentionItem[] = [
-    ...mergedFileCandidates,
-    ...filteredKnowledgeBases,
-    ...filteredAgents,
+  const filteredSkills = (mention?.skills ?? remoteSkills).filter(matchesQuery);
+  const groups = [
+    { label: t("Files"), items: mergedFileCandidates, start: 0 },
+    { label: t("Knowledge"), items: filteredKnowledgeBases, start: mergedFileCandidates.length },
+    { label: t("Agents"), items: filteredAgents, start: mergedFileCandidates.length + filteredKnowledgeBases.length },
+    { label: t("Skills"), items: filteredSkills, start: mergedFileCandidates.length + filteredKnowledgeBases.length + filteredAgents.length },
   ];
+  const flatMentionItems = groups.flatMap(({ items }) => items);
 
   const selectMentionItem = (item: MentionItem) => {
     if (disabled || !activeMention) return;
@@ -690,12 +713,6 @@ export function AgentMessageComposer({
       : t("Start dictation")
     : t("Dictation is not supported in this browser");
 
-  const getFlatIndex = (group: "file" | "knowledge" | "agent", index: number) => {
-    if (group === "file") return index;
-    if (group === "knowledge") return mergedFileCandidates.length + index;
-    return mergedFileCandidates.length + filteredKnowledgeBases.length + index;
-  };
-
   return (
     <form
       ref={composer}
@@ -726,60 +743,17 @@ export function AgentMessageComposer({
             placement === "top" ? "bottom-full mb-2" : "top-full mt-2"
           }`}
         >
-          {mergedFileCandidates.length > 0 && (
-            <div className="mb-1 last:mb-0">
+          {groups.map(({ label, items, start }) => items.length > 0 && (
+            <div key={label} className="mb-1 last:mb-0">
               <div className="mb-0.5 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
-                {t("Files")}
+                {label}
               </div>
-              {mergedFileCandidates.map((item, index) => {
-                const flatIdx = getFlatIndex("file", index);
+              {items.map((item, index) => {
+                const flatIdx = start + index;
                 const selected = flatIdx === mentionSelectedIndex;
                 return (
                   <Button
-                    key={`file-${item.value}`}
-                    type="button"
-                    variant="ghost"
-                    role="option"
-                    aria-selected={selected}
-                    onMouseEnter={() => setMentionSelectedIndex(flatIdx)}
-                    onClick={() => selectMentionItem(item)}
-                    className={`mx-1 flex h-auto w-[calc(100%-0.5rem)] items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-normal ${
-                      selected
-                        ? "bg-selection text-selection-foreground hover:bg-selection hover:text-selection-foreground"
-                        : "text-foreground"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2 font-medium">
-                      <MentionItemIcon item={item} />
-                      <span className="truncate">
-                        <HighlightedText text={item.label} query={mentionQuery} />
-                      </span>
-                    </span>
-                    {item.description && (
-                      <span className="shrink-0 truncate text-xs text-muted-foreground">
-                        <HighlightedText
-                          text={item.description}
-                          query={mentionQuery}
-                        />
-                      </span>
-                    )}
-                  </Button>
-                );
-              })}
-            </div>
-          )}
-
-          {filteredKnowledgeBases.length > 0 && (
-            <div className="mb-1 last:mb-0">
-              <div className="mb-0.5 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
-                {t("Knowledge")}
-              </div>
-              {filteredKnowledgeBases.map((item, index) => {
-                const flatIdx = getFlatIndex("knowledge", index);
-                const selected = flatIdx === mentionSelectedIndex;
-                return (
-                  <Button
-                    key={`kb-${item.value}`}
+                    key={`${item.type}-${item.value}`}
                     type="button"
                     variant="ghost"
                     role="option"
@@ -793,7 +767,7 @@ export function AgentMessageComposer({
                     }`}
                   >
                     <MentionItemIcon item={item} />
-                    <span className="shrink-0 font-medium">
+                    <span className="max-w-1/2 truncate font-medium">
                       <HighlightedText text={item.label} query={mentionQuery} />
                     </span>
                     {item.description && (
@@ -808,48 +782,7 @@ export function AgentMessageComposer({
                 );
               })}
             </div>
-          )}
-
-          {filteredAgents.length > 0 && (
-            <div className="mb-1 last:mb-0">
-              <div className="mb-0.5 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
-                {t("Agents")}
-              </div>
-              {filteredAgents.map((item, index) => {
-                const flatIdx = getFlatIndex("agent", index);
-                const selected = flatIdx === mentionSelectedIndex;
-                return (
-                  <Button
-                    key={`agent-${item.value}`}
-                    type="button"
-                    variant="ghost"
-                    role="option"
-                    aria-selected={selected}
-                    onMouseEnter={() => setMentionSelectedIndex(flatIdx)}
-                    onClick={() => selectMentionItem(item)}
-                    className={`mx-1 flex h-auto w-[calc(100%-0.5rem)] items-center justify-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-normal ${
-                      selected
-                        ? "bg-selection text-selection-foreground hover:bg-selection hover:text-selection-foreground"
-                        : "text-foreground"
-                    }`}
-                  >
-                    <MentionItemIcon item={item} />
-                    <span className="shrink-0 font-medium">
-                      <HighlightedText text={item.label} query={mentionQuery} />
-                    </span>
-                    {item.description && (
-                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        <HighlightedText
-                          text={item.description}
-                          query={mentionQuery}
-                        />
-                      </span>
-                    )}
-                  </Button>
-                );
-              })}
-            </div>
-          )}
+          ))}
 
           {flatMentionItems.length === 0 && (
             <div className="px-3 py-3 text-center text-[13px] text-muted-foreground">

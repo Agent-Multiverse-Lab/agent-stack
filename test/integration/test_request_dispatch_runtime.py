@@ -13,9 +13,9 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from backend.service import thread_service
 from backend.agents.middlewares import steer_stop_middleware as steer
-from backend.database.repositories.agent_run_repository import RunTerminalResult
+from backend.agents.repositories.agent_run_repository import RunTerminalResult
+from backend.agents.services import session_service as thread_service
 
 
 @asynccontextmanager
@@ -131,13 +131,13 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
             set_output_message=AsyncMock(),
         )
         db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
-        conversations = SimpleNamespace(session=db, add_message_by_thread_id=AsyncMock())
+        agent_sessions = SimpleNamespace(session=db, add_message_by_thread_id=AsyncMock())
         with (
             patch.object(thread_service, "ModelMessageAuditRepository", return_value=audits),
             patch.object(thread_service, "AgentRunRepository", return_value=runs),
         ):
             result = await thread_service.save_partial_message(
-                conversations,
+                agent_sessions,
                 "t",
                 uid="u",
                 run_id="r",
@@ -147,7 +147,7 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
                 operation_id="model-1",
             )
         self.assertIs(result, message)
-        conversations.add_message_by_thread_id.assert_not_awaited()
+        agent_sessions.add_message_by_thread_id.assert_not_awaited()
         self.assertEqual(audits.reconcile_to_history.await_args.kwargs["content"], "partial")
         runs.set_output_message.assert_awaited_once_with(
             run_id="r", output_message_id=7, worker_id="w"
@@ -160,13 +160,13 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
             reconcile_to_history=AsyncMock(),
         )
         runs = SimpleNamespace(lock_output_persistence=AsyncMock(return_value=object()))
-        conversations = SimpleNamespace(session=Mock(), add_message_by_thread_id=AsyncMock())
+        agent_sessions = SimpleNamespace(session=Mock(), add_message_by_thread_id=AsyncMock())
         with (
             patch.object(thread_service, "ModelMessageAuditRepository", return_value=audits),
             patch.object(thread_service, "AgentRunRepository", return_value=runs),
         ):
             result = await thread_service.save_partial_message(
-                conversations,
+                agent_sessions,
                 "t",
                 uid="u",
                 run_id="r",
@@ -177,7 +177,7 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIs(result, message)
         audits.reconcile_to_history.assert_not_awaited()
-        conversations.add_message_by_thread_id.assert_not_awaited()
+        agent_sessions.add_message_by_thread_id.assert_not_awaited()
 
 
 class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
@@ -198,7 +198,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
             ThreadQueueSnapshotResponse,
         )
         from backend.exception import AgentRunConflictError
-        from backend.service.agent_run_request_service import SubmitAgentRunRequestInput
+        from backend.agents.services.request_service import SubmitAgentRunRequestInput
 
         tree = ast.parse(Path("backend/api/router/agent_router.py").read_text())
         target_names = {
@@ -408,7 +408,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
             patch.object(worker_lease.postgres_manager, "get_async_session_context", fake_session),
             patch.object(worker_lease, "AgentRunRepository", return_value=fake_repo),
             patch(
-                "backend.service.agent_run_request_queue_service.dispatch_next_queued_request",
+                "backend.agents.services.request_queue_service.dispatch_next_queued_request",
                 AsyncMock(),
             ) as dispatch_mock,
             patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
@@ -416,7 +416,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 worker_lease, "publish_agent_run_cancel_signal", AsyncMock()
             ) as signal_mock,
         ):
-            reconciled_count = await worker_lease.reconcile_expired_run_leases(terminate_active=True)
+            reconciled_count = await worker_lease.reconcile_expired_run_leases()
             self.assertEqual(1, reconciled_count)
             enqueue_mock.assert_not_awaited()
             signal_mock.assert_awaited_once_with("sub-expired")
@@ -460,6 +460,49 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(asyncio.CancelledError):
                 await worker_lifespan._run_lease_reaper()
+        self.assertEqual(
+            [call.reconcile(), call.recover_pending(), call.recover_ready()],
+            calls.mock_calls,
+        )
+
+    async def test_worker_startup_reconciles_only_expired_leases(self):
+        from backend.worker import lifespan as worker_lifespan
+
+        stop_reaper = asyncio.Event()
+
+        async def fake_reaper():
+            await stop_reaper.wait()
+
+        reconcile_mock = AsyncMock()
+        recover_pending_mock = AsyncMock()
+        recover_ready_mock = AsyncMock()
+        calls = Mock()
+        calls.attach_mock(reconcile_mock, "reconcile")
+        calls.attach_mock(recover_pending_mock, "recover_pending")
+        calls.attach_mock(recover_ready_mock, "recover_ready")
+        ctx: dict = {}
+
+        with (
+            patch.object(worker_lifespan.postgres_manager, "initialize", AsyncMock()),
+            patch.object(worker_lifespan.postgres_manager, "ensure_tables_exist", AsyncMock()),
+            patch.object(worker_lifespan.postgres_manager, "setup_langgraph_persistence", AsyncMock()),
+            patch.object(worker_lifespan, "ensure_agents_exist", AsyncMock()),
+            patch.object(worker_lifespan, "reconcile_expired_run_leases", reconcile_mock),
+            patch.object(worker_lifespan, "recover_unclaimed_pending_runs", recover_pending_mock),
+            patch.object(worker_lifespan, "recover_ready_queued_requests", recover_ready_mock),
+            patch.object(worker_lifespan, "_run_lease_reaper", side_effect=fake_reaper),
+        ):
+            try:
+                await worker_lifespan.worker_startup(ctx)
+                reaper_task = ctx.get(worker_lifespan.LEASE_REAPER_CTX_KEY)
+                self.assertIsInstance(reaper_task, asyncio.Task)
+            finally:
+                stop_reaper.set()
+                reaper_task = ctx.get(worker_lifespan.LEASE_REAPER_CTX_KEY)
+                if isinstance(reaper_task, asyncio.Task):
+                    reaper_task.cancel()
+                    await asyncio.gather(reaper_task, return_exceptions=True)
+
         self.assertEqual(
             [call.reconcile(), call.recover_pending(), call.recover_ready()],
             calls.mock_calls,
