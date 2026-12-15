@@ -9,6 +9,49 @@ DEFAULT_AGENT_ID = "LeaderAgent"
 DEFAULT_QUERY = "请使用网络搜索找出黑泽明剧本的特点，并列出来源。"
 
 
+COLLABORATION_QUERY = """请实际调用协作工具完成测试，按顺序逐步执行，避免搜索和文件操作。
+1. 用 list_agents 找到通用对话 Agent，优先选 LeaderAgent。只用一次 spawn_agent，给它的任务是
+“这是独立回复测试，不调用任何工具，不继续委派，只回复 ALPHA-SUCCESS”。
+2. 用 wait_for_turns 等待结束，再用 get_turn 核对第一轮结果。
+3. 用 send_task 向同一 thread_id 追加任务“不要调用任何工具，只回复 BETA-SUCCESS”。
+4. 用 wait_for_turns 等第二轮结束，最后报告两轮结果。"""
+
+
+def _check_collaboration(messages: list[dict], thread_id: str, run_id: str) -> None:
+    """核对服务端记录的调用和回执，避免只凭模型的最终文本判断通过。"""
+    calls = [
+        call for message in messages if (message.get("run") or {}).get("run_id") == run_id
+        for call in message["tool_calls"]
+    ]
+    names = [call["name"] for call in calls]
+    for name in ("list_agents", "spawn_agent", "get_turn", "send_task", "wait_for_turns"):
+        if name not in names:
+            raise AssertionError(f"缺少 {name}，实际调用为 {names}")
+    if any(call["status"] != "completed" for call in calls):
+        raise AssertionError("存在未成功的工具调用")
+    if names.count("spawn_agent") != 1 or names.count("send_task") != 1:
+        raise AssertionError("应创建一个协作会话并追加一次任务")
+
+    def outputs(name: str) -> list:
+        return [json.loads(call["output"]["content"]) for call in calls if call["name"] == name]
+
+    first, second = outputs("spawn_agent")[0], outputs("send_task")[0]
+    if not first["thread_id"] or first["thread_id"] == thread_id or second["thread_id"] != first["thread_id"]:
+        raise AssertionError("两轮任务必须复用同一个独立会话")
+    if first["turn_id"] == second["turn_id"] or first["run_id"] == second["run_id"]:
+        raise AssertionError("追加任务必须新建 Turn 和 Run")
+    if not any(item["turn_id"] == first["turn_id"] and item["status"] == "completed" for item in outputs("get_turn")):
+        raise AssertionError("未查到第一轮完成记录")
+    waited = {item["turn_id"]: item for group in outputs("wait_for_turns") for item in group}
+    for receipt, expected in ((first, "ALPHA-SUCCESS"), (second, "BETA-SUCCESS")):
+        result = waited.get(receipt["turn_id"], {})
+        if (
+            result.get("status") != "completed" or result.get("thread_id") != first["thread_id"]
+            or result.get("run_id") != receipt["run_id"] or expected not in (result.get("result") or "")
+        ):
+            raise AssertionError(f"等待结果未确认 {expected}")
+
+
 def _wait_for_event(client: httpx.Client, path: str, event_name: str) -> dict:
     if not isinstance(path, str) or not path.startswith("/api/agent/runs/"):
         raise AssertionError(f"响应缺少有效的运行事件路径：{path!r}")
@@ -22,7 +65,9 @@ def _wait_for_event(client: httpx.Client, path: str, event_name: str) -> dict:
     raise AssertionError(f"事件流在 {event_name} 之前关闭")
 
 
-def run_smoke(client: httpx.Client, agent_id: str, model_spec: str, query: str) -> str:
+def run_smoke(
+    client: httpx.Client, agent_id: str, model_spec: str, query: str, *, collaboration: bool = False,
+) -> str:
     thread = client.post(
         "/api/chat/thread", json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
     ).raise_for_status().json()
@@ -39,4 +84,7 @@ def run_smoke(client: httpx.Client, agent_id: str, model_spec: str, query: str) 
     end = _wait_for_event(client, run["stream_url"], "end")
     assert end["run_id"] == run["run_id"] and end["thread_id"] == thread_id, end
     assert end["status"] == "completed", end
+    if collaboration:
+        detail = client.get(f"/api/chat/thread/{thread_id}").raise_for_status().json()
+        _check_collaboration(detail["messages"], thread_id, run["run_id"])
     return run["run_id"]

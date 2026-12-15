@@ -8,6 +8,7 @@ from backend.agents.buildin.leader.prompts.v6 import (
 from backend.agents.buildin.leader.prompts.v6 import (
     TODO_MIDDLEWARE_SYSTEM_PROMPT as TODO_MIDDLEWARE_SYSTEM_PROMPT,
 )
+from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT
 
 
 def build_prompt(context) -> str:
@@ -15,6 +16,7 @@ def build_prompt(context) -> str:
     return (
         f"当前时间：{current_time}\n\n"
         f"{ORCHESTRATOR_AGENT_SYSTEM_PROMPT}\n\n"
+        f"{COLLABORATION_PROMPT}\n\n"
         f"{FILESYSTEM_CONTEXT_PROMPT}\n\n"
         f"{context.system_prompt or ''}"
     )

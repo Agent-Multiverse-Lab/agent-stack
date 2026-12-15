@@ -110,7 +110,7 @@ const catalog = {
 };
 
 const thread = {
-  uid: "user-1", thread_id: "thread-1", title: "Conversation", agent_id: "LeaderAgent",
+  uid: "user-1", thread_id: "thread-1", title: "Session", agent_id: "LeaderAgent",
   metadata: { model_spec: deepseek }, created_at: "2026-10-14T00:00:00Z", updated_at: "2026-10-14T00:00:00Z",
 };
 
@@ -152,7 +152,7 @@ function renderChat(path: string) {
   );
 }
 
-it("binds the selected model while creating a conversation and its first Run", async () => {
+it("binds the selected model while creating a session and its first Run", async () => {
   renderChat("/");
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
   fireEvent.click(screen.getByRole("button", { name: "deepseek-flash" }));
@@ -163,6 +163,18 @@ it("binds the selected model while creating a conversation and its first Run", a
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thread-1", modelSpec: deepseek }));
   await waitFor(() => expect(mocks.renameThread).toHaveBeenCalledWith("thread-1", "Greeting"));
   expect(mocks.generateThreadTitle).toHaveBeenCalledWith("thread-1", "Hello");
+});
+
+it("starts a session with the first public agent without requiring a specific slug", async () => {
+  mocks.listChatAgents.mockResolvedValue([{ id: "research", name: "Research", description: "" }]);
+  mocks.createThread.mockResolvedValue({ ...thread, agent_id: "research" });
+  renderChat("/");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Check the data" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
+  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen);
+  expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research" }));
 });
 
 it("submits the Run without waiting for title generation", async () => {
@@ -176,7 +188,7 @@ it("submits the Run without waiting for title generation", async () => {
   expect(mocks.renameThread).not.toHaveBeenCalled();
 });
 
-it("does not regenerate the title for a conversation with messages", async () => {
+it("does not regenerate the title for a session with messages", async () => {
   mocks.getThreadDetail.mockResolvedValue({
     thread,
     messages: [{
@@ -194,16 +206,16 @@ it("does not regenerate the title for a conversation with messages", async () =>
   expect(mocks.generateThreadTitle).not.toHaveBeenCalled();
 });
 
-it("restores a conversation model without resetting a later explicit selection", async () => {
+it("restores a session model without resetting a later explicit selection", async () => {
   renderChat("/c/thread-1");
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
-  expect(screen.getByRole("heading", { name: "Conversation" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Session" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "qwen4-max" }));
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "New message" } });
   expect(screen.getByLabelText("Model").textContent).toBe(qwen);
 });
 
-it("restores the binding when the model catalog arrives after the conversation", async () => {
+it("restores the binding when the model catalog arrives after the session", async () => {
   let resolveCatalog!: (value: typeof catalog) => void;
   mocks.listModels.mockReturnValueOnce(new Promise((resolve) => { resolveCatalog = resolve; }));
   renderChat("/c/thread-1");
@@ -212,7 +224,7 @@ it("restores the binding when the model catalog arrives after the conversation",
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
 });
 
-it("restores the draft and attachments when creating the first conversation fails", async () => {
+it("restores the draft and attachments when creating the first session fails", async () => {
   mocks.createThread.mockRejectedValueOnce(new Error("Thread creation failed"));
   renderChat("/");
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));

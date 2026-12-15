@@ -8,11 +8,11 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from backend.agents.repositories.agent_repository import AgentRepository
 from backend.api.router.agent_router import agent_router
-from backend.utils.auth import get_current_user
 from backend.database import get_db
-from backend.database.models import Agent
-from backend.database.repositories.agent_repository import AgentRepository
+from backend.database.models import Agent, Skill, SkillAgent
+from backend.utils.auth import get_current_user
 
 
 class SessionAdapter:
@@ -36,7 +36,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         self.engine = engine
-        Agent.__table__.create(engine)
+        for table in (Agent, Skill, SkillAgent):
+            table.__table__.create(engine)
         session = Session(engine)
         self.addCleanup(session.close)
         self.db = SessionAdapter(session)
@@ -56,8 +57,6 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
                     backend_id="SubAgentGraph" if is_subagent else "LeaderAgent",
                     name=f"数据库名称 {slug}",
                     description=f"数据库描述 {slug}",
-                    role="subagent" if is_subagent else "orchestrator",
-                    is_subagent=is_subagent,
                     internal_only=internal_only,
                     enabled=enabled,
                     agent_config={"system_prompt": "private-system-prompt"},
@@ -79,19 +78,14 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             app.dependency_overrides[get_current_user] = override_user
         return app
 
-    async def test_sql_groups_all_records_without_changing_run_filters(self):
-        agents = await self.repository.list_main_agents()
-        subagents = await self.repository.list_subagents()
-        self.assertEqual([row.slug for row in agents], ["A_database_main", "LeaderAgent", "Z_disabled_main"])
-        self.assertEqual([row.slug for row in subagents], ["a_public_child", "m_internal_child", "z_disabled_child"])
-        self.assertTrue(all(not row.is_subagent for row in agents))
-        self.assertTrue(all(row.is_subagent for row in subagents))
-        self.assertFalse(agents[-1].enabled)
-        self.assertFalse(subagents[-1].enabled)
-        self.assertTrue(subagents[1].internal_only)
-
-        public = await self.repository.list_agents(role="orchestrator", internal_only=False)
-        self.assertEqual([row.slug for row in public], ["LeaderAgent"])
+    async def test_visibility_and_enabled_are_independent_of_graph(self):
+        agents = await self.repository.list_agents(include_disabled=True)
+        self.assertEqual(len(agents), 6)
+        self.assertEqual([a.slug for a in agents if not a.enabled], ["Z_disabled_main", "z_disabled_child"])
+        public = await self.repository.list_agents(public_only=True)
+        self.assertEqual([row.slug for row in public], ["LeaderAgent", "a_public_child"])
+        self.assertIsNotNone(await self.repository.get_by_slug_for_run_type("LeaderAgent", "subagent"))
+        self.assertIsNotNone(await self.repository.get_by_slug_for_run_type("a_public_child", "chat"))
         self.assertIsNone(await self.repository.get_by_slug_for_run_type("Z_disabled_main"))
         self.assertIsNone(await self.repository.get_by_slug_for_run_type("z_disabled_child", "subagent"))
         self.assertIsNone(await self.repository.get_by_slug_for_run_type("m_internal_child", "chat"))
@@ -106,16 +100,13 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             response = await client.get("/api/agent")
         self.assertEqual(response.status_code, 200)
         items = response.json()
-        main_items = [row for row in items if not row["is_subagent"]]
-        sub_items = [row for row in items if row["is_subagent"]]
-        self.assertEqual([row["id"] for row in main_items], ["A_database_main", "LeaderAgent", "Z_disabled_main"])
-        self.assertEqual([row["id"] for row in sub_items], ["a_public_child", "m_internal_child", "z_disabled_child"])
+        self.assertEqual([r["id"] for r in items], ["A_database_main", "LeaderAgent", "Z_disabled_main", "a_public_child", "m_internal_child", "z_disabled_child"])
+        self.assertEqual([r["id"] for r in items if not r["internal_only"]], ["LeaderAgent", "a_public_child"])
         for row in items:
-            self.assertEqual(set(row), {"id", "name", "description", "is_subagent", "enabled"})
+            self.assertEqual(set(row), {"id", "name", "description", "internal_only", "enabled"})
             self.assertEqual(row["name"], f"数据库名称 {row['id']}")
             self.assertEqual(row["description"], f"数据库描述 {row['id']}")
-        self.assertFalse(main_items[-1]["enabled"])
-        self.assertFalse(sub_items[-1]["enabled"])
+        self.assertEqual([r["id"] for r in items if not r["enabled"]], ["Z_disabled_main", "z_disabled_child"])
         self.assertNotIn("private-system-prompt", response.text)
         self.assertNotIn("agent_config", response.text)
         self.assertNotIn("backend_id", response.text)
@@ -130,7 +121,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json(), [])
 
     async def test_context_returns_stored_configuration_and_base_defaults(self):
-        row = await self.repository._get_by_slug("z_disabled_child")
+        row = await self.repository.get_by_slug("z_disabled_child")
         row.agent_config = {
             "system_prompt": "Stored prompt", "model_spec": "provider:custom",
             "summary_threshold": 64, "mcps": ["documents"],
@@ -149,10 +140,29 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["summary_keep_messages"], 10)
         self.assertEqual(context["summary_tool_result_token_limit"], 300)
         self.assertEqual(context["mcps"], ["documents"])
+        self.assertEqual(set(context["tools"]), {
+            "list_agents", "spawn_agent", "send_task", "get_turn", "wait_for_turns", "cancel_turn",
+            "knowledge_search", "web_search",
+        })
+        self.assertNotIn("tools", row.agent_config)
+        self.assertEqual(context["skill_root"], "/skill")
+        self.assertEqual(context["skills"], [])
         self.assertTrue({"uid", "thread_id", "run_id", "request_id"}.isdisjoint(context))
         app = self.create_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             self.assertEqual((await client.get("/api/agent/z_disabled_child/context")).status_code, 401)
+
+    async def test_context_of_unregistered_backend_only_shows_stored_tools(self):
+        row = await self.repository.get_by_slug("z_disabled_child")
+        row.backend_id = "retired-graph"
+        row.agent_config = {"tools": ["stored_tool"]}
+        self.db.session.flush()
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            response = await client.get("/api/agent/z_disabled_child/context")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["tools"], ["stored_tool"])
+        self.assertEqual(response.json()["skills"], [])
 
     async def test_context_without_model_binding_returns_empty_model_fields(self):
         app = self.create_app(authenticated=True)
@@ -162,11 +172,13 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["provider_id"], "")
         self.assertEqual(response.json()["model"], "")
         self.assertEqual(response.json()["system_prompt"], "private-system-prompt")
+        self.assertIn("spawn_agent", response.json()["tools"])
+        self.assertIn("ask_user", response.json()["tools"])
 
     async def test_partial_update_persists_and_preserves_role_and_configuration(self):
-        row = await self.repository._get_by_slug("z_disabled_child")
+        row = await self.repository.get_by_slug("z_disabled_child")
         protected_fields = (
-            "id", "slug", "backend_id", "role", "is_subagent", "internal_only", "agent_config", "created_at",
+            "id", "slug", "backend_id", "internal_only", "agent_config", "created_at",
         )
         original = {field: getattr(row, field) for field in protected_fields}
         app = self.create_app(authenticated=True)
@@ -179,7 +191,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
                     "id": "z_disabled_child",
                     "name": "修改后的子 Agent",
                     "description": "数据库描述 z_disabled_child",
-                    "is_subagent": True,
+                    "internal_only": True,
                     "enabled": False,
                 },
             )
@@ -209,7 +221,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["name"], "数据库主 Agent")
-            self.assertFalse(response.json()["is_subagent"])
+            self.assertFalse(response.json()["internal_only"])
             self.assertFalse(response.json()["enabled"])
             response = await client.patch("/api/agent/A_database_main", json={"name": "仅数据库中的 Agent"})
             self.assertEqual(response.status_code, 200)
@@ -217,7 +229,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(response.json()["enabled"])
 
         self.assertIsNone(await self.repository.get_by_slug_for_run_type("LeaderAgent"))
-        self.assertEqual(await self.repository.list_agents(role="orchestrator", internal_only=False), [])
+        self.assertEqual([a.slug for a in await self.repository.list_agents(public_only=True)], ["a_public_child"])
         with Session(self.engine) as observer:
             rows = {row.slug: row for row in observer.query(Agent).all()}
             self.assertEqual(rows["LeaderAgent"].description, "修改后的主 Agent 描述")
@@ -233,8 +245,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             response = await client.patch("/api/agent/missing_agent", json={"enabled": False})
             self.assertEqual(response.status_code, 404)
-        self.assertEqual((await self.repository._get_by_slug("LeaderAgent")).name, "数据库名称 LeaderAgent")
-        self.assertIsNone(await self.repository._get_by_slug("missing_agent"))
+        self.assertEqual((await self.repository.get_by_slug("LeaderAgent")).name, "数据库名称 LeaderAgent")
+        self.assertIsNone(await self.repository.get_by_slug("missing_agent"))
 
     async def test_invalid_and_structural_updates_are_rejected_without_mutation(self):
         app = self.create_app(authenticated=True)
@@ -249,7 +261,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             ("agent_config", {"system_prompt": "forged"}), ("unknown", "forged"),
         ):
             invalid.append({"name": "不可保存的名称", field: value})
-        row = await self.repository._get_by_slug("m_internal_child")
+        row = await self.repository.get_by_slug("m_internal_child")
         original = {column.name: getattr(row, column.name) for column in Agent.__table__.columns}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             for payload in invalid:
@@ -257,5 +269,5 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
                     response = await client.patch("/api/agent/m_internal_child", json=payload)
                     self.assertEqual(response.status_code, 422)
         self.db.session.expire_all()
-        persisted = await self.repository._get_by_slug("m_internal_child")
+        persisted = await self.repository.get_by_slug("m_internal_child")
         self.assertEqual({column.name: getattr(persisted, column.name) for column in Agent.__table__.columns}, original)

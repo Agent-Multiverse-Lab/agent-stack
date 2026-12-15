@@ -42,9 +42,6 @@ export default function AgentPage() {
     return () => controller.abort()
   }, [refreshVersion, t])
 
-  const leader = allAgents.find((agent) => !agent.is_subagent && agent.id === "LeaderAgent")
-  const agents = allAgents.filter((agent) => !agent.is_subagent && agent.id !== "LeaderAgent")
-  const subagents = allAgents.filter((agent) => agent.is_subagent)
   const hasAgents = allAgents.length > 0
   const refresh = () => setRefreshVersion((version) => version + 1)
 
@@ -130,58 +127,21 @@ export default function AgentPage() {
               <EmptyTitle>{t("No agents yet")}</EmptyTitle>
             </Empty>
           ) : (
-            <div className="space-y-8">
-              {leader && (
-                <section className="space-y-3" aria-labelledby="main-agent-heading">
-                  <h2 id="main-agent-heading" className="text-xs font-medium tracking-wide text-muted-foreground">
-                    {t("Main agent")}
-                  </h2>
-                  <div className={CARD_GRID_CLASS}>
-                    <AgentCard agent={leader} onUpdated={handleAgentUpdated} />
-                  </div>
-                </section>
-              )}
-
-              {agents.length > 0 && (
-                <section className="space-y-3" aria-labelledby="agents-heading">
-                  <h2 id="agents-heading" className="flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground">
-                    <span>{t("Agents")}</span>
-                    <Badge variant="secondary" className="rounded-md px-1.5 font-normal tabular-nums">
-                      {agents.length}
-                    </Badge>
-                  </h2>
-                  <ul className={CARD_GRID_CLASS}>
-                    {agents.map((agent) => (
-                      <li key={agent.id} className="h-full">
-                        <AgentCard agent={agent} onUpdated={handleAgentUpdated} />
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-
-              <section className="space-y-3" aria-labelledby="subagents-heading">
-                <h2 id="subagents-heading" className="flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground">
-                  <span>{t("Sub agents")}</span>
-                  <Badge variant="secondary" className="rounded-md px-1.5 font-normal tabular-nums">
-                    {subagents.length}
-                  </Badge>
-                </h2>
-                {subagents.length > 0 ? (
-                  <ul className={CARD_GRID_CLASS}>
-                    {subagents.map((agent) => (
-                      <li key={agent.id} className="h-full">
-                        <AgentCard agent={agent} onUpdated={handleAgentUpdated} />
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="rounded-xl border border-dashed border-border px-5 py-8 text-center text-sm text-muted-foreground">
-                    {t("No subagents yet")}
-                  </div>
-                )}
-              </section>
-            </div>
+            <section className="space-y-3" aria-labelledby="agents-heading">
+              <h2 id="agents-heading" className="flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground">
+                <span>{t("Agents")}</span>
+                <Badge variant="secondary" className="rounded-md px-1.5 font-normal tabular-nums">
+                  {allAgents.length}
+                </Badge>
+              </h2>
+              <ul className={CARD_GRID_CLASS}>
+                {allAgents.map((agent) => (
+                  <li key={agent.id} className="h-full">
+                    <AgentCard agent={agent} onUpdated={handleAgentUpdated} />
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
       </div>

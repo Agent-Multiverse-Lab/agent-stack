@@ -7,12 +7,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from backend.agents.repositories import AgentRunRepository
 from backend.configs import config
 from backend.database import get_session_maker
-from backend.database.repositories import AgentRunRepository
 from backend.sandbox.providers.base import SandboxProvider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, SETUP_SECONDS, ExecutionRequest
-from backend.workspace.paths import workspace_paths
+from backend.workspace.paths import is_skill_view, skill_view_path, workspace_paths
 
 if TYPE_CHECKING:
     from backend.sandbox.providers.docker.provider import DockerProvider
@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 async def _active(repo: AgentRunRepository, request: ExecutionRequest, *, lock: bool = False) -> bool:
     run = await repo.get_run(request.run_id, for_update=lock)
     if not run or run.agent_status != "running" or str(run.uid) != request.uid or str(run.thread_id) != request.thread_id:
+        return False
+    if request.skill_view and skill_view_path(request.uid, str(run.agent_id)).name != request.skill_dir:
         return False
     state = await repo.check_run_stopped(request.run_id, worker_id=request.owner)
     return not state.stopped
@@ -43,8 +45,11 @@ async def _guard_start(request: ExecutionRequest):
 
 
 async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
-    root = Path(config.save_dir).resolve() / "skills"
+    save = Path(config.save_dir).resolve()
+    root = save / "skill-views" / request.uid if request.skill_view else save / "skills"
     _, skills = workspace_paths(request.uid, request.thread_id, root / request.skill_dir)
+    if is_skill_view(skills, request.uid) != request.skill_view:
+        raise ValueError("Invalid skill mount")
     timeout = min(request.timeout, config.sandbox_execute_timeout_seconds)
     # 同一用户共享工作区。串行化后再验租约，避免排队期间已取消的调用启动。
     lock = locks.setdefault(request.uid, asyncio.Lock())

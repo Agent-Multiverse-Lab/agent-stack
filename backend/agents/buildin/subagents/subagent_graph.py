@@ -1,8 +1,8 @@
-"""所有预定义子角色共用的执行图。"""
+"""面向专项任务的共用执行图。"""
 
 from langchain.agents import create_agent
 
-from backend.agents.backends.composite_backend import create_custom_filesystem_middleware
+from backend.agents.backends.composite_backend import ROUTE_SKILL, create_composite_backend, create_custom_filesystem_middleware
 from backend.agents.base_agent import BaseAgent
 from backend.agents.buildin.subagents.subagent_context import SubAgentContext
 from backend.agents.middlewares.image_validation_middleware import (
@@ -11,9 +11,11 @@ from backend.agents.middlewares.image_validation_middleware import (
 )
 from backend.agents.middlewares.model_retry_middleware import create_model_retry_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
-from backend.knowledge.tools import knowledge_search, web_search
+from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
+from backend.extensions.skills.middleware import SkillsMiddleware
+from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
+from backend.extensions.tools.builtin.knowledge import knowledge_search, web_search
 from backend.model import load_chat_model
-from backend.service.mcp_service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 
 
 async def _create_tools(context: SubAgentContext):
@@ -25,28 +27,26 @@ async def _create_tools(context: SubAgentContext):
             list_mcp_servers(),
             get_mcp_server_errors(),
         )
-    tools = [
-        knowledge_search,
-        # web_search_parallel,
-        web_search,
-        *mcp_tools,
-    ]
+    tools = [*SubAgentGraph.builtin_tools, *mcp_tools]
     return tools, {tool.name for tool in mcp_tools}
 
 
 def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
+    backend = create_composite_backend(context, include_memory=False)
     return [
         create_sandbox_middleware(),
-        create_custom_filesystem_middleware(context=context),
+        create_custom_filesystem_middleware(context=context, backend=backend),
+        SkillsMiddleware(backend=backend, sources=[(ROUTE_SKILL, "Agent")]),
         create_image_validation_middleware(tool_names=mcp_tool_names),
         create_model_retry_middleware(),
     ]
 
 
 class SubAgentGraph(BaseAgent):
-    name: str = "创建子智能体"
-    description: str = "创建子智能体的执行图，通过定义的subagentmiddlware的task工具"
+    name: str = "专项任务"
+    description: str = "按配置构建专项任务执行图"
     agent_context = SubAgentContext
+    builtin_tools = (knowledge_search, *COLLABORATION_TOOLS, web_search)
 
     async def get_agent(self, context: SubAgentContext):
         """消费子 Run 自己的 Context，父 Run 只通过身份字段关联。"""
@@ -57,7 +57,7 @@ class SubAgentGraph(BaseAgent):
         )
         return create_agent(
             model=chat_model,
-            system_prompt=context.system_prompt,
+            system_prompt=f"{context.system_prompt or ''}\n\n{COLLABORATION_PROMPT}",
             tools=tools,
             middleware=_create_middlewares(context, mcp_tool_names=mcp_tool_names),
             context_schema=SubAgentContext,

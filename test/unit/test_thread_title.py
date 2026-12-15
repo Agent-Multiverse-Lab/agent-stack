@@ -6,18 +6,18 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.messages import AIMessage
 
-from backend.service import thread_service as service
+from backend.agents.services import session_service as service
 
 
 class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
-    async def test_generates_short_title_with_conversation_model(self):
+    async def test_generates_short_title_with_agent_session_model(self):
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content="知识库 检索设计")))
         db = object()
         with (
             patch.object(
                 service,
                 "_require_thread",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "provider:fast"})),
+                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(return_value=model)) as load,
         ):
@@ -33,7 +33,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "_require_thread",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={"model_spec": "provider:fast"})),
+                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(side_effect=RuntimeError("unavailable"))),
         ):
@@ -47,7 +47,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "_require_thread",
-                AsyncMock(return_value=SimpleNamespace(conversation_metadata={})),
+                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={})),
             ),
             patch.object(service, "load_chat_model", new_callable=AsyncMock) as load,
         ):

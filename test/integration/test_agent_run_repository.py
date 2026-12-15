@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, Conversation, Message, User
-from backend.database.repositories.agent_run_repository import AgentRunRepository
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
+from backend.agents.repositories.agent_run_repository import AgentRunRepository
 
 
 class _EmptyResult:
@@ -155,7 +155,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         AgentRun.metadata.create_all(engine, tables=[
-            User.__table__, Conversation.__table__, Message.__table__, AgentRun.__table__,
+            User.__table__, AgentSession.__table__, AgentTurn.__table__, Message.__table__, AgentRun.__table__,
             AgentRunExecution.__table__,
         ])
         self.db = Session(engine, expire_on_commit=False)
@@ -163,11 +163,11 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.db.execute(User.__table__.insert().values(
             uid="user-1", email="user@example.test", password_hash="unused",
         ))
-        self.db.execute(Conversation.__table__.insert().values(
+        self.db.execute(AgentSession.__table__.insert().values(
             id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="test",
         ))
         self.run = AgentRun(
-            id="run-1", uid="user-1", conversation_id=1,
+            id="run-1", uid="user-1", agent_session_id=1,
             thread_id="thread-1", agent_id="agent", agent_status="pending",
         )
         self.db.add(self.run)
@@ -270,7 +270,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         sub_run = AgentRun(
             id="sub-1",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-1",
             agent_id="search_agent",
             run_type="subagent",
@@ -292,7 +292,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         sub_late = AgentRun(
             id="sub-2",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-sub-2",
             agent_id="search_agent",
             run_type="subagent",
@@ -305,12 +305,12 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(claimed_late, sub_late)
         self.assertEqual("cancel_requested", sub_late.agent_status)
 
-    async def test_get_child_for_parent_allows_resumed_run_in_same_conversation(self):
+    async def test_get_child_for_parent_allows_resumed_run_in_same_agent_session(self):
         self.run.agent_status = "interrupted"
         sub_run = AgentRun(
             id="sub-1",
             uid="user-1",
-            conversation_id=2,
+            agent_session_id=2,
             thread_id="thread-sub-1",
             agent_id="search_agent",
             run_type="subagent",
@@ -320,23 +320,23 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         resumed_parent = AgentRun(
             id="run-resume-1",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_id="LeaderAgent",
             run_type="resume",
             created_by_run_id="run-1",
             agent_status="running",
         )
-        other_conversation_parent = AgentRun(
-            id="run-other-conv",
+        other_agent_session_parent = AgentRun(
+            id="run-other-session",
             uid="user-1",
-            conversation_id=99,
+            agent_session_id=99,
             thread_id="thread-99",
             agent_id="LeaderAgent",
             run_type="chat",
             agent_status="running",
         )
-        self.db.add_all([sub_run, resumed_parent, other_conversation_parent])
+        self.db.add_all([sub_run, resumed_parent, other_agent_session_parent])
         self.db.commit()
 
         same_run_found = await self.repository.get_subagent_run_for_parent(
@@ -353,19 +353,19 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(resumed_found)
         self.assertEqual("sub-1", resumed_found.id)
 
-        other_conv_found = await self.repository.get_subagent_run_for_parent(
+        other_session_found = await self.repository.get_subagent_run_for_parent(
             run_id="sub-1",
-            parent_run_id="run-other-conv",
+            parent_run_id="run-other-session",
         )
-        self.assertIsNone(other_conv_found)
+        self.assertIsNone(other_session_found)
 
     async def test_unresumed_interrupted_blocks_delete_and_can_cancel(self):
         self.run.agent_status = "interrupted"
         self.db.commit()
 
         self.assertTrue(
-            await self.repository.has_active_for_conversations(
-                conversation_ids=[1], uid="user-1"
+            await self.repository.has_active_for_agent_sessions(
+                agent_session_ids=[1], uid="user-1"
             )
         )
 
@@ -375,8 +375,8 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cancelled.agent_status, "cancelled")
         self.assertIsNotNone(cancelled.finished_at)
         self.assertFalse(
-            await self.repository.has_active_for_conversations(
-                conversation_ids=[1], uid="user-1"
+            await self.repository.has_active_for_agent_sessions(
+                agent_session_ids=[1], uid="user-1"
             )
         )
 
@@ -385,7 +385,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         resume_child = AgentRun(
             id="run-resume-1",
             uid="user-1",
-            conversation_id=1,
+            agent_session_id=1,
             thread_id="thread-1",
             agent_id="LeaderAgent",
             run_type="resume",
@@ -396,8 +396,8 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
 
         self.assertFalse(
-            await self.repository.has_active_for_conversations(
-                conversation_ids=[1], uid="user-1"
+            await self.repository.has_active_for_agent_sessions(
+                agent_session_ids=[1], uid="user-1"
             )
         )
         unchanged = await self.repository.request_cancel("run-1")

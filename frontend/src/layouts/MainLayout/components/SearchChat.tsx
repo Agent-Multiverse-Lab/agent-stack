@@ -71,9 +71,9 @@ export function SearchChat({
         className="z-[101] w-[640px] max-w-[90vw] gap-0 overflow-hidden rounded-2xl bg-popover p-0 text-foreground"
       >
         <DialogHeader className="sr-only">
-          <DialogTitle>{t("Search conversation threads")}</DialogTitle>
+          <DialogTitle>{t("Search sessions")}</DialogTitle>
           <DialogDescription>
-            {t("Search and open a conversation thread.")}
+            {t("Search and open a session.")}
           </DialogDescription>
         </DialogHeader>
         <div className="flex h-14 items-center gap-3 border-b border-border px-4">
@@ -85,8 +85,8 @@ export function SearchChat({
             onKeyDown={(e) => {
               if (e.key === "Enter") void fetchPage();
             }}
-            placeholder={t("Search conversations")}
-            aria-label={t("Search conversation")}
+            placeholder={t("Search sessions")}
+            aria-label={t("Search session")}
             className="h-full flex-1 border-0 bg-transparent text-base shadow-none focus-visible:ring-0"
           />
           {query && (
@@ -114,11 +114,11 @@ export function SearchChat({
           {loading ? (
             <div className="flex h-32 items-center justify-center gap-2 text-muted-foreground">
               <Loader2 className="animate-spin" size={20} />
-              {t("Searching conversations...")}
+              {t("Searching sessions...")}
             </div>
           ) : threads.length === 0 ? (
             <div className="py-16 text-center text-muted-foreground">
-              {t("No matching conversation titles found.")}
+              {t("No matching session titles found.")}
             </div>
           ) : (
             <div className="grid gap-1.5">
@@ -135,7 +135,7 @@ export function SearchChat({
                 >
                   <MessageSquare className="h-5 w-5 shrink-0 text-muted-foreground" />
                   <span className="truncate font-medium">
-                    {item.title || t("Untitled Conversation")}
+                    {item.title || t("Untitled Session")}
                   </span>
                 </Button>
               ))}
@@ -151,7 +151,7 @@ export function SearchChat({
                   >
                     {loadingMore
                       ? t("Loading more...")
-                      : t("Load more conversations")}
+                      : t("Load more sessions")}
                   </Button>
                 </div>
               )}

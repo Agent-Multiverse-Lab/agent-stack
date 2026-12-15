@@ -1,6 +1,7 @@
 """为仓储和服务测试提供内存 SQLite 会话。"""
 
 import unittest
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 from sqlalchemy import create_engine
@@ -25,6 +26,23 @@ class AsyncSessionAdapter:
 
     async def flush(self) -> None:
         self.session.flush()
+
+    async def get(self, model, key):
+        return self.session.get(model, key)
+
+    async def scalar(self, statement):
+        return self.session.scalar(statement)
+
+    async def commit(self):
+        self.session.commit()
+
+    async def rollback(self):
+        self.session.rollback()
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        with self.session.begin_nested():
+            yield
 
     async def refresh(self, value) -> None:
         self.session.refresh(value)

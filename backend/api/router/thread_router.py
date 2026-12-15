@@ -11,6 +11,8 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.repositories import AgentRepository
+from backend.agents.services import session_service as thread_service
 from backend.api.entities.agent import AgentResponse
 from backend.api.entities.thread import (
     ThreadDetailResponse,
@@ -24,8 +26,6 @@ from backend.api.entities.thread import (
     UploadedAttachmentResponse,
 )
 from backend.database import get_db
-from backend.database.repositories import AgentRepository
-from backend.service import thread_service
 from backend.service.attachment_service import (
     AttachmentUpload,
     upload_attachments,
@@ -94,7 +94,7 @@ async def create_thread(
 ) -> ThreadResponse:
     """创建当前用户的顶层对话。"""
     try:
-        conversation = await thread_service.create_thread(
+        agent_session = await thread_service.create_thread(
             db,
             uid=current_user.uid,
             agent_id=thread.agent_id,
@@ -114,16 +114,16 @@ async def create_thread(
         ) from exc
 
     return ThreadResponse(
-        thread_id=str(conversation.thread_id),
-        uid=str(conversation.uid),
-        project_id=conversation.project_id,
-        pinned=conversation.pinned_at is not None,
-        pinned_at=conversation.pinned_at,
-        agent_id=str(conversation.agent_id),
-        title=str(conversation.title),
-        metadata=dict(conversation.conversation_metadata or {}),
-        created_at=conversation.created_at,
-        updated_at=conversation.updated_at,
+        thread_id=str(agent_session.thread_id),
+        uid=str(agent_session.uid),
+        project_id=agent_session.project_id,
+        pinned=agent_session.pinned_at is not None,
+        pinned_at=agent_session.pinned_at,
+        agent_id=str(agent_session.agent_id),
+        title=str(agent_session.title),
+        metadata=dict(agent_session.agent_session_metadata or {}),
+        created_at=agent_session.created_at,
+        updated_at=agent_session.updated_at,
     )
 
 
@@ -271,14 +271,14 @@ async def list_chat_agents(
     current_user: AuthenticatedUser,
     db: AsyncSession = Depends(get_db),
 ) -> list[AgentResponse]:
-    """列出当前公开顶层 Agent。"""
-    agents = await AgentRepository(db).list_agents(role="orchestrator", internal_only=False)
+    """按 slug 列出允许用户直接发起会话的 Agent。"""
+    agents = await AgentRepository(db).list_agents(public_only=True)
     return [
         AgentResponse(
             id=agent.slug,
             name=agent.name,
             description=agent.description,
-            is_subagent=agent.is_subagent,
+            internal_only=agent.internal_only,
             enabled=agent.enabled,
         )
         for agent in agents

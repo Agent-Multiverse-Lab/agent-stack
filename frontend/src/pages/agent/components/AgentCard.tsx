@@ -58,12 +58,10 @@ export function AgentCard({
   const [enabled, setEnabled] = useState(agent.enabled)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
-  const agentType = agent.is_subagent
-    ? t("Sub agent")
-    : agent.id === "LeaderAgent" ? t("Main agent") : t("Agent")
+  const agentType = t("Agent")
   const hasChanges = name.trim() !== agent.name || description !== agent.description || enabled !== agent.enabled
   const canSave = hasChanges && name.trim().length > 0 && name.trim().length <= 128 && !saving
-  const scopeLabel = t(agent.is_subagent ? "Internal" : "Public")
+  const scopeLabel = t(agent.internal_only ? "Internal" : "Public")
 
   function handleOpenChange(nextOpen: boolean) {
     if (saving) return

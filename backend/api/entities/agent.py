@@ -25,6 +25,7 @@ class AgentContext(BaseModel):
     tools: list[Any]
     mcps: list[str]
     skill_root: str | None
+    skills: list[str]
 
 
 class AgentResponse(BaseModel):
@@ -33,7 +34,7 @@ class AgentResponse(BaseModel):
     id: str
     name: str
     description: str
-    is_subagent: bool
+    internal_only: bool
     enabled: bool
     context: AgentContext | None = None
 

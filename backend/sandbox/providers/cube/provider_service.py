@@ -15,7 +15,7 @@ from redis import Redis
 
 from backend.configs import config
 from backend.sandbox.providers.base import LaunchGuard, host_paths
-from backend.workspace.paths import validate_identity
+from backend.workspace.paths import is_skill_view, validate_identity
 
 from .cube_client import CubeClient
 
@@ -23,10 +23,16 @@ if TYPE_CHECKING:
     from .sandbox_backend import CubeSandboxBackend
 
 
-def scope_identity(uid: str, thread_id: str) -> dict[str, str]:
-    """校验调用者与会话路径段；VM 按用户发现。"""
+def scope_identity(uid: str, thread_id: str, skill_root: str | Path | None = None) -> dict[str, str]:
+    """用户工作区始终共享；Agent 专用挂载只在相同视图的 VM 间复用。"""
     validate_identity(uid, thread_id)
+    if skill_root and is_skill_view(Path(skill_root), uid):
+        return {"app": "agent-stack", "scope": "user-agent", "uid": uid, "skill_view": Path(skill_root).name}
     return {"app": "agent-stack", "scope": "user", "uid": uid}
+
+
+def _scope_key(identity: dict[str, str]) -> str:
+    return f"{identity['uid']}:{identity['skill_view']}" if "skill_view" in identity else identity["uid"]
 
 
 def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
@@ -96,12 +102,12 @@ class SandboxProviderService:
         """重新发现并连接远端，返回一个必须 release 的本地引用。"""
         from .sandbox_backend import CubeSandboxBackend
 
-        identity = scope_identity(uid, thread_id)
+        identity = scope_identity(uid, thread_id, skill_root)
         if not self._client.config.template_id:
             raise ValueError("CUBE_TEMPLATE_ID is required before using sandbox tools")
         if config.sandbox_idle_timeout_seconds <= config.sandbox_execute_timeout_seconds + 10:
             raise ValueError("Sandbox idle timeout must exceed the command deadline")
-        key = uid
+        key = _scope_key(identity)
         mounts = _mounts(uid, thread_id, skill_root)
         mounts_digest = hashlib.sha256(mounts.encode()).hexdigest()
         with self._scope_lock(key), self._creation_lock(identity) as lease:
@@ -181,14 +187,15 @@ class SandboxProviderService:
     @contextmanager
     def borrow(self, uid: str, thread_id: str, *, skill_root=None, sandbox_id: str | None = None):
         """工具执行期间保留引用，避免另一调用 release 关闭正在使用的 SDK。"""
+        key = _scope_key(scope_identity(uid, thread_id, skill_root))
         mounts = _mounts(uid, thread_id, skill_root)
         with self._lock:
             if self._closed:
                 raise RuntimeError("Sandbox provider is shut down")
-            sid = sandbox_id or self._by_scope.get(uid)
+            sid = sandbox_id or self._by_scope.get(key)
             state = self._states.get(sid) if sid else None
             if state is not None:
-                if state.key != uid or state.mounts != mounts:
+                if state.key != key or state.mounts != mounts:
                     raise RuntimeError("Cube sandbox identity mismatch")
                 state.references += 1
         if sid is None or state is None:
@@ -226,12 +233,14 @@ class SandboxProviderService:
             return False
         metadata = info.get("metadata", {})
         identity = scope_identity(metadata.get("uid"), metadata.get("thread_id", "destroy"))
-        if metadata.get("scope") != "user":
+        if metadata.get("scope") == "user-agent":
+            identity.update(scope="user-agent", skill_view=metadata["skill_view"])
+        elif metadata.get("scope") != "user":
             # 旧版会话实例仍可显式清理，不参与用户级实例发现。
             identity = {"app": "agent-stack", "uid": identity["uid"], "thread_id": metadata.get("thread_id")}
         if metadata.get("app") != identity["app"]:
             raise ValueError("Sandbox belongs to another application")
-        with self._scope_lock(identity["uid"]), self._creation_lock(identity):
+        with self._scope_lock(_scope_key(identity)), self._creation_lock(identity):
             self._client.delete(sandbox_id)
         return True
 

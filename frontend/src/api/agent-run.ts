@@ -3,6 +3,7 @@ import i18n from "@/i18n"
 
 export interface ThreadRunMetadataResponse {
   run_id: string
+  turn_id?: string | null
   run_type: string
   status: string
   created_by_run_id: string | null
@@ -58,6 +59,7 @@ export interface AgentRunCreateRequest {
 
 export interface AgentRunCreateResponse {
   run_id: string
+  turn_id?: string | null
   thread_id: string
   status: string
   request_id: string | null

@@ -137,8 +137,8 @@ export function AppSidebar({
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={t("Search conversations")}
-            title={t("Search conversations")}
+            aria-label={t("Search sessions")}
+            title={t("Search sessions")}
             className="size-[30px] shrink-0 rounded-[7px] text-muted-foreground hover:text-foreground group-data-[collapsible=icon]:hidden"
             onClick={onSearch}
           >

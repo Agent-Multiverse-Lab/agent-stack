@@ -1,5 +1,6 @@
 """隔离外部服务，验证 Worker 重试与 SQL 终态边界。"""
 
+from test import PROJECT_ROOT
 import ast
 import asyncio
 import unittest
@@ -15,7 +16,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import DisconnectionError, OperationalError
 
-from test import PROJECT_ROOT
+from backend.agents.repositories.agent_turn_repository import get_turn_wait
 
 
 class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
@@ -50,6 +51,7 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             return status, True
 
         self.namespace = {
+            "get_turn_wait": get_turn_wait,
             "run_owner": ContextVar("test_run_owner", default=""),
             "func": lambda task, **kwargs: task,
             "process_knowledge_task": AsyncMock(),

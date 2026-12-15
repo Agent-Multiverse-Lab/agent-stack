@@ -1,0 +1,660 @@
+from collections.abc import Sequence
+from datetime import UTC, datetime
+
+from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased, selectinload
+
+from backend.database.models import (
+    AUDIT_MESSAGE_TYPES,
+    AgentRun,
+    AgentSession,
+    AgentSessionRelation,
+    Message,
+    ToolCall,
+)
+
+
+class AgentSessionRepository:
+    """读写 AgentSession 及其持久化消息。"""
+
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def list_top_level_for_user(
+        self,
+        *,
+        uid: str,
+        limit: int,
+        query: str | None = None,
+        before_activity_at: datetime | None = None,
+        before_id: int | None = None,
+        before_pinned_at: datetime | None = None,
+        project_id: str | None = None,
+        unassigned: bool = False,
+        pinned: bool | None = None,
+    ) -> list[tuple[AgentSession, datetime]]:
+        """按最近活动时间倒序列出当前用户的顶层对话。"""
+        if limit <= 0:
+            raise ValueError("对话列表 limit 必须大于 0")
+        if (before_activity_at is None) != (before_id is None):
+            raise ValueError("对话列表游标字段不完整")
+
+        message_activity = (
+            select(
+                Message.agent_session_id,
+                func.max(Message.created_at).label("last_activity_at"),
+            )
+            .group_by(Message.agent_session_id)
+            .subquery()
+        )
+        last_activity_at = func.coalesce(
+            message_activity.c.last_activity_at,
+            AgentSession.updated_at,
+        ).label("last_activity_at")
+        statement = (
+            select(
+                AgentSession,
+                last_activity_at,
+            )
+            .outerjoin(
+                message_activity,
+                message_activity.c.agent_session_id == AgentSession.id,
+            )
+            .where(
+                AgentSession.uid == uid,
+                ~exists(
+                    select(AgentSessionRelation.id).where(
+                        AgentSessionRelation.child_agent_session_id
+                        == AgentSession.id,
+                        AgentSessionRelation.uid == uid,
+                        AgentSessionRelation.deleted_at.is_(None),
+                    )
+                ),
+                AgentSession.deleted_at.is_(None),
+            )
+        )
+
+        if project_id is not None:
+            statement = statement.where(AgentSession.project_id == project_id)
+        if unassigned:
+            statement = statement.where(AgentSession.project_id.is_(None))
+        if pinned is not None:
+            statement = statement.where(
+                AgentSession.pinned_at.is_not(None) if pinned else AgentSession.pinned_at.is_(None)
+            )
+        if query is not None:
+            pattern = f"%{query}%"
+            statement = statement.where(AgentSession.title.ilike(pattern))
+        if before_activity_at is not None and before_id is not None:
+            activity_after = or_(
+                last_activity_at < before_activity_at,
+                and_(last_activity_at == before_activity_at, AgentSession.id < before_id),
+            )
+            if before_pinned_at is None:
+                statement = statement.where(AgentSession.pinned_at.is_(None), activity_after)
+            else:
+                statement = statement.where(or_(
+                    AgentSession.pinned_at.is_(None),
+                    AgentSession.pinned_at < before_pinned_at,
+                    and_(AgentSession.pinned_at == before_pinned_at, activity_after),
+                ))
+
+        result = await self.session.execute(
+            statement.order_by(
+                AgentSession.pinned_at.desc().nulls_last(),
+                last_activity_at.desc(),
+                AgentSession.id.desc(),
+            ).limit(limit)
+        )
+        return [
+            (row[0], row[1])
+            for row in result.all()
+        ]
+
+    async def get_top_level_for_user(
+        self,
+        *,
+        uid: str,
+        thread_id: str,
+    ) -> AgentSession | None:
+        """按用户和 Thread ID 读取未删除的顶层对话。"""
+        result = await self.session.execute(
+            select(AgentSession)
+            .where(
+                AgentSession.uid == uid,
+                AgentSession.thread_id == thread_id,
+                ~exists(
+                    select(AgentSessionRelation.id).where(
+                        AgentSessionRelation.child_agent_session_id
+                        == AgentSession.id,
+                        AgentSessionRelation.uid == uid,
+                        AgentSessionRelation.deleted_at.is_(None),
+                    )
+                ),
+                AgentSession.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_agent_session_by_id(
+        self,
+        agent_session_id: int | str,
+    ) -> AgentSession | None:
+        """按内部 ID 读取未删除的对话。"""
+        result = await self.session.execute(
+            select(AgentSession)
+            .where(
+                AgentSession.id == int(agent_session_id),
+                AgentSession.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_agent_session_by_thread_id_for_user(
+        self,
+        thread_id: str,
+        user_id: str,
+        *,
+        for_update: bool = False,
+    ) -> AgentSession | None:
+        """按用户和 Thread ID 读取任意层级的未删除对话。"""
+        statement = select(AgentSession).where(
+            AgentSession.thread_id == thread_id,
+            AgentSession.uid == str(user_id),
+            AgentSession.deleted_at.is_(None),
+        )
+        if for_update:
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(statement)
+        return result.scalar_one_or_none()
+
+    async def list_messages(
+        self,
+        *,
+        agent_session_id: int,
+        limit: int,
+        before_message_id: int | None = None,
+    ) -> list[Message]:
+        """按 Run 接收顺序分页，晋升的旧 Message 随新 Run 出现在历史末尾。"""
+        history_time = func.coalesce(AgentRun.created_at, Message.created_at)
+        statement = select(Message).outerjoin(AgentRun, AgentRun.id == Message.agent_run_id).where(
+            Message.agent_session_id == agent_session_id,
+            Message.status.not_in(("queued", "cancelled", "rejected", "failed")),
+            # 已结束的审计操作也是执行过程；running 行仍由 SSE 恢复。
+            or_(
+                func.coalesce(Message.message_type, "text").not_in(AUDIT_MESSAGE_TYPES),
+                Message.execution_status != "running",
+            ),
+        )
+        if before_message_id is not None:
+            cursor = (await self.session.execute(
+                select(history_time).select_from(Message)
+                .outerjoin(AgentRun, AgentRun.id == Message.agent_run_id)
+                .where(Message.id == before_message_id, Message.agent_session_id == agent_session_id)
+            )).scalar_one_or_none()
+            if cursor is not None:
+                statement = statement.where(or_(history_time < cursor, and_(history_time == cursor, Message.id < before_message_id)))
+
+        result = await self.session.execute(
+            statement.options(selectinload(Message.tool_calls))
+            .order_by(history_time.desc(), Message.id.desc()).limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_tool_audit_ids(self, *, agent_session_id: int) -> set[str]:
+        """用于去重 checkpoint ToolCall 与生命周期审计的同一次调用。"""
+        result = await self.session.execute(select(Message.operation_id).where(
+            Message.agent_session_id == agent_session_id,
+            Message.message_type == "tool_audit",
+        ))
+        return set(result.scalars().all())
+
+    async def save_agent_state(self, *, run: AgentRun, state: dict) -> Message | None:
+        """每个 Run 保留一条最新任务状态，空列表也会覆盖已有状态。"""
+        result = await self.session.execute(select(Message).where(
+            Message.agent_run_id == run.id,
+            Message.message_type == "agent_state",
+        ))
+        message = result.scalar_one_or_none()
+        if message is not None:
+            message.msg_metadata = {"agent_state": state}
+            await self.session.flush()
+            return message
+        if not state.get("agent_todo"):
+            return None
+        return await self._create_message(
+            agent_session_id=run.agent_session_id,
+            agent_run_id=run.id,
+            role="ai",
+            content="",
+            message_type="agent_state",
+            msg_metadata={"agent_state": state},
+        )
+
+    async def list_tree_for_user(
+        self,
+        *,
+        root_agent_session_id: int,
+        uid: str,
+    ) -> list[AgentSession]:
+        """读取当前用户未删除的根对话及所有内部子对话。"""
+        tree = (
+            select(AgentSession.id)
+            .where(
+                AgentSession.id == root_agent_session_id,
+                AgentSession.uid == uid,
+                AgentSession.deleted_at.is_(None),
+            )
+            .cte("agent_session_tree", recursive=True)
+        )
+        child = aliased(AgentSession)
+        relation = aliased(AgentSessionRelation)
+        tree = tree.union_all(
+            select(child.id)
+            .join(
+                relation,
+                relation.child_agent_session_id == child.id,
+            )
+            .where(
+                relation.parent_agent_session_id == tree.c.id,
+                relation.uid == uid,
+                relation.deleted_at.is_(None),
+                child.uid == uid,
+                child.deleted_at.is_(None),
+            )
+        )
+        result = await self.session.execute(
+            select(AgentSession).join(
+                tree,
+                AgentSession.id == tree.c.id,
+            )
+        )
+        return list(result.scalars().all())
+
+    async def create_agent_session(
+        self,
+        uid: str,
+        thread_id: str,
+        agent_slug: str,
+        title: str | None = None,
+        agent_session_metadata: dict | None = None,
+        project_id: str | None = None,
+    ) -> AgentSession:
+        """创建对话并刷新数据库生成字段。"""
+        agent_session = AgentSession(
+            uid=uid,
+            thread_id=thread_id,
+            agent_id=agent_slug,
+            title=title or "",
+            agent_session_metadata=dict(agent_session_metadata or {}),
+            project_id=project_id,
+        )
+        self.session.add(agent_session)
+        await self.session.flush()
+        return agent_session
+
+    async def create_session_relation(
+        self,
+        *,
+        uid: str,
+        parent_agent_session: AgentSession,
+        child_agent_session: AgentSession,
+        created_by_run_id: str,
+    ) -> AgentSessionRelation:
+        """创建父子 Agent 会话关系，并验证双方属于同一用户。"""
+        normalized_uid = str(uid)
+        if str(parent_agent_session.uid) != normalized_uid:
+            raise ValueError("父会话不属于当前用户")
+        if str(child_agent_session.uid) != normalized_uid:
+            raise ValueError("子会话不属于当前用户")
+        if int(parent_agent_session.id) == int(child_agent_session.id):
+            raise ValueError("父子会话不能相同")
+
+        relation = AgentSessionRelation(
+            uid=normalized_uid,
+            parent_agent_session_id=int(parent_agent_session.id),
+            child_agent_session_id=int(child_agent_session.id),
+            created_by_run_id=created_by_run_id,
+        )
+        self.session.add(relation)
+        await self.session.flush()
+        return relation
+
+    async def update_agent_session(
+        self,
+        agent_session: AgentSession,
+        *,
+        title: str,
+        agent_session_metadata: dict,
+        organization: dict | None = None,
+    ) -> AgentSession:
+        """更新允许修改的对话字段。"""
+        agent_session.title = title
+        agent_session.agent_session_metadata = dict(agent_session_metadata)
+        if organization is not None:
+            if "project_id" in organization:
+                agent_session.project_id = organization["project_id"]
+            if "pinned" in organization:
+                agent_session.pinned_at = datetime.now(UTC) if organization["pinned"] else None
+        agent_session.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return agent_session
+
+    async def soft_delete_tree(
+        self,
+        *,
+        agent_session_ids: Sequence[int],
+        uid: str,
+    ) -> None:
+        """将当前用户的一组根子对话标记为已删除。"""
+        if not agent_session_ids:
+            return
+
+        deleted_at = datetime.now(UTC)
+        await self.session.execute(
+            update(AgentSession)
+            .where(
+                AgentSession.id.in_(agent_session_ids),
+                AgentSession.uid == uid,
+                AgentSession.deleted_at.is_(None),
+            )
+            .values(
+                deleted_at=deleted_at,
+                updated_at=deleted_at,
+            )
+        )
+        await self.session.execute(
+            update(AgentSessionRelation)
+            .where(
+                AgentSessionRelation.uid == uid,
+                AgentSessionRelation.deleted_at.is_(None),
+                or_(
+                    AgentSessionRelation.parent_agent_session_id.in_(agent_session_ids),
+                    AgentSessionRelation.child_agent_session_id.in_(agent_session_ids),
+                ),
+            )
+            .values(deleted_at=deleted_at)
+        )
+        await self.session.flush()
+
+    async def create_agent_input_message(
+        self,
+        *,
+        agent_session_id: int | str,
+        content: str,
+        image_content: str | None = None,
+        message_type: str = "text",
+        request_id: str | None = None,
+        msg_metadata: dict | None = None,
+    ) -> Message:
+        """创建用户输入消息。"""
+        return await self._create_message(
+            agent_session_id=agent_session_id,
+            role="user",
+            content=content,
+            image_content=image_content,
+            message_type=message_type,
+            request_id=request_id,
+            msg_metadata=msg_metadata,
+        )
+
+    async def promote_queued_input_message(self, message_id: int, run_id: str) -> None:
+        message = await self.session.get(Message, message_id)
+        message.sequence = await self.next_sequence(message.agent_session_id)
+        message.status = "completed"
+        message.agent_run_id = run_id
+        await self.session.flush()
+
+    async def cancel_queued_input_message(self, message_id: int) -> None:
+        await self.session.execute(
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.status == "queued",
+                Message.agent_run_id.is_(None),
+            )
+            .values(status="cancelled")
+        )
+        await self.session.flush()
+
+    async def mark_queued_input_message_status(
+        self, message_id: int, *, status: str
+    ) -> None:
+        """将尚未绑定 Run 的排队输入消息收敛为 failed/rejected/cancelled。"""
+        if status not in {"cancelled", "rejected", "failed"}:
+            raise ValueError(f"不支持的未派发输入消息终态：{status}")
+        await self.session.execute(
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.status == "queued",
+                Message.agent_run_id.is_(None),
+            )
+            .values(status=status)
+        )
+        await self.session.flush()
+
+    async def cancel_queued_input_messages(self, message_ids: Sequence[int]) -> None:
+        """批量软取消尚未绑定 Run 的排队输入消息。"""
+        if not message_ids:
+            return
+        await self.session.execute(
+            update(Message)
+            .where(
+                Message.id.in_(message_ids),
+                Message.status == "queued",
+                Message.agent_run_id.is_(None),
+            )
+            .values(status="cancelled")
+        )
+        await self.session.flush()
+
+    async def bind_input_message_to_run(self, run: AgentRun) -> None:
+        """在 Run 创建事务内关联已接收的输入消息。"""
+        await self.session.execute(
+            update(Message)
+            .where(
+                Message.id == run.trigger_message_id,
+                Message.agent_session_id == run.agent_session_id,
+            )
+            .values(agent_run_id=run.id)
+        )
+        await self.session.flush()
+
+    async def create_agent_output_message(
+        self,
+        *,
+        agent_session_id: int | str,
+        agent_run_id: str,
+        content: str,
+    ) -> Message:
+        """创建 Agent 输出消息。"""
+        return await self._create_message(
+            agent_session_id=agent_session_id,
+            agent_run_id=agent_run_id,
+            role="assistant",
+            content=content,
+        )
+
+    async def add_message_by_thread_id(
+        self,
+        *,
+        thread_id: str,
+        user_id: str,
+        content: str,
+        role: str,
+        agent_run_id: str | None = None,
+        request_id: str | None = None,
+        image_content: str | None = None,
+        message_type: str = "text",
+        status: str = "completed",
+        commit: bool = False,
+        msg_metadata: dict | None = None,
+    ) -> Message:
+        """按用户和 Thread ID 添加消息，透传全部可写业务字段。"""
+        agent_session = await self.get_agent_session_by_thread_id_for_user(
+            thread_id=thread_id,
+            user_id=user_id,
+        )
+        if agent_session is None:
+            raise LookupError("当前会话不存在或已删除")
+
+        return await self._create_message(
+            agent_session_id=int(agent_session.id),
+            agent_run_id=agent_run_id,
+            role=role,
+            content=content,
+            request_id=request_id,
+            image_content=image_content,
+            message_type=message_type,
+            status=status,
+            started_at=datetime.now(UTC),
+            execution_status="completed",
+            commit=commit,
+            msg_metadata=msg_metadata,
+        )
+
+    async def get_message_by_langgraph_id(
+        self,
+        *,
+        thread_id: str,
+        user_id: str,
+        langgraph_message_id: str,
+    ) -> Message | None:
+        result = await self.session.execute(
+            select(Message)
+            .join(AgentSession, AgentSession.id == Message.agent_session_id)
+            .where(
+                AgentSession.thread_id == thread_id,
+                AgentSession.uid == user_id,
+                AgentSession.deleted_at.is_(None),
+                Message.msg_metadata["langgraph_message_id"].as_string()
+                == langgraph_message_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def add_tool_call(
+        self,
+        *,
+        message_id: int,
+        tool_call_id: str,
+        tool_name: str,
+        tool_arguments: dict,
+        status: str
+    ) -> ToolCall:
+        """为 Assistant Message 创建工具调用。"""
+        if tool_call_id:
+            result = await self.session.execute(
+                select(ToolCall).where(ToolCall.tool_call_id == tool_call_id)
+            )
+            existing = result.scalar_one_or_none()
+            if existing is not None:
+                return existing
+
+        tool_call = ToolCall(
+            message_id=message_id,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            tool_arguments=dict(tool_arguments),
+            status=status
+        )
+        self.session.add(tool_call)
+        await self.session.flush()
+        return tool_call
+
+    async def update_tool_call(
+        self,
+        *,
+        tool_call_id: str,
+        tool_result: str,
+        status: str,
+    ) -> ToolCall:
+        """按 LangGraph Tool Call ID 写入执行结果。"""
+        result = await self.session.execute(
+            select(ToolCall).where(ToolCall.tool_call_id == tool_call_id)
+        )
+        tool_call = result.scalar_one()
+        tool_call.tool_result = tool_result
+        tool_call.status = status
+        await self.session.flush()
+        return tool_call
+
+    async def get_run_result_message(
+        self,
+        run_id: str,
+    ) -> Message | None:
+        """通过输出消息指针读取指定 Run 的结果。"""
+        result = await self.session.execute(
+            select(Message)
+            .join(AgentRun, AgentRun.output_message_id == Message.id)
+            .where(AgentRun.id == run_id)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def _create_message(
+        self,
+        *,
+        agent_session_id: int | str,
+        role: str,
+        content: str,
+        agent_run_id: str | None = None,
+        request_id: str | None = None,
+        image_content: str | None = None,
+        message_type: str = "text",
+        status: str = "completed",
+        sequence: int | None = None,
+        started_at: datetime | None = None,
+        finished_at: datetime | None = None,
+        execution_status: str | None = "completed",
+        operation_id: str | None = None,
+        usage: dict | None = None,
+        commit: bool = False,
+        msg_metadata: dict | None = None,
+    ) -> Message:
+        """创建一条持久化消息：未指定序号时分配会话内稳定序号并记录开始时间。"""
+        if sequence is None:
+            sequence = await self.next_sequence(agent_session_id)
+        now = datetime.now(UTC)
+        message = Message(
+            agent_session_id=int(agent_session_id),
+            agent_run_id=agent_run_id,
+            role=role,
+            content=content,
+            image_content=image_content,
+            request_id=request_id,
+            message_type=message_type,
+            status=status,
+            sequence=sequence,
+            started_at=started_at or now,
+            finished_at=finished_at,
+            execution_status=execution_status,
+            operation_id=operation_id,
+            usage=usage,
+            msg_metadata=dict(msg_metadata or {}),
+        )
+        self.session.add(message)
+        await self.session.flush()
+        if commit:
+            await self.session.commit()
+        return message
+
+    async def next_sequence(self, agent_session_id: int | str) -> int:
+        """返回指定会话的下一个展示序号。
+
+        审计行使用 ProtocolEvent 的 seq（Run 内顺序），不参与会话级序号分配，
+        避免流式事件序号污染普通消息的展示顺序。
+        """
+        result = await self.session.execute(
+            select(func.max(Message.sequence)).where(
+                Message.agent_session_id == int(agent_session_id),
+                func.coalesce(Message.message_type, "text").not_in(
+                    AUDIT_MESSAGE_TYPES
+                ),
+            )
+        )
+        return int(result.scalar() or 0) + 1

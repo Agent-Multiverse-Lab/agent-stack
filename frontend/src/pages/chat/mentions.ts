@@ -12,6 +12,7 @@ export interface MentionSources {
   files?: MentionItem[];
   knowledgeBases?: MentionItem[];
   agents?: MentionItem[];
+  skills?: MentionItem[];
 }
 
 export type MentionSegment =

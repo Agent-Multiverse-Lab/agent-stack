@@ -72,6 +72,31 @@ RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/integration/
 将 `SANDBOX_RUNNER_SECRET` 的原值移至 `SANDBOX_SERVICE_SECRET`。生产环境使用对应的
 `--env-file` 和 `-f` 参数。升级无需清空数据卷或迁移工作区文件。
 
+## Skill 安装与运行验证
+
+已有数据库升级时，先备份并执行 `uv run --no-sync alembic upgrade head`，检查迁移链包含 `0039_skill_installation`。
+升级 API、Agent Worker 和 Sandbox Service 时使用相同版本。API 和 Worker 需要共享可写的
+`SAVE_DIR/skill-views`。原有的 `SAVE_DIR/skills` 继续保存只读内置包。源码部署和 Compose 均需确保共享盘支持文件锁与目录重命名。
+已有 Skill 记录不自动分配给 Agent。请先核对其正文符合包格式，再设置关联。
+
+1. 将下面内容保存为 `SKILL.md`。带附件时上传 ZIP，其中只包含一个技能目录，正文和附件都放在该目录下。
+2. 在设置的技能页导入文件，核对正文并选择主智能体或子智能体。确认后刷新页面，检查分配结果。
+3. 在主智能体的输入框键入 `@`，选择已分配的技能。发出请求，检查模型读取 `/skill/data-check/SKILL.md` 的工具调用。
+4. 停用技能，再在同一会话发送新问题。确认候选和只读文件均已撤下。历史消息可能保留先前的读取结果。
+
+```markdown
+---
+name: data-check
+description: 检查表格列名与缺失值
+---
+先列出表头，再按列统计缺失值并说明统计口径。
+```
+
+上传包最多 8 MiB，解压后最多 8 MiB 和 128 个文件，正文最多 256 KiB。脚本由用户审阅后再决定是否交给沙箱执行。
+共享安装需要 `ADMIN_EMAILS` 中的管理员。读取和修改统一通过 [Skill 路由](../../backend/api/router/skill_router.py)。
+更新请求把读取到的 `revision` 作为 `expected_revision` 提交，删除使用同名查询参数。收到 409 时重新读取并核对差异。
+发布与撤权时序见 [Skill 安装、授权与 Agent 读取](decisions/implemented/2026-12-14-agent-skills.md)。
+
 ## 网页搜索
 
 `web_search` 使用 Tavily，读取 `.env` 中的 `TAVILY_API_KEY`，每次返回最多 5 条搜索结果。
@@ -87,6 +112,12 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 ```
 
 ## 数据库迁移
+
+已有数据库升级前，先停用旧版 API 和 Worker 并备份。迁移 [0042](../../migrate/versions/0042_session_skills.py) 汇合会话与 Skill 迁移。[0043](../../migrate/versions/0043_peer_agents.py) 原地将关系表重命名为 `agent_session_relation`，旧角色列仅用于降级。运行下方升级命令后再启动相同版本的服务。运行规则见 [Agent 扩展与跨会话协作](decisions/implemented/2026-12-15-agent-extensions.md)。
+
+已有 0039 或 0040 数据库启动新版服务前，先备份数据库并执行下方升级命令。[0040](../../migrate/versions/0040_agent_turn.py) 新增 `agent_turn` 和可空的 `agent_run.turn_id`。[0041](../../migrate/versions/0041_drop_turn_parent.py) 移除 Turn 的父轮次列及对应约束、索引，保留会话分支和 Run 的调用来源。回退至 0040 只恢复旧列的结构，原值无法自动恢复。回退至 0039 会移除轮次和 Run 的轮次绑定。详见 [Session 分支与 Turn 的生命周期](decisions/proposed/2026-12-14-agent-turn.md)。
+
+已有 0038 数据库升级到 [0039](../../migrate/versions/0039_agent_session.py) 时，先停止旧版 API、Worker 和沙箱服务并备份数据库，再执行升级命令。会话表原地改名为 `agent_session`，消息、Run 和委派关系保持原有归属。迁移完成后再启动新版服务。若旧库由 ORM 自动建表且没有 Alembic 版本记录，先核对其实际结构与迁移基线。兼容范围与回滚步骤见 [Agent 会话改名说明](decisions/proposed/2026-12-14-agent-session.md)。
 
 ```bash
 uv run --no-sync alembic upgrade head
@@ -131,7 +162,7 @@ docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod
 ## 后端定向验证
 
 ```bash
-uv run --no-sync python -m compileall backend/api/router backend/service backend/worker backend/agents backend/database/repositories backend/storage
+uv run --no-sync python -m compileall backend/api/router backend/service backend/worker backend/agents backend/extensions backend/database/repositories backend/storage
 git diff --check
 ```
 
@@ -172,6 +203,17 @@ bash .github/workflows/scripts/test_backend.sh offline
 ```
 
 `unit` 和 `offline` 通过[已知失败清单](../../.github/workflows/scripts/known-failures.txt)暂时排除 [#19](https://github.com/Agent-Multiverse-Lab/agent-stack/issues/19) 中仍待修复的知识库用例，同文件的其他测试继续运行。修复后删除对应条目。
+
+在隔离的测试环境完成数据库升级，使用同一版本的 API 和 Agent Worker，设置 `ENABLE_RUN_QUEUE=true` 并接入相同的 PostgreSQL 和 Redis。在服务端启用支持工具调用的聊天模型。以下[协作冒烟测试](../../test/e2e/test_leader_agent_stream.py)会创建会话、保留消息，并产生真实模型用量。
+
+```bash
+uv run --no-sync python -m test.e2e.test_leader_agent_stream --collaboration \
+  --base-url http://127.0.0.1:5050 --model-spec 'provider_id:model_id'
+```
+
+将模型标识换成已启用的配置。地址使用 API 服务根地址，跨主机连接使用 HTTPS。默认入口为 `LeaderAgent`，可用 `--agent-id` 指定其他已启用的公开 Agent。按提示在终端输入测试账号登录返回的短期 `access_token`，省略 `Bearer` 前缀。自动化测试可通过密钥管理服务注入 `AGENT_STACK_SMOKE_TOKEN`。
+
+脚本跟随 SSE 至 Run 结束，再读取会话历史，核对独立会话、两次不同的 Turn 和 Run、第一轮查询以及两轮等待结果。真实模型可能偏离指定步骤。需要排查时保留测试版本、运行 ID 和脱敏后的错误摘要。
 
 `services` 只运行 `test/integration/services/`，与 `offline` 分工，避免重复运行本地集成测试。在 Linux 上准备独立的 PostgreSQL 测试库、Redis 测试实例和可访问临时目录的本机 Docker Engine。下面的连接串使用示例凭据和端口。
 

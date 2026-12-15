@@ -1,4 +1,4 @@
-"""顶层编排角色。"""
+"""默认对话入口。"""
 
 from backend.agents.library import AgentLibrary
 

@@ -26,11 +26,9 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.config import get_stream_writer
 from langgraph.constants import TAG_NOSTREAM
 
+from backend.agents.base_context import DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT, BaseContext
 from backend.utils import logger
 
-DEFAULT_SUMMARY_THRESHOLD_K = 100
-DEFAULT_SUMMARY_KEEP_MESSAGES = 10
-DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT = 300
 DEFAULT_SUMMARY_PROMPT = """你是对话上下文压缩助手。
 你的任务是把下面的对话历史压缩成后续智能体继续工作所需的高价值上下文。
 
@@ -64,7 +62,6 @@ DEFAULT_SUMMARY_PROMPT = """你是对话上下文压缩助手。
 只输出压缩后的上下文，不要添加额外说明。"""
 
 _APPROX_CHARS_PER_TOKEN = 4
-_DEFAULT_SUMMARY_TOOL_RESULT_LIMIT_TOKENS = 300
 _DEFAULT_TOOL_ARG_MAX_LENGTH = 2000
 _TRUNCATED_TOOL_ARG_TEXT = "...(argument truncated for context view)"
 _TOOL_RESULT_SAVED_MARKER = "s2c_tool_result_saved"
@@ -84,7 +81,7 @@ class S2CSummarizationMiddleware(SummarizationMiddleware):
     def __init__(
         self,
         *args,
-        tool_result_offload_token_limit: int | None = _DEFAULT_SUMMARY_TOOL_RESULT_LIMIT_TOKENS,
+        tool_result_offload_token_limit: int | None = DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
         tool_arg_max_length: int = _DEFAULT_TOOL_ARG_MAX_LENGTH,
         **kwargs,
     ) -> None:
@@ -488,7 +485,7 @@ def create_summary_middleware(
     keep: ContextSize | list[ContextSize] | None,
     summary_prompt: str | None = None,
     trim_tokens_to_summarize: int | None = None,
-    tool_result_offload_token_limit: int | None = _DEFAULT_SUMMARY_TOOL_RESULT_LIMIT_TOKENS,
+    tool_result_offload_token_limit: int | None = DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
 ) -> S2CSummarizationMiddleware:
     """创建绑定单次运行 backend 的摘要中间件。"""
     middleware_kwargs = {
@@ -506,25 +503,21 @@ def create_summary_middleware(
 
 
 def create_summary_middleware_from_context(
-    context,
+    context: BaseContext,
     *,
     backend,
     model: BaseChatModel,
 ) -> S2CSummarizationMiddleware:
     """按 Agent 运行时配置创建自动与主动压缩共用的摘要器。"""
-    trigger_tokens = getattr(context, "summary_threshold", DEFAULT_SUMMARY_THRESHOLD_K) * 1024
+    trigger_tokens = context.summary_threshold * 1024
     return create_summary_middleware(
         model=model,
         backend=backend,
         trigger=("tokens", trigger_tokens),
-        keep=("messages", getattr(context, "summary_keep_messages", DEFAULT_SUMMARY_KEEP_MESSAGES)),
-        summary_prompt=getattr(context, "summary_prompt", None) or DEFAULT_SUMMARY_PROMPT,
+        keep=("messages", context.summary_keep_messages),
+        summary_prompt=context.summary_prompt or DEFAULT_SUMMARY_PROMPT,
         trim_tokens_to_summarize=trigger_tokens,
-        tool_result_offload_token_limit=getattr(
-            context,
-            "summary_tool_result_token_limit",
-            DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
-        ),
+        tool_result_offload_token_limit=context.summary_tool_result_token_limit,
     )
 
 

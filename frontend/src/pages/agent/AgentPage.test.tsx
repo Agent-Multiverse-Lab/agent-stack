@@ -26,28 +26,28 @@ const agentList: Agent[] = [
     id: "research-agent",
     name: "DB research",
     description: "Research description from the database",
-    is_subagent: false,
+    internal_only: false,
     enabled: true,
   },
   {
     id: "LeaderAgent",
     name: "DB coordinator",
     description: "Coordinator description from the database",
-    is_subagent: false,
+    internal_only: false,
     enabled: true,
   },
   {
     id: "offline-agent",
     name: "DB offline",
     description: "Disabled description from the database",
-    is_subagent: false,
+    internal_only: false,
     enabled: false,
   },
   {
     id: "specialist-agent",
     name: "DB specialist",
     description: "Specialist description from the database",
-    is_subagent: true,
+    internal_only: true,
     enabled: true,
   },
 ]
@@ -58,7 +58,7 @@ beforeEach(() => {
   vi.mocked(getAgentContext).mockResolvedValue({
     provider_id: "provider", model: "model", system_prompt: "Persisted system prompt", summary_threshold: 64,
     summary_keep_messages: 8, summary_tool_result_token_limit: 250, summary_prompt: "Summarize findings",
-    tools: ["search"], mcps: ["documents"], skill_root: "/skills",
+    tools: ["search"], mcps: ["documents"], skill_root: "/skill", skills: ["research-brief"],
   })
   vi.mocked(createModelProvider).mockResolvedValue({
     provider_id: "custom",
@@ -96,34 +96,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it("shows database names and descriptions with the leader before separate agent and subagent groups", async () => {
+it("shows database names and descriptions in one list with independent visibility labels", async () => {
   render(<AgentPage />)
 
   const leader = await screen.findByRole("article", { name: "DB coordinator" })
   expect(within(leader).getByText("Coordinator description from the database")).toBeTruthy()
-  expect(screen.getAllByRole("region")).toEqual([
-    screen.getByRole("region", { name: "Main agent" }),
-    screen.getByRole("region", { name: /^Agents/ }),
-    screen.getByRole("region", { name: /^Sub agents/ }),
-  ])
-
-  const main = within(screen.getByRole("region", { name: "Main agent" }))
-  expect(main.getAllByRole("article")).toEqual([leader])
-
   const agents = within(screen.getByRole("region", { name: /^Agents/ }))
   expect(agents.getAllByRole("article").map((article) => article.getAttribute("aria-label")))
-    .toEqual(["DB research", "DB offline"])
+    .toEqual(agentList.map((agent) => agent.name))
   expect(agents.getByText("Research description from the database")).toBeTruthy()
-  expect(agents.queryByRole("article", { name: "DB specialist" })).toBeNull()
   expect(within(agents.getByRole("article", { name: "DB offline" })).getByText("offline-agent")).toBeTruthy()
   expect(within(agents.getByRole("article", { name: "DB research" })).getByText("Public")).toBeTruthy()
-
-  const subagents = within(screen.getByRole("region", { name: /^Sub agents/ }))
-  expect(subagents.getAllByRole("article")).toEqual([
-    subagents.getByRole("article", { name: "DB specialist" }),
-  ])
-  expect(subagents.getByText("Specialist description from the database")).toBeTruthy()
-  expect(within(subagents.getByRole("article", { name: "DB specialist" })).getByText("Internal")).toBeTruthy()
+  expect(agents.getByText("Specialist description from the database")).toBeTruthy()
+  expect(within(agents.getByRole("article", { name: "DB specialist" })).getByText("Internal")).toBeTruthy()
 })
 
 it("shows a failed request and retries to load the agents", async () => {
@@ -150,28 +135,27 @@ it("shows the empty state without agent cards or group headings", async () => {
   expect(screen.queryByRole("region")).toBeNull()
 })
 
-it("shows a subagent-only list without inventing a leader or ordinary agents", async () => {
-  vi.mocked(listAgents).mockResolvedValue(agentList.filter((agent) => agent.is_subagent))
+it("shows internal agents without a leader", async () => {
+  vi.mocked(listAgents).mockResolvedValue(agentList.filter((agent) => agent.internal_only))
   render(<AgentPage />)
 
   expect(await screen.findByRole("article", { name: "DB specialist" })).toBeTruthy()
   expect(screen.getAllByRole("region")).toEqual([
-    screen.getByRole("region", { name: /^Sub agents/ }),
+    screen.getByRole("region", { name: /^Agents/ }),
   ])
   expect(screen.queryByText("No agents yet")).toBeNull()
   expect(screen.queryByRole("region", { name: "Main agent" })).toBeNull()
 })
 
-it("shows an empty subagent group when only a main agent exists", async () => {
+it("shows one public agent without an empty group", async () => {
   vi.mocked(listAgents).mockResolvedValue(
     agentList.filter((agent) => agent.id === "LeaderAgent")
   )
   render(<AgentPage />)
 
   expect(await screen.findByRole("article", { name: "DB coordinator" })).toBeTruthy()
-  expect(within(screen.getByRole("region", { name: /^Sub agents/ })).getByText("No subagents yet"))
-    .toBeTruthy()
-  expect(screen.queryByRole("region", { name: /^Agents/ })).toBeNull()
+  expect(screen.getAllByRole("region")).toHaveLength(1)
+  expect(screen.getAllByRole("article")).toHaveLength(1)
 })
 
 it("opens the main agent details, closes with Escape, and opens a different agent", async () => {
@@ -188,7 +172,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   expect(mainDetails.getByText("Agent ID")).toBeTruthy()
   expect(mainDetails.getByText("LeaderAgent")).toBeTruthy()
   expect(mainDetails.getByText("Agent type")).toBeTruthy()
-  expect(mainDetails.getByText("Main agent")).toBeTruthy()
+  expect(mainDetails.getByText("Agent")).toBeTruthy()
   expect(mainDetails.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked"))
     .toBe("true")
   const prompt = await mainDetails.findByRole("textbox", { name: "System prompt" }) as HTMLTextAreaElement
@@ -196,6 +180,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   expect(prompt.readOnly).toBe(true)
   expect(mainDetails.getByText("64 K tokens")).toBeTruthy()
   expect(mainDetails.getByText("documents")).toBeTruthy()
+  expect(mainDetails.getByText("research-brief")).toBeTruthy()
   expect(getAgentContext).toHaveBeenCalledWith("LeaderAgent", expect.any(AbortSignal))
 
   fireEvent.keyDown(mainDialog, { key: "Escape", code: "Escape" })
@@ -238,7 +223,7 @@ it("allows inspecting disabled agents and separately opens subagent details", as
   expect((subagentDetails.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
     .toBe("Specialist description from the database")
   expect(subagentDetails.getByText("specialist-agent")).toBeTruthy()
-  expect(subagentDetails.getByText("Sub agent")).toBeTruthy()
+  expect(subagentDetails.getByText("Agent")).toBeTruthy()
   expect(subagentDetails.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked"))
     .toBe("true")
   expect(subagentDetails.queryByText("offline-agent")).toBeNull()
@@ -283,7 +268,7 @@ it("saves edited fields, prevents closing while saving, and reopens the updated 
 
   await act(async () => resolveUpdate(updated))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  const main = within(screen.getByRole("region", { name: "Main agent" }))
+  const main = within(screen.getByRole("region", { name: /^Agents/ }))
   const updatedCard = main.getByRole("article", { name: "Saved coordinator" })
   expect(within(updatedCard).getByText(updated.description)).toBeTruthy()
   expect(within(updatedCard).getByText("Public")).toBeTruthy()
@@ -367,7 +352,7 @@ it("keeps the draft after a failed save and retries it successfully", async () =
     description: updated.description,
     enabled: true,
   })
-  expect(within(screen.getByRole("region", { name: /^Sub agents/ }))
+  expect(within(screen.getByRole("region", { name: /^Agents/ }))
     .getByRole("article", { name: updated.name })).toBeTruthy()
 })
 
@@ -416,7 +401,7 @@ it("renders the top header with the Agent title, switches between Agents and Mod
 
   fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }))
   await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2))
-  expect(await screen.findByRole("heading", { name: "Main agent" })).toBeTruthy()
+  expect(await screen.findByRole("heading", { name: /^Agents/ })).toBeTruthy()
 
   fireEvent.click(modelsButton)
   expect(modelsButton.getAttribute("aria-pressed")).toBe("true")

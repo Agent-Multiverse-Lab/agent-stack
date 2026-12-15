@@ -20,7 +20,7 @@ Owner：请求与队列 Service/Repository、AgentRunRequest Schema、Worker 恢
   - 新增部分唯一索引 `uq_agent_run_request_one_queued_steer_per_thread`（`status = 'queued' AND dispatch_policy = 'steer'`），保证单会话至多一条待执行 `steer`；
   - 会话历史消息分页过滤未执行的输入状态（`queued`、`cancelled`、`rejected`、`failed`）。
 - **统一先入队、队头派发、`reject` 落库与毒丸隔离**：
-  - 所有对话提交在 `Conversation FOR UPDATE` 锁内检查活跃 Run、待回答中断与等待区队头，非空队列禁止新请求插队；
+  - 所有对话提交在 `AgentSession FOR UPDATE` 锁内检查活跃 Run、待回答中断与等待区队头，非空队列禁止新请求插队；
   - `reject` 在繁忙或队列非空时持久化 `AgentRunRequest(status='rejected')` 与输入 `Message(status='rejected')`（不绑定附件、不覆盖会话模型），返回 `rejected` 视图以保证同 `request_id` 幂等；
   - 出队转换在 `begin_nested()` 内执行并捕获单活唯一索引冲突；若冻结模型不可用，在同事务内将该请求与未绑定输入消息标为 `failed` 并记录 `error`，继续派发下一条可用队头。
 - **纯安全点 `steer` 与 `completed` 终态**：
@@ -43,6 +43,6 @@ Owner：请求与队列 Service/Repository、AgentRunRequest Schema、Worker 恢
 
 ## 验证
 
-- 后端语法检查与单测全部通过（`test_agent_run_request_service`、`test_agent_run_request_queue`、`test_agent_run_request_dispatch`、`test_request_dispatch_runtime`、`test_thread_conversation_service` 及 Run 核心测试集；需实库环境变量 `RUN_REQUEST_DISPATCH_TEST=1` 的 PostgreSQL 集成用例按默认跳过）。
+- 后端语法检查与单测全部通过（`test_agent_run_request_service`、`test_agent_run_request_queue`、`test_agent_run_request_dispatch`、`test_request_dispatch_runtime`、`test_thread_agent_session_service` 及 Run 核心测试集；需实库环境变量 `RUN_REQUEST_DISPATCH_TEST=1` 的 PostgreSQL 集成用例按默认跳过）。
 - 前端 `tsc --noEmit`、改动文件 ESLint、对话与等待区 7 个测试文件（77 项测试）与 Vite 生产构建通过（注：全量 `npm test` 中无关模块 `KnowledgeBaseDetailPage.test.tsx` 存在既有 mock 缺失；本地开发库需在启动前执行 `alembic upgrade head`）。
 - 验证入口：[请求接收](../../../../test/integration/test_agent_run_request_service.py)、[请求队列](../../../../test/integration/test_agent_run_request_queue.py)、[派发集成](../../../../test/integration/services/test_agent_run_request_dispatch.py)、[运行时边界](../../../../test/integration/test_request_dispatch_runtime.py)、[前端请求](../../../../frontend/src/api/agent-run.test.ts)、[前端等待区](../../../../frontend/src/pages/chat/components/QueuedRequestList.test.tsx)、[前端接流](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)。

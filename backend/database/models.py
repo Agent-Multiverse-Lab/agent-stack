@@ -1,3 +1,7 @@
+from datetime import datetime
+from typing import Literal
+from uuid import uuid4
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -6,6 +10,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -15,7 +20,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.base import Base
 
@@ -96,12 +101,12 @@ class Project(Base):
     deleted_at = Column(DateTime(timezone=True), nullable=True)
 
 
-class Conversation(Base):
-    __tablename__ = "conversation"
+class AgentSession(Base):
+    __tablename__ = "agent_session"
     __table_args__ = (
-        Index("ix_conversation_project_list", "uid", "deleted_at", "project_id", "pinned_at", "updated_at", "id"),
+        Index("ix_agent_session_project_list", "uid", "deleted_at", "project_id", "pinned_at", "updated_at", "id"),
         Index(
-            "ix_conversation_thread_list",
+            "ix_agent_session_thread_list",
             "uid",
             "deleted_at",
             "updated_at",
@@ -116,34 +121,70 @@ class Conversation(Base):
     title = Column(String(255), nullable=False, comment="会话标题")
     project_id = Column(String(64), ForeignKey("project.project_id", ondelete="SET NULL"), nullable=True, index=True)
     pinned_at = Column(DateTime(timezone=True), nullable=True)
-    conversation_metadata = Column(JSON, nullable=False, default=dict, comment="会话元数据")
+    agent_session_metadata = Column(JSON, nullable=False, default=dict, comment="会话元数据")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     deleted_at = Column(DateTime(timezone=True), nullable=True, comment="软删除时间")
 
-    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan", order_by="Message.created_at")
+    messages = relationship("Message", back_populates="agent_session", cascade="all, delete-orphan", order_by="Message.created_at")
 
 
-class SubAgentConversationRelation(Base):
+class AgentTurn(Base):
+    """一个会话内的一轮任务。会话分支由 AgentSessionRelation 记录。"""
+
+    __tablename__ = "agent_turn"
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid4()), comment="轮次ID")
+    agent_session_id = Column(
+        Integer,
+        ForeignKey("agent_session.id", name="fk_agent_turn_session", ondelete="CASCADE"),
+        nullable=False,
+        comment="所属会话ID",
+    )
+    status = Column(String(32), nullable=False, server_default="running", comment="整轮任务状态")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
+    finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
+
+    __table_args__ = (
+        # Run 的复合外键同时校验轮次和会话归属。
+        UniqueConstraint("id", "agent_session_id", name="uq_agent_turn_id_session"),
+        CheckConstraint(
+            "(status IN ('running', 'waiting', 'cancel_requested') AND finished_at IS NULL) OR "
+            "(status IN ('completed', 'failed', 'cancelled') AND finished_at IS NOT NULL)",
+            name="ck_agent_turn_status_finished",
+        ),
+        CheckConstraint("finished_at >= created_at", name="ck_agent_turn_time_order"),
+        Index(
+            "uq_agent_turn_one_open_per_session",
+            "agent_session_id",
+            unique=True,
+            postgresql_where=text("finished_at IS NULL"),
+            sqlite_where=text("finished_at IS NULL"),
+        ),
+        Index("ix_agent_turn_session_history", agent_session_id, created_at.desc(), id.desc()),
+    )
+
+
+class AgentSessionRelation(Base):
     """父 Agent 会话与子 Agent 会话之间可审计、可软删除的关系。"""
 
-    __tablename__ = "subagent_conversation_relation"
+    __tablename__ = "agent_session_relation"
     __table_args__ = (
         CheckConstraint(
-            "parent_conversation_id <> child_conversation_id",
-            name="ck_subagent_conversation_relation_not_self",
+            "parent_agent_session_id <> child_agent_session_id",
+            name="ck_subagent_session_relation_not_self",
         ),
         Index(
-            "uq_subagent_conversation_relation_active_child",
-            "child_conversation_id",
+            "uq_subagent_session_relation_active_child",
+            "child_agent_session_id",
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
             sqlite_where=text("deleted_at IS NULL"),
         ),
         Index(
-            "ix_subagent_conversation_relation_active_parent",
+            "ix_subagent_session_relation_active_parent",
             "uid",
-            "parent_conversation_id",
+            "parent_agent_session_id",
             postgresql_where=text("deleted_at IS NULL"),
             sqlite_where=text("deleted_at IS NULL"),
         ),
@@ -151,15 +192,15 @@ class SubAgentConversationRelation(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="子代理会话关系ID")
     uid = Column(String(64), nullable=False, comment="关系所属用户")
-    parent_conversation_id = Column(
+    parent_agent_session_id = Column(
         Integer,
-        ForeignKey("conversation.id", ondelete="CASCADE"),
+        ForeignKey("agent_session.id", ondelete="CASCADE"),
         nullable=False,
         comment="父 Agent 会话ID",
     )
-    child_conversation_id = Column(
+    child_agent_session_id = Column(
         Integer,
-        ForeignKey("conversation.id", ondelete="CASCADE"),
+        ForeignKey("agent_session.id", ondelete="CASCADE"),
         nullable=False,
         comment="子 Agent 会话ID",
     )
@@ -176,13 +217,13 @@ class SubAgentConversationRelation(Base):
 class Message(Base):
     __tablename__ = "message"
     __table_args__ = (
-        Index("ix_message_conversation_id_id", "conversation_id", "id"),
+        Index("ix_message_agent_session_id_id", "agent_session_id", "id"),
         # 审计行按 (Run, operation_id) 幂等查找。
         Index("ix_message_run_operation", "agent_run_id", "operation_id"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="消息ID")
-    conversation_id = Column(Integer, ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
+    agent_session_id = Column(Integer, ForeignKey("agent_session.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
     agent_run_id = Column(String(64), ForeignKey("agent_run.id", ondelete="SET NULL"), nullable=True, comment="运行ID")
     role = Column(String(16), nullable=False, comment="消息角色")
     content = Column(Text, nullable=False, default="", comment="文本消息内容")
@@ -210,7 +251,7 @@ class Message(Base):
 
     request_id = Column(String(64), nullable=True, index=True, comment="Request ID for idempotency")
 
-    conversation = relationship("Conversation", back_populates="messages")
+    agent_session = relationship("AgentSession", back_populates="messages")
     agent_run = relationship(
         "AgentRun",
         back_populates="messages",
@@ -304,9 +345,15 @@ class AgentRunRequest(Base):
 class AgentRun(Base):
     __tablename__ = "agent_run"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["turn_id", "agent_session_id"],
+            ["agent_turn.id", "agent_turn.agent_session_id"],
+            name="fk_agent_run_turn",
+        ),
+        Index("ix_agent_run_turn_status", "turn_id", "agent_status"),
         Index(
-            "ix_agent_run_conversation_status",
-            "conversation_id",
+            "ix_agent_run_agent_session_status",
+            "agent_session_id",
             "agent_status",
         ),
         Index(
@@ -323,8 +370,9 @@ class AgentRun(Base):
     )
 
     id = Column(String(64), primary_key=True, comment="运行ID")
+    turn_id = Column(String(64), nullable=True, comment="所属轮次ID")
     thread_id = Column(String(64), index=True, nullable=False, comment="会话ID")
-    conversation_id = Column(Integer, ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
+    agent_session_id = Column(Integer, ForeignKey("agent_session.id", ondelete="CASCADE"), nullable=False, comment="会话ID")
     uid = Column(String(64), nullable=False, comment="运行发生时的用户归属快照")
     agent_id = Column(String(128), nullable=False, comment="智能体ID")
     run_type = Column(
@@ -402,7 +450,7 @@ class AgentRunExecution(Base):
     )
     execution_no = Column(Integer, nullable=False, comment="Run内执行序号，从1递增")
     worker_id = Column(String(128), nullable=False, comment="执行Worker标识")
-    status = Column(String(32), nullable=False, comment="执行状态 running/completed/failed/cancelled/interrupted/retry_released/lease_expired/orphaned")
+    status = Column(String(32), nullable=False, comment="执行状态 running/completed/failed/cancelled/interrupted/suspended/retry_released/lease_expired/orphaned")
     started_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), comment="开始时间"
     )
@@ -418,10 +466,8 @@ class Agent(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="智能体ID")
     slug = Column(String(128), unique=True, index=True, nullable=False, comment="URL 标识")
-    backend_id = Column(String(128), nullable=False, comment="虚拟文件系统")
+    backend_id = Column(String(128), nullable=False, comment="执行图标识")
     name = Column(String(128), nullable=False, comment="智能体名称")
-    role = Column(String(32), nullable=False, default="orchestrator", comment="智能体角色")
-    is_subagent = Column(Boolean, nullable=False, default=False, server_default=false(), comment="是否为子智能体")
     description = Column(Text, nullable=False, default="", comment="智能体描述")
     agent_config = Column(JSON, nullable=False, default=dict, comment="智能体配置")
     internal_only = Column(Boolean, nullable=False, default=True, comment="是否仅内部可见")
@@ -433,22 +479,45 @@ class Agent(Base):
 class Skill(Base):
     __tablename__ = "skill"
 
-    id = Column(Integer, primary_key=True, autoincrement=True, comment="技能ID")
-    uid = Column(String(64), ForeignKey("user.uid", ondelete="SET NULL"), nullable=True, comment="创建用户ID")
-    slug = Column(String(128), unique=True, index=True, nullable=False, comment="URL 友好的稳定标识")
-    name = Column(String(128), nullable=False, comment="技能名称")
-    skill_type = Column(String(32), nullable=False, default="general", comment="技能类型")
-    description = Column(Text, nullable=False, default="", comment="技能描述")
-    instruction = Column(Text, nullable=False, default="", comment="技能说明")
-    skill_assets = Column(JSON, nullable=False, default=dict, comment="示例、规则、模板等技能资产")
-    visibility = Column(String(16), nullable=False, default="private", comment="可见范围")
-    enabled = Column(Boolean, nullable=False, default=True, comment="是否启用")
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
-    created_by = Column(String(64), nullable=True, comment="skill创建记录")
-    updated_by = Column(String(64), nullable=True, comment="skill修改记录")
-        
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="技能ID")
+    uid: Mapped[str | None] = mapped_column(String(64), ForeignKey("user.uid", ondelete="SET NULL"), nullable=True, comment="创建用户ID")
+    slug: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False, comment="URL 友好的稳定标识")
+    name: Mapped[str] = mapped_column(String(128), nullable=False, comment="技能名称")
+    skill_type: Mapped[str] = mapped_column(String(32), nullable=False, default="general", comment="技能类型")
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="技能描述")
+    instruction: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="技能说明")
+    skill_assets: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict, comment="示例、规则、模板等技能资产")
+    visibility: Mapped[Literal["private", "shared"]] = mapped_column(String(16), nullable=False, default="private", comment="private 个人，shared 共享")
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="upload", server_default="upload")
+    version: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="包声明的版本")
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="完整文件树 SHA256")
+    revision: Mapped[str] = mapped_column(String(32), nullable=False, default=lambda: uuid4().hex, comment="写入校验令牌")
+    share_config: Mapped[dict[str, list[str]]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}", comment="共享读取用户范围")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="是否启用")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="skill创建记录")
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="skill修改记录")
+
     user = relationship("User")
+    agents: Mapped[list[Agent]] = relationship("Agent", secondary="skill_agent", order_by="Agent.slug", lazy="raise")
+
+
+class SkillAgent(Base):
+    __tablename__ = "skill_agent"
+
+    skill_id: Mapped[int] = mapped_column(Integer, ForeignKey("skill.id", ondelete="CASCADE"), primary_key=True)
+    agent_id: Mapped[int] = mapped_column(Integer, ForeignKey("agent.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class SkillInstallDraft(Base):
+    __tablename__ = "skill_install_draft"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    uid: Mapped[str] = mapped_column(String(64), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
+    instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_assets: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class Attachment(Base):

@@ -40,7 +40,7 @@ class RepositoryGuardsTest(unittest.TestCase):
         self.assertEqual([], check_imports("backend/knowledge/file_parser/pdf_parser.py", "from backend.knowledge.flow.extractor import Extractor\nfrom pypdf import PdfReader"))
 
     def test_subagent_adapter_may_call_run_services(self):
-        self.assertEqual([], check_imports("backend/agents/middlewares/subagent_middlware.py", "from backend.service.agent_run_service import create_run"))
+        self.assertEqual([], check_imports("backend/agents/services/collaboration_service.py", "from backend.agents.services.run_service import create_run"))
 
     def test_links_and_anchors(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,7 +1,7 @@
 """启动只补表结构，不按 Agent 身份重写 Run 的执行类型。
 
-使用 SQLite 执行数据 SQL，仅适配 ADD COLUMN IF NOT EXISTS；不替代真实
-PostgreSQL 的 DDL/并发集成验证。生产 create_all 在此由最小测试表替代。
+使用 SQLite 执行数据 SQL，适配 to_regclass 和 ADD COLUMN IF NOT EXISTS。
+这里只创建最小测试表，DDL 与并发行为另用真实 PostgreSQL 验证。
 """
 
 import sqlite3
@@ -16,9 +16,17 @@ class _SQLiteStartupConnection:
     def __init__(self, db):
         self.db = db
         self.statements = []
+        db.create_function("to_regclass", 1, self._table_name)
+
+    def _table_name(self, name):
+        row = self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        return row[0] if row else None
 
     async def run_sync(self, callback):
         return callback(self.db)
+
+    async def scalar(self, statement):
+        return self.db.execute(str(statement)).fetchone()[0]
 
     async def execute(self, statement):
         sql = str(statement)
@@ -64,6 +72,12 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
         create_all_patch = patch.object(Base.metadata, "create_all", side_effect=create_all)
         self.create_all = create_all_patch.start()
         self.addCleanup(create_all_patch.stop)
+
+    async def test_old_session_relation_requires_upgrade_before_creating_tables(self):
+        self.db.execute("CREATE TABLE subagent_session_relation (id INTEGER PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "0043_peer_agents"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
 
     async def test_repeated_startup_preserves_run_types_and_lifecycle_states(self):
         self.db.execute(
@@ -111,6 +125,19 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             [row[2] for row in self.db.execute("PRAGMA index_info(ix_agent_run_lease)")],
             ["agent_status", "lease_expires_at"],
         )
+
+    async def test_legacy_sessions_require_migration_before_bootstrap(self):
+        self.db.execute("CREATE TABLE conversation (id INTEGER PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "alembic upgrade head"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+
+    async def test_existing_runs_require_turn_migration_before_bootstrap(self):
+        self.db.execute("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        self.db.execute("CREATE TABLE agent_run (id TEXT PRIMARY KEY, agent_session_id INTEGER)")
+        with self.assertRaisesRegex(RuntimeError, "0040_agent_turn"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
 
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()

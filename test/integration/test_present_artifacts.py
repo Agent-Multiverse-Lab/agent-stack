@@ -1,14 +1,13 @@
 """验证交付物工具的工作区路径校验、状态合并与 Command 返回值。"""
 
+from test import PROJECT_ROOT
 import runpy
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from test import PROJECT_ROOT
-
-NAMESPACE = runpy.run_path(str(PROJECT_ROOT / "backend/agents/buildin/leader/present_artifacts.py"))
+NAMESPACE = runpy.run_path(str(PROJECT_ROOT / "backend/extensions/tools/builtin/present_artifacts.py"))
 present_artifacts = NAMESPACE["present_artifacts"]
 normalize_artifact_paths = NAMESPACE["normalize_artifact_paths"]
 merge_artifacts = runpy.run_path(

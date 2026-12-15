@@ -168,7 +168,7 @@ export function Settings({ open, close, user }: SettingsProps) {
                     {section === "models" ? (
                       <SettingsModels />
                     ) : section === "skills" ? (
-                      <Skill key={user?.uid ?? "guest"} />
+                      <Skill key={user?.uid ?? "guest"} isAdmin={user?.is_admin} />
                     ) : section === "mcp" ? (
                       <Mcp key={user?.uid ?? "guest"} />
                     ) : section === "general" ? (

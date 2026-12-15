@@ -19,12 +19,13 @@ SYSTEM_PROMPT = """你是 ImageProcessingAgent，负责使用当前可用的 MCP
 6. 向父 Agent 返回处理摘要、实际执行的操作、工具返回的产物引用及限制；
    保留原始产物 URL、路径或资产 ID，不编造图像、下载链接、检测数量或面积。
 
-你负责处理已有图像，最终用户回答由 LeaderAgent 汇总。"""
+你负责处理已有图像，并将处理结果返回给调用方。"""
 
 IMAGE_AGENT = AgentLibrary(
     slug="image_processing_agent",
     name="图像处理",
     description="通过 MCP 处理已有图像并返回产物引用",
     backend_id="SubAgentGraph",
+    internal_only=True,
     context={"system_prompt": SYSTEM_PROMPT, "require_mcp_tools": True},
 )
