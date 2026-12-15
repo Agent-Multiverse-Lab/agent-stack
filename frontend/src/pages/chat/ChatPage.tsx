@@ -106,9 +106,11 @@ export default function ChatPage() {
   const operation = useRef(0);
   const threadVersion = useRef(0);
   const submissionInFlight = useRef(false);
+  const steeringInFlight = useRef<string | null>(null);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [steeringRequestId, setSteeringRequestId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [showScroll, setShowScroll] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -424,7 +426,9 @@ export default function ChatPage() {
     thread.resetThread();
     setDraft("");
     submissionInFlight.current = false;
+    steeringInFlight.current = null;
     setSubmitting(false);
+    setSteeringRequestId(null);
     setLoading(true);
     setError("");
     try {
@@ -450,7 +454,9 @@ export default function ChatPage() {
       setDraft("");
       setLoading(false);
       submissionInFlight.current = false;
+      steeringInFlight.current = null;
       setSubmitting(false);
+      setSteeringRequestId(null);
       setError("");
     } else if (thread.getState().thread?.thread_id !== id) {
       void loadThread(id);
@@ -748,14 +754,14 @@ export default function ChatPage() {
     }
   }
 
-  /** 将等待区请求原地升级为 steer（202）。 */
+  /** 将等待区请求原地升级为 steer（202），仅锁定转向按钮而不禁用底部输入框。 */
   async function steerQueuedRequest(requestId: string) {
     const currentThread = thread.getState().thread;
-    if (!currentThread || submissionInFlight.current) return;
+    if (!currentThread || submissionInFlight.current || steeringInFlight.current !== null) return;
     const submittedThreadVersion = threadVersion.current;
     const activeExpected = operation.current;
-    submissionInFlight.current = true;
-    setSubmitting(true);
+    steeringInFlight.current = requestId;
+    setSteeringRequestId(requestId);
     setError("");
     try {
       await run.steerQueuedRequest(requestId);
@@ -792,8 +798,8 @@ export default function ChatPage() {
       }
     } finally {
       if (threadVersion.current === submittedThreadVersion) {
-        submissionInFlight.current = false;
-        setSubmitting(false);
+        steeringInFlight.current = null;
+        setSteeringRequestId(null);
       }
     }
   }
@@ -1065,6 +1071,7 @@ export default function ChatPage() {
                 canSteerActiveRun={canSteerActiveRun}
                 hasPendingInteraction={Boolean(pending)}
                 isSubmitting={submitting}
+                steeringRequestId={steeringRequestId}
                 isContinuing={runState.continuingQueue}
                 onSteer={(requestId) => void steerQueuedRequest(requestId)}
                 onContinue={() => void handleContinueQueue()}
@@ -1077,7 +1084,7 @@ export default function ChatPage() {
               attachments={attachmentState.attachments}
               uploading={attachmentState.uploadingCount}
               running={active}
-              canSteer={canSteerActiveRun && !hasPendingSteer && !pending}
+              canSteer={canSteerActiveRun && !hasPendingSteer && !steeringRequestId && !pending}
               disabled={inputDisabled}
               modelId={selectedModelId}
               models={models}

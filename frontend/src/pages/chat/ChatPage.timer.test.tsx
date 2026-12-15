@@ -954,7 +954,7 @@ it("resets Request SSE backoff after a stable connection", async () => {
   }
 });
 
-it("releases submitting state when Steer POST finishes after Request SSE run_created hands over", async () => {
+it("keeps the composer available when Steer POST finishes after Request SSE run_created hands over", async () => {
   const queuedItem = {
     request_id: "req-steer-race",
     dispatch_policy: "enqueue",
@@ -977,8 +977,8 @@ it("releases submitting state when Steer POST finishes after Request SSE run_cre
   await waitFor(() => expect(reqStreams).toHaveLength(1));
   fireEvent.click(await screen.findByRole("button", { name: "Steer" }));
   await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith(queuedItem.request_id));
-  expect(screen.getByLabelText("Message")).toHaveProperty("disabled", true);
-  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", true);
+  expect(screen.getByLabelText("Message")).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", false);
 
   mocks.getThreadDetail.mockResolvedValueOnce({
     ...detail("A"),
@@ -1190,4 +1190,56 @@ it("does not let a stale thread A steer or continue response clear thread B busy
     });
   });
   await waitFor(() => expect(streams).toHaveLength(1));
+});
+
+it("keeps composer input enabled while a queued Steer request is in flight", async () => {
+  const queuedItem = {
+    request_id: "req-steer-only",
+    dispatch_policy: "enqueue",
+    queue_seq: 1,
+    content: "Steer me",
+    created_at: start,
+  };
+  mocks.getThreadDetail.mockResolvedValueOnce({
+    ...detail("A"),
+    queued_requests: [queuedItem],
+  });
+  let finishSteer!: (value: unknown) => void;
+  mocks.steerQueued.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishSteer = resolve;
+    }),
+  );
+
+  renderChat();
+  const steerButton = await screen.findByRole("button", { name: "Steer" });
+  fireEvent.click(steerButton);
+  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith(queuedItem.request_id));
+
+  expect(steerButton).toHaveProperty("disabled", true);
+  fireEvent.click(steerButton);
+  expect(mocks.steerQueued).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Next prompt" } });
+  expect(screen.getByLabelText("Message")).toHaveProperty("disabled", false);
+  expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", false);
+
+  mocks.getQueueSnapshot.mockResolvedValueOnce(
+    makeSnapshot([{ ...queuedItem, dispatch_policy: "steer" }]),
+  );
+  await act(async () => {
+    finishSteer({
+      run_id: null,
+      thread_id: "A",
+      status: "queued",
+      dispatch_policy: "steer",
+      request_id: queuedItem.request_id,
+      queue_position: 1,
+      steering_run_id: "run-A",
+      stream_url: null,
+    });
+  });
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Steer" })).toBeNull());
+  expect(screen.getByLabelText("Message")).toHaveProperty("value", "Next prompt");
+  expect(screen.getByLabelText("Message")).toHaveProperty("disabled", false);
 });
