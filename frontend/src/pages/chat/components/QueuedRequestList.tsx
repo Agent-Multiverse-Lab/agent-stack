@@ -27,6 +27,7 @@ export interface QueuedRequestListProps {
   canSteerActiveRun?: boolean;
   hasPendingInteraction: boolean;
   isSubmitting: boolean;
+  steeringRequestId?: string | null;
   isContinuing?: boolean;
   onSteer: (requestId: string) => void;
   onContinue?: () => void;
@@ -43,6 +44,7 @@ export function QueuedRequestList({
   canSteerActiveRun = isActive,
   hasPendingInteraction,
   isSubmitting,
+  steeringRequestId = null,
   isContinuing = false,
   onSteer,
   onContinue,
@@ -178,7 +180,7 @@ export function QueuedRequestList({
                       type="button"
                       variant="ghost"
                       size="xs"
-                      disabled={isSubmitting}
+                      disabled={Boolean(steeringRequestId) || isSubmitting}
                       onClick={() => onSteer(item.request_id)}
                     >
                       <CornerDownRight
