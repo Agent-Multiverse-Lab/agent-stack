@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from backend.configs import config
 from backend.extensions.skills.package import MANIFEST, SLUG, SkillPackage
+from backend.extensions.skills.runtime import RuntimeSkill, SkillRuntime, builtin_skill
 from backend.workspace.paths import is_skill_view, skill_view_path, validate_identity, workspace_paths
 
 
@@ -34,10 +35,17 @@ def _locked(root: Path):
         yield
 
 
-def builtin_dirs(source: Path) -> dict[str, Path]:
+def builtin_catalog(uid: str, builtin_root: str | Path | None) -> dict[str, RuntimeSkill]:
+    _, source = workspace_paths(uid, "catalog", builtin_root)
+    if is_skill_view(source, uid):
+        raise ValueError("不能将 Skill 投影作为内置源")
     if not source.is_dir():
         return {}
-    return {p.name: p for p in source.iterdir() if not p.is_symlink() and (p / MANIFEST).is_file()}
+    return {
+        directory.name: skill
+        for directory in sorted(source.iterdir())
+        if (directory / MANIFEST).is_file() and (skill := builtin_skill(directory)) is not None
+    }
 
 
 def _copy_builtin(source: Path, target: Path):
@@ -59,15 +67,15 @@ def publish(
     uid: str,
     thread_id: str,
     agent_slug: str,
-    builtin_root: str | None,
-    versions: dict[str, tuple[str, str | None]],
+    builtin_root: str | Path | None,
+    versions: dict[str, tuple[RuntimeSkill, str | None]],
     packages: dict[str, tuple[str, dict[str, str]]],
-) -> str:
+    selected: list[str] | None,
+    preload: list[str] | None,
+) -> SkillRuntime:
     _, source = workspace_paths(uid, thread_id, builtin_root)
-    if is_skill_view(source, uid):
-        raise ValueError("不能将 Skill 投影作为内置源")
     _, root = workspace_paths(uid, thread_id, skill_view_path(uid, agent_slug))
-    builtins = builtin_dirs(source)
+    builtins = builtin_catalog(uid, source)
     managed = {name: info for name, info in versions.items() if name not in builtins}
     index = root.with_suffix(".json")
     with _locked(root), TemporaryDirectory(dir=root.parent) as tmp:
@@ -77,9 +85,10 @@ def publish(
             target = root / name
             staged = Path(tmp) / uuid4().hex
             if name in builtins:
-                _copy_builtin(builtins[name], staged)
+                _copy_builtin(source / name, staged)
             else:
-                revision, content_hash = managed[name]
+                skill, content_hash = managed[name]
+                revision = skill.revision
                 revisions[name] = revision
                 if previous.get(name) == revision and (target / MANIFEST).is_file():
                     continue
@@ -99,7 +108,8 @@ def publish(
         pending = Path(tmp) / "index.json"
         pending.write_text(json.dumps(revisions))
         pending.replace(index)
-    return str(root)
+        available = {**builtins, **{name: skill for name, (skill, _) in managed.items()}}
+        return SkillRuntime.prepare(root, available, selected, preload)
 
 
 def invalidate(slug: str, owner: str | None, retained_agents: set[str], allowed_uids: list[str] | None) -> None:

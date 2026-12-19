@@ -52,6 +52,8 @@ export interface AgentRunCreateRequest {
     type: "chat" | "resume"
     request_id?: string
     attachment_file_ids?: string[]
+    skills?: string[]
+    preload_skills?: string[]
     resume?: { answers: Record<string, string> }
   }
   image_content?: string | null
@@ -203,6 +205,7 @@ export const createAgentRun = (
   attachmentFileIds: string[],
   modelSpec?: string,
   dispatchPolicy: DispatchPolicy = "enqueue",
+  selection?: Pick<AgentRunCreateRequest["request_metadata"], "skills" | "preload_skills">,
 ) =>
   apiClient.apiPost<
     AgentRunCreateResponse | QueuedAgentRunResponse | RejectedAgentRunResponse,
@@ -218,6 +221,7 @@ export const createAgentRun = (
       request_metadata: {
         type: "chat",
         attachment_file_ids: attachmentFileIds,
+        ...selection,
       },
     },
     { requiresAuth: true }

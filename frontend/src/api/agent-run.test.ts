@@ -62,6 +62,16 @@ it("sends model_spec at top level and attachments in the chat request metadata w
   )
 })
 
+it("keeps the explicit skill selection in chat metadata", async () => {
+  const selection = { skills: ["report", "table"], preload_skills: ["report"] }
+  await createAgentRun("@skill:report", "leader", "thread-1", [], undefined, "steer", selection)
+  expect(apiClient.apiPost).toHaveBeenCalledWith(
+    "/api/agent/runs",
+    expect.objectContaining({ request_metadata: { type: "chat", attachment_file_ids: [], ...selection } }),
+    { requiresAuth: true },
+  )
+})
+
 it("uses the shared request for the resume endpoint", async () => {
   const request: AgentRunCreateRequest = {
     agent_id: "LeaderAgent",

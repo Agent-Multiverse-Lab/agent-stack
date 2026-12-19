@@ -29,6 +29,15 @@ class SkillPatch(BaseModel):
     files: dict[str, str | None] | None = Field(default=None, max_length=128)
 
 
+class BuiltinSkillSummary(BaseModel):
+    """仅用于 Agent 可用清单，内置目录没有安装记录。"""
+
+    slug: str
+    name: str
+    description: str
+    source_type: Literal["builtin"] = "builtin"
+
+
 class SkillSummary(BaseModel):
     slug: str
     name: str

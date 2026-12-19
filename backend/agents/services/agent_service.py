@@ -37,7 +37,7 @@ async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> Agen
         if model_spec
         else (defaults.provider_id, defaults.model)
     )
-    skills = await SkillService(db).list_skills(user, accessible=True, agent_slug=agent_id)
+    skills = await SkillService(db).list_agent_skills(user, record)
     values["skills"] = [skill.slug for skill in skills]
     values["skill_root"] = "/skill"
     return AgentContext(**values)

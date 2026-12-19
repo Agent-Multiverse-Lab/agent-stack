@@ -9,12 +9,13 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.entities.skill import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
+from backend.api.entities.skill import BuiltinSkillSummary, SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
 from backend.configs import config
-from backend.database.models import Skill, SkillInstallDraft, User
+from backend.database.models import Agent, Skill, SkillInstallDraft, User
 from backend.extensions.skills import projection as skill_projection
 from backend.extensions.skills.package import MAX_BYTES, SkillPackage
 from backend.extensions.skills.repository import SkillRepository
+from backend.extensions.skills.runtime import RuntimeSkill, SkillRuntime
 from backend.utils.auth import is_admin_user
 
 
@@ -96,6 +97,17 @@ class SkillService:
             _summary(row, user)
             for row in rows
             if (row.enabled and _can_read(row, str(user.uid))) or (not accessible and _can_manage(row, user))
+        ]
+
+    async def list_agent_skills(self, user: User, agent: Agent) -> list[BuiltinSkillSummary | SkillSummary]:
+        """与运行时使用相同的内置根和同名优先级。"""
+        builtins = await asyncio.to_thread(
+            skill_projection.builtin_catalog, str(user.uid), (agent.agent_config or {}).get("skill_root")
+        )
+        installed = await self.list_skills(user, accessible=True, agent_slug=str(agent.slug))
+        return [
+            *(BuiltinSkillSummary(slug=s.slug, name=s.slug, description=s.description) for s in builtins.values()),
+            *(s for s in installed if s.slug not in builtins),
         ]
 
     async def prepare(self, user: User, filename: str, data: bytes) -> SkillDraft:
@@ -231,15 +243,25 @@ class SkillService:
         await self.db.commit()
 
     async def prepare_for_run(
-        self, *, uid: str, thread_id: str, agent_slug: str, builtin_root: str | None = None
-    ) -> str:
+        self,
+        *,
+        uid: str,
+        thread_id: str,
+        agent_slug: str,
+        builtin_root: str | Path | None = None,
+        selected: list[str] | None = None,
+        preload: list[str] | None = None,
+    ) -> SkillRuntime:
         """在短事务中读取并发布，持有共享行锁直至文件操作完成。"""
         await self.repo.lock_view(uid, agent_slug)
         rows = await self.repo.list_for_user(uid, agent_slug=agent_slug, runtime=True)
         allowed = [row for row in rows if _can_read(row, uid) and agent_slug in {str(a.slug) for a in row.agents}]
         cached = await asyncio.to_thread(skill_projection.cached_revisions, uid, thread_id, agent_slug)
         packages = await self.repo.load_packages([s.id for s in allowed if cached.get(s.slug) != s.revision])
-        versions = {s.slug: (s.revision, s.content_hash) for s in allowed}
+        versions = {}
+        for row in allowed:
+            scope = "builtin" if row.source_type == "builtin" else "personal" if row.visibility == "private" else "shared"
+            versions[row.slug] = (RuntimeSkill(row.slug, row.description, scope, row.revision), row.content_hash)
         return await skill_projection.finish_io(
-            skill_projection.publish, uid, thread_id, agent_slug, builtin_root, versions, packages
+            skill_projection.publish, uid, thread_id, agent_slug, builtin_root, versions, packages, selected, preload
         )

@@ -102,7 +102,8 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
 
         async def refresh():
             async with self.sessions.begin() as db:
-                return await SkillService(db).prepare_for_run(uid="alice", thread_id="t", agent_slug="leader")
+                runtime = await SkillService(db).prepare_for_run(uid="alice", thread_id="t", agent_slug="leader")
+                return runtime.root
 
         views = await asyncio.gather(refresh(), refresh(), refresh())
         self.assertEqual(len(set(views)), 1)

@@ -60,6 +60,7 @@ vi.mock("@/pages/chat/components/AskUser", () => ({
     <Button onClick={() => submit({ database: "postgresql" })}>Answer question</Button>
   ),
 }));
+vi.mock("@/api/skill", () => ({ listAccessibleSkills: vi.fn().mockResolvedValue([{ slug: "report" }]) }));
 vi.mock("@/api/agent-run", () => ({
   IDLE_QUEUE_STATE: {
     status: "idle",
@@ -297,7 +298,7 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
 
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Drop me" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
-  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("Drop me", "LeaderAgent", "A", [], "model", "enqueue"));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("Drop me", "LeaderAgent", "A", [], "model", "enqueue", { skills: ["report"] }));
   expect(await screen.findByText("Drop me")).toBeTruthy();
   expect(streams).toHaveLength(1);
   expect(streams[0].signal.aborted).toBe(false);
@@ -416,7 +417,7 @@ it("finishes an in-flight enqueue submission when Request SSE hands over to anot
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Another request" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
   await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
-  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "LeaderAgent", "A", [], "model", "enqueue");
+  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "LeaderAgent", "A", [], "model", "enqueue", { skills: ["report"] });
 });
 
 it("does not let an old submission clear a new submission after switching away and back", async () => {

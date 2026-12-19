@@ -10,7 +10,6 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 
 from backend.agents.backends.composite_backend import (
-    ROUTE_SKILL,
     create_composite_backend,
     create_custom_filesystem_middleware,
 )
@@ -20,12 +19,12 @@ from backend.agents.buildin.leader.context import LeaderAgentContext
 from backend.agents.buildin.leader.prompt import TODO_MIDDLEWARE_SYSTEM_PROMPT, build_prompt
 from backend.agents.middlewares.memory_middleware import create_memory_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
+from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.summary_middleware import (
     create_summary_middleware_from_context,
 )
 from backend.extensions.mcp.service import get_mcp_tools
-from backend.extensions.skills.middleware import SkillsMiddleware
 from backend.extensions.tools.builtin.ask_user import ask_user
 from backend.extensions.tools.builtin.calculator import calculator
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
@@ -57,10 +56,7 @@ class LeaderAgent(BaseAgent):
                 backend=backend,
                 model=chat_model,
             ),
-            SkillsMiddleware(
-                backend=backend,
-                sources=[(ROUTE_SKILL, "Agent")],
-            ),
+            SkillMiddleware(),
             create_memory_middleware(),
             PatchToolCallsMiddleware(),
             ModelRetryMiddleware(max_retries=3, on_failure="continue"),

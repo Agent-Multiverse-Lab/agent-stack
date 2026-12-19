@@ -10,6 +10,7 @@ from .human_in_loop_middleawre import (
 from .memory_middleware import UserMemoryMiddleware, create_memory_middleware
 from .model_retry_middleware import create_model_retry_middleware
 from .sandbox_middleware import SandboxMiddleware, create_sandbox_middleware
+from .skill_middleware import SkillMiddleware
 from .summary_middleware import (
     S2CSummarizationMiddleware,
     create_summary_middleware,
@@ -25,6 +26,7 @@ __all__ = [
     "HumanInLoopMiddleware",
     "SandboxMiddleware",
     "S2CSummarizationMiddleware",
+    "SkillMiddleware",
     "TokenUsageMiddleware",
     "UserMemoryMiddleware",
     "create_attachment_middleware",

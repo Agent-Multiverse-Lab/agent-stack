@@ -1,12 +1,14 @@
 """个人、共享 Skill 使用相同的资源接口，确认安装时区分授权。"""
 
 import asyncio
+from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.entities.skill import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
+from backend.agents.repositories import AgentRepository
+from backend.api.entities.skill import BuiltinSkillSummary, SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
 from backend.database import get_db
 from backend.extensions.skills.package import MAX_BYTES
 from backend.extensions.skills.service import ExpiredDraft, SkillConflict, SkillService
@@ -43,8 +45,13 @@ async def list_skills(current_user: AuthenticatedUser, service: Service) -> list
 @router.get("/accessible")
 async def accessible_skills(
     current_user: AuthenticatedUser, service: Service, agent_slug: str | None = None
-) -> list[SkillSummary]:
-    return await service.list_skills(current_user, accessible=True, agent_slug=agent_slug)
+) -> Sequence[SkillSummary | BuiltinSkillSummary]:
+    if agent_slug is None:
+        return await service.list_skills(current_user, accessible=True)
+    agent = await AgentRepository(service.db).get_by_slug(agent_slug)
+    if agent is None or not agent.enabled:
+        return []
+    return await service.list_agent_skills(current_user, agent)
 
 
 @router.post("/import/prepare", status_code=201)

@@ -150,6 +150,11 @@ async def create_resume_agent_run(
     if not isinstance(parent_model_spec, str) or not parent_model_spec:
         raise ValueError("父 Run 缺少模型配置")
     run_metadata["model_spec"] = parent_model_spec
+    # 恢复只沿用父 Run 的选择，Worker 在新 Run 中重新解析授权。
+    for key in ("skills", "preload_skills"):
+        run_metadata.pop(key, None)
+        if key in parent_metadata:
+            run_metadata[key] = parent_metadata[key]
 
     resume_run = await TurnService(db).resume_turn(parent, request_id=request_id, run_metadata=run_metadata)
     await db.commit()

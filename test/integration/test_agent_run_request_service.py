@@ -10,6 +10,9 @@ from uuid import uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
+from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.agents.services import request_queue_service as agent_run_request_queue_service
+from backend.agents.services import request_service as agent_run_request_service
 from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.database.base import Base
 from backend.database.models import (
@@ -26,9 +29,7 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
 from backend.exception import AgentRunConflictError
-from backend.agents.services import request_queue_service as agent_run_request_queue_service, request_service as agent_run_request_service
 from backend.service import attachment_service
 
 
@@ -218,6 +219,17 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             int(self.db.scalar(select(func.count()).select_from(model)) or 0)
             for model in (AgentRunRequest, Message, AgentRun, MessageAttachment)
         )
+
+    async def test_skill_selection_survives_dispatch_without_entering_the_message(self):
+        run = await self._submit(request_metadata={
+            "type": "chat", "request_id": "skills", "skills": ["demo", "demo"], "preload_skills": ["demo"],
+        })
+        request = self.db.get(AgentRunRequest, "skills")
+        self.assertEqual(request.agent_request_config["skills"], ["demo"])
+        self.assertEqual(run.run_metadata["skills"], ["demo"])
+        self.assertEqual(run.run_metadata["preload_skills"], ["demo"])
+        message = self.db.get(Message, request.trigger_message_id)
+        self.assertFalse({"skills", "preload_skills"} & (message.msg_metadata or {}).keys())
 
     async def test_idle_direct_submission_persists_model_attachments_message_and_run(
         self,

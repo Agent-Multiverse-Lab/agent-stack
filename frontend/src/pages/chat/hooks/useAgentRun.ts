@@ -17,6 +17,8 @@ import type {
   QueueStateResponse,
   ThreadRunMetadataResponse,
 } from "@/api/agent-run";
+import { listAccessibleSkills } from "@/api/skill";
+import { parseMentionText } from "@/pages/chat/mentions";
 import type {
   QueuedRunRequestItem,
   ThreadDetailResponse,
@@ -134,6 +136,15 @@ export function useAgentRun() {
    */
   async function createRun(request: AgentRunCreateInput) {
     const expected = ++version.current;
+    // 发出时按本次会话绑定的 Agent 读取，避免切换会话后沿用旧清单。
+    // 清单查询失败时省略 skills，由 Worker 按当前权限解析，空清单则明确传 []。
+    const skills = await listAccessibleSkills(request.agentId, AbortSignal.timeout(3000))
+      .then((items) => items.map((item) => item.slug))
+      .catch(() => undefined);
+    const mentions = parseMentionText(request.query).flatMap((part) =>
+      part.kind === "mention" && part.type === "skill" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part.value)
+        && part.value.length <= 64 ? [part.value] : [],
+    );
     const run = await createAgentRun(
       request.query,
       request.agentId,
@@ -141,6 +152,10 @@ export function useAgentRun() {
       request.attachmentFileIds,
       request.modelSpec,
       request.dispatchPolicy,
+      {
+        ...(skills !== undefined ? { skills } : {}),
+        ...(mentions.length ? { preload_skills: [...new Set(mentions)] } : {}),
+      },
     );
     if (version.current === expected && run.run_id !== null) {
       update((previous) => ({

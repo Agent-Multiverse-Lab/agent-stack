@@ -52,7 +52,7 @@ class AgentRunCreateRequest(BaseModel):
     dispatch_policy: Literal["enqueue", "reject", "steer"] = "enqueue"
     request_metadata: dict[str, Any] = Field(
         default_factory=dict,
-        description="请求元数据：type（chat/resume）、request_id、attachment_file_ids、resume.answers",
+        description="请求元数据：type（chat/resume）、request_id、attachment_file_ids、skills 和 preload_skills（技能标识列表）、resume.answers",
     )
     image_content: str | None = Field(None, description="图像文件")
 

@@ -2,7 +2,7 @@
 
 from langchain.agents import create_agent
 
-from backend.agents.backends.composite_backend import ROUTE_SKILL, create_composite_backend, create_custom_filesystem_middleware
+from backend.agents.backends.composite_backend import create_composite_backend, create_custom_filesystem_middleware
 from backend.agents.base_agent import BaseAgent
 from backend.agents.buildin.subagents.subagent_context import SubAgentContext
 from backend.agents.middlewares.image_validation_middleware import (
@@ -11,8 +11,8 @@ from backend.agents.middlewares.image_validation_middleware import (
 )
 from backend.agents.middlewares.model_retry_middleware import create_model_retry_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
+from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
-from backend.extensions.skills.middleware import SkillsMiddleware
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
 from backend.extensions.tools.builtin.knowledge import knowledge_search, web_search
 from backend.model import load_chat_model
@@ -36,7 +36,7 @@ def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
     return [
         create_sandbox_middleware(),
         create_custom_filesystem_middleware(context=context, backend=backend),
-        SkillsMiddleware(backend=backend, sources=[(ROUTE_SKILL, "Agent")]),
+        SkillMiddleware(),
         create_image_validation_middleware(tool_names=mcp_tool_names),
         create_model_retry_middleware(),
     ]
