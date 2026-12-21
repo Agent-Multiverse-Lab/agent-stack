@@ -200,7 +200,7 @@ class KnowledgeFileRepository:
         """按命中文件读取最新发布信息，不使用会话缓存中的 ORM 对象。"""
         if not file_ids:
             return {}
-        columns = (KnowledgeFile.file_id, KnowledgeFile.index_generation, KnowledgeFile.original_file_name)
+        columns = (KnowledgeFile.file_id, KnowledgeFile.index_generation, KnowledgeFile.original_file_name, KnowledgeFile.markdown_revision)
         query = (
             select(*columns)
             .join(KnowledgeBase, KnowledgeBase.kb_id == KnowledgeFile.kb_id)

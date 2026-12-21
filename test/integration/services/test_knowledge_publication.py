@@ -34,6 +34,37 @@ TASKS = BASE + "/tasks"
 
 
 class PublicationTests(TaskCase):
+    async def test_settings_patch_preserves_new_fields_and_rejects_stale_writes(self):
+        path = BASE + "/settings"
+        current = (await self.client.get(path)).json()
+        self.assertEqual(current["settings"]["search_mode"], "vector")
+        payload = {
+            "name": "Knowledge",
+            "settings_revision": current["settings_revision"],
+            "settings": {"search_mode": "hybrid", "bm25_weight": 0.6, "required_terms": "采购"},
+        }
+        saved = await self.client.post(path, json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        legacy = await self.client.post(path, json={"name": "Knowledge", "settings": {"top_k": 3}})
+        settings = legacy.json()["settings"]
+        self.assertEqual((settings["top_k"], settings["bm25_weight"], settings["search_mode"]), (3, 0.6, "hybrid"))
+        self.assertEqual((await self.client.post(path, json=payload)).status_code, 409)
+        self.assertEqual((await self.client.post(BASE + "/search", json={"query": "test", "options": {"file_ids": ["foreign"]}})).status_code, 404)
+
+    async def test_model_selected_at_creation_is_locked_before_first_index(self):
+        with patch.object(knowledge, "get_enabled_model", AsyncMock(return_value=SimpleNamespace(model_ref="test:embed"))) as enabled:
+            response = await self.client.post("/knowledge/bases", json={"name": "Bound", "embedding_model_spec": "test:embed"})
+            self.assertEqual(response.status_code, 200, response.text)
+            enabled.assert_awaited_once()
+        path = f"/knowledge/bases/{response.json()['kb_id']}/settings"
+        settings = (await self.client.get(path)).json()
+        self.assertEqual(settings["embedding_model_spec"], "test:embed")
+        self.assertIs(settings["embedding_available"], False)
+        changed = await self.client.post(path, json={"name": "Bound", "settings": {"embedding_model_spec": "test:wrong"}})
+        self.assertEqual(changed.status_code, 422)
+        self.uid = "unrelated"
+        self.assertEqual((await self.client.get(path)).status_code, 404)
+
     async def test_concurrent_names_and_folder_removed_during_upload(self):
         first, second = await asyncio.gather(
             *[self.client.post("/knowledge/bases", json={"name": name}) for name in ("new", " new ")]
@@ -331,6 +362,7 @@ class PublicationTests(TaskCase):
             return await tools.knowledge_search.coroutine(query="hello", runtime=runtime, kb_id=kb_id)
 
         self.assertEqual(await call(), {"hits": ["ok"]})
+        self.assertIsNone(search.await_args.kwargs["limit"])
         self.assertIn("error", await call("foreign"))
         async with self.sessions.begin() as db:
             (await db.get(AgentSession, parent.id)).agent_session_metadata = {"knowledge_base_ids": []}

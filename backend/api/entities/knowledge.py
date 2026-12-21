@@ -1,9 +1,11 @@
 """知识库接口的请求与响应 Schema。"""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.api.entities.knowledge_workspace import RetrievalSettings
 
 
 class KnowledgeBaseCreateRequest(BaseModel):
@@ -11,6 +13,7 @@ class KnowledgeBaseCreateRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=255)
     description: str = ""
+    embedding_model_spec: str | None = Field(default=None, min_length=1, max_length=512)
 
 
 class KnowledgeBaseResponse(BaseModel):
@@ -78,6 +81,8 @@ class KnowledgeFileMarkdownResponse(BaseModel):
 
     file_id: str
     revision: int
+    generation: str | None = None
+    file_name: str | None = None
     markdown: str
 
 
@@ -89,6 +94,14 @@ class KnowledgeMarkdownUpdate(KnowledgeRevision):
     markdown: str = Field(min_length=1)
 
 
+class KnowledgeSource(BaseModel):
+    chunk_index: int | None = None
+    revision: int
+    generation: str
+    start_line: int | None = None
+    end_line: int | None = None
+
+
 class KnowledgeGraphNode(BaseModel):
     """知识图谱实体节点。"""
 
@@ -97,12 +110,15 @@ class KnowledgeGraphNode(BaseModel):
     type: str
     description: str
     file_id: str
+    source: KnowledgeSource | None = None
 
 
 class KnowledgeGraphEdge(BaseModel):
     """知识图谱关系边。"""
 
     relation_id: str
+    file_id: str | None = None
+    source: KnowledgeSource | None = None
     source_entity_id: str
     target_entity_id: str
     type: str
@@ -147,7 +163,12 @@ class KnowledgeChatRequest(BaseModel):
     """知识库问答请求。"""
 
     query: str = Field(min_length=1, max_length=2000)
-    limit: int = Field(default=8, ge=1, le=20)
+    limit: int | None = Field(default=None, ge=1, le=20)
+
+
+class KnowledgeHighlight(BaseModel):
+    text: str
+    matched: bool
 
 
 class KnowledgeCitation(BaseModel):
@@ -157,6 +178,7 @@ class KnowledgeCitation(BaseModel):
     file_name: str
     chunk_id: str
     excerpt: str
+    source: KnowledgeSource | None = None
 
 
 class KnowledgeChatResponse(BaseModel):
@@ -174,6 +196,7 @@ class KnowledgeFileChunk(BaseModel):
     chunk_index: int
     content: str
     metadata: dict[str, Any] = Field(default_factory=dict)
+    source: KnowledgeSource | None = None
 
 
 class KnowledgeFileChunksResponse(BaseModel):
@@ -184,12 +207,20 @@ class KnowledgeFileChunksResponse(BaseModel):
     has_more: bool
 
 
+class KnowledgeSearchOptions(RetrievalSettings):
+    """仅显式提交的字段覆盖库设置。空数组与未指定文件范围有不同语义。"""
+
+    model_config = ConfigDict(extra="forbid")
+    file_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
+
+
 class KnowledgeChunkSearchRequest(BaseModel):
     """知识库分块检索请求。"""
 
     query: str = Field(min_length=1, max_length=2000)
     limit: int | None = Field(default=None, ge=1, le=50)
     min_score: float | None = Field(default=None, ge=-1, le=1)
+    options: KnowledgeSearchOptions | None = None
 
 
 class KnowledgeChunkHit(BaseModel):
@@ -204,6 +235,9 @@ class KnowledgeChunkHit(BaseModel):
     rerank_score: float | None = None
     retrieval_rank: int | None = None
     rerank_rank: int | None = None
+    source: KnowledgeSource | None = None
+    score_type: Literal["cosine", "bm25", "hybrid"] = "cosine"
+    highlights: list[KnowledgeHighlight] = Field(default_factory=list)
 
 
 class KnowledgeChunkSearchResponse(BaseModel):

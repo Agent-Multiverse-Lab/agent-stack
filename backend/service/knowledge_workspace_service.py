@@ -10,8 +10,11 @@ from backend.database.repositories.knowledge_workspace_repository import (
     translate_name_conflict,
 )
 from backend.exception.knowledge_exception import KnowledgeConflict
+from backend.knowledge.factory import KnowledgeFactory
+from backend.knowledge.retrieval import validate_retrieval
 from backend.model import get_enabled_model
 from backend.service.task_service import guard_manual_operation
+from backend.utils import logger
 
 
 def folder_data(row):
@@ -21,26 +24,52 @@ def folder_data(row):
 async def get_settings(db, uid, kb_id):
     base = await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id)
     binding = await KnowledgeEmbeddingBindingRepository(db).get(uid=uid, kb_id=kb_id)
+    locked = binding.embedding_model_spec if binding else base.settings.get("_locked_model")
+    embedding_available = None
+    if locked:
+        try:
+            await get_enabled_model(db, locked, category="embedding")
+        except (ValueError, LookupError):
+            embedding_available = False
+        else:
+            embedding_available = True
+    capabilities = None
+    if binding:
+        try:
+            capabilities = await KnowledgeFactory.create("milvus").capabilities(binding.collection_name)
+        except Exception:
+            # 存储暂时离线时仍允许用户读取和修改配置。查询时另行强校验。
+            logger.warning("无法读取知识库集合能力 kb_id=%s", kb_id, exc_info=True)
     return {
         "kb_id": kb_id,
+        "settings_revision": base.settings.get("_revision", 0),
+        "capabilities": capabilities,
+        "embedding_available": embedding_available,
         "name": base.name,
         "description": base.description,
         "status": base.status,
         "settings": KnowledgeSettings.model_validate(base.settings).model_dump(),
-        "embedding_model_spec": binding.embedding_model_spec if binding else None,
+        "embedding_model_spec": locked,
     }
 
 
 async def update_settings(db, uid, kb_id, payload):
     base = await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id, lock=True)
     binding = await KnowledgeEmbeddingBindingRepository(db).get(uid=uid, kb_id=kb_id)
-    requested = payload.settings.embedding_model_spec
-    if binding and requested and requested != binding.embedding_model_spec:
-        raise ValueError("已建立索引的知识库不能更换 Embedding 模型")
-    if requested:
+    revision = base.settings.get("_revision", 0)
+    if payload.settings_revision is not None and payload.settings_revision != revision:
+        raise KnowledgeConflict("知识库配置已更新，请重新打开配置后再保存")
+    merged = {**base.settings, **payload.settings.model_dump(exclude_unset=True)}
+    settings = KnowledgeSettings.model_validate(merged)
+    validate_retrieval(settings)
+    locked = binding.embedding_model_spec if binding else base.settings.get("_locked_model")
+    requested = settings.embedding_model_spec
+    if locked and requested and requested != locked:
+        raise ValueError("已绑定的知识库不能更换 Embedding 模型")
+    if requested and not locked:
         await get_enabled_model(db, requested, category="embedding")
     base.name, base.description = payload.name, payload.description.strip()
-    base.settings = payload.settings.model_dump()
+    base.settings = {**merged, "embedding_model_spec": locked or requested, "_revision": revision + 1}
     async with translate_name_conflict(db):
         await db.commit()
     return await get_settings(db, uid, kb_id)

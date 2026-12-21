@@ -115,7 +115,7 @@ def split_blocks_fixed(
             block_start, block_end, block = spans[current_span]
             if block_start >= part_end:
                 break
-            if block_end > part_start:
+            if block_end > part_start and text[max(0, block_start - part_start) : block_end - part_start].strip():
                 covered_blocks.append(block)
             current_span += 1
 
@@ -127,6 +127,23 @@ def split_blocks_fixed(
         )
         part_start = part_end
     return parts
+
+
+def block_details(blocks: Sequence[DocumentBlock]) -> list[dict]:
+    # 物理行号已汇总到分块，逐行重复会超出 Milvus JSON 字段上限。
+    details = []
+    for block in blocks:
+        other = {key: value for key, value in block.metadata.items() if key not in {"start_line", "end_line"}}
+        if other:
+            details.append(other)
+    return details
+
+
+def line_span(blocks: Sequence[DocumentBlock]) -> dict[str, int]:
+    if not blocks:
+        return {}
+    first, last = blocks[0].metadata.get("start_line"), blocks[-1].metadata.get("end_line")
+    return {"start_line": first, "end_line": last} if first and last else {}
 
 
 def normalize_text(text: str) -> str:

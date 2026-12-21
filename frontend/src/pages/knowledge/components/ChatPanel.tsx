@@ -3,6 +3,7 @@ import { ArrowUp, ArrowUpRight, BookOpen, FileText, MessagesSquare } from "lucid
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
+import { SourceButton } from "./DocumentReader"
 import { chatWithKnowledgeBase } from "@/api/knowledge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -61,7 +62,7 @@ export function ChatPanel({ kbId }: { kbId: string }) {
                 <li key={index} className={`grid gap-3 ${message.role === "user" ? "justify-items-end" : ""}`}>
                   {message.role === "assistant" && <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><BookOpen className="size-4 text-primary" />{t("Knowledge Chat")}</div>}
                   {message.role === "user" ? <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-message px-4 py-3 text-sm leading-6 text-foreground">{message.content}</div> : <div className="chat-markdown min-w-0 text-sm leading-7 text-foreground"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div>}
-                  {message.citations && message.citations.length > 0 && <div className="mt-1 border-t border-border pt-3 text-xs text-muted-foreground"><div className="mb-3 font-medium text-foreground">{t("Citations")}</div><ol className="grid gap-2">{message.citations.map((citation, position) => <li key={`${citation.chunk_id}-${position}`} className="rounded-lg bg-muted/60 px-3 py-3"><div className="mb-1.5 flex items-center gap-2 font-medium text-foreground"><FileText className="size-3.5 shrink-0 text-primary" /><span className="min-w-0 truncate">[{position + 1}] {citation.file_name}</span></div><p className="leading-5">{citation.excerpt}</p></li>)}</ol></div>}
+                  {message.citations && message.citations.length > 0 && <div className="mt-1 border-t border-border pt-3 text-xs text-muted-foreground"><div className="mb-3 font-medium text-foreground">{t("Citations")}</div><ol className="grid gap-2">{message.citations.map((citation, position) => <li key={`${citation.chunk_id}-${position}`} className="rounded-lg bg-muted/60 px-3 py-3"><div className="mb-1.5 flex items-center gap-2 font-medium text-foreground"><FileText className="size-3.5 shrink-0 text-primary" /><span className="min-w-0 truncate">[{position + 1}] {citation.file_name}</span></div><p className="leading-5">{citation.excerpt}</p><SourceButton kbId={kbId} fileId={citation.file_id} source={citation.source} /></li>)}</ol></div>}
                 </li>
               ))}
             </ul>

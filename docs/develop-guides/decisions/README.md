@@ -4,6 +4,8 @@
 
 当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。
 
+知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)和[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)。后续方案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
+
 ## 生命周期目录
 
 按需在 `docs/develop-guides/decisions/` 下创建对应子目录（仅在存在记录时创建空目录以外的文件）：

@@ -55,6 +55,7 @@ async def create_knowledge_base(
             uid=current_user.uid,
             name=payload.name,
             description=payload.description,
+            embedding_model_spec=payload.embedding_model_spec,
         )
     )
     return KnowledgeBaseResponse(
@@ -310,6 +311,7 @@ async def search_knowledge_chunks(
             query=payload.query,
             limit=payload.limit,
             min_score=payload.min_score,
+            options=payload.options,
         )
     )
     return KnowledgeChunkSearchResponse(**result)

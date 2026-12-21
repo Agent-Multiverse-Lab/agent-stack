@@ -1,16 +1,19 @@
 import { Label } from "@/components/ui/label"
 import { useEffect, useMemo, useState } from "react"
-import { FileText, Search, Sparkles, X } from "lucide-react"
+import { ChevronDown, FileText, Search, Sparkles, X } from "lucide-react"
 
-import { getKnowledgeSettings, searchKnowledgeChunks } from "@/api/knowledge"
+import { getKnowledgeSettings, listKnowledgeFiles, searchKnowledgeChunks } from "@/api/knowledge"
+import { RetrievalControls } from "./RetrievalControls"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
-import type { KnowledgeChunkSearchResponse } from "@/api/knowledge"
+import type { KnowledgeChunkSearchResponse, KnowledgeConfiguration, KnowledgeFile, KnowledgeSearchOptions } from "@/api/knowledge"
 import { ChunkCard } from "@/pages/knowledge/components/ChunkCard"
 import { FileChunksDialog } from "@/pages/knowledge/components/FileChunksDialog"
 import { groupChunksByFile } from "@/pages/knowledge/lib/chunks"
@@ -21,18 +24,20 @@ const clampTopK = (value: string) => {
   return Math.min(50, Math.max(1, Math.round(parsed)))
 }
 
-export function SearchPanel({
-  kbId,
-  onOpenFile
-}: {
-  kbId: string
-  onOpenFile?: (fileId: string) => void
-}) {
+export function SearchPanel({ kbId }: { kbId: string }) {
+  const [config, setConfig] = useState<KnowledgeConfiguration>()
+  const [overrides, setOverrides] = useState<KnowledgeSearchOptions>({})
+  const [files, setFiles] = useState<KnowledgeFile[]>([])
+  const [fileIds, setFileIds] = useState<string[]>([])
+  const [reload, setReload] = useState(0)
+  const options = { ...config?.settings, ...overrides }
+  const isVector = !options.search_mode || options.search_mode === "vector"
   const { t } = useTranslation()
   const [draft, setDraft] = useState("")
   const [topK, setTopK] = useState("8")
   const [minScore, setMinScore] = useState("")
   const [response, setResponse] = useState<KnowledgeChunkSearchResponse | null>(null)
+  const [searchedLimit, setSearchedLimit] = useState(8)
   const [searchedQuery, setSearchedQuery] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
@@ -40,36 +45,40 @@ export function SearchPanel({
 
   useEffect(() => {
     let active = true
-    getKnowledgeSettings(kbId).then(value => {
-      if (active) { setTopK(String(value.settings.top_k)); setMinScore(value.settings.min_score === null ? "" : String(value.settings.min_score)) }
+    setError("")
+    Promise.all([getKnowledgeSettings(kbId), listKnowledgeFiles(kbId)]).then(([value, items]) => {
+      if (!active) return
+      setConfig(value)
+      setFiles(items.filter(file => ["indexed", "extracting", "extracted"].includes(file.status)))
+      setTopK(String(value.settings.top_k))
+      setMinScore(value.settings.min_score === null ? "" : String(value.settings.min_score))
     }).catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : "配置读取失败") })
     return () => { active = false }
-  }, [kbId])
+  }, [kbId, reload])
 
-  const visibleHits = useMemo(() => {
-    if (!response) return []
-    const threshold = minScore.trim() === "" ? null : Number(minScore)
-    return response.hits.filter((hit) => {
-      if (threshold === null || !Number.isFinite(threshold)) return true
-      return (hit.score ?? 0) >= threshold
-    })
-  }, [response, minScore])
-
-  const groups = useMemo(() => groupChunksByFile(visibleHits), [visibleHits])
+  const groups = useMemo(() => groupChunksByFile(response?.hits ?? []), [response])
   const fileCount = groups.length
 
   async function runSearch(event?: React.FormEvent) {
     event?.preventDefault()
     const query = draft.trim()
-    if (!query || loading) return
+    if (!query || loading || !config) return
     const limit = clampTopK(topK)
     setTopK(String(limit))
     setLoading(true)
+    setResponse(null)
     setError("")
     try {
-      const result = await searchKnowledgeChunks(kbId, query, limit, minScore === "" ? undefined : Number(minScore))
+      const payload = { ...overrides }
+      if (fileIds.length) payload.file_ids = fileIds
+      if (isVector && !minScore && config.settings.min_score !== null) payload.min_score = null
+      const threshold = isVector && minScore ? Number(minScore) : undefined
+      const result = Object.keys(payload).length
+        ? await searchKnowledgeChunks(kbId, query, limit, threshold, payload)
+        : await searchKnowledgeChunks(kbId, query, limit, threshold)
       setResponse(result)
       setSearchedQuery(query)
+      setSearchedLimit(limit)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t("Request failed"))
     } finally {
@@ -90,7 +99,7 @@ export function SearchPanel({
           <h2 className="text-sm font-medium">{t("Search chunks")}</h2>
           {response && (
             <Badge variant="secondary" className="rounded-md tabular-nums">
-              {visibleHits.length}
+              {response.hits.length}
             </Badge>
           )}
         </div>
@@ -124,11 +133,24 @@ export function SearchPanel({
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
-                  void runSearch()
+                  event.currentTarget.form?.requestSubmit()
                 }
               }}
             />
           </div>
+          <RetrievalControls value={options} capabilities={config?.capabilities}
+            onChange={patch => setOverrides(current => ({ ...current, ...patch }))} />
+          {files.length > 0 && <Collapsible className="text-xs">
+            <CollapsibleTrigger className="flex w-full items-center justify-between font-medium">检索范围 · {fileIds.length ? `已选 ${fileIds.length} 份` : "全部已入库文档"}<ChevronDown className="size-4" /></CollapsibleTrigger>
+            <CollapsibleContent>
+            <div className="mt-3 grid max-h-40 gap-2 overflow-auto">
+              {files.map(file => <Label key={file.file_id} className="flex min-w-0 items-center gap-2 text-xs">
+                <Checkbox checked={fileIds.includes(file.file_id)} onCheckedChange={checked =>
+                  setFileIds(ids => checked ? [...ids, file.file_id] : ids.filter(id => id !== file.file_id))} />
+                <span className="truncate" title={file.original_file_name}>{file.original_file_name}</span>
+              </Label>)}
+            </div>
+          </CollapsibleContent></Collapsible>}
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-2">
               <Label htmlFor="knowledge-search-topk" className="text-xs font-medium">
@@ -143,7 +165,7 @@ export function SearchPanel({
                 onChange={(event) => setTopK(event.target.value)}
               />
             </div>
-            <div className="grid gap-2">
+            {isVector && <div className="grid gap-2">
               <Label htmlFor="knowledge-search-minscore" className="text-xs font-medium">
                 {t("Minimum similarity")}
               </Label>
@@ -157,12 +179,14 @@ export function SearchPanel({
                 placeholder="—"
                 onChange={(event) => setMinScore(event.target.value)}
               />
-            </div>
+            </div>}
           </div>
-          <p className="text-[11px] leading-4 text-muted-foreground">
-            相似度阈值应用于服务端召回结果。
-          </p>
-          <Button type="submit" disabled={!draft.trim() || loading}>
+          <Label className="flex items-center gap-2 text-xs">
+            <Checkbox checked={options.rerank ?? false} onCheckedChange={v => setOverrides(current => ({ ...current, rerank: v === true }))} />
+            使用平台重排模型
+          </Label>
+          <p className="text-[11px] leading-4 text-muted-foreground">参数仅用于本次测试。问答仍使用已保存的知识库配置。</p>
+          <Button type="submit" disabled={!config || !draft.trim() || loading || (options.search_mode === "hybrid" && options.vector_weight === 0 && options.bm25_weight === 0)}>
             {loading ? <Spinner /> : <Search />}
             {loading ? t("Searching…") : t("Search collection")}
           </Button>
@@ -173,7 +197,9 @@ export function SearchPanel({
                 <dd className="text-right text-foreground">
                   {response.rerank?.applied
                     ? t("Reranked by {{model}}", { model: response.rerank.model_spec })
-                    : t("Vector search")}
+                    : response.hits[0]?.score_type === "hybrid" ? "混合检索"
+                    : response.hits[0]?.score_type === "bm25" ? "BM25"
+                    : response.hits[0]?.score_type === "cosine" ? "余弦相似度" : "—"}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -202,7 +228,7 @@ export function SearchPanel({
               <EmptyMedia><Search /></EmptyMedia>
               <EmptyTitle>{t("Search failed")}</EmptyTitle>
               <EmptyDescription role="alert">{error}</EmptyDescription>
-              <Button variant="outline" onClick={() => runSearch()}>{t("Retry")}</Button>
+              <Button variant="outline" onClick={() => config ? runSearch() : setReload(v => v + 1)}>{t("Retry")}</Button>
             </Empty>
           ) : !response ? (
             <Empty className="min-h-60">
@@ -212,7 +238,7 @@ export function SearchPanel({
                 {t("Enter a query to retrieve the most relevant indexed chunks.")}
               </EmptyDescription>
             </Empty>
-          ) : !visibleHits.length ? (
+          ) : !response.hits.length ? (
             <Empty className="min-h-60">
               <EmptyMedia><Search /></EmptyMedia>
               <EmptyTitle>{t("No matching chunks")}</EmptyTitle>
@@ -225,13 +251,13 @@ export function SearchPanel({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>
                   {t("{{chunks}} chunks from {{files}} files", {
-                    chunks: visibleHits.length,
+                    chunks: response.hits.length,
                     files: fileCount
                   })}
                   {searchedQuery ? ` · “${searchedQuery}”` : ""}
                 </span>
                 <span className="tabular-nums">
-                  {t("Top K")}: {response.hits.length}
+                  {t("Top K")}: {searchedLimit}
                 </span>
               </div>
               {groups.map((group) => (
@@ -247,11 +273,6 @@ export function SearchPanel({
                       </Badge>
                     </div>
                     <div className="flex items-center gap-1">
-                      {onOpenFile && group.fileId && (
-                        <Button variant="ghost" size="sm" onClick={() => onOpenFile(group.fileId)}>
-                          {t("View document")}
-                        </Button>
-                      )}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -263,7 +284,7 @@ export function SearchPanel({
                   </header>
                   <div className="grid gap-2.5 p-3">
                     {group.chunks.map((chunk, index) => (
-                      <ChunkCard key={chunk.chunk_id || `${group.key}-${index}`} chunk={chunk} position={index + 1} showSource={false} />
+                      <ChunkCard kbId={kbId} fileId={group.fileId} key={chunk.chunk_id || `${group.key}-${index}`} chunk={chunk} position={response.hits.indexOf(chunk) + 1} showSource={false} />
                     ))}
                   </div>
                 </section>

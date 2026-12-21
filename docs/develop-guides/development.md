@@ -33,6 +33,9 @@ uv run --no-sync python -m backend.worker.task_worker
 - 上传到 `POST /api/knowledge/bases/{kb_id}/files` 后保存响应的 `task_id`。表单传入 `auto_parse=false` 可只保存原文件。默认解析完成后需要显式确认入库。
 - 以下路径相对 `/api/knowledge/bases/{kb_id}`。向 `files/{file_id}/parse`、`files/{file_id}/index` 或 `files/{file_id}/extract` 提交 POST 请求时，返回 202 和任务详情。向 `tasks/pending/parse` 或 `tasks/pending/index` 提交 POST 请求可处理登记时未被占用的待办。具体复用条件见[任务与发布边界](decisions/implemented/2026-12-14-knowledge-publication.md)。
 - 从 `GET files/{file_id}/markdown` 取得 `revision`。编辑时向同一路径 PUT 提交 `markdown` 和 `expected_revision`。从原文件重新生成时向 `POST files/{file_id}/reparse` 提交 `expected_revision`。仅允许状态为 `parsed` 或 `indexed` 且无活动任务的文件。收到 409 后重新读取文档和任务状态。成功后需重新入库。
+- 从 `GET /settings` 读取集合能力、模型和 `settings_revision`。保存时带回同名修订，409 表示需要重新读取配置。新集合启用文本匹配。旧集合缺少相应索引时，改用支持的条件或另行迁移集合。查询不会触发迁移。
+- 向 `POST /search` 提交 `{"query":"GX-17","limit":8,"options":{"search_mode":"hybrid","required_terms":"采购","excluded_terms":"草案","rerank":false}}` 可单次测试混合检索。向量和 BM25 默认权重分别为 0.7 和 0.3。切换为 `keyword` 可跳过查询嵌入。测试选项不写入库配置。
+- 已发布旧分块缺少行号时，引用可打开文件。新分块在入库时记录行号，正文修订或代次变化后请重新检索。抽取图谱会对每个分块调用模型，长文件请先核对配额和任务超时。详见[检索与引用规则](decisions/implemented/2026-12-21-knowledge-retrieval.md)。
 - 使用内置 `knowledge_search` 时，在 `POST /api/chat/thread` 或 `PATCH /api/chat/thread/{thread_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
@@ -42,7 +45,7 @@ uv run --no-sync python -m backend.worker.task_worker
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
 
 ```bash
-uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge_storage.py test/test_knowledge_workspace.py
+uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge* test/unit/test_chunker* test/integration/test_knowledge_workspace.py
 ```
 
 ## Sandbox Service

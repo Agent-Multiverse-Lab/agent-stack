@@ -10,6 +10,7 @@ import type { SimulationNodeDatum } from "d3-force"
 import { select } from "d3-selection"
 import { zoom } from "d3-zoom"
 import { Network, Search, X } from "lucide-react"
+import { SourceButton } from "./DocumentReader"
 import { getKnowledgeGraph, searchKnowledgeEntities } from "@/api/knowledge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -38,6 +39,7 @@ export function GraphPanel({ kbId }: { kbId: string }) {
   const [searchError, setSearchError] = useState("")
   const [hasSearched, setHasSearched] = useState(false)
   const [size, setSize] = useState(DEFAULT_SIZE)
+  const [hops, setHops] = useState(2)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matchedIds, setMatchedIds] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState("")
@@ -148,13 +150,28 @@ export function GraphPanel({ kbId }: { kbId: string }) {
   const focus = useMemo(() => {
     if (!selectedId) return null
     const ids = new Set<string>([selectedId])
-    for (const neighbor of adjacency.get(selectedId) ?? []) ids.add(neighbor)
+    let frontier = [selectedId]
+    for (let step = 0; step < hops; step++) {
+      const next: string[] = []
+      for (const id of frontier) {
+        for (const neighbor of adjacency.get(id) ?? []) {
+          if (!ids.has(neighbor)) {
+            ids.add(neighbor)
+            next.push(neighbor)
+          }
+        }
+      }
+      frontier = next
+    }
     return ids
-  }, [selectedId, adjacency])
+  }, [selectedId, adjacency, hops])
 
   const selectedNode = graph?.nodes.find(
     (node) => node.entity_id === selectedId
   )
+
+  const nodesById = useMemo(() => new Map(graph?.nodes.map(node => [node.entity_id, node])), [graph])
+  const connections = graph?.edges.filter(edge => edge.source_entity_id === selectedId || edge.target_entity_id === selectedId) ?? []
 
   async function handleSearch() {
     const text = query.trim()
@@ -339,7 +356,9 @@ export function GraphPanel({ kbId }: { kbId: string }) {
                     <text
                       x={position.x + 15}
                       y={position.y + 4}
-                      className="fill-foreground text-[11px]"
+                      className="fill-foreground stroke-background text-[11px]"
+                      strokeWidth={4}
+                      paintOrder="stroke"
                     >
                       {node.name}
                     </text>
@@ -378,12 +397,21 @@ export function GraphPanel({ kbId }: { kbId: string }) {
             </p>
           )}
           <div className="mt-4 grid gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-            <div>
-              {t("Relations")}: {adjacency.get(selectedNode.entity_id)?.size ?? 0}
+            {selectedNode.file_id && <SourceButton kbId={kbId} fileId={selectedNode.file_id} source={selectedNode.source} label={t("Source file")} />}
+            <div className="my-2 flex items-center gap-1">
+              <span className="mr-auto">高亮范围</span>
+              {[1, 2, 3].map(n => <Button key={n} size="sm" aria-pressed={n === hops} variant={n === hops ? "secondary" : "ghost"} onClick={() => setHops(n)}>{n} 跳</Button>)}
             </div>
-            <div className="truncate" title={selectedNode.file_id}>
-              {t("Source file")}: {selectedNode.file_id}
-            </div>
+            <p className="font-medium text-foreground">{t("Relations")} · {connections.length}</p>
+            {connections.map(edge => {
+              const outgoing = edge.source_entity_id === selectedId
+              const peer = nodesById.get(outgoing ? edge.target_entity_id : edge.source_entity_id)
+              return <div key={edge.relation_id} className="grid gap-1 border-t py-2">
+                <span>{outgoing ? "→" : "←"} {edge.type}</span>
+                {peer && <Button variant="ghost" size="sm" className="h-auto justify-start whitespace-normal break-all text-foreground" onClick={() => setSelectedId(peer.entity_id)}>{peer.name}</Button>}
+                {edge.file_id && <SourceButton kbId={kbId} fileId={edge.file_id} source={edge.source} label="关系出处" />}
+              </div>
+            })}
           </div>
         </aside>
       )}

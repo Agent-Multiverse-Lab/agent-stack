@@ -5,7 +5,9 @@ from typing import Any
 
 from backend.knowledge.flow.chunker.common import (
     DEFAULT_CHUNK_TOKEN_SIZE,
+    block_details,
     build_pdf_json_blocks,
+    line_span,
     normalize_text,
     split_blocks_fixed,
     validate_chunk_token_size,
@@ -54,7 +56,7 @@ class TokenChunker:
                     text_blocks,
                     self.chunk_token_size,
                 )
-                if part.text
+                if part.text.strip()
             )
             text_blocks.clear()
 
@@ -86,7 +88,7 @@ def _text_metadata(
     document: ParsedDocument,
     blocks: tuple[DocumentBlock, ...],
 ) -> dict[str, Any]:
-    metadata = dict(document.metadata)
+    metadata = {**document.metadata, **line_span(blocks)}
     headings = [
         {
             "text": normalize_text(block.text),
@@ -99,7 +101,7 @@ def _text_metadata(
     if headings:
         metadata["headings"] = headings
 
-    block_metadata = [dict(block.metadata) for block in blocks if block.metadata]
+    block_metadata = block_details(blocks)
     if block_metadata:
         metadata["block_metadata"] = block_metadata
     return metadata

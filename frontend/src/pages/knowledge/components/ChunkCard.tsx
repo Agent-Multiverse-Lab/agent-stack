@@ -1,11 +1,13 @@
 import { useState } from "react"
 import { FileText, Sparkles } from "lucide-react"
 
+import type { KnowledgeChunkHit } from "@/api/knowledge"
+import { SourceButton } from "./DocumentReader"
 import { Button } from "@/components/ui/button"
 import { useTranslation } from "@/i18n"
 import { formatScore } from "@/pages/knowledge/lib/format"
 
-export interface ChunkCardChunk {
+export interface ChunkCardChunk extends Pick<KnowledgeChunkHit, "source" | "score_type" | "highlights"> {
   chunk_id?: string
   chunk_index: number
   content: string
@@ -17,10 +19,14 @@ export interface ChunkCardChunk {
 export function ChunkCard({
   chunk,
   position,
+  kbId,
+  fileId,
   showSource = false
 }: {
   chunk: ChunkCardChunk
   position: number
+  kbId: string
+  fileId: string
   showSource?: boolean
 }) {
   const { t } = useTranslation()
@@ -48,7 +54,7 @@ export function ChunkCard({
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
           {typeof chunk.score === "number" && (
             <span>
-              {t("Similarity")}{" "}
+              {chunk.score_type === "bm25" ? "BM25" : chunk.score_type === "hybrid" ? "混合分" : chunk.score_type === "fusion" ? "融合分" : t("Similarity")}{" "}
               <b className="font-medium text-foreground tabular-nums">
                 {formatScore(chunk.score)}
               </b>
@@ -69,8 +75,14 @@ export function ChunkCard({
         <p
           className={`break-words whitespace-pre-wrap text-[13px] leading-6 ${collapsible && !expanded ? "line-clamp-6" : ""}`}
         >
-          {content || t("No chunk content")}
+          {chunk.highlights?.length && chunk.highlights.map(part => part.text).join("") === content
+            ? chunk.highlights.map((part, i) => part.matched
+              ? <mark key={i} className="bg-selection font-medium text-selection-foreground">{part.text}</mark>
+              : part.text)
+            : content || t("No chunk content")}
         </p>
+        <div className="mt-2 flex items-center justify-between">
+        <SourceButton kbId={kbId} fileId={fileId} source={chunk.source} />
         {collapsible && (
           <Button
             type="button"
@@ -83,6 +95,7 @@ export function ChunkCard({
             {expanded ? t("Collapse chunk") : t("Expand full chunk")}
           </Button>
         )}
+        </div>
       </div>
     </article>
   )

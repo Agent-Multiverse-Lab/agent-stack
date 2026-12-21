@@ -56,7 +56,7 @@ class FakeKnowledge:
     def __init__(self) -> None:
         self.search_vector = None
 
-    async def search(self, *, collection_name, vector, limit):
+    async def search(self, *, collection_name, vector, limit, **params):
         """记录查询向量。"""
         self.search_vector = vector
         return [{"id": "file:0", "entity": {"file_id": "file", "chunk_index": 0, "chunk_id": "file:0"}}]
@@ -78,7 +78,7 @@ class KnowledgeEmbeddingBindingTest(unittest.IsolatedAsyncioTestCase):
         bindings = FakeBindingRepository(session)
         bindings.binding = binding
         files = AsyncMock()
-        files.published.return_value = {"file": SimpleNamespace(file_id="file", index_generation=None, original_file_name="legacy.txt")}
+        files.published.return_value = {"file": SimpleNamespace(file_id="file", index_generation=None, markdown_revision=0, original_file_name="legacy.txt")}
 
         with (
             patch.object(knowledge_service, "KnowledgeFileRepository", return_value=files),

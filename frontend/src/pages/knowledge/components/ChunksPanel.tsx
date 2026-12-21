@@ -13,7 +13,7 @@ import { formatFileSize } from "@/pages/knowledge/lib/format"
 
 const PAGE_SIZE = 20
 const PROCESSING: KnowledgeFileStatus[] = ["parsing", "indexing", "extracting"]
-const INDEXED: KnowledgeFileStatus[] = ["indexed", "extracted"]
+const INDEXED: KnowledgeFileStatus[] = ["indexed", "extracting", "extracted"]
 
 function statusLabel(status: KnowledgeFileStatus) {
   return status.charAt(0).toUpperCase() + status.slice(1)
@@ -199,7 +199,7 @@ export function ChunksPanel({ kbId }: { kbId: string }) {
                   </Badge>
                 </header>
                 {chunks.map((chunk, index) => (
-                  <ChunkCard key={chunk.chunk_id || `${chunk.chunk_index}-${index}`} chunk={chunk} position={index + 1} />
+                  <ChunkCard kbId={kbId} fileId={selected.file_id} key={chunk.chunk_id || `${chunk.chunk_index}-${index}`} chunk={chunk} position={index + 1} />
                 ))}
                 {hasMore && (
                   <Button variant="outline" className="mx-auto" disabled={loadingMore} onClick={loadMore}>

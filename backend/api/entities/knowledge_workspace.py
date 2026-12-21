@@ -7,7 +7,19 @@ from pydantic import BaseModel, Field, StringConstraints
 EntryName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255, pattern=r'^[^/\\]+$')]
 
 
-class KnowledgeSettings(BaseModel):
+class RetrievalSettings(BaseModel):
+    search_mode: Literal["vector", "keyword", "hybrid"] = "vector"
+    vector_weight: float = Field(default=0.7, ge=0, le=1)
+    bm25_weight: float = Field(default=0.3, ge=0, le=1)
+    required_terms: str = Field(default="", max_length=500)
+    excluded_terms: str = Field(default="", max_length=500)
+    exact_phrase: str = Field(default="", max_length=500)
+    highlight_results: bool = True
+    rerank: bool = True
+    min_score: float | None = Field(default=None, ge=-1, le=1)
+
+
+class KnowledgeSettings(RetrievalSettings):
     chunker: Literal['title', 'token'] = 'title'
     title_method: Literal['hierarchy', 'group'] = 'hierarchy'
     target_level: int = Field(default=3, ge=1, le=6)
@@ -15,11 +27,10 @@ class KnowledgeSettings(BaseModel):
     embedding_model_spec: str | None = None
     top_k: int = Field(default=8, ge=1, le=50)
     candidate_limit: int = Field(default=50, ge=1, le=100)
-    min_score: float | None = Field(default=None, ge=-1, le=1)
-    rerank: bool = True
 
 
 class KnowledgeBaseUpdate(BaseModel):
+    settings_revision: int | None = Field(default=None, ge=0)
     name: EntryName
     description: str = Field(default='', max_length=10000)
     settings: KnowledgeSettings

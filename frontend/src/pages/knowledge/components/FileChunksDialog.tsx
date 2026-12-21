@@ -125,6 +125,8 @@ export function FileChunksDialog({
               {chunks.map((chunk, index) => (
                 <ChunkCard
                   key={chunk.chunk_id || `${chunk.chunk_index}-${index}`}
+                  kbId={kbId}
+                  fileId={fileId!}
                   chunk={chunk}
                   position={index + 1}
                 />

@@ -38,7 +38,7 @@ async def knowledge_search(
     query: str,
     runtime: ToolRuntime,
     kb_id: str | None = None,
-    limit: int = 8,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     context = runtime.context
     try:

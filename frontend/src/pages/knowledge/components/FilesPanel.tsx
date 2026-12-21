@@ -4,15 +4,15 @@ import { useEffect, useRef, useState } from "react"
 import { ArrowUpRight, Check, Download, FileText, Filter, FolderUp, MoreHorizontal, Pencil, Rows3, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
 import { toast } from "sonner"
 
-import { deleteKnowledgeFile, downloadKnowledgeFile, getKnowledgeFileMarkdown, listKnowledgeFiles, listKnowledgeTasks, saveKnowledgeFolder, startKnowledgeTask, updateKnowledgeFile, uploadKnowledgeFile } from "@/api/knowledge"
-import { FileContentViewer } from "@/components/common/file-content-viewer"
+import { deleteKnowledgeFile, downloadKnowledgeFile, getKnowledgeSettings, processPendingFiles, listKnowledgeFiles, listKnowledgeTasks, saveKnowledgeFolder, startKnowledgeTask, updateKnowledgeFile, uploadKnowledgeFile } from "@/api/knowledge"
+import { DocumentReader } from "./DocumentReader"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ALL_KNOWLEDGE_FILES, FolderSelect, KnowledgeFolderSidebar } from "./KnowledgeFolderSidebar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Empty, EmptyDescription, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -20,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTranslation } from "@/i18n"
 import { FileChunksDialog } from "@/pages/knowledge/components/FileChunksDialog"
 import { formatDateTime, formatFileSize } from "@/pages/knowledge/lib/format"
-import type { KnowledgeFile, KnowledgeFileStatus, KnowledgeFolder, KnowledgeOperation } from "@/api/knowledge"
+import type { KnowledgeFile, KnowledgeFileStatus, KnowledgeFolder, KnowledgeOperation, KnowledgeTask } from "@/api/knowledge"
 
 const supported = new Set(["pdf", "doc", "docx", "txt", "md", "markdown", "csv", "xlsx", "pptx", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "html", "htm"])
 const acceptedFiles = Array.from(supported, extension => `.${extension}`).join(",")
@@ -29,7 +29,7 @@ const canParse = (file: KnowledgeFile) => file.status === "uploaded" || file.sta
 const canExtract = (file: KnowledgeFile) => file.status === "indexed" || file.status === "extracted"
 
 
-export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileId?: string | null }) {
+export function FilesPanel({ kbId }: { kbId: string }) {
   const { t } = useTranslation()
   const [files, setFiles] = useState<KnowledgeFile[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -41,10 +41,6 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
   const [busyId, setBusyId] = useState<string | null>(null)
   const [busyStatus, setBusyStatus] = useState<KnowledgeFileStatus | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [markdown, setMarkdown] = useState("")
-  const [previewLoading, setPreviewLoading] = useState(false)
-  const [previewError, setPreviewError] = useState("")
-  const [previewReload, setPreviewReload] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState<KnowledgeFile | null>(null)
   const [chunksFile, setChunksFile] = useState<KnowledgeFile | null>(null)
   const [statusFilter, setStatusFilter] = useState("all")
@@ -52,7 +48,13 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
   const [folderId, setFolderId] = useState<string | null>(ALL_KNOWLEDGE_FILES)
   const [folders, setFolders] = useState<KnowledgeFolder[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [tasks, setTasks] = useState<KnowledgeTask[]>([])
+  const [modelUnavailable, setModelUnavailable] = useState(false)
   const [taskPending, setTaskPending] = useState(false)
+  function updateTasks(items: KnowledgeTask[]) {
+    setTasks(items)
+    setTaskPending(items.some(task => ["pending", "running"].includes(task.status)))
+  }
   const [editFile, setEditFile] = useState<{ file: KnowledgeFile; name: string; folder: string | null } | null>(null)
   const [bulkDelete, setBulkDelete] = useState(false)
   const [metadataBusy, setMetadataBusy] = useState(false)
@@ -62,13 +64,23 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
 
   useEffect(() => {
     let active = true
+    getKnowledgeSettings(kbId).then(settings => {
+      if (active) setModelUnavailable(settings.embedding_available === false)
+    }).catch(() => {
+      // 模型状态查询失败时，文件列表和阅读器仍可独立使用。
+    })
+    return () => { active = false }
+  }, [kbId])
+
+  useEffect(() => {
+    let active = true
     setLoading(true)
     setError("")
     Promise.all([listKnowledgeFiles(kbId), listKnowledgeTasks(kbId)])
       .then(([items, tasks]) => {
         if (!active) return
         setFiles(items)
-        setTaskPending(tasks.some(task => ["pending", "running"].includes(task.status)))
+        updateTasks(tasks)
         setSelectedId((current) => items.some((file) => file.file_id === current) ? current : items[0]?.file_id ?? null)
       })
       .catch((caught: unknown) => { if (active) setError(caught instanceof Error ? caught.message : t("Request failed")) })
@@ -86,7 +98,7 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
       inFlight = true
       try {
         const [items, tasks] = await Promise.all([listKnowledgeFiles(kbId), listKnowledgeTasks(kbId)])
-        if (active) { setFiles(items); setTaskPending(tasks.some(task => ["pending", "running"].includes(task.status))); setError("") }
+        if (active) { setFiles(items); updateTasks(tasks); setError("") }
       } catch (caught) {
         if (active) setError(caught instanceof Error ? caught.message : t("Request failed"))
       } finally { inFlight = false }
@@ -94,27 +106,18 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
     return () => { active = false; window.clearInterval(timer) }
   }, [hasProcessing, kbId, t])
 
-  useEffect(() => {
-    if (initialFileId && files.some((file) => file.file_id === initialFileId)) {
-      setSelectedId(initialFileId)
-      setPreviewOpen(true)
-    }
-  }, [initialFileId, files])
-
   const selectedFile = files.find((file) => file.file_id === selectedId) ?? null
-  useEffect(() => {
-    let active = true
-    setMarkdown("")
-    setPreviewError("")
-    setPreviewLoading(false)
-    if (!selectedFile?.markdown_object_name) return
-    setPreviewLoading(true)
-    getKnowledgeFileMarkdown(kbId, selectedFile.file_id)
-      .then((result) => { if (active) setMarkdown(result.markdown) })
-      .catch((caught: unknown) => { if (active) setPreviewError(caught instanceof Error ? caught.message : t("Request failed")) })
-      .finally(() => { if (active) setPreviewLoading(false) })
-    return () => { active = false }
-  }, [kbId, selectedFile?.file_id, selectedFile?.markdown_object_name, selectedFile?.status, previewReload, t])
+
+  async function processPending(operation: "parse" | "index") {
+    if (metadataBusy) return
+    setMetadataBusy(true)
+    try {
+      await processPendingFiles(kbId, operation)
+      setTaskPending(true)
+      toast.success("已提交全库待办，可在任务页查看进度")
+    } catch (e) { toast.error(e instanceof Error ? e.message : "提交失败") }
+    finally { setMetadataBusy(false) }
+  }
 
   async function refresh() {
     try {
@@ -211,26 +214,43 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
   const statusMatches = (file: KnowledgeFile) => {
     if (statusFilter === "all") return true
     if (statusFilter === "processing") return PROCESSING.includes(file.status)
-    if (statusFilter === "indexed") return ["indexed", "extracted"].includes(file.status)
+    if (statusFilter === "indexed") return ["indexed", "extracting", "extracted"].includes(file.status)
+    if (statusFilter === "graph_failed") return graphFailure(file)
     return file.status === statusFilter
   }
+  const lastOperations = new Map<string, KnowledgeTask["operation"]>()
+  for (const task of tasks) {
+    for (const result of task.results) {
+      if (result.file_id && !lastOperations.has(result.file_id)) lastOperations.set(result.file_id, task.operation)
+    }
+  }
+  const graphFailure = (file: KnowledgeFile) =>
+    file.status === "indexed" && !!file.error_message && lastOperations.get(file.file_id) !== "parse"
+
   const visibleFiles = files.filter((file) => (folderId === ALL_KNOWLEDGE_FILES || (file.folder_id ?? null) === folderId) && file.original_file_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) && statusMatches(file))
+  const isReading = previewOpen && !!selectedFile
   const indexedCount = files.filter((file) => ["indexed", "extracting", "extracted"].includes(file.status)).length
+
+  const pendingIndex = files.filter(file => file.status === "parsed").length
+  const pendingParse = files.filter(canParse).length
+  const graphFailed = files.filter(graphFailure).length
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-(--page-padding) py-2.5">
-        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-(--page-padding) py-2.5">
+        <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <Button variant={statusFilter === "all" ? "secondary" : "ghost"} size="sm" onClick={() => { setStatusFilter("all"); setFolderId(ALL_KNOWLEDGE_FILES); setQuery("") }}>
             <span className="font-medium text-foreground">{t("All documents")}</span>
             {!loading && <Badge variant="secondary" className="rounded-md tabular-nums">{files.length}</Badge>}
-          </div>
-          <span aria-hidden="true" className="text-border">|</span>
-          <span>{t("{{count}} indexed", { count: indexedCount })}</span>
+          </Button>
+          <Button variant={statusFilter === "indexed" ? "secondary" : "ghost"} size="sm" onClick={() => setStatusFilter(statusFilter === "indexed" ? "all" : "indexed")}>{t("{{count}} indexed", { count: indexedCount })}</Button>
+          {([["parsed", "待入库", pendingIndex], ["failed", "解析失败", files.filter(file => file.status === "failed").length], ["graph_failed", "图谱失败", graphFailed]] as const).map(([key, label, count]) =>
+            count > 0 && <Button key={key} size="sm" variant={statusFilter === key ? "secondary" : "ghost"} onClick={() => setStatusFilter(statusFilter === key ? "all" : key)}>{label} {count}</Button>
+          )}
           <span aria-hidden="true" className="text-border">|</span>
           <span>{t("Size")}: {formatFileSize(files.reduce((sum, file) => sum + file.file_size, 0))}</span>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger
               render={<Button variant={statusFilter === "all" ? "ghost" : "secondary"} size="icon" />}
@@ -256,7 +276,7 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          <div role="search" className="relative w-48 xl:w-56">
+          <div role="search" className="relative w-40 xl:w-48">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={query}
@@ -277,6 +297,8 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
               </Button>
             )}
           </div>
+          {pendingParse > 0 && <Button variant="outline" size="sm" disabled={metadataBusy} onClick={() => processPending("parse")}>批量解析待办</Button>}
+          {pendingIndex > 0 && <Button variant="outline" size="sm" disabled={metadataBusy || modelUnavailable} onClick={() => processPending("index")}>全库待入库</Button>}
           <Button
             className="h-8 gap-1.5"
             onClick={() => fileInput.current?.click()}
@@ -301,7 +323,12 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
           />
         </div>
       </div>
-      {selectedIds.length > 0 && <div className="flex items-center gap-2 border-b border-border px-(--page-padding) py-2"><span className="mr-2 text-xs">已选择 {selectedIds.length} 个文件</span>{([['parse', '批量解析'], ['index', '批量索引'], ['extract', '批量抽取']] as const).map(([operation, label]) => <Button key={operation} variant="outline" size="sm" disabled={metadataBusy} onClick={() => runBatch(operation)}>{label}</Button>)}<Button variant="destructive" size="sm" disabled={metadataBusy} onClick={() => setBulkDelete(true)}>批量删除</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>取消选择</Button></div>}
+      {modelUnavailable && (
+        <p role="alert" className="border-b border-border px-(--page-padding) py-2 text-xs text-destructive">
+          绑定的嵌入模型已停用或不可用。仍可解析、阅读和下载文件。请恢复原模型后再入库或抽取图谱。
+        </p>
+      )}
+      {selectedIds.length > 0 && <div className="flex items-center gap-2 border-b border-border px-(--page-padding) py-2"><span className="mr-2 text-xs">已选择 {selectedIds.length} 个文件</span>{([['parse', '批量解析'], ['index', '批量索引'], ['extract', '批量抽取']] as const).map(([operation, label]) => <Button key={operation} variant="outline" size="sm" disabled={metadataBusy || (modelUnavailable && operation !== "parse")} onClick={() => runBatch(operation)}>{label}</Button>)}<Button variant="destructive" size="sm" disabled={metadataBusy} onClick={() => setBulkDelete(true)}>批量删除</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>取消选择</Button></div>}
       <div className="flex min-h-0 flex-1">
       <KnowledgeFolderSidebar kbId={kbId} selected={folderId} onSelect={setFolderId} onLoaded={setFolders} version={reload} />
       {loading ? (
@@ -315,8 +342,8 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
           <Button variant="outline" onClick={() => setReload((value) => value + 1)}>{t("Retry")}</Button>
         </Empty>
       ) : (
-        <div className={`grid min-h-0 flex-1 overflow-hidden ${previewOpen && selectedFile ? "lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]" : "grid-cols-1"}`}>
-          <section className="flex min-h-64 min-w-0 flex-col lg:min-h-0" aria-label={t("Documents")}>
+        <div className={`grid min-h-0 flex-1 overflow-hidden ${previewOpen && selectedFile ? "grid-rows-2 lg:grid-rows-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]" : "grid-cols-1"}`}>
+          <section className="flex min-h-0 min-w-0 flex-col" aria-label={t("Documents")}>
             {error && (
               <div role="alert" className="flex items-center justify-between gap-3 border-b border-border px-4 py-2 text-xs text-destructive">
                 <span>{error}</span>
@@ -331,7 +358,8 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                     <TableHead className="h-11 px-4 text-[11px] font-normal text-muted-foreground">{t("Document")}</TableHead>
                     <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Size")}</TableHead>
                     <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Status")}</TableHead>
-                    <TableHead className="h-11 w-36 px-2 text-[11px] font-normal text-muted-foreground">{t("Updated")}</TableHead>
+                    <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">图谱</TableHead>
+                    {!isReading && <TableHead className="h-11 w-36 px-2 text-[11px] font-normal text-muted-foreground">{t("Updated")}</TableHead>}
                     <TableHead className="w-10 px-2"><span className="sr-only">{t("Actions")}</span></TableHead>
                   </TableRow>
                 </TableHeader>
@@ -340,7 +368,7 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                     visibleFiles.map((file) => (
                       <TableRow key={file.file_id} className={previewOpen && selectedId === file.file_id ? "bg-selection/60 hover:bg-selection" : ""}>
                         <TableCell className="px-2"><Checkbox aria-label={`选择 ${file.original_file_name}`} checked={selectedIds.includes(file.file_id)} onCheckedChange={value => setSelectedIds(ids => value === true ? [...ids, file.file_id] : ids.filter(id => id !== file.file_id))} /></TableCell>
-                        <TableCell className="max-w-0 py-3 pl-4 pr-1">
+                        <TableCell className="min-w-40 max-w-0 py-3 pl-4 pr-1">
                           <Button
                             variant="ghost"
                             className="h-auto w-full justify-start gap-3 px-1 py-1 text-left"
@@ -367,11 +395,17 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                           {formatFileSize(file.file_size)}
                         </TableCell>
                         <TableCell className="w-24 px-2">
-                          <StatusBadge file={fileStatus(file)} />
+                          <StatusBadge file={["extracting", "extracted"].includes(fileStatus(file).status) ? { ...file, status: "indexed" } : fileStatus(file)} />
                         </TableCell>
-                        <TableCell className="w-36 px-2 text-[11px] text-muted-foreground">
+                        <TableCell className="w-24 px-2 text-xs text-muted-foreground">
+                          {fileStatus(file).status === "extracting" ? "抽取中" : file.status === "extracted" ? "已构建" :
+                            graphFailure(file) ?
+                              <Button variant="ghost" size="sm" className="text-destructive" disabled={isBusy(file) || modelUnavailable} title={file.error_message ?? undefined} onClick={() => runOperation(file, "extracting")}>重试抽取</Button>
+                              : file.status === "indexed" ? "未构建" : "—"}
+                        </TableCell>
+                        {!isReading && <TableCell className="w-36 px-2 text-[11px] text-muted-foreground">
                           {formatDateTime(file.updated_at ?? file.created_at)}
-                        </TableCell>
+                        </TableCell>}
                         <TableCell className="px-2">
                           <DropdownMenu>
                             <DropdownMenuTrigger
@@ -390,10 +424,10 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                               <DropdownMenuItem disabled={isBusy(file) || !canParse(file)} onClick={() => runOperation(file, "parsing")}>
                                 <FileText />{t("Parse file")}
                               </DropdownMenuItem>
-                              <DropdownMenuItem disabled={isBusy(file) || file.status !== "parsed"} onClick={() => runOperation(file, "indexing")}>
+                              <DropdownMenuItem disabled={isBusy(file) || modelUnavailable || file.status !== "parsed"} onClick={() => runOperation(file, "indexing")}>
                                 <Search />{t("Build index")}
                               </DropdownMenuItem>
-                              <DropdownMenuItem disabled={isBusy(file) || !canExtract(file)} onClick={() => runOperation(file, "extracting")}>
+                              <DropdownMenuItem disabled={isBusy(file) || modelUnavailable || !canExtract(file)} onClick={() => runOperation(file, "extracting")}>
                                 <Sparkles />{t("Extract graph")}
                               </DropdownMenuItem>
                               <DropdownMenuItem disabled={!canExtract(file)} onClick={() => setChunksFile(file)}>
@@ -409,13 +443,13 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                     ))
                   ) : files.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="h-48 text-center text-xs text-muted-foreground">
+                      <TableCell colSpan={isReading ? 6 : 7} className="h-48 text-center text-xs text-muted-foreground">
                         {t("No documents yet")}
                       </TableCell>
                     </TableRow>
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={6} className="h-48 text-center text-xs text-muted-foreground">
+                      <TableCell colSpan={isReading ? 6 : 7} className="h-48 text-center text-xs text-muted-foreground">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <p>{t("No matching documents")}</p>
                           <Button variant="ghost" size="sm" onClick={() => setQuery("")}>{t("Clear search")}</Button>
@@ -428,11 +462,11 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
             </div>
           </section>
           {previewOpen && selectedFile && (
-            <section className="flex min-h-80 min-w-0 flex-col border-t border-border bg-background/50 lg:min-h-0 lg:border-l lg:border-t-0" aria-label={t("Document preview")}>
+            <section className="flex min-h-0 min-w-0 flex-col border-t border-border bg-background lg:border-l lg:border-t-0" aria-label={t("Document preview")}>
               <header className="shrink-0 border-b border-border px-5 py-4">
                 <div className="mb-3 flex items-center justify-between">
                   <div className="flex items-center gap-2 text-[10px] font-medium tracking-[0.12em] text-muted-foreground uppercase">
-                    <FileText className="size-3.5" />{t("Document preview")}
+                    <FileText className="size-3.5" />{t("Document preview")} {formatDateTime(selectedFile.updated_at ?? selectedFile.created_at)}
                   </div>
                   <Button variant="ghost" size="icon-xs" aria-label={t("Close preview")} onClick={() => setPreviewOpen(false)}>
                     <X className="size-3.5" />
@@ -447,12 +481,12 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                     </Button>
                   )}
                   {selectedFile.status === "parsed" && (
-                    <Button variant="outline" size="sm" disabled={isBusy(selectedFile)} onClick={() => runOperation(selectedFile, "indexing")}>
+                    <Button variant="outline" size="sm" disabled={isBusy(selectedFile) || modelUnavailable} onClick={() => runOperation(selectedFile, "indexing")}>
                       {t("Build index")}<ArrowUpRight />
                     </Button>
                   )}
                   {selectedFile.status === "indexed" && (
-                    <Button variant="outline" size="sm" disabled={isBusy(selectedFile)} onClick={() => runOperation(selectedFile, "extracting")}>
+                    <Button variant="outline" size="sm" disabled={isBusy(selectedFile) || modelUnavailable} onClick={() => runOperation(selectedFile, "extracting")}>
                       <Sparkles />{t("Extract graph")}
                     </Button>
                   )}
@@ -464,20 +498,8 @@ export function FilesPanel({ kbId, initialFileId }: { kbId: string; initialFileI
                 </div>
                 {selectedFile.error_message && <p className="mt-3 text-xs leading-5 text-destructive" role="alert">{selectedFile.error_message}</p>}
               </header>
-              <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-                {selectedFile.markdown_object_name ? (
-                  <>
-                    <FileContentViewer path="document.md" content={markdown} loading={previewLoading} error={previewError} />
-                    {previewError && <Button variant="outline" className="mx-auto mb-5" onClick={() => setPreviewReload((value) => value + 1)}>{t("Retry")}</Button>}
-                  </>
-                ) : (
-                  <Empty className="min-h-60 flex-1">
-                    <EmptyMedia><FileText className="size-7" strokeWidth={1.3} /></EmptyMedia>
-                    <EmptyTitle className="text-sm font-medium">{t("No parsed content")}</EmptyTitle>
-                    <EmptyDescription className="text-xs">{t("Parse this document to read its content here.")}</EmptyDescription>
-                  </Empty>
-                )}
-              </div>
+              <DocumentReader key={selectedFile.markdown_object_name ?? selectedFile.file_id} kbId={kbId}
+                fileId={selectedFile.file_id} file={selectedFile} onChange={() => { setTaskPending(true); void refresh() }} />
             </section>
           )}
         </div>

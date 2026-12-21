@@ -1,3 +1,4 @@
+import { RetrievalControls } from "./RetrievalControls"
 import { Label } from "@/components/ui/label"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
@@ -29,7 +30,7 @@ export function KnowledgeSettingsDialog({ kbId, open, onOpenChange, onSaved }: {
     event.preventDefault()
     if (!value || saving) return
     setSaving(true); setError("")
-    try { await saveKnowledgeSettings(kbId, value); toast.success("知识库配置已保存"); onSaved(); onOpenChange(false) }
+    try { await saveKnowledgeSettings(kbId, { name: value.name, description: value.description, settings: value.settings, settings_revision: value.settings_revision }); toast.success("知识库配置已保存"); onSaved(); onOpenChange(false) }
     catch (e) { setError(e instanceof Error ? e.message : "保存失败") }
     finally { setSaving(false) }
   }
@@ -46,10 +47,13 @@ export function KnowledgeSettingsDialog({ kbId, open, onOpenChange, onSaved }: {
         <Label className="grid gap-2 text-sm">Embedding 模型<Input value={value.embedding_model_spec ?? value.settings.embedding_model_spec ?? ""} disabled={!!value.embedding_model_spec} placeholder="使用平台默认模型" onChange={e => change("embedding_model_spec", e.target.value.trim() || null)} /></Label>
         {value.embedding_model_spec && <p className="text-xs text-muted-foreground">此知识库已绑定索引模型。</p>}
       </section>
-      <section className="grid gap-4"><h3 className="text-sm font-semibold">检索配置</h3><div className="grid grid-cols-3 gap-3">
+      <section className="grid gap-4"><h3 className="text-sm font-semibold">检索配置</h3>
+        <RetrievalControls value={value.settings} capabilities={value.capabilities}
+          onChange={patch => setValue({ ...value, settings: { ...value.settings, ...patch } })} />
+        <div className="grid grid-cols-3 gap-3">
         <Label className="grid gap-2 text-sm">Top K<Input type="number" min={1} max={50} required value={value.settings.top_k} onChange={e => change("top_k", Number(e.target.value))} /></Label>
         <Label className="grid gap-2 text-sm">候选数量<Input type="number" min={1} max={100} required value={value.settings.candidate_limit} onChange={e => change("candidate_limit", Number(e.target.value))} /></Label>
-        <Label className="grid gap-2 text-sm">最低相似度<Input type="number" min={-1} max={1} step={0.01} value={value.settings.min_score ?? ""} placeholder="不限" onChange={e => change("min_score", e.target.value === "" ? null : Number(e.target.value))} /></Label>
+        <Label className="grid gap-2 text-sm">最低相似度<Input type="number" min={-1} max={1} step={0.01} disabled={!!value.settings.search_mode && value.settings.search_mode !== "vector"} value={value.settings.min_score ?? ""} placeholder="不限" onChange={e => change("min_score", e.target.value === "" ? null : Number(e.target.value))} /></Label>
       </div><Label className="flex items-center gap-2 text-sm"><Checkbox checked={value.settings.rerank} onCheckedChange={v => change("rerank", v === true)} />使用平台重排模型</Label></section>
       <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>取消</Button><Button type="submit" disabled={saving}>{saving && <Spinner />}保存配置</Button></DialogFooter>
     </form>}

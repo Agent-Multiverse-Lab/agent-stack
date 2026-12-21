@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router"
 import {
   getKnowledgeBase,
   getKnowledgeFileMarkdown,
+  saveKnowledgeMarkdown,
   getKnowledgeGraph,
   listKnowledgeFiles,
   listKnowledgeFolders,
@@ -25,6 +26,10 @@ vi.mock("@/api/knowledge", () => ({
   getKnowledgeBase: vi.fn(),
   listKnowledgeFiles: vi.fn(),
   getKnowledgeFileMarkdown: vi.fn(),
+  saveKnowledgeMarkdown: vi.fn(),
+  getOriginalFile: vi.fn(),
+  processPendingFiles: vi.fn(),
+  retryKnowledgeParse: vi.fn(),
   listKnowledgeFolders: vi.fn(),
   listKnowledgeTasks: vi.fn(),
   getKnowledgeSettings: vi.fn(),
@@ -113,6 +118,7 @@ beforeEach(() => {
     edges: [
       {
         relation_id: "r1",
+        file_id: "file-1",
         source_entity_id: "e1",
         target_entity_id: "e2",
         type: "发布"
@@ -171,7 +177,7 @@ it("filters documents without losing the selected preview", async () => {
 })
 
 it("retries a failed file list", async () => {
-  vi.mocked(listKnowledgeFiles).mockRejectedValueOnce(new Error("Files unavailable")).mockRejectedValueOnce(new Error("Files unavailable"))
+  vi.mocked(listKnowledgeFiles).mockRejectedValueOnce(new Error("Files unavailable"))
   renderPage()
   expect(await screen.findByText("Files unavailable")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
@@ -187,6 +193,19 @@ it("uploads supported files and skips unsupported files", async () => {
   fireEvent.change(screen.getByLabelText("Choose files to upload"), { target: { files: [file, unsupported, new File(["legacy"], "old.xls"), new File(["legacy"], "old.ppt")] } })
   await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenCalledTimes(1))
   expect(uploadKnowledgeFile).toHaveBeenCalledWith("kb-1", file, null)
+})
+
+it("keeps documents readable when the bound embedding model is unavailable", async () => {
+  const config = await getKnowledgeSettings("kb-1")
+  vi.mocked(getKnowledgeSettings).mockResolvedValue({ ...config, embedding_available: false })
+  const [file] = await listKnowledgeFiles("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "parsed" }])
+  renderPage()
+  expect(await screen.findByText(/绑定的嵌入模型已停用/)).toBeTruthy()
+  fireEvent.click((await screen.findAllByRole("button", { name: /manual.pdf/ }))[0]!)
+  expect(await screen.findByText("# Doc")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Build index" })).toHaveProperty("disabled", true)
+  expect(screen.getByRole("button", { name: "全库待入库" })).toHaveProperty("disabled", true)
 })
 
 it("respects the parse, index and graph extraction status contract", async () => {
@@ -232,6 +251,10 @@ it("opens graph entities using the keyboard and reports search failure", async (
   const entity = await screen.findByRole("button", { name: "OpenAI" })
   fireEvent.keyDown(entity, { key: "Enter" })
   expect(screen.getByRole("heading", { name: "OpenAI" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "关系出处" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "2 跳" }).getAttribute("aria-pressed")).toBe("true")
+  fireEvent.click(screen.getByRole("button", { name: "1 跳" }))
+  expect(screen.getByRole("button", { name: "1 跳" }).getAttribute("aria-pressed")).toBe("true")
   fireEvent.change(screen.getByRole("textbox", { name: "Search entities" }), { target: { value: "OpenAI" } })
   fireEvent.click(screen.getByRole("button", { name: "Search" }))
   expect(await screen.findByText("Search unavailable")).toBeTruthy()
@@ -447,4 +470,70 @@ it("searches chunks with a configurable top K and groups results by document", a
   expect(screen.getByText(/2 chunks from 1 files/)).toBeTruthy()
   expect(screen.getByText("0.9123")).toBeTruthy()
   expect(screen.getByText(/text-embedding-3-small/)).toBeTruthy()
+})
+
+it("keeps the draft and original revision on a Markdown conflict", async () => {
+  const [file] = await vi.mocked(listKnowledgeFiles)("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "parsed" }])
+  vi.mocked(saveKnowledgeMarkdown).mockRejectedValue(new Error("正文修订冲突"))
+  renderPage()
+  fireEvent.click(await screen.findByRole("button", { name: /manual.pdf/ }))
+  fireEvent.click(await screen.findByRole("button", { name: "编辑正文" }))
+  const editor = screen.getByRole("textbox", { name: "编辑 Markdown" })
+  fireEvent.change(editor, { target: { value: "我的修改" } })
+  fireEvent.click(screen.getByRole("button", { name: "保存正文" }))
+  expect(await screen.findByText("正文修订冲突")).toBeTruthy()
+  expect(editor).toHaveProperty("value", "我的修改")
+  expect(saveKnowledgeMarkdown).toHaveBeenCalledWith("kb-1", "file-1", 1, "我的修改")
+})
+
+it("uses temporary hybrid options, renders safe text and returns to the same search", async () => {
+  const [file] = await vi.mocked(listKnowledgeFiles)("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "indexed" }])
+  const source = { revision: 2, generation: "G5", start_line: 3, end_line: 3 }
+  vi.mocked(searchKnowledgeChunks).mockResolvedValue({
+    kb_id: "kb-1", embedding_model_spec: "test:embed", embedding_dimension: 3, rerank: null,
+    hits: [{
+      file_id: "file-1", file_name: "manual.pdf", chunk_id: "file-1:0", chunk_index: 0, source,
+      content: "<img>保修期", score_type: "hybrid", score: 0, rerank_score: null, rerank_rank: null, retrieval_rank: null,
+      highlights: [{ text: "<img>", matched: false }, { text: "保修期", matched: true }]
+    }]
+  })
+  vi.mocked(getKnowledgeFileMarkdown).mockResolvedValue({
+    file_id: "file-1", file_name: "renamed.pdf", revision: 2, generation: "G5", markdown: "前言\n\n实际条款"
+  })
+  renderPage()
+  await screen.findByText("manual.pdf")
+  fireEvent.click(screen.getByRole("tab", { name: "Search" }))
+  fireEvent.click(await screen.findByRole("button", { name: "混合" }))
+  fireEvent.click(await screen.findByRole("button", { name: /检索范围/ }))
+  fireEvent.click(await screen.findByRole("checkbox", { name: "manual.pdf" }))
+  fireEvent.change(screen.getByRole("textbox", { name: "Query" }), { target: { value: "保修期" } })
+  fireEvent.click(screen.getByRole("button", { name: "Search collection" }))
+  expect(await screen.findByText("0.0000")).toBeTruthy()
+  expect(searchKnowledgeChunks).toHaveBeenCalledWith("kb-1", "保修期", 8, undefined, { search_mode: "hybrid", file_ids: ["file-1"] })
+  expect(screen.getByText("保修期", { selector: "mark" })).toBeTruthy()
+  expect(document.querySelector("article img")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: /View document/ }))
+  expect(await screen.findByText("renamed.pdf")).toBeTruthy()
+  expect(screen.getByText("实际条款").parentElement?.className).toContain("bg-selection")
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }))
+  expect(screen.getByRole("textbox", { name: "Query" })).toHaveProperty("value", "保修期")
+  expect(searchKnowledgeChunks).toHaveBeenCalledTimes(1)
+})
+
+it("does not show a different generation at the same chunk number", async () => {
+  vi.mocked(getKnowledgeFileChunks).mockResolvedValue({
+    file_id: "file-1", has_more: false,
+    chunks: [{ chunk_id: "file-1:0", chunk_index: 0, content: "原引用", metadata: {},
+      source: { revision: 1, generation: "G1", start_line: 1, end_line: 1 } }]
+  })
+  vi.mocked(getKnowledgeFileMarkdown).mockResolvedValue({
+    file_id: "file-1", revision: 1, generation: "G2", markdown: "不可错配"
+  })
+  renderPage()
+  fireEvent.click(await screen.findByRole("tab", { name: "Chunks" }))
+  fireEvent.click(await screen.findByRole("button", { name: /View document/ }))
+  expect(await screen.findByText(/引用已失效/)).toBeTruthy()
+  expect(screen.queryByText("不可错配")).toBeNull()
 })
