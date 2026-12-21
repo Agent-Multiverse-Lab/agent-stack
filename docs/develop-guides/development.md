@@ -48,6 +48,58 @@ uv run --no-sync python -m backend.worker.task_worker
 uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge* test/unit/test_chunker* test/integration/test_knowledge_workspace.py
 ```
 
+## 知识库工作台验证
+
+[工作台决策](decisions/implemented/2026-12-21-knowledge-workbench.md)列出业务边界。
+先备份并排空旧写任务，按上节升级至 `0045_knowledge_workbench`，让 API 和任务进程使用相同版本。
+在可信数据库管理通道为已核验的用户维护 `knowledge_identity(uid, role, department_id)`。
+无记录默认 `user`。工作台要求 `admin` 或 `superadmin`，再按库校验读取或管理权限。
+`GET /api/knowledge/knowledge-bases/accessible` 对已登录成员返回授权库简表。
+
+1. 向 `POST /api/knowledge/knowledge-bases` 提交库名和已启用的 `embedding_model_spec`。使用显式 `share_config` 开放读取或管理范围。
+2. 向 `POST /api/knowledge/files/upload?kb_id={kb_id}` 上传 `file`。以返回的 `stage_id` 作为下步的条目。暂存标识只可由上传者领取。
+3. 向 `POST /api/knowledge/knowledge-bases/{kb_id}/documents` 提交
+   `{"items":["<stage_id>"],"import_id":"example-1","params":{"source_path":"手册/说明.md","chunk_preset_id":"general","auto_index":true}}`。
+   同一意图重放沿用原回执。仅登记使用 `/documents/add`。
+4. 通过同库的 `GET /jobs/{job_id}` 查看阶段和失败项。共享管理员可用 `POST /jobs/{job_id}/cancel` 取消任务，用 `POST /jobs/{job_id}/retry` 重试失败或取消的解析任务。使用 `GET /documents/{doc_id}/content` 核对正文和行号。
+   `POST /query-test` 的 `meta` 只影响当次检索。图谱先用 `POST /graph-build/config` 配置 `extractor_options.model_spec`，
+   再调用 `POST /graph-build/index`，完成后用 `use_graph_retrieval` 检查融合来源。
+5. 在 `/api/evaluation/knowledge-bases/{kb_id}` 下上传 `datasets/upload` 或提交 `datasets/generate`，
+   再用 `POST /runs` 提交数据集标识和检索参数，按运行标识读取逐题结果。
+
+URL 导入读取逗号分隔的 `YUXI_URL_WHITELIST`。外部库凭据使用 `MODEL_CREDENTIAL_KEY` 加密。
+Office 预览需要 LibreOffice。RapidOCR 使用锁文件中的 ONNX 模型包。其他引擎按需配置
+`MINERU_SERVER_URL`、`MINERU_API_KEY`、`DEEPSEEK_OCR_API_KEY` 或 `PADDLEOCR_API_TOKEN`，
+具体服务地址与密钥见[解析适配](../../backend/knowledge/parsing/hosted.py)。
+
+### 可重复验证
+
+将 `TASK_TEST_POSTGRES_URL` 指向允许创建独立 schema 的测试实例。存储验证仅接受本机地址，
+创建随机桶、图标识和集合并在测试结束时清理。接口到存储的完整链路使用固定模型响应。
+可将 `YUXI_V080_ROOT` 指向本地正式版源码目录。路由测试只读取 Python 语法树，
+核对 67 个方法和路径是否出现在本项目的 OpenAPI 中，未设置时跳过该项。
+
+```bash
+uv sync --locked
+uv run --no-sync alembic heads
+YUXI_V080_ROOT=../Yuxi-v0.8.0 uv run --no-sync python -m pytest -q test/unit/knowledge_v080 test/unit/test_knowledge_workbench.py test/unit/test_entity_schema_boundaries.py
+: "${TASK_TEST_POSTGRES_URL:?请指定独立测试数据库}"
+uv run --no-sync python -m pytest -q test/integration/test_knowledge_workspace.py test/integration/services/test_knowledge_workbench.py test/integration/services/test_knowledge_publication.py -k 'not agent and not resuming and not tool and not selected_for_run'
+RUN_KNOWLEDGE_OCR_TEST=1 uv run --no-sync python -m pytest -q test/unit/test_knowledge_workbench.py::test_rapidocr_onnx
+RUN_KNOWLEDGE_STORAGE_TEST=1 uv run --no-sync python -m pytest -q test/integration/services/test_knowledge_storage.py test/integration/services/test_knowledge_workbench.py::WorkbenchTests::test_local_storage_roundtrip
+```
+
+### 已复现故障与回归入口
+
+| 现象 | 定位依据和修复 | 验证用例 |
+| --- | --- | --- |
+| 上传后返回响应触发 `MissingGreenlet` | 堆栈指向 `_knowledge_file_response` 读取 `updated_at`。首次 flush 后再写处理参数和摘要会追加 UPDATE，导致自动更新时间过期。两个字段随 INSERT 写入。 | `test_same_file_name_and_concurrent_moves` |
+| Dify 构造缺少 `work_dir` | 工厂创建只读连接器时仍使用原执行器构造签名。连接器改为无状态，配置在请求内解密。 | `test_external_connector_and_redaction` |
+| RapidOCR 无法选择 PP-OCRv6 | 检查 `OCRVersion` 与 `ModelType` 枚举，3.8.1 缺少模型所需的值。锁定 3.9.2，用合成文字图跑真实识别。 | `test_rapidocr_onnx` |
+| 清图结束后仍有两块抽取结果 | 日志显示租约丢失。清图先设置 `indexed` 触发自动刷新，最后一次 `TaskLease.file` 仍要求 `extracting`。把状态切换移到最终租约检查之后，与任务结果同事务提交。 | `test_graph_resume_and_fusion` |
+| 实体分层检查失败 | AST 检查禁止在 API 实体内定义命令式校验器。分块参数改用 TypedDict 和 Field 范围约束。 | `test_entity_schema_boundaries.py` |
+| SQLite 取消和重试报缺少身份表 | 任务可见性查询增加身份判断，测试库只创建显式列出的表。将 `KnowledgeIdentity` 加入建表列表。 | `test_knowledge_workspace.py` |
+
 ## Sandbox Service
 
 文件面板和 Agent 文件工具通过 POSIX 目录文件描述符访问 Workspace，请在 Linux、WSL 或 Linux 容器中运行 API 和 Agent Worker。
@@ -141,7 +193,7 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 
 ## 数据库迁移
 
-已有数据库升级前，先停用旧版 API 和 Worker 并备份。迁移 [0042](../../migrate/versions/0042_session_skills.py) 汇合会话与 Skill 迁移。[0043](../../migrate/versions/0043_peer_agents.py) 原地将关系表重命名为 `agent_session_relation`，旧角色列仅用于降级。[0044](../../migrate/versions/0044_session_tasks.py) 汇合会话与知识任务两条迁移链，保留已部署版本号。已有 0043 或知识库 0040 的实例执行升级后都应只有一个版本 `0044_session_tasks`。运行下方升级命令后再启动相同版本的服务。运行规则见 [Agent 扩展与跨会话协作](decisions/implemented/2026-12-15-agent-extensions.md)。
+已有数据库升级前，先停用旧版 API 和 Worker 并备份。迁移 [0042](../../migrate/versions/0042_session_skills.py) 汇合会话与 Skill 迁移。[0043](../../migrate/versions/0043_peer_agents.py) 原地将关系表重命名为 `agent_session_relation`，旧角色列仅用于降级。[0044](../../migrate/versions/0044_session_tasks.py) 汇合会话与知识任务两条迁移链，保留已部署版本号。[0045](../../migrate/versions/0045_knowledge_workbench.py) 在汇合点后增加工作台表，升级后的单一版本为 `0045_knowledge_workbench`。运行下方升级命令后再启动相同版本的服务。运行规则见 [Agent 扩展与跨会话协作](decisions/implemented/2026-12-15-agent-extensions.md)。
 
 已有 0039 或 0040 数据库启动新版服务前，先备份数据库并执行下方升级命令。[0040](../../migrate/versions/0040_agent_turn.py) 新增 `agent_turn` 和可空的 `agent_run.turn_id`。[0041](../../migrate/versions/0041_drop_turn_parent.py) 移除 Turn 的父轮次列及对应约束、索引，保留会话分支和 Run 的调用来源。回退至 0040 只恢复旧列的结构，原值无法自动恢复。回退至 0039 会移除轮次和 Run 的轮次绑定。详见 [Session 分支与 Turn 的生命周期](decisions/proposed/2026-12-14-agent-turn.md)。
 

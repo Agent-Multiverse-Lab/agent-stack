@@ -55,6 +55,7 @@ def source_for(file, metadata: dict) -> dict:
     if not (isinstance(start, int) and isinstance(end, int) and 0 < start <= end):
         start = end = None
     return {
+        **{key: metadata[key] for key in ("start_char_pos", "end_char_pos") if metadata.get(key) is not None},
         "revision": file.markdown_revision,
         "generation": file.index_generation or file.file_id,
         "start_line": start,

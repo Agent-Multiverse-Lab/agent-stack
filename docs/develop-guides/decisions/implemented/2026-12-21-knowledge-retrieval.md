@@ -17,7 +17,7 @@ Owner：Knowledge、Task Worker、Web
 - Web 建库从启用目录选择嵌入模型。服务端校验后在库设置内锁定模型，首次入库确定维度。兼容未提交模型的老客户端，沿用首次索引时绑定的规则。
 - [配置服务](../../../../backend/service/knowledge_workspace_service.py)在库行锁内按提交字段合并 JSON，保存配置修订和创建时的模型约束。新客户端带上次读到的配置修订，过期返回 409。旧客户端缺省字段保留，显式提交的字段仍按后写优先处理。
 - [检索用例](../../../../backend/service/knowledge_service.py)核对当前库与指定文件，测试覆盖只作用于单次请求。问答、评估和 Agent 复用同一召回路径。会话选择和账号状态仍由 Agent 入口逐次复查。
-- [Milvus 存储](../../../../backend/knowledge/store/milvus/milvus.py)为新集合开启中文分析和文本匹配。旧集合只读探测，BM25 或文本条件不可用时给出明确错误。没有图通道参与排名。纯关键词跳过查询嵌入，最低相似度仅约束向量检索。混合检索两路使用同一过滤表达式，通过 WeightedRanker 合并，发布校验先于重排。
+- [Milvus 存储](../../../../backend/knowledge/store/milvus/milvus.py)为新集合开启中文分析和文本匹配。旧集合只读探测，BM25 或文本条件不可用时给出明确错误。[工作台](2026-12-21-knowledge-workbench.md)可开启图谱融合检索。关闭图谱时纯关键词跳过查询嵌入，最低相似度仅约束向量检索。混合检索两路使用同一过滤表达式，通过 WeightedRanker 合并，发布校验先于重排。
 - [入库分块](../../../../backend/knowledge/flow/index_markdown.py)按 Markdown 源位置记录从 1 开始的行段。空行计入偏移，补入的标题路径不扩张正文范围。分块在代次内按连续序号分页。命中、问答引用与图谱新证据携带修订和代次，旧分块保留空行号。
 - [阅读器](../../../../frontend/src/pages/knowledge/components/DocumentReader.tsx)每次打开都重新请求有权限的正文。修订或代次变化时阻止错位显示。关闭侧栏保留当前查询。编辑与重新解析沿用服务端已有状态限制。Markdown 保存冲突保留编辑框文本。
 - 图谱抽取按同一已发布代次逐页读分块，每块调用抽取模型，单文件内去重时保留首条来源。文件级任务成功后图谱可见。旧图谱可从文件入口阅读。逐块重试、多来源归并和排名融合见[后续设计](../proposed/2026-12-21-knowledge-graph.md)。

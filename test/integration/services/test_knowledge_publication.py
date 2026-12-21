@@ -180,6 +180,8 @@ class PublicationTests(TaskCase):
         self.storage.adownload_file.assert_awaited_once()
 
     async def test_index_takeover_fences_late_vectors_and_deleted_hits(self):
+        # 正文取自当前 PG 分块，不能直接使用向量候选返回的文本。
+        self.storage.adownload_file.return_value = b"current"
         file = await self.upload()
         path = FILES + "/" + file["file_id"]
         await task_worker.work_once()
@@ -253,7 +255,7 @@ class PublicationTests(TaskCase):
                     "chunk_index": 0,
                 },
             }
-            for record, content in zip(written, ("stale", "current"), strict=True)
+            for record, content in zip(written, ("stale", "untrusted vector text"), strict=True)
         ]
 
         store.search.side_effect = lambda **kwargs: candidates[: kwargs["limit"]]

@@ -8,6 +8,8 @@ from backend.exception.knowledge_exception import KnowledgeConflict
 async def respond(operation):
     try:
         return await operation
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except KnowledgeConflict as exc:

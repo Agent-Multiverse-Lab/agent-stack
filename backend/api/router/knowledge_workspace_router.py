@@ -15,13 +15,14 @@ from backend.api.entities.knowledge_workspace import (
     KnowledgeTaskCreate,
 )
 from backend.api.entities.tasks import TaskDetail
+from backend.api.router.knowledge_access import check_personal_route
 from backend.api.router.knowledge_response import respond
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
 from backend.service import knowledge_workspace_service as workspace
 from backend.utils.auth import AuthenticatedUser
 
-router = APIRouter(prefix="/knowledge/bases/{kb_id}", tags=["knowledge"])
+router = APIRouter(dependencies=[Depends(check_personal_route)], prefix="/knowledge/bases/{kb_id}", tags=["knowledge"])
 
 
 @router.get("/settings")
@@ -100,12 +101,8 @@ async def tasks(kb_id: str, current_user: AuthenticatedUser, db: AsyncSession = 
 
 
 @router.post("/tasks", status_code=202, response_model=TaskDetail)
-async def create_task(
-    kb_id: str, payload: KnowledgeTaskCreate, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)
-):
-    return await respond(
-        task_service.create_task(db, current_user.uid, kb_id, payload.operation, payload.model_dump())
-    )
+async def create_task(kb_id: str, payload: KnowledgeTaskCreate, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
+    return await respond(task_service.create_task(db, current_user.uid, kb_id, payload.operation, payload.model_dump(exclude_unset=True)))
 
 
 @router.post("/tasks/{task_id}/cancel")

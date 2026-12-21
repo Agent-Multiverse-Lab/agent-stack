@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import and_, or_, select, update
 
 from backend.database.models import KnowledgeBase, KnowledgeFile, KnowledgeTask
+from backend.database.repositories.knowledge_repository import personal_access
 
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 3
@@ -23,8 +24,12 @@ def _expired(row):
     return expires <= datetime.now(UTC)
 
 
+def visible_tasks(uid):
+    return select(KnowledgeTask).where(KnowledgeTask.uid == uid, KnowledgeTask.kb_id.in_(select(KnowledgeBase.kb_id).where(personal_access(uid))))
+
+
 async def list_owned(db, uid, kb_id, *, status, operation, limit, offset):
-    query = select(KnowledgeTask).where(KnowledgeTask.uid == uid)
+    query = visible_tasks(uid)
     for column, value in [
         (KnowledgeTask.kb_id, kb_id),
         (KnowledgeTask.status, status),
@@ -32,19 +37,15 @@ async def list_owned(db, uid, kb_id, *, status, operation, limit, offset):
     ]:
         if value is not None:
             query = query.where(column == value)
-    rows = await db.scalars(
-        query.order_by(KnowledgeTask.created_at.desc(), KnowledgeTask.task_id.desc()).limit(limit).offset(offset)
-    )
+    rows = await db.scalars(query.order_by(KnowledgeTask.created_at.desc(), KnowledgeTask.task_id.desc()).limit(limit).offset(offset))
     return list(rows)
 
 
 async def require_owned(db, uid, task_id, *, kb_id=None, lock=False):
-    query = select(KnowledgeTask).where(KnowledgeTask.task_id == task_id, KnowledgeTask.uid == uid)
+    query = visible_tasks(uid).where(KnowledgeTask.task_id == task_id)
     if kb_id is not None:
         query = query.where(KnowledgeTask.kb_id == kb_id)
-    row = (
-        await db.scalars(query.with_for_update().execution_options(populate_existing=True) if lock else query)
-    ).one_or_none()
+    row = (await db.scalars(query.with_for_update().execution_options(populate_existing=True) if lock else query)).one_or_none()
     if row is None:
         raise LookupError("任务不存在")
     return row
@@ -80,9 +81,8 @@ class TaskLease:
 
     async def file(self, db, uid, kb_id, file_id, operation, *, start=False):
         task = await self.lock(db)
-        if (task.uid, task.kb_id, task.operation) != (uid, kb_id, operation) or file_id not in task.payload[
-            "file_ids"
-        ]:
+        chained = operation == "index" and task.operation == "parse" and file_id in task.payload.get("parsed_ids", [])
+        if (task.uid, task.kb_id) != (uid, kb_id) or (task.operation != operation and not chained) or file_id not in task.payload["file_ids"]:
             raise LeaseLost(self.task_id)
         query = (
             select(KnowledgeFile)
@@ -139,15 +139,7 @@ async def claim_next(db) -> KnowledgeTask | None:
         KnowledgeTask.status == "running",
         or_(KnowledgeTask.lease_expires_at.is_(None), KnowledgeTask.lease_expires_at <= now),
     )
-    row = (
-        await db.scalars(
-            select(KnowledgeTask)
-            .where(or_(KnowledgeTask.status == "pending", expired))
-            .order_by(KnowledgeTask.created_at, KnowledgeTask.task_id)
-            .limit(1)
-            .with_for_update(skip_locked=True)
-        )
-    ).one_or_none()
+    row = (await db.scalars(select(KnowledgeTask).where(or_(KnowledgeTask.status == "pending", expired)).order_by(KnowledgeTask.created_at, KnowledgeTask.task_id).limit(1).with_for_update(skip_locked=True))).one_or_none()
     if row is None:
         return None
     if row.status == "running":
@@ -160,6 +152,12 @@ async def claim_next(db) -> KnowledgeTask | None:
             return None
         # 只重放拥有独立产物和发布校验的操作。未归属的旧版在途任务也可恢复。
         transient = _PROCESSING.get(row.operation)
+        if row.operation == "parse" and row.payload.get("parsed_ids"):
+            await db.execute(
+                update(KnowledgeFile)
+                .where(KnowledgeFile.kb_id == row.kb_id, KnowledgeFile.processing_task_id == row.task_id, KnowledgeFile.status == "indexing", KnowledgeFile.file_id.in_(row.payload["parsed_ids"]))
+                .values(status="parsed", processing_task_id=None)
+            )
         if transient:
             await db.execute(
                 update(KnowledgeFile)
@@ -173,14 +171,12 @@ async def claim_next(db) -> KnowledgeTask | None:
                     ),
                 )
                 .values(
-                    status=row.payload.get(
-                        "source_status", {"index": "parsed", "extract": "indexed"}.get(row.operation, "failed")
-                    ),
+                    status=row.payload.get("source_status", {"index": "parsed", "extract": "indexed"}.get(row.operation, "failed")),
                     processing_task_id=None,
                     error_message="任务执行进程失联，请检查处理结果",
                 )
             )
-        if row.cancel_requested or row.operation not in {"parse", "index"} or row.attempts >= MAX_ATTEMPTS:
+        if row.cancel_requested or (row.operation not in {"parse", "index", "benchmark", "evaluation_run"} and not row.payload.get("recoverable")) or row.attempts >= MAX_ATTEMPTS:
             finish(row, error="任务执行进程失联")
             await db.commit()
             return None

@@ -62,6 +62,8 @@ async def update_settings(db, uid, kb_id, payload):
     merged = {**base.settings, **payload.settings.model_dump(exclude_unset=True)}
     settings = KnowledgeSettings.model_validate(merged)
     validate_retrieval(settings)
+    if settings.kb_type != base.settings.get("kb_type", "milvus"):
+        raise ValueError("知识库类型不可修改")
     locked = binding.embedding_model_spec if binding else base.settings.get("_locked_model")
     requested = settings.embedding_model_spec
     if locked and requested and requested != locked:
@@ -86,11 +88,9 @@ async def save_folder(db, uid, kb_id, payload, folder_id=None):
     await repo.require_base(uid, kb_id, lock=True)
     await repo.folder(kb_id, payload.parent_id)
     folders = await repo.folders(kb_id)
-    if any(
-        row.name == payload.name and row.parent_id == payload.parent_id and row.folder_id != folder_id
-        for row in folders
-    ):
-        raise KnowledgeConflict("此目录下已有同名文件夹")
+    if (await repo.require_base(uid, kb_id)).settings.get("kb_type", "milvus") != "milvus":
+        raise ValueError("外部知识库不支持目录")
+    name = await repo.available_name(kb_id, payload.parent_id, payload.name, excluding=folder_id)
     row = await repo.folder(kb_id, folder_id)
     if row:
         parent = payload.parent_id
@@ -99,9 +99,9 @@ async def save_folder(db, uid, kb_id, payload, folder_id=None):
             if parent == folder_id:
                 raise ValueError("不能将文件夹移动到自身或子目录")
             parent = by_id[parent].parent_id
-        row.name, row.parent_id = payload.name, payload.parent_id
+        row.name, row.parent_id = name, payload.parent_id
     else:
-        row = KnowledgeFolder(folder_id=uuid4().hex, kb_id=kb_id, name=payload.name, parent_id=payload.parent_id)
+        row = KnowledgeFolder(folder_id=uuid4().hex, kb_id=kb_id, name=name, parent_id=payload.parent_id)
         db.add(row)
     async with translate_name_conflict(db):
         await db.commit()
@@ -130,7 +130,8 @@ async def update_file(db, uid, kb_id, file_id, payload):
     if row.status in {"parsing", "indexing", "extracting"}:
         raise ValueError("文件正在处理中")
     # 对象键和索引 ID 保持稳定；展示名称由 PostgreSQL 元数据拥有。
-    row.original_file_name, row.folder_id = payload.name, payload.folder_id
+    name = await repo.available_name(kb_id, payload.folder_id, payload.name, excluding=file_id)
+    row.original_file_name, row.folder_id = name, payload.folder_id
     async with translate_name_conflict(db):
         await db.commit()
     return {"file_id": file_id}

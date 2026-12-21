@@ -82,7 +82,7 @@ class Parser:
                 "preserve_source": True,
             },
             "text": {
-                "suffix": [".txt"],
+                "suffix": [".txt", ".json", ".jsonl", ".xml", ".log", ".rst"],
                 "encoding": "utf-8-sig",
                 "normalize_newlines": True,
             },
@@ -124,6 +124,9 @@ class Parser:
             },
         }
         self._config = {suffix: config for config in configs.values() for suffix in config["suffix"]}
+
+    def supported_types(self):
+        return sorted(self._config)
 
     def supports(self, file_name: str) -> bool:
         return Path(file_name).suffix.lower() in self._config
@@ -366,7 +369,7 @@ class Parser:
             ".docx": self._docx,
             ".md": self._markdown,
             ".markdown": self._markdown,
-            ".txt": self._text,
+            **{key: self._text for key in (".txt", ".json", ".jsonl", ".xml", ".log", ".rst")},
             ".csv": self._excel,
             ".xlsx": self._excel,
             ".pptx": self._pptx,

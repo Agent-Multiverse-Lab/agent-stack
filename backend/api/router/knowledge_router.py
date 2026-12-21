@@ -34,12 +34,17 @@ from backend.api.entities.knowledge import (
     KnowledgeUploadResponse,
 )
 from backend.api.entities.tasks import TaskDetail
+from backend.api.router import knowledge_graph, knowledge_management
+from backend.api.router.knowledge_access import check_personal_route, require_personal_access
 from backend.api.router.knowledge_response import respond
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
 from backend.utils.auth import AuthenticatedUser
 
-router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+router = APIRouter(dependencies=[Depends(check_personal_route)], prefix="/knowledge", tags=["knowledge"])
+router.include_router(knowledge_management.member_router)
+router.include_router(knowledge_management.router)
+router.include_router(knowledge_graph.router)
 
 
 @router.post("/bases", response_model=KnowledgeBaseResponse)
@@ -150,11 +155,12 @@ async def upload_knowledge_file(
     file: UploadFile = File(...),
     folder_id: str | None = Form(default=None),
     auto_parse: bool = Form(default=True),
+    auto_index: bool | None = Form(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    """上传后默认交由任务服务解析 Markdown，索引仍需显式确认。"""
+    """上传并按请求或库设置选择是否自动入库。"""
     task_id = uuid4().hex if auto_parse else None
-    content = await file.read()
+    content = await file.read(100 * 1024 * 1024 + 1)
     knowledge_file = await respond(
         knowledge_service.upload_file(
             db,
@@ -165,6 +171,7 @@ async def upload_knowledge_file(
             content_type=file.content_type,
             folder_id=folder_id,
             parse_task_id=task_id,
+            auto_index=auto_index,
         )
     )
     return KnowledgeUploadResponse(**_knowledge_file_response(knowledge_file).model_dump(), task_id=task_id)
@@ -401,6 +408,7 @@ async def search_knowledge_records(
     db: AsyncSession = Depends(get_db),
 ):
     """按知识库绑定模型执行向量检索。"""
+    await require_personal_access(payload.kb_id, current_user, db)
     return await respond(
         knowledge_service.search(
             db,
@@ -421,6 +429,7 @@ async def delete_knowledge_records(
     db: AsyncSession = Depends(get_db),
 ):
     """删除绑定知识库中的指定记录。"""
+    await require_personal_access(payload.kb_id, current_user, db)
     return await respond(
         knowledge_service.delete_records(
             db,
@@ -440,6 +449,7 @@ async def get_knowledge_status(
     db: AsyncSession = Depends(get_db),
 ):
     """读取当前用户绑定知识库的集合状态。"""
+    await require_personal_access(kb_id, current_user, db)
     return await respond(
         knowledge_service.status(
             db,

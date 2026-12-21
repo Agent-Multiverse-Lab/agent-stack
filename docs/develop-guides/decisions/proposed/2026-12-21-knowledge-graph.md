@@ -6,6 +6,8 @@
 
 Owner：Knowledge、Task Worker、Agent、Web
 
+已落地的后端范围和取舍以[工作台决策](../implemented/2026-12-21-knowledge-workbench.md)为准。
+
 ## 问题与目标
 
 [当前工作区](../implemented/2026-12-21-knowledge-retrieval.md)支持本地文件、三种文本检索、按块抽取和文件级图谱发布。长文中断仍需重跑整个文件，同一事实的多份证据无法独立撤销。下一步让用户了解缺在哪个阶段、只修复缺失部分，并验证图谱能否找到更多有出处的正文。以下接口和状态属于提案。

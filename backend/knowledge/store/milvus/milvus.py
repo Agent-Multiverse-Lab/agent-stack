@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from pymilvus import (
@@ -86,17 +87,19 @@ class MilvusKnowledge(BaseKnowledge):
         mode: str = "vector",
         query: str = "",
         expression: str = "",
+        bm25_top_k: int = 50,
+        drop_ratio: float = 0,
         weights: tuple[float, float] = (0.7, 0.3),
     ) -> list[dict[str, Any]]:
         fields = ["chunk", "chunk_id", "chunk_index", "file_id", "metadata"]
         dense = {"metric_type": "COSINE", "params": {}}
-        sparse = {"metric_type": "BM25", "params": {}}
+        sparse = {"metric_type": "BM25", "params": {"drop_ratio_search": drop_ratio}}
         if mode == "hybrid":
             result = await self.milvus_client.hybrid_search(
                 collection_name=collection_name,
                 reqs=[
                     AnnSearchRequest([vector], "chunk_embeding", dense, limit, expr=expression or None),
-                    AnnSearchRequest([query], "chunk_sparse", sparse, limit, expr=expression or None),
+                    AnnSearchRequest([query], "chunk_sparse", sparse, bm25_top_k, expr=expression or None),
                 ],
                 ranker=WeightedRanker(*weights),
                 limit=limit,
@@ -115,6 +118,13 @@ class MilvusKnowledge(BaseKnowledge):
         else:
             raise ValueError("不支持的检索模式")
         return result[0] if result else []
+
+    async def matching_chunks(self, collection_name, expression, hits):
+        if not hits:
+            return set()
+        ids = [f"{h['source']['generation']}:{h['entity']['chunk_index']}" for h in hits]
+        rows = await self.milvus_client.query(collection_name=collection_name, filter=f"id in {json.dumps(ids)} and ({expression})", output_fields=["chunk_id"], limit=len(ids))
+        return {row["chunk_id"] for row in rows}
 
     async def list_chunks(
         self,

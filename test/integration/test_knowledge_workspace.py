@@ -8,7 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.api.entities.knowledge_workspace import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
-from backend.database.models import KnowledgeBase, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeTask, User
+from backend.database.models import KnowledgeBase, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeIdentity, KnowledgeTask, User
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.service import knowledge_workspace_service as service
 from backend.service import task_service
@@ -33,7 +33,7 @@ class AsyncSessionAdapter:
 class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = create_engine('sqlite://')
-        tables = [model.__table__ for model in (User, KnowledgeBase, KnowledgeFolder, KnowledgeFile, KnowledgeEmbeddingBinding, KnowledgeTask, KnowledgeCleanup)]
+        tables = [model.__table__ for model in (User, KnowledgeIdentity, KnowledgeBase, KnowledgeFolder, KnowledgeFile, KnowledgeEmbeddingBinding, KnowledgeTask, KnowledgeCleanup)]
         KnowledgeBase.metadata.create_all(self.engine, tables=tables)
         self.session = Session(self.engine, expire_on_commit=False)
         self.db = AsyncSessionAdapter(self.session)

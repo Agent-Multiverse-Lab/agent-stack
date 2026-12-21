@@ -4,7 +4,7 @@
 
 当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。
 
-知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)和[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)。后续方案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
+知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)和[工作台的导入、发布和共享](implemented/2026-12-21-knowledge-workbench.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
 
 ## 生命周期目录
 

@@ -2,6 +2,9 @@ from fastapi import APIRouter
 
 from .agent_router import agent_router
 from .auth_router import router as auth_router
+from .knowledge_dashboard import router as knowledge_dashboard_router
+from .knowledge_evaluation import router as evaluation_router
+from .knowledge_graph import graph as knowledge_graph_router
 from .knowledge_router import router as knowledge_router
 from .knowledge_workspace_router import router as knowledge_workspace_router
 from .library_router import router as library_router
@@ -18,6 +21,9 @@ api_router.include_router(task_router)
 api_router.include_router(agent_router)
 api_router.include_router(auth_router)
 api_router.include_router(knowledge_router)
+api_router.include_router(knowledge_graph_router)
+api_router.include_router(knowledge_dashboard_router)
+api_router.include_router(evaluation_router)
 api_router.include_router(knowledge_workspace_router)
 api_router.include_router(library_router)
 api_router.include_router(model_provider_router)

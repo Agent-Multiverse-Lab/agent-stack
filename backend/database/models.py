@@ -670,13 +670,77 @@ class KnowledgeFile(Base):
         comment="更新时间",
     )
 
+    processing_params = Column(JSON, nullable=False, server_default="{}")
+    content_hash = Column(String(64))
     markdown_revision = Column(Integer, nullable=False, server_default="0")
     processing_task_id = Column(String(64))
     index_generation = Column(String(32), comment="已发布的分块代次，旧索引为空")
     knowledge_base = relationship("KnowledgeBase", back_populates="files")
-    __table_args__ = (
-        Index("uq_knowledge_file_sibling", kb_id, func.coalesce(folder_id, ""), original_file_name, unique=True),
-    )
+    __table_args__ = (Index("uq_knowledge_file_sibling", kb_id, func.coalesce(folder_id, ""), original_file_name, unique=True),)
+
+
+class KnowledgeIdentity(Base):
+    """运维配置知识库角色和部门，缺省账号无跨库管理权限。"""
+
+    __tablename__ = "knowledge_identity"
+
+    uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), primary_key=True)
+    role = Column(String(16), nullable=False, server_default="user")
+    department_id = Column(Integer)
+    __table_args__ = (CheckConstraint("role IN ('user', 'admin', 'superadmin')", name="ck_knowledge_role"),)
+
+
+class KnowledgeStage(Base):
+    """仅凭暂存标识无法跨用户、跨库领取原件。"""
+
+    __tablename__ = "knowledge_stage"
+
+    stage_id = Column(String(32), primary_key=True)
+    kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=True, index=True)
+    uid = Column(String(128), nullable=False)
+    filename = Column(String(512), nullable=False)
+    content_type = Column(String(128), nullable=False)
+    digest = Column(String(64), nullable=False)
+    object_name = Column(String(1024), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class KnowledgeImport(Base):
+    __tablename__ = "knowledge_import"
+
+    uid = Column(String(128), primary_key=True)
+    import_id = Column(String(128), primary_key=True)
+    kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=False, index=True)
+    fingerprint = Column(String(64), nullable=False)
+    response = Column(JSON, nullable=False)
+
+
+class KnowledgeChunk(Base):
+    """源文、坐标和可重放的抽取证据随当前代次一起发布。"""
+
+    __tablename__ = "knowledge_chunk"
+
+    chunk_id = Column(String(100), primary_key=True)
+    file_id = Column(String(64), ForeignKey("knowledge_file.file_id", ondelete="CASCADE"), nullable=False)
+    kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=False, index=True)
+    generation = Column(String(64), nullable=False)
+    chunk_index = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    location = Column(JSON, nullable=False)
+    extraction = Column(JSON)
+    extraction_error = Column(Text)
+    __table_args__ = (UniqueConstraint("file_id", "chunk_index", name="uq_knowledge_chunk_order"),)
+
+
+class KnowledgeDataset(Base):
+    __tablename__ = "knowledge_dataset"
+
+    dataset_id = Column(String(32), primary_key=True)
+    kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    items = Column(JSON, nullable=False)
+    generation_params = Column(JSON)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class KnowledgeEmbeddingBinding(Base):

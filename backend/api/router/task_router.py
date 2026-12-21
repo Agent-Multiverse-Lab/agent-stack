@@ -32,14 +32,12 @@ async def list_tasks(
     db: Database,
     kb_id: str | None = None,
     status: TaskStatus | None = None,
-    operation: Literal["parse", "index", "extract", "delete", "evaluate"] | None = None,
+    operation: Literal["parse", "index", "extract", "delete", "evaluate", "benchmark", "evaluation_run"] | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ):
     """跨知识库查询当前用户的任务，completed 包含已处理的失败项。"""
-    return await respond(
-        tasks.list_tasks(db, user.uid, kb_id, status=status, operation=operation, limit=limit, offset=offset)
-    )
+    return await respond(tasks.list_tasks(db, user.uid, kb_id, status=status, operation=operation, limit=limit, offset=offset))
 
 
 @router.get("/tasks/{task_id}", response_model=TaskDetail)

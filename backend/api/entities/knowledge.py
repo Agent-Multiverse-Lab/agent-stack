@@ -95,6 +95,8 @@ class KnowledgeMarkdownUpdate(KnowledgeRevision):
 
 
 class KnowledgeSource(BaseModel):
+    start_char_pos: int | None = None
+    end_char_pos: int | None = None
     chunk_index: int | None = None
     revision: int
     generation: str
@@ -226,6 +228,10 @@ class KnowledgeChunkSearchRequest(BaseModel):
 class KnowledgeChunkHit(BaseModel):
     """知识库分块检索命中。"""
 
+    graph_score: float | None = None
+    fusion_score: float | None = None
+    fusion_sources: list[str] = Field(default_factory=list)
+
     chunk_id: str
     chunk_index: int
     file_id: str
@@ -236,7 +242,7 @@ class KnowledgeChunkHit(BaseModel):
     retrieval_rank: int | None = None
     rerank_rank: int | None = None
     source: KnowledgeSource | None = None
-    score_type: Literal["cosine", "bm25", "hybrid"] = "cosine"
+    score_type: Literal["cosine", "bm25", "hybrid", "fusion", "external"] = "cosine"
     highlights: list[KnowledgeHighlight] = Field(default_factory=list)
 
 

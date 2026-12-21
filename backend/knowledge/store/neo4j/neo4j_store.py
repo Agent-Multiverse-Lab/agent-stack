@@ -1,4 +1,3 @@
-
 """Neo4j 知识图谱结构存储。"""
 
 from typing import Any
@@ -46,7 +45,7 @@ class Neo4jGraphStore:
         await self._get_driver().execute_query(
             """
             UNWIND $entities AS e
-            MERGE (n:Entity {entity_id: e.entity_id})
+            MERGE (n:Entity {kb_id: $kb_id, entity_id: e.entity_id})
             SET n.kb_id = $kb_id,
                 n.file_id = e.file_id,
                 n.name = e.name,
@@ -129,16 +128,19 @@ class Neo4jGraphStore:
         ]
         return {"nodes": nodes, "edges": edges}
 
-    async def delete_by_file(self, *, kb_id: str, file_id: str) -> None:
+    async def delete_by_file(self, *, kb_id: str, file_id: str, generation: str | None = None) -> None:
         """删除指定文件抽取出的实体节点及其全部关系。"""
         await self._get_driver().execute_query(
             """
             MATCH ()-[r:RELATED_TO {kb_id: $kb_id, file_id: $file_id}]->()
+            WHERE $generation IS NULL OR r.generation = $generation
             DELETE r
             WITH count(*) AS removed
             MATCH (n:Entity {kb_id: $kb_id, file_id: $file_id})
+            WHERE $generation IS NULL OR n.generation = $generation
             DETACH DELETE n
             """,
+            generation=generation,
             kb_id=kb_id,
             file_id=file_id,
         )
