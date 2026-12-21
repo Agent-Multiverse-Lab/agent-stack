@@ -21,6 +21,9 @@ FILE_ID_2 = "123e4567-e89b-42d3-a456-426614174000"
 class FakeSession:
     """满足 Service 构造要求的空 Session。"""
 
+    async def scalar(self, statement):
+        return None
+
 
 class FakeAgentSessionRepository:
     """在内存中模拟 AgentSession Repository。"""
@@ -167,7 +170,7 @@ class FakeStorage:
 class FakeUserRepository:
     """返回固定用户。"""
 
-    async def get_by_uid(self, uid):
+    async def get_by_uid(self, uid, *, for_update=False):
         """返回请求 UID 对应的用户。"""
         return SimpleNamespace(uid=uid)
 
@@ -244,6 +247,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.db = FakeSession()
+        self.enterContext(patch.object(thread_service, "create_task_project", return_value=SimpleNamespace(project_id="p")))
         self.agent_sessions = FakeAgentSessionRepository()
         self.runs = FakeAgentRunRepository()
         self.requests = FakeAgentRunRequestQueueRepository()
@@ -299,7 +303,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
     async def test_create_thread_protects_backend_metadata(self) -> None:
         """创建对话时由服务端覆盖 backend_id。"""
         agent_session = await thread_service.create_thread(
-            self.db,
+            self.db, idempotency_key="create",
             uid="user-1",
             agent_id="leaderagent",
             title="  新会话  ",
@@ -316,7 +320,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
     async def test_create_thread_prefers_selected_model_and_preserves_client_metadata(self):
         metadata = {"model_spec": "deepseek:deepseek-v4-flash", "workspace": "research"}
         agent_session = await thread_service.create_thread(
-            self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=metadata,
+            self.db, idempotency_key="create", uid="user-1", agent_id="leaderagent", title=None, metadata=metadata,
         )
         self.assertEqual(agent_session.agent_session_metadata["model_spec"], "deepseek:deepseek-v4-flash")
         self.assertEqual(agent_session.agent_session_metadata["workspace"], "research")
@@ -325,7 +329,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
     async def test_create_thread_without_model_leaves_binding_empty(self):
         self.agents.agent_config = {}
         agent_session = await thread_service.create_thread(
-            self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=None,
+            self.db, idempotency_key="create", uid="user-1", agent_id="leaderagent", title=None, metadata=None,
         )
         self.assertNotIn("model_spec", agent_session.agent_session_metadata)
         self.resolve_model.assert_not_awaited()
@@ -335,7 +339,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         for model in (42, "unknown:model", " deepseek:deepseek-v4-flash"):
             with self.subTest(model=model), self.assertRaises(ValueError):
                 await thread_service.create_thread(
-                    self.db, uid="user-1", agent_id="leaderagent", title=None, metadata={"model_spec": model},
+                    self.db, idempotency_key="create", uid="user-1", agent_id="leaderagent", title=None, metadata={"model_spec": model},
                 )
         self.assertIsNone(self.agent_sessions.created_values)
 
@@ -649,11 +653,12 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
     def test_router_exposes_thread_crud(self) -> None:
         """Router 暴露统一 Thread 资源的 CRUD 方法。"""
         methods_by_path: dict[str, set[str]] = {}
-        for route in router.routes:
+        from backend.api.router.thread_router import creation_router
+        for route in [*router.routes, *creation_router.routes]:
             if hasattr(route, "methods"):
                 methods_by_path.setdefault(route.path, set()).update(route.methods)
 
-        self.assertIn("POST", methods_by_path["/chat/thread"])
+        self.assertIn("POST", methods_by_path["/agent/threads"])
         self.assertIn("GET", methods_by_path["/chat/thread"])
         self.assertIn("GET", methods_by_path["/chat/thread/{thread_id}"])
         self.assertIn("PATCH", methods_by_path["/chat/thread/{thread_id}"])

@@ -14,11 +14,11 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  downloadSandboxFile,
-  listSandboxWorkspace,
-  readSandboxFile,
-  type SandboxWorkspaceResponse,
-} from "@/api/sandbox"
+  downloadWorkspaceFile,
+  listWorkspace,
+  readWorkspaceFile,
+  type WorkspaceResponse,
+} from "@/api/workspace"
 import { cn } from "@/lib/utils"
 import {
   artifactMetaLabel,
@@ -33,21 +33,23 @@ import {
 
 const directoryListings = new Map<
   string,
-  Promise<SandboxWorkspaceResponse | null>
+  Promise<WorkspaceResponse | null>
 >()
 
 function listDirectory(threadId: string, path: string) {
   const key = `${threadId}\u0000${path}`
   const cached = directoryListings.get(key)
   if (cached) return cached
-  const request = listSandboxWorkspace(threadId, path).catch(() => null)
+  const request = listWorkspace(threadId, path)
+    .catch(() => null)
+    .finally(() => directoryListings.delete(key))
   directoryListings.set(key, request)
   return request
 }
 
 function parentDirectory(path: string): string {
   const index = path.lastIndexOf("/")
-  return index <= 0 ? "/workspace" : path.slice(0, index)
+  return index <= 0 ? "/home/user/workspace" : path.slice(0, index)
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -122,7 +124,7 @@ export function ArtifactCard({
     let cancelled = false
     setPreview({ kind: "loading" })
     if (isImageArtifact(artifact.path)) {
-      void downloadSandboxFile(threadId, artifact.path)
+      void downloadWorkspaceFile(threadId, artifact.path)
         .then((blob) => {
           if (cancelled) return
           if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
@@ -134,7 +136,7 @@ export function ArtifactCard({
           if (!cancelled) setPreview({ kind: "error", message: errorMessage(error, "预览失败") })
         })
     } else {
-      void readSandboxFile(threadId, artifact.path)
+      void readWorkspaceFile(threadId, artifact.path)
         .then((response) => {
           if (!cancelled) {
             setPreview({ kind: "text", content: response.content, truncated: response.truncated })
@@ -169,7 +171,7 @@ export function ArtifactCard({
     setDownloading(true)
     setActionError(null)
     try {
-      const blob = await downloadSandboxFile(threadId, artifact.path)
+      const blob = await downloadWorkspaceFile(threadId, artifact.path)
       const url = URL.createObjectURL(blob)
       const link = document.createElement("a")
       link.href = url

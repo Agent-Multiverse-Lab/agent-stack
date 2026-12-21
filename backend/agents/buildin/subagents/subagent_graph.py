@@ -57,7 +57,7 @@ class SubAgentGraph(BaseAgent):
         )
         return create_agent(
             model=chat_model,
-            system_prompt=f"{context.system_prompt or ''}\n\n{COLLABORATION_PROMPT}",
+            system_prompt=f"{context.system_prompt or ''}\n\n{COLLABORATION_PROMPT}\n\n当前项目目录为 {context.workdir}，请使用绝对路径。",
             tools=tools,
             middleware=_create_middlewares(context, mcp_tool_names=mcp_tool_names),
             context_schema=SubAgentContext,

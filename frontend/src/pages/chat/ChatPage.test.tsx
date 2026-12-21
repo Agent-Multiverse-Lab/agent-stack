@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import { ModelProvider } from "@/context/ModelContext";
+import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ChatPage from "@/pages/chat/ChatPage";
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
   getThreadDetail: vi.fn(),
   createThread: vi.fn(),
+  checkThreadWorkdir: vi.fn(async () => undefined),
   generateThreadTitle: vi.fn(),
   renameThread: vi.fn(),
   listChatAgents: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "token"
 vi.mock("@/api/model", () => ({ listModels: mocks.listModels }));
 vi.mock("@/api/thread", () => ({
   createThread: mocks.createThread,
+  checkThreadWorkdir: mocks.checkThreadWorkdir,
   generateThreadTitle: mocks.generateThreadTitle,
   renameThread: mocks.renameThread,
   getThreadDetail: mocks.getThreadDetail,
@@ -152,6 +155,16 @@ function renderChat(path: string) {
   );
 }
 
+it("warns when the directory is lost and rechecks after restoration", async () => {
+  mocks.checkThreadWorkdir.mockRejectedValueOnce(new ApiError("Restore the project folder", 409));
+  renderChat("/c/thread-1");
+  await screen.findByText("Restore the project folder");
+  expect(mocks.getThreadDetail).toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByText("Restore the project folder")).toBeNull());
+  expect(mocks.checkThreadWorkdir).toHaveBeenCalledTimes(2);
+});
+
 it("binds the selected model while creating a session and its first Run", async () => {
   renderChat("/");
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
@@ -159,10 +172,23 @@ it("binds the selected model while creating a session and its first Run", async 
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
-  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek);
+  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek, undefined, "Hello", expect.any(String));
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thread-1", modelSpec: deepseek }));
   await waitFor(() => expect(mocks.renameThread).toHaveBeenCalledWith("thread-1", "Greeting"));
   expect(mocks.generateThreadTitle).toHaveBeenCalledWith("thread-1", "Hello");
+});
+
+it("binds project chats when sending the first message and reuses the key on retry", async () => {
+  mocks.createThread.mockRejectedValueOnce(new Error("Connection failed"));
+  renderChat("/?project=proj-1");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Read" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
+  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", qwen, "proj-1", "", expect.any(String));
+  expect(mocks.createThread.mock.calls[1]).toEqual(mocks.createThread.mock.calls[0]);
 });
 
 it("starts a session with the first public agent without requiring a specific slug", async () => {
@@ -173,7 +199,7 @@ it("starts a session with the first public agent without requiring a specific sl
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Check the data" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
-  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen);
+  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, undefined, "Check the data", expect.any(String));
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research" }));
 });
 

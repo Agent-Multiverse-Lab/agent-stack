@@ -1,4 +1,4 @@
-"""Agent 文件工具使用宿主虚拟目录，只有 execute 调用独立沙箱服务。"""
+"""文件工具使用账号工作区。项目挂载就绪前不向模型提供命令入口。"""
 
 from __future__ import annotations
 
@@ -7,17 +7,19 @@ from deepagents.backends.protocol import PERMISSION_DENIED, EditResult, FileUplo
 from deepagents.middleware.filesystem import FilesystemMiddleware
 
 from backend.agents.backends.memories_backend import UserMemoriesBackend
-from backend.agents.backends.sandbox import SandboxServiceBackend
+from backend.agents.backends.sandbox.service_backend import UnroutedFiles
 from backend.agents.backends.workspace_backend import WorkspaceBackend
 from backend.agents.base_context import BaseContext
-from backend.workspace.paths import ensure_workspace, workspace_paths
+from backend.workspace.bindings import open_workdir
+from backend.workspace.filesystem import WORKSPACE_PATH
+from backend.workspace.paths import skill_directory
 
 EVICT_TOOL_EXEMPT = {"read_file"}  # 直接返回 read_file 的长结果，避免写入部分后端
 
 # 智能体可见的虚拟路径前缀（组合路由的键，建议以 / 结尾）
 ROUTE_SKILL = "/skill/"
 ROUTE_MEMORY = "/memory/"
-ROUTE_WORKSPACE = "/workspace/"
+ROUTE_WORKSPACE = f"{WORKSPACE_PATH}/"
 
 
 class _ReadOnlySkillBackend(FilesystemBackend):
@@ -35,18 +37,18 @@ class _ReadOnlySkillBackend(FilesystemBackend):
 
 def create_composite_backend(context: BaseContext, *, include_memory: bool = True) -> CompositeBackend:
     """主、子 Agent 共用用户目录，只有主 Agent 装配长期记忆。"""
-    _, skill_root = workspace_paths(context.uid, context.thread_id, context.skill_root)
-    workspace_root = ensure_workspace(context.uid, context.thread_id)
+    skill_root = skill_directory(context.uid, context.thread_id, context.skill_root)
+    files = open_workdir(context.uid, context.workdir_path)
     routes: dict[str, BackendProtocol] = {
         ROUTE_SKILL: _ReadOnlySkillBackend(root_dir=skill_root, virtual_mode=True),
-        ROUTE_WORKSPACE: WorkspaceBackend(workspace_root),
+        ROUTE_WORKSPACE: WorkspaceBackend(files),
     }
     if include_memory:
         routes[ROUTE_MEMORY] = UserMemoriesBackend(uid=context.uid)
     return CompositeBackend(
-        default=SandboxServiceBackend(context=context),
+        default=UnroutedFiles(),
         routes=routes,
-        artifacts_root=f"{ROUTE_WORKSPACE.rstrip('/')}/outputs",
+        artifacts_root=f"{ROUTE_WORKSPACE}{files.workdir}/outputs",
     )
 
 

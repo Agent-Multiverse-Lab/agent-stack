@@ -11,7 +11,7 @@ def merge_artifacts(existing: list[str] | None, new: list[str] | None) -> list[s
 
 
 class BaseState(AgentState):
-    # 由 present_artifacts 工具登记、前端展示的 /workspace 交付物路径。
+    # 由 present_artifacts 工具登记、前端展示的当前项目交付物路径。
     artifacts: NotRequired[Annotated[list[str], merge_artifacts]]
 
 

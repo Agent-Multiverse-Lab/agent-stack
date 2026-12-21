@@ -84,10 +84,13 @@ class User(Base):
 
 
 class Project(Base):
-    """当前用户的会话归组。"""
+    """用户可选项目或直接聊天自动分配的工作目录。"""
 
     __tablename__ = "project"
     __table_args__ = (
+        UniqueConstraint("uid", "project_id", name="uq_project_owner"),
+        UniqueConstraint("uid", "request_id", name="uq_project_request"),
+        CheckConstraint("directory_mode IN ('linked', 'managed')", name="ck_project_directory_mode"),
         Index("ix_project_user_list", "uid", "deleted_at", "pinned_at", "updated_at", "id"),
     )
 
@@ -95,6 +98,9 @@ class Project(Base):
     project_id = Column(String(64), unique=True, index=True, nullable=False)
     uid = Column(String(64), nullable=False, index=True)
     name = Column(String(255), nullable=False)
+    workdir_path = Column(String(1024), nullable=False)
+    directory_mode = Column(String(16), nullable=False)
+    request_id = Column(String(128))
     pinned_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
@@ -104,6 +110,7 @@ class Project(Base):
 class AgentSession(Base):
     __tablename__ = "agent_session"
     __table_args__ = (
+        ForeignKeyConstraint(["uid", "project_id"], ["project.uid", "project.project_id"], name="fk_session_project_owner"),
         Index("ix_agent_session_project_list", "uid", "deleted_at", "project_id", "pinned_at", "updated_at", "id"),
         Index(
             "ix_agent_session_thread_list",
@@ -119,7 +126,9 @@ class AgentSession(Base):
     thread_id = Column(String(64), unique=True, index=True, nullable=False, comment="会话的thread_id")
     agent_id = Column(String(64), index=True, nullable=False, comment="当前会话绑定的agent")
     title = Column(String(255), nullable=False, comment="会话标题")
-    project_id = Column(String(64), ForeignKey("project.project_id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(String(64), nullable=False, index=True)
+    project = relationship("Project", lazy="raise")
+    creation_digest = Column(String(64))
     pinned_at = Column(DateTime(timezone=True), nullable=True)
     agent_session_metadata = Column(JSON, nullable=False, default=dict, comment="会话元数据")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")

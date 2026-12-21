@@ -18,7 +18,7 @@ import {
 import { Item, ItemActions, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { useTranslation } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { WorkspaceEntry, WorkspaceFileAction } from "@/pages/sandbox/types";
+import type { WorkspaceEntry, WorkspaceFileAction } from "@/pages/workspace/types";
 
 interface WorkspaceFileListProps {
   entries: WorkspaceEntry[];
@@ -41,7 +41,6 @@ export default function WorkspaceFileList({
   const normalized = query.trim().toLocaleLowerCase();
   const visibleEntries = entries
     .filter((entry) => entry.name.toLocaleLowerCase().includes(normalized))
-    .filter((entry) => !(entry.name === "outputs" && entry.path === "/workspace/outputs"))
     .sort((left, right) => {
       if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
       return left.name.localeCompare(right.name, undefined, { numeric: true });

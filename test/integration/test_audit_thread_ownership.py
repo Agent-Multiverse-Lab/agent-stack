@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project
 from backend.database.repositories.model_message_audit_repository import (
     ModelMessageAuditRepository,
 )
+from test.support.workspace import project_session
 
 
 class AsyncSessionAdapter:
@@ -33,6 +34,7 @@ class AuditThreadOwnershipTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
+        Project.__table__.create(self.engine)
         AgentSession.__table__.create(self.engine)
         AgentTurn.__table__.create(self.engine)
         AgentRun.__table__.create(self.engine)
@@ -41,7 +43,7 @@ class AuditThreadOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.session = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.session.close)
         self.session.add(
-            AgentSession(
+            project_session(self,
                 id=1,
                 uid="user-1",
                 thread_id="thread-1",

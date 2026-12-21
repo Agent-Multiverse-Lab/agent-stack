@@ -14,6 +14,7 @@ from backend.agents.services.collaboration_service import CollaborationService
 from backend.database.models import Agent, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter as _sqlite_async_adapter
+from test.support.workspace import project_session
 
 
 class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
@@ -26,7 +27,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
         self.agent = Agent(slug="search", backend_id="SubAgentGraph", name="检索", agent_config={"model_spec": "deepseek:deepseek-v4-flash"})
-        self.db.add_all([self.agent, AgentSession(id=1, title="测试", thread_id="caller", uid="u", agent_id="general")])
+        self.db.add_all([self.agent, project_session(self, id=1, title="测试", thread_id="caller", uid="u", agent_id="general")])
         self.db.flush()
         self.db.add(AgentTurn(id="turn-a", agent_session_id=1))
         self.db.flush()
@@ -62,6 +63,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.create(), record)
         run = self.db.get(AgentRun, record["run_id"])
         session = self.db.get(AgentSession, run.agent_session_id)
+        self.assertEqual(session.project_id, self.db.get(AgentSession, self.parent.agent_session_id).project_id)
         self.assertEqual(session.agent_session_metadata, {"model_spec": "deepseek:deepseek-v4-flash"})
         self.assertEqual(run.run_metadata, {"model_spec": "deepseek:deepseek-v4-flash", "tool_call_id": "tool-1"})
         self.assertEqual(run.turn_id, record["turn_id"])

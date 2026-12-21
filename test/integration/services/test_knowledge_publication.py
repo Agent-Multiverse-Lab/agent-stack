@@ -27,6 +27,7 @@ from backend.service import knowledge_cleanup_service as cleanup
 from backend.service import knowledge_service as knowledge
 from backend.worker import task_worker
 from test.integration.services.task_case import TaskCase
+from test.support.workspace import project_session
 
 BASE = "/knowledge/bases/kb"
 FILES = BASE + "/files"
@@ -286,7 +287,7 @@ class PublicationTests(TaskCase):
         async with self.sessions.begin() as db:
             parent = await db.scalar(select(AgentSession))
             parent.agent_session_metadata = {"knowledge_base_ids": ["kb", "foreign"]}
-            child = AgentSession(thread_id="child", uid="owner", agent_id="search", title="Child")
+            child = project_session(self, thread_id="child", uid="owner", agent_id="search", title="Child")
             db.add_all([child, User(uid="other", email="other@test", password_hash="test")])
             await db.flush()
             db.add(KnowledgeBase(kb_id="foreign", uid="other", name="Knowledge"))
@@ -345,7 +346,7 @@ class PublicationTests(TaskCase):
         async with self.sessions.begin() as db:
             owner = await db.scalar(select(AgentSession))
             owner.agent_session_metadata = {"knowledge_base_ids": ["kb"]}
-            branch = AgentSession(
+            branch = project_session(self,
                 thread_id="branch", uid="owner", agent_id="search", title="Branch",
                 agent_session_metadata={"knowledge_base_ids": ["kb"]},
             )

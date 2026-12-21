@@ -39,6 +39,7 @@ from backend.exception import AgentRunConflictError
 from backend.service import attachment_service
 from test import PROJECT_ROOT
 from test.support.schema import create_test_tables
+from test.support.workspace import project_session
 
 MIGRATION_PATH = PROJECT_ROOT / "migrate/versions/0028_agent_run_request.py"
 spec = importlib.util.spec_from_file_location("run_request_migration", MIGRATION_PATH)
@@ -81,7 +82,7 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
             create_test_tables(connection, Project, AgentSession, AgentTurn, Message, ToolCall, AgentRun, AgentRunRequest)
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
-        self.db.add(AgentSession(
+        self.db.add(project_session(self,
             id=1, uid="user-1", thread_id="thread-1", agent_id="leader", title="test",
             agent_session_metadata={"model_spec": "test:initial"},
         ))
@@ -296,7 +297,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
                 agent_config={"model_spec": "test:initial"},
             ))
             db.add_all([
-                AgentSession(
+                project_session(self,
                     id=index, uid="user-1", thread_id=f"thread-{index}", agent_id="leader",
                     title="test", agent_session_metadata={"model_spec": "test:initial", "workspace": "demo"},
                 )

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { FileImage, FilePenLine, FileText, Maximize2, Minimize2, X } from "lucide-react";
 
-import { downloadSandboxFile, readSandboxFile, updateSandboxFile } from "@/api/sandbox";
+import { downloadWorkspaceFile, readWorkspaceFile, updateWorkspaceFile } from "@/api/workspace";
 import {
   createImageObjectUrl,
   FileContentViewer,
@@ -13,8 +13,8 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useTranslation } from "@/i18n";
-import WorkspaceImagePreview from "@/pages/sandbox/components/WorkspaceImagePreview";
-import type { WorkspaceEntry } from "@/pages/sandbox/types";
+import WorkspaceImagePreview from "@/pages/workspace/components/WorkspaceImagePreview";
+import type { WorkspaceEntry } from "@/pages/workspace/types";
 
 interface WorkspacePreviewProps {
   threadId: string;
@@ -71,7 +71,7 @@ export default function WorkspacePreview({
     setFile({ path, content: "", imageUrl: "", error: "", loading: true, truncated: false });
 
     if (isImage) {
-      void downloadSandboxFile(threadId, path)
+      void downloadWorkspaceFile(threadId, path)
         .then((blob) => {
           if (generation.current !== loadGeneration) return;
           const url = createImageObjectUrl(blob, path);
@@ -103,7 +103,7 @@ export default function WorkspacePreview({
       };
     }
 
-    const request = editing ? readSandboxFile(threadId, path, true) : readSandboxFile(threadId, path);
+    const request = editing ? readWorkspaceFile(threadId, path, true) : readWorkspaceFile(threadId, path);
     void request
       .then((response) => {
         if (generation.current === loadGeneration) {
@@ -142,7 +142,7 @@ export default function WorkspacePreview({
     setSaveError("");
     const savedGeneration = generation.current;
     try {
-      await updateSandboxFile(threadId, path, draft, file.content);
+      await updateWorkspaceFile(threadId, path, draft, file.content);
       onSaved();
       if (generation.current === savedGeneration) onEditingChange(false);
     } catch (caught) {

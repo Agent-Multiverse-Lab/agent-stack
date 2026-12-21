@@ -11,6 +11,7 @@ from backend.database.models import (
     AgentSession,
     AgentSessionRelation,
     Message,
+    Project,
     ToolCall,
 )
 
@@ -78,7 +79,7 @@ class AgentSessionRepository:
         if project_id is not None:
             statement = statement.where(AgentSession.project_id == project_id)
         if unassigned:
-            statement = statement.where(AgentSession.project_id.is_(None))
+            statement = statement.where(AgentSession.project.has(Project.directory_mode == "managed"))
         if pinned is not None:
             statement = statement.where(
                 AgentSession.pinned_at.is_not(None) if pinned else AgentSession.pinned_at.is_(None)
@@ -281,7 +282,9 @@ class AgentSessionRepository:
         agent_slug: str,
         title: str | None = None,
         agent_session_metadata: dict | None = None,
-        project_id: str | None = None,
+        *,
+        project_id: str,
+        creation_digest: str | None = None,
     ) -> AgentSession:
         """创建对话并刷新数据库生成字段。"""
         agent_session = AgentSession(
@@ -291,6 +294,7 @@ class AgentSessionRepository:
             title=title or "",
             agent_session_metadata=dict(agent_session_metadata or {}),
             project_id=project_id,
+            creation_digest=creation_digest,
         )
         self.session.add(agent_session)
         await self.session.flush()
@@ -335,8 +339,6 @@ class AgentSessionRepository:
         agent_session.title = title
         agent_session.agent_session_metadata = dict(agent_session_metadata)
         if organization is not None:
-            if "project_id" in organization:
-                agent_session.project_id = organization["project_id"]
             if "pinned" in organization:
                 agent_session.pinned_at = datetime.now(UTC) if organization["pinned"] else None
         agent_session.updated_at = datetime.now(UTC)

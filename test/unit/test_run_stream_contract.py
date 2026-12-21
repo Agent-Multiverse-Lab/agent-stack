@@ -17,7 +17,7 @@ def test_run_stream_contract() -> None:
             httpx.Response(200, json={"thread_id": "t1"}),
             httpx.Response(202 if accepted is queued else 200, json=accepted),
         ]
-        expected_paths = ["/api/chat/thread", "/api/agent/runs"]
+        expected_paths = ["/api/agent/threads", "/api/agent/runs"]
         if accepted is queued:
             responses.append(httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=(
                 ': ping\n\nevent: queued\ndata: {"status":"queued"}\n\n'
@@ -40,6 +40,7 @@ def test_run_stream_contract() -> None:
         assert [request.url.raw_path.decode() for request in requests] == expected_paths
         assert [request.method for request in requests[:2]] == ["POST", "POST"]
         assert all(request.method == "GET" for request in requests[2:])
+        assert requests[0].headers["Idempotency-Key"]
         assert json.loads(requests[0].content) == {"agent_id": DEFAULT_AGENT_ID, "metadata": {"model_spec": "test:model"}}
         assert json.loads(requests[1].content) == {"agent_id": DEFAULT_AGENT_ID, "thread_id": "t1", "query": DEFAULT_QUERY}
 

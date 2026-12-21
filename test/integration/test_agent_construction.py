@@ -1,4 +1,3 @@
-from test import PROJECT_ROOT
 import asyncio
 import importlib.util
 import unittest
@@ -33,6 +32,8 @@ from backend.database.models import Agent
 from backend.exception import AgentRunTimeOut
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lifespan as worker_lifespan
+from test import PROJECT_ROOT
+from test.support.workspace import bind_context
 
 
 class SessionAdapter:
@@ -58,6 +59,7 @@ class AgentClassTest(unittest.TestCase):
 
 class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.object(thread_service, "session_files", AsyncMock(return_value=SimpleNamespace(workdir="demo"))))
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         Agent.__table__.create(engine)
@@ -70,7 +72,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         await self.repository.ensure_agent(definition=LEADER_AGENT)
 
     async def runtime(self, slug, run_type="subagent"):
-        agent_session = SimpleNamespace(agent_id=slug)
+        agent_session = SimpleNamespace(project_id="project-1", agent_id=slug)
         agent_sessions = SimpleNamespace(
             get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
         )
@@ -311,6 +313,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
                 provider_id="dashscope",
                 model="qwen3.5-plus",
             )
+            bind_context(self, context)
             context.update_context(record.agent_config)
             with (
                 patch("backend.agents.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])),

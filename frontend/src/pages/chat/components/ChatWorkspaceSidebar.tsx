@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -15,16 +15,18 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Upload,
   X,
 } from "lucide-react";
 
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment";
 import { AgentAvatar } from "@/components/common/AgentAvatar";
 import {
-  downloadSandboxFile,
-  listSandboxWorkspace,
-  readSandboxFile,
-} from "@/api/sandbox";
+  downloadWorkspaceFile,
+  listWorkspace,
+  readWorkspaceFile,
+  uploadWorkspaceFile,
+} from "@/api/workspace";
 import {
   createImageObjectUrl,
   FileContentViewer,
@@ -145,9 +147,36 @@ export function ChatWorkspaceSidebar({
 }: ChatWorkspaceSidebarProps) {
   const { t } = useTranslation();
   const [maximized, setMaximized] = useState(false);
-  const [currentPath, setCurrentPath] = useState("/workspace");
+  const [root, setRoot] = useState("");
+  const [folder, setCurrentPath] = useState("");
+  const currentPath = folder || root;
   const [entries, setEntries] = useState<WorkspaceEntryItem[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const transfer = useRef<symbol | null>(null);
+
+  async function upload(files: File[]) {
+    if (!threadId || !currentPath || !files.length || uploading) return;
+    const generation = Symbol();
+    transfer.current = generation;
+    setUploading(true);
+    setUploadError("");
+    try {
+      for (const file of files) {
+        if (generation !== transfer.current) break;
+        await uploadWorkspaceFile(threadId, currentPath, file);
+      }
+    } catch (cause) {
+      if (generation === transfer.current) setUploadError(cause instanceof Error ? cause.message : t("Upload failed"));
+    } finally {
+      if (generation === transfer.current) {
+        setUploading(false);
+        setRevision((previous) => previous + 1);
+      }
+    }
+  }
   const [filesError, setFilesError] = useState("");
   const [revision, setRevision] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -163,22 +192,30 @@ export function ChatWorkspaceSidebar({
   } | null>(null);
 
   useEffect(() => {
-    setCurrentPath("/workspace");
+    setRoot("");
+    setCurrentPath("");
+    setUploading(false);
     setEntries([]);
     setFilesError("");
     setPreviewFile(null);
     setQuery("");
     setSearchOpen(false);
+    return () => { transfer.current = null; };
   }, [threadId]);
+
+  useEffect(() => {
+    setUploadError("");
+  }, [folder, threadId]);
 
   useEffect(() => {
     if (!open || tab !== "files" || !threadId) return;
     let mounted = true;
     setLoadingFiles(true);
     setFilesError("");
-    void Promise.resolve(listSandboxWorkspace(threadId, currentPath))
+    void Promise.resolve(listWorkspace(threadId, folder || undefined))
       .then((response) => {
         if (!mounted) return;
+        setRoot(response.root);
         const mapped: WorkspaceEntryItem[] = Array.isArray(response?.entries)
           ? response.entries.map((entry) => ({
               name: entry.name,
@@ -204,7 +241,7 @@ export function ChatWorkspaceSidebar({
     return () => {
       mounted = false;
     };
-  }, [currentPath, open, revision, tab, threadId, t]);
+  }, [folder, open, revision, tab, threadId, t]);
 
   useEffect(() => {
     if (!open || !previewFile?.path || !threadId) return;
@@ -212,7 +249,7 @@ export function ChatWorkspaceSidebar({
     let objectUrl = "";
     const targetPath = previewFile.path;
     if (isImagePath(targetPath)) {
-      void Promise.resolve(downloadSandboxFile(threadId, targetPath))
+      void Promise.resolve(downloadWorkspaceFile(threadId, targetPath))
         .then((blob) => {
           if (!mounted) return;
           objectUrl = createImageObjectUrl(blob, targetPath);
@@ -248,7 +285,7 @@ export function ChatWorkspaceSidebar({
           );
         });
     } else {
-      void Promise.resolve(readSandboxFile(threadId, targetPath))
+      void Promise.resolve(readWorkspaceFile(threadId, targetPath))
         .then((response) => {
           if (!mounted) return;
           setPreviewFile((current) =>
@@ -333,7 +370,7 @@ export function ChatWorkspaceSidebar({
   const handleDownloadFile = async (path: string, name: string) => {
     if (!threadId) return;
     try {
-      const blob = await downloadSandboxFile(threadId, path);
+      const blob = await downloadWorkspaceFile(threadId, path);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -670,7 +707,7 @@ export function ChatWorkspaceSidebar({
                 <CardContent className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      {currentPath !== "/workspace" && (
+                      {currentPath !== root && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -681,19 +718,29 @@ export function ChatWorkspaceSidebar({
                               currentPath.slice(
                                 0,
                                 currentPath.lastIndexOf("/"),
-                              ) || "/workspace",
+                              ) || root,
                             )
                           }
                         >
                           <ArrowLeft className="size-3.5" />
                         </Button>
                       )}
-                      <span className="truncate font-mono text-xs font-medium text-foreground">
-                        {currentPath}
+                      <span title={currentPath} className="truncate font-mono text-xs font-medium text-foreground">
+                        {currentPath.split("/").at(-1)}
                       </span>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
+                      <Input ref={picker} type="file" multiple className="hidden" aria-label={t("Choose files to upload")}
+                        onChange={(event) => {
+                          void upload(Array.from(event.target.files ?? []));
+                          event.target.value = "";
+                        }} />
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label={t("Upload files")}
+                        disabled={!threadId || !currentPath || loadingFiles || uploading || Boolean(filesError)}
+                        onClick={() => picker.current?.click()}>
+                        {uploading ? <Spinner /> : <Upload className="size-3.5" />}
+                      </Button>
                       <Button
                         type="button"
                         variant="ghost"
@@ -732,6 +779,7 @@ export function ChatWorkspaceSidebar({
                     </div>
                   </div>
 
+                  {uploadError && <p role="alert" className="text-xs text-destructive">{uploadError}</p>}
                   {searchOpen && (
                     <Input
                       autoFocus

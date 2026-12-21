@@ -24,6 +24,7 @@ from backend.database.models import (
 )
 from backend.exception import AgentRunConflictError
 from test.support.sqlite import AsyncSessionAdapter as _sqlite_async_adapter
+from test.support.workspace import project_session
 
 
 class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
@@ -49,7 +50,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             )
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
-        self.agent_session = AgentSession(
+        self.agent_session = project_session(self,
             id=1,
             uid="user-1",
             thread_id="thread-1",
@@ -243,7 +244,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.db.close)
         self.db.add_all(
             [
-                AgentSession(
+                project_session(self,
                     id=1,
                     uid="user-1",
                     thread_id="thread-1",
@@ -251,7 +252,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
                     title="test",
                     agent_session_metadata={"model_spec": "test:initial"},
                 ),
-                AgentSession(
+                project_session(self,
                     id=2,
                     uid="user-1",
                     thread_id="thread-2",

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from backend.configs import config
 from backend.extensions.skills.package import MANIFEST, SLUG, SkillPackage
-from backend.workspace.paths import is_skill_view, skill_view_path, validate_identity, workspace_paths
+from backend.workspace.paths import is_skill_view, skill_directory, skill_view_path, validate_identity
 
 
 async def finish_io[T](operation: Callable[..., T], *args) -> T:
@@ -48,7 +48,7 @@ def _copy_builtin(source: Path, target: Path):
 
 
 def cached_revisions(uid: str, thread_id: str, agent_slug: str) -> dict[str, str]:
-    _, root = workspace_paths(uid, thread_id, skill_view_path(uid, agent_slug))
+    root = skill_directory(uid, thread_id, skill_view_path(uid, agent_slug))
     index = root.with_suffix(".json")
     if not index.is_file():
         return {}
@@ -63,10 +63,10 @@ def publish(
     versions: dict[str, tuple[str, str | None]],
     packages: dict[str, tuple[str, dict[str, str]]],
 ) -> str:
-    _, source = workspace_paths(uid, thread_id, builtin_root)
+    source = skill_directory(uid, thread_id, builtin_root)
     if is_skill_view(source, uid):
         raise ValueError("不能将 Skill 投影作为内置源")
-    _, root = workspace_paths(uid, thread_id, skill_view_path(uid, agent_slug))
+    root = skill_directory(uid, thread_id, skill_view_path(uid, agent_slug))
     builtins = builtin_dirs(source)
     managed = {name: info for name, info in versions.items() if name not in builtins}
     index = root.with_suffix(".json")

@@ -8,6 +8,7 @@ x-api-worker-env: &api-worker-env
   ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-agent-runs}
   ARQ_MAX_JOBS: "${ARQ_MAX_JOBS:-64}"
   SAVE_DIR: /app/save
+  USER_DATA_DIR: /app/user-data
   # env_file 同时用于 Compose 插值。业务进程不继承 Cube 控制凭据。
   CUBE_API_KEY: ""
   CUBE_ADMIN_TOKEN: ""
@@ -20,10 +21,10 @@ x-sandbox-queue: &sandbox-queue
   SANDBOX_EXECUTE_TIMEOUT_SECONDS: "${SANDBOX_EXECUTE_TIMEOUT_SECONDS:-180}"
 
 x-application-volumes: &application-volumes
-  - ./logs:/app/logs
-  - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/workspaces:/app/save/workspaces
-  - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skills:/app/save/skills:ro
-  - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skill-views:/app/save/skill-views
+  - &logs ./logs:/app/logs
+  - ./docker/volumes/agent-stack/threads:/app/user-data
+  - &skills ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skills:/app/save/skills:ro
+  - &skill-views ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/skill-views:/app/save/skill-views
 
 x-cube-control: &cube-control
   restart: unless-stopped
@@ -233,7 +234,11 @@ services:
       CUBE_SANDBOX_DOMAIN: ${CUBE_SANDBOX_DOMAIN:-cube.app}
       CUBE_HOST_SAVE_DIR: ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}
       CUBE_REQUEST_TIMEOUT_SECONDS: "${CUBE_REQUEST_TIMEOUT_SECONDS:-330}"
-    volumes: *application-volumes
+    volumes:
+      - *logs
+      - ${CUBE_HOST_SAVE_DIR:-/data/shared/agent-stack}/workspaces:/app/save/workspaces
+      - *skills
+      - *skill-views
     depends_on:
       postgres:
         condition: service_healthy

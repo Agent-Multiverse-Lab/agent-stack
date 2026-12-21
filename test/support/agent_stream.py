@@ -1,6 +1,7 @@
 """真实 API 冒烟测试和离线协议测试共用的 HTTP/SSE 客户端。"""
 
 import json
+from uuid import uuid4
 
 import httpx
 from httpx_sse import connect_sse
@@ -69,7 +70,7 @@ def run_smoke(
     client: httpx.Client, agent_id: str, model_spec: str, query: str, *, collaboration: bool = False,
 ) -> str:
     thread = client.post(
-        "/api/chat/thread", json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
+        "/api/agent/threads", headers={"Idempotency-Key": str(uuid4())}, json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
     ).raise_for_status().json()
     thread_id = thread["thread_id"]
     run = client.post(

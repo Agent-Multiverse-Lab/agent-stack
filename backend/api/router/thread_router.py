@@ -4,6 +4,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Header,
     HTTPException,
     Response,
     UploadFile,
@@ -11,7 +12,7 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRepository
+from backend.agents.repositories import AgentRepository, AgentSessionRepository
 from backend.agents.services import session_service as thread_service
 from backend.api.entities.agent import AgentResponse
 from backend.api.entities.thread import (
@@ -31,6 +32,7 @@ from backend.service.attachment_service import (
     upload_attachments,
 )
 from backend.utils.auth import AuthenticatedUser
+from backend.workspace.bindings import WorkdirUnavailable, session_files
 
 router = APIRouter(prefix="/chat", tags=["chat会话"])
 
@@ -86,10 +88,14 @@ ALLOWED_DOCUMENT_EXTENSIONS = {
 }
 
 
-@router.post("/thread", response_model=ThreadResponse)
+creation_router = APIRouter(prefix="/agent/threads", tags=["会话工作目录"])
+
+
+@creation_router.post("", response_model=ThreadResponse, status_code=201)
 async def create_thread(
     thread: ThreadRequest,
     current_user: AuthenticatedUser,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=128),
     db: AsyncSession = Depends(get_db),
 ) -> ThreadResponse:
     """创建当前用户的顶层对话。"""
@@ -101,7 +107,11 @@ async def create_thread(
             title=thread.title,
             metadata=thread.metadata,
             project_id=thread.project_id,
+            idempotency_key=idempotency_key,
+            workdir_naming_text=thread.workdir_naming_text,
         )
+    except (thread_service.ThreadConflictError, WorkdirUnavailable) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -125,6 +135,22 @@ async def create_thread(
         created_at=agent_session.created_at,
         updated_at=agent_session.updated_at,
     )
+
+
+@creation_router.get("/{thread_id}/workdir", status_code=204)
+async def check_workdir(thread_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
+    try:
+        session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(
+            thread_id, current_user.uid,
+        )
+        if session is None:
+            raise LookupError("会话不存在")
+        await session_files(db, current_user.uid, session.project_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except WorkdirUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204)
 
 
 @router.get("/thread", response_model=ThreadListResponse)
@@ -211,7 +237,7 @@ async def update_thread(
     current_user: AuthenticatedUser,
     db: AsyncSession = Depends(get_db),
 ) -> ThreadSummaryResponse:
-    """更新指定对话的标题、归组或用户元数据。"""
+    """更新指定对话的标题、置顶或用户元数据。"""
     try:
         result = await thread_service.update_thread(
             db,
@@ -220,7 +246,6 @@ async def update_thread(
             fields=set(payload.model_fields_set),
             title=payload.title,
             metadata=payload.metadata,
-            project_id=payload.project_id,
             pinned=payload.pinned,
         )
         return ThreadSummaryResponse(**result)

@@ -26,6 +26,7 @@ from backend.service.attachment_service import (
     delete_copied_targets,
     prepare_message_attachments,
 )
+from backend.workspace.bindings import WorkdirUnavailable, session_files
 
 
 @dataclass(slots=True, kw_only=True)
@@ -69,6 +70,8 @@ async def create_agent_run_request(
         if key not in {"type", "request_id", "resume"}
     }
     file_ids = attachment_file_ids(msg_metadata)
+    if file_ids:
+        msg_metadata["attachment_file_ids"] = file_ids
     input_message = build_agent_input_msg(
         query=query or "",
         image_content=image_content,
@@ -84,6 +87,10 @@ async def create_agent_run_request(
     resolved_model_ref: str | None = None
     attachments = []
     if not reject_without_dispatch:
+        try:
+            await session_files(db, uid, str(agent_session.project_id))
+        except WorkdirUnavailable as exc:
+            raise AgentRunConflictError(str(exc)) from exc
         agent_session_metadata = dict(agent_session.agent_session_metadata or {})
         selected_model = (
             model_spec

@@ -52,12 +52,20 @@ class BaseContext:
         metadata={"description": "历史工具结果在上下文中保留的 token 上限"},
     )
 
+    workdir_path: str = field(default="", init=False)
+
     skill_root: str | Path | None = field(default=None, metadata={"description": "agent技能目录"})
 
     mcps: list[str] = field(
         default_factory=list,
         metadata={"description": "本次运行启用的 MCP Server 名称；为空时使用全部已配置服务"},
     )
+
+    @property
+    def workdir(self) -> str:
+        from backend.workspace.filesystem import WORKSPACE_PATH
+
+        return f"{WORKSPACE_PATH}/{self.workdir_path}"
 
     @property
     def collaboration(self):
@@ -109,7 +117,7 @@ def validate_agent_config(config: object, context_class: type[BaseContext] | Non
     """校验可持久化的 Agent 配置，已知 backend 时同时校验该角色的字段。"""
     if not isinstance(config, dict):
         raise ValueError("Agent Context 配置必须是字典")
-    if {"uid", "run_id", "thread_id", "request_id", "created_by_run_id", "parent_thread_id"} & config.keys():
+    if {"uid", "run_id", "thread_id", "request_id", "created_by_run_id", "parent_thread_id", "workdir_path"} & config.keys():
         raise ValueError("Agent 预设配置不能包含 Run 身份")
     json.dumps(config, allow_nan=False)
 

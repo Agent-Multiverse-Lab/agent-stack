@@ -23,15 +23,16 @@ from sqlalchemy.orm import Session
 from backend.agents.backends.composite_backend import create_composite_backend
 from backend.agents.base_context import BaseContext
 from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
-from backend.extensions.skills.middleware import SkillsMiddleware
+from backend.agents.services.agent_service import get_agent_context
 from backend.api.router.skill_router import router
 from backend.configs import config
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
-from backend.agents.services.agent_service import get_agent_context
+from backend.extensions.skills.middleware import SkillsMiddleware
 from backend.extensions.skills.service import SkillService
 from backend.utils.auth import get_current_user
 from test.support.schema import create_test_tables
+from test.support.workspace import bind_context
 
 DOC = "---\nname: data-check\ndescription: Inspect columns\nmetadata:\n  version: '1.0'\n---\nRead the table.\n"
 
@@ -211,6 +212,7 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.patch("data-check", json=payload)).status_code, 403)
         root = await self.view()
         context = BaseContext(uid="alice", thread_id="t", run_id="run", skill_root=root)
+        bind_context(self, context)
         backend = create_composite_backend(context, include_memory=False)
         path = "/skill/data-check/SKILL.md"
         self.assertEqual((await backend.aread(path)).file_data["content"], DOC)
@@ -268,6 +270,7 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
                     skill_root=await self.view("child"),
                     system_prompt="Review.",
                 )
+                bind_context(self, context)
                 graph = await agent.get_agent(context)
                 await graph.ainvoke(
                     {"messages": [HumanMessage(content="query")]}, {"configurable": {"thread_id": "t"}}, context=context

@@ -21,7 +21,10 @@ class SandboxDeploymentTest(unittest.TestCase):
         self.assertNotIn("docker.sock", str(sandbox["volumes"]))
         for name in ("api", "agent-worker"):
             app = services[name]
-            self.assertEqual(app["volumes"], sandbox["volumes"])
+            mount = "./docker/volumes/agent-stack/threads:/app/user-data"
+            self.assertIn(mount, app["volumes"])
+            self.assertEqual(app["environment"]["USER_DATA_DIR"], "/app/user-data")
+            self.assertNotIn(mount, sandbox["volumes"])
             self.assertNotIn("sandbox-service", app["depends_on"])
             self.assertFalse(any(dep.startswith("cube-") for dep in app["depends_on"]))
             for secret in ("CUBE_ADMIN_TOKEN", "CUBE_DB_PASSWORD", "CUBE_TEMPLATE_CALLBACK_TOKEN", "CUBE_API_KEY"):
@@ -50,7 +53,7 @@ class SandboxDeploymentTest(unittest.TestCase):
         root = sandbox["environment"]["SANDBOX_DOCKER_HOST_SAVE_DIR"]
         self.assertEqual(shares, [f"{root}/workspaces:/app/save/workspaces", f"{root}/skills:/app/save/skills:ro", f"{root}/skill-views:/app/save/skill-views"])
         for name in ("api", "agent-worker"):
-            self.assertEqual(services[name]["volumes"], shares)
+            self.assertEqual(services[name]["volumes"], shares[1:])
         for name in base:
             if name.startswith("cube"):
                 self.assertEqual(services[name]["profiles"], ["cube"], name)

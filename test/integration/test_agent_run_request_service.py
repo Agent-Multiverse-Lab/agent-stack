@@ -10,6 +10,9 @@ from uuid import uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
+from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.agents.services import request_queue_service as agent_run_request_queue_service
+from backend.agents.services import request_service as agent_run_request_service
 from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.database.base import Base
 from backend.database.models import (
@@ -26,10 +29,10 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
 from backend.exception import AgentRunConflictError
-from backend.agents.services import request_queue_service as agent_run_request_queue_service, request_service as agent_run_request_service
 from backend.service import attachment_service
+from backend.workspace.bindings import user_workspace
+from test.support.workspace import project_session
 
 
 def _sqlite_async_adapter(db: Session):
@@ -120,7 +123,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     enabled=True,
                     agent_config={"model_spec": "test:initial"},
                 ),
-                AgentSession(
+                project_session(self,
                     id=1,
                     uid="user-1",
                     thread_id="thread-1",
@@ -131,7 +134,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                         "workspace": "demo",
                     },
                 ),
-                AgentSession(
+                project_session(self,
                     id=2,
                     uid="user-1",
                     thread_id="thread-2",
@@ -139,7 +142,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                     title="test-2",
                     agent_session_metadata={"model_spec": "test:initial"},
                 ),
-                AgentSession(
+                project_session(self,
                     id=3,
                     uid="user-2",
                     thread_id="thread-other",
@@ -218,6 +221,36 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             int(self.db.scalar(select(func.count()).select_from(model)) or 0)
             for model in (AgentRunRequest, Message, AgentRun, MessageAttachment)
         )
+
+    async def test_missing_workdir_blocks_run_before_any_enqueue(self):
+        project = self.db.scalar(select(Project).where(Project.project_id == self.db.get(AgentSession, 1).project_id))
+        path = user_workspace("user-1") / project.workdir_path
+        path.rename(path.with_name("moved"))
+        with self.assertRaisesRegex(AgentRunConflictError, "恢复原目录"):
+            await self._submit()
+        self.assertEqual(self._counts(), (0, 0, 0, 0))
+        self.enqueue_mock.assert_not_awaited()
+        self.assertFalse(path.exists())
+
+    async def test_worker_materializes_only_committed_user_files_and_protects_edits(self):
+        await self._submit(request_metadata={"type": "chat", "request_id": "request", "attachment_file_ids": [self.file_id]})
+        request = self.db.get(AgentRunRequest, "request")
+        project = self.db.scalar(select(Project).where(Project.project_id == self.db.get(AgentSession, 1).project_id))
+        self.storage.adownload_file = AsyncMock(return_value=b"hello")
+        args = dict(uid="user-1", user_id=7, message_id=request.trigger_message_id, file_ids=[self.file_id], workdir=project.workdir_path)
+        with self.assertRaises(ValueError):
+            await attachment_service.materialize_attachments(self.session, **(args | {"user_id": 8}))
+        self.storage.adownload_file.assert_not_awaited()
+        paths = await attachment_service.materialize_attachments(self.session, **args)
+        relative = f"{project.workdir_path}/uploads/{self.file_id}/note.txt"
+        self.assertEqual(paths, [f"/home/user/workspace/{relative}"])
+        self.assertEqual(paths, await attachment_service.materialize_attachments(self.session, **args))
+        saved = user_workspace("user-1") / relative
+        self.assertEqual(saved.read_bytes(), b"hello")
+        saved.write_bytes(b"edits")
+        with self.assertRaisesRegex(ValueError, "已修改"):
+            await attachment_service.materialize_attachments(self.session, **args)
+        self.assertEqual(saved.read_bytes(), b"edits")
 
     async def test_idle_direct_submission_persists_model_attachments_message_and_run(
         self,

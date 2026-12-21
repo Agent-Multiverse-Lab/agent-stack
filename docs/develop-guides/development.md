@@ -33,7 +33,7 @@ uv run --no-sync python -m backend.worker.task_worker
 - 上传到 `POST /api/knowledge/bases/{kb_id}/files` 后保存响应的 `task_id`。表单传入 `auto_parse=false` 可只保存原文件。默认解析完成后需要显式确认入库。
 - 以下路径相对 `/api/knowledge/bases/{kb_id}`。向 `files/{file_id}/parse`、`files/{file_id}/index` 或 `files/{file_id}/extract` 提交 POST 请求时，返回 202 和任务详情。向 `tasks/pending/parse` 或 `tasks/pending/index` 提交 POST 请求可处理登记时未被占用的待办。具体复用条件见[任务与发布边界](decisions/implemented/2026-12-14-knowledge-publication.md)。
 - 从 `GET files/{file_id}/markdown` 取得 `revision`。编辑时向同一路径 PUT 提交 `markdown` 和 `expected_revision`。从原文件重新生成时向 `POST files/{file_id}/reparse` 提交 `expected_revision`。仅允许状态为 `parsed` 或 `indexed` 且无活动任务的文件。收到 409 后重新读取文档和任务状态。成功后需重新入库。
-- 使用内置 `knowledge_search` 时，在 `POST /api/chat/thread` 或 `PATCH /api/chat/thread/{thread_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
+- 使用内置 `knowledge_search` 时，在 `POST /api/agent/threads` 或 `PATCH /api/chat/thread/{thread_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
 - API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/agent/schedules` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
@@ -45,7 +45,20 @@ uv run --no-sync python -m backend.worker.task_worker
 uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge_storage.py test/test_knowledge_workspace.py
 ```
 
+## 项目工作区
+
+1. 首次部署按 [README](../../README.md#本地启动) 初始化新库。已有基线库在升级到 `0045_project_workdir` 前必须确认 `project` 和 `agent_session` 均为空。迁移不会清空或转换已有数据。
+2. 本地进程从仓库根启动，`USER_DATA_DIR` 默认指向 `./docker/volumes/agent-stack/threads`。Compose 将同一目录挂到 API 和 Agent Worker 的 `/app/user-data`。不同主机运行时须使用同一份持久存储。
+3. 登录后打开 `/workspace`，依次创建 `projects` 和子文件夹。在侧栏新建项目，进入该文件夹后保存。在项目内新建两次对话，验证上传、预览和下载可跨会话使用。普通新对话从独立任务目录开始。
+4. 重启 API 和 Worker 后检查文件。临时移走项目文件夹，再打开原会话，历史仍可查看。恢复原路径后点击重试。
+
+`POST /api/projects` 接受 `request_id`、`name` 和 `workdir`，例如 `{"request_id":"p-1","name":"示例","workdir":{"mode":"linked","path":"projects/demo"}}`。`POST /api/agent/threads` 需要 `Idempotency-Key` 请求头、`agent_id` 和可选的 `project_id`，创建成功返回 201。同一次请求重试沿用原键。消息仍通过 `POST /api/agent/runs` 提交。
+
+`GET /api/workspace/tree` 不带参数时打开个人工作区，传 `thread_id` 时打开对应的项目目录。下钻时使用响应中的虚拟路径。`/api/workspace` 下的 `directory`、`upload`、`file`、`download` 和 `rename` 使用同一权限边界。`GET /api/agent/threads/{thread_id}/workdir` 在目录可用时返回 204，目录不可用时返回 409。
+
 ## Sandbox Service
+
+以下配置供独立命令服务测试使用。项目工作区尚未挂入会话容器，聊天中的命令入口关闭。
 
 文件面板和 Agent 文件工具通过 POSIX 目录文件描述符访问 Workspace，请在 Linux、WSL 或 Linux 容器中运行 API 和 Agent Worker。
 沙箱服务使用 Redis 6.2 及以上版本的 `GETEX` 读取请求，执行前用 `GETDEL` 领取一次性命令。使用 `execute` 时，另开一个进程消费沙箱命令。
@@ -60,9 +73,7 @@ uv run --no-sync python -m backend.sandbox.main
 
 默认使用 Cube。源码部署时，API、Worker、沙箱服务的 `SAVE_DIR` 与 Cube 节点的 `CUBE_HOST_SAVE_DIR`
 须指向同一份文件，详见[本机 Cube 部署](../../docker/cube/HOST-DEPLOYMENT.md)。
-验证时先停用沙箱服务，确认仍能上传、预览和下载工作区文件。启动沙箱服务后，
-在对话中批准执行 `pwd && printf sandbox-ok > /workspace/outputs/sandbox-check.txt`，
-确认命令返回 `/workspace`，且文件面板能读到 `sandbox-ok`。
+文件面板与宿主文件工具不依赖沙箱服务。
 
 ### Docker 执行后端
 
@@ -78,7 +89,7 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d 
 ```
 
 - 生产部署使用 `docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sandbox-docker.yml up -d --build api agent-worker task-worker sandbox-service`。切换前待原队列任务结束，同一队列只运行一个沙箱服务进程。
-- 覆盖文件默认沿用 `CUBE_HOST_SAVE_DIR` 共享目录。配置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 时三个应用进程一起切换目录。保持原路径可直接使用已有文件。请提前准备使用到的 `skills` 子目录，Compose 将其只读挂载。自定义 `SANDBOX_DOCKER_IMAGE` 时预先拉取对应镜像。
+- 覆盖文件默认沿用 `CUBE_HOST_SAVE_DIR` 共享目录。`SANDBOX_DOCKER_HOST_SAVE_DIR` 影响独立沙箱和技能目录。项目工作区始终使用上文的 `USER_DATA_DIR`。请提前准备使用到的 `skills` 子目录，Compose 将其只读挂载。自定义 `SANDBOX_DOCKER_IMAGE` 时预先拉取对应镜像。
 - 只有沙箱服务连接 Docker 套接字，此权限可控制宿主机的 Docker Engine。请将服务部署在可信执行节点上。命令容器禁网、根文件系统只读，`/tmp` 为临时目录，`/skill` 只读，`/workspace` 的修改跨命令保留。容器使用沙箱服务的 UID 和 GID，请确认共享目录权限。
 - 在同一 Run 的两次 `execute` 中，先写入 `/tmp/data.csv`，再读回或复制到 `/workspace/outputs`。下一次 Run 拥有独立的 `/tmp`，仍能读取已经保存的产物。
 - Run 提交终态后，Worker 经沙箱队列发出回收通知。遗漏通知时，沙箱服务在启动时和之后每 30 秒巡检一次，核对数据库终态后回收容器。可使用 `docker ps -a --filter label=agent-stack.run_id=<run_id>` 查询对应容器。升级前已有的旧容器可以用 `docker ps -a --filter label=agent-stack.sandbox=command` 单独检查。
@@ -95,7 +106,7 @@ RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/integration/
 再用旧配置运行 `docker compose stop worker` 和 `docker compose rm worker`，
 以免旧容器占用固定名称。若已部署过草稿版的 `sandbox-runner`，按同样方式停止并移除该服务，
 将 `SANDBOX_RUNNER_SECRET` 的原值移至 `SANDBOX_SERVICE_SECRET`。生产环境使用对应的
-`--env-file` 和 `-f` 参数。升级无需清空数据卷或迁移工作区文件。
+`--env-file` 和 `-f` 参数。上述步骤只处理服务名变更。项目目录与数据库要求见[项目工作区](#项目工作区)。
 
 ## Skill 安装与运行验证
 

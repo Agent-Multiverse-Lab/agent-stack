@@ -9,7 +9,7 @@ import ChatPage from "@/pages/chat/ChatPage";
 import KnowledgePage from "@/pages/knowledge/KnowledgePage";
 import KnowledgeBaseDetailPage from "@/pages/knowledge/KnowledgeBaseDetailPage";
 import AgentPage from "@/pages/agent/AgentPage";
-import SandboxPage from "@/pages/sandbox/SandboxPage";
+import WorkspacePage from "@/pages/workspace/WorkspacePage";
 
 const MapPage = lazy(() => import("@/pages/map/MapPage"));
 
@@ -80,7 +80,7 @@ export default function AppRoutes() {
               </Suspense>
             }
           />
-          <Route path="sandbox" element={<SandboxPage />} />
+          <Route path="workspace" element={<WorkspacePage />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

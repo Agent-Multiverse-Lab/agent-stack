@@ -86,10 +86,10 @@ export function AppSidebar({
         isActive: location.pathname.startsWith("/knowledge"),
       },
       {
-        name: "Sandbox",
+        name: "Workspace",
         logo: <SquareTerminalIcon />,
-        url: "/sandbox",
-        isActive: location.pathname === "/sandbox",
+        url: "/workspace",
+        isActive: location.pathname === "/workspace",
       },
     ],
     navMain: [
@@ -118,10 +118,10 @@ export function AppSidebar({
         isActive: location.pathname === "/map",
       },
       {
-        title: "Sandbox",
-        url: "/sandbox",
+        title: "Workspace",
+        url: "/workspace",
         icon: <SquareTerminalIcon />,
-        isActive: location.pathname === "/sandbox",
+        isActive: location.pathname === "/workspace",
       },
     ],
   };
@@ -159,7 +159,7 @@ export function AppSidebar({
             document.getElementById(`project-${id}`)?.focus();
           }} />
           <NavProjectList projects={projects} revision={revision} onChanged={changed} expandedProject={expandedProject} onExpand={setExpandedProject} loading={projectLoading} error={projectError} onRetry={changed} />
-          <NavProjects projects={projects} revision={revision} onChanged={changed} onOpenProject={setExpandedProject} />
+          <NavProjects revision={revision} onChanged={changed} />
         </>}
       </SidebarContent>
       <SidebarFooter className="px-2 pt-0 pb-1.5">

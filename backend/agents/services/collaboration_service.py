@@ -103,6 +103,7 @@ class CollaborationService:
                     uid=self.uid,
                     thread_id=str(uuid4()),
                     agent_slug=agent.slug,
+                    project_id=parent.project_id,
                     agent_session_metadata={"model_spec": model},
                 )
                 await sessions.create_session_relation(

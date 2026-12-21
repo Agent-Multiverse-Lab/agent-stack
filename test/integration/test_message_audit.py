@@ -423,7 +423,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.db.execute(
-            AgentSession.__table__.insert().values(
+            AgentSession.__table__.insert().values(project_id="project-1",
                 id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="t"
             )
         )

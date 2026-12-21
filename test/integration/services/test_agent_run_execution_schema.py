@@ -65,8 +65,11 @@ class RunExecutionSchemaTest(DatabaseTestCase):
         self.db.execute(User.__table__.insert().values(
             uid="user-1", email="user@example.test", password_hash="unused",
         ))
+        self.db.execute(Project.__table__.insert().values(
+            uid="user-1", project_id="test", name="Test", workdir_path="projects/test", directory_mode="linked",
+        ))
         self.db.execute(AgentSession.__table__.insert().values(
-            id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="test",
+            project_id="test", id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="test",
         ))
         self.db.execute(self.run.insert(), [
             {"id": run_id, "uid": "user-1", "agent_session_id": 1,
@@ -106,7 +109,7 @@ class RunExecutionSchemaTest(DatabaseTestCase):
 
     def test_delegated_run_and_resume_stay_in_their_own_session(self):
         self.db.execute(AgentSession.__table__.insert().values(
-            id=2, uid="user-1", thread_id="thread-2", agent_id="agent", title="delegated",
+            project_id="test", id=2, uid="user-1", thread_id="thread-2", agent_id="agent", title="delegated",
         ))
         turns = AgentTurn.__table__
         self.db.execute(turns.insert().values(id="turn-1", agent_session_id=1))

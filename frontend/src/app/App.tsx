@@ -15,7 +15,7 @@ export default function App() {
       "/knowledge": "Knowledge",
       "/agent": "Agent",
       "/map": "Map",
-      "/sandbox": "Sandbox",
+      "/workspace": "Workspace",
     };
     const page =
       titles[location.pathname] ??

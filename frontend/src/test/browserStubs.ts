@@ -26,7 +26,7 @@ export function installBrowserStubs() {
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
     writable: true,
-    value: vi.fn(() => "blob:sandbox-preview"),
+    value: vi.fn(() => "blob:workspace-preview"),
   })
   Object.defineProperty(URL, "revokeObjectURL", {
     configurable: true,

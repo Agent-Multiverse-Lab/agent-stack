@@ -6,6 +6,8 @@
 
 Owner：Workspace、Agent Worker、Sandbox Service
 
+> 工作区路径、项目归属和当前命令入口以[项目绑定工作目录](2026-12-21-project-workspace.md)为准。
+
 ## 问题
 
 文件面板和 Agent 文件工具过去都要先获取 Cube VM。即使只预览一个文件，也会受 VM 启动时间和节点可用性影响。API 和 Worker 还要分别管理执行资源。

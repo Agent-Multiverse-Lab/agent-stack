@@ -34,7 +34,7 @@ const RAINBOW = accentChain([
 import { listAgents } from "@/api/agent";
 import type { UploadedAttachmentResponse } from "@/api/attachment";
 import { listKnowledgeBases } from "@/api/knowledge";
-import { listSandboxWorkspace } from "@/api/sandbox";
+import { listWorkspace } from "@/api/workspace";
 import { listAccessibleSkills } from "@/api/skill";
 import { AgentAvatar } from "@/components/common/AgentAvatar";
 import { Button } from "@/components/ui/button";
@@ -402,7 +402,7 @@ export function AgentMessageComposer({
       loadedThreadFilesRef.current !== threadId
     ) {
       loadedThreadFilesRef.current = threadId;
-      void Promise.resolve(listSandboxWorkspace(threadId, "/workspace"))
+      void Promise.resolve(listWorkspace(threadId))
         .then((workspace) => {
           if (cancelled || !Array.isArray(workspace?.entries)) return;
           setRemoteFiles(

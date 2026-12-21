@@ -4,7 +4,7 @@ import base64
 import stat
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from time import monotonic
 
 from deepagents.backends.protocol import (
@@ -26,6 +26,7 @@ from deepagents.backends.protocol import (
 )
 from deepagents.backends.utils import _get_file_type, check_empty_content, perform_string_replacement, slice_read_response
 
+from backend.workspace.bindings import scoped_path
 from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES, WORKSPACE_PATH, WorkspaceFiles, normalize_workspace_path
 
 _FILE_ERRORS = (OSError, ValueError, RuntimeError)
@@ -33,7 +34,7 @@ _GREP_BYTES = 10 * 1024 * 1024
 
 
 def _path(path: str) -> str:
-    # CompositeBackend 已去掉 /workspace 前缀。这里只生成虚拟路径，不拼接宿主路径。
+    # CompositeBackend 已去掉工作区前缀。这里只生成虚拟路径，不拼接宿主路径。
     return normalize_workspace_path(f"{WORKSPACE_PATH}/{path.lstrip('/')}")
 
 
@@ -58,8 +59,8 @@ def _lf(text: str) -> str:
 class WorkspaceBackend(BackendProtocol):
     """所有文件操作都在已打开的用户目录下完成，包括递归搜索。"""
 
-    def __init__(self, root: Path):
-        self.files = WorkspaceFiles(root)
+    def __init__(self, files: WorkspaceFiles):
+        self.files = files
 
     def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         try:
@@ -75,7 +76,7 @@ class WorkspaceBackend(BackendProtocol):
             return ReadResult(error=_error(exc))
 
     def _put(self, path: str, content: bytes, *, create_only: bool) -> None:
-        target = PurePosixPath(_path(path))
+        target = PurePosixPath(scoped_path(self.files, _path(path)))
         self.files.upload(str(target.parent), target.name, content, parents=True, create_only=create_only)
 
     def write(self, file_path: str, content: str) -> WriteResult:
@@ -87,7 +88,7 @@ class WorkspaceBackend(BackendProtocol):
 
     def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
         try:
-            path = _path(file_path)
+            path = scoped_path(self.files, _path(file_path))
             original = self.files.download(path).decode("utf-8")
             result = perform_string_replacement(_lf(original), _lf(old_string), _lf(new_string), replace_all)
             if isinstance(result, str):

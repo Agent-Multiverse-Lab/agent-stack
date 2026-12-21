@@ -81,6 +81,7 @@ vi.mock("@/api/agent-run", () => ({
   buildAgentRunRequestStreamUrl: (requestId: string) => `/requests/${requestId}/events`,
 }));
 vi.mock("@/api/thread", () => ({
+  checkThreadWorkdir: vi.fn(async () => undefined),
   getThreadDetail: mocks.getThreadDetail,
   createThread: vi.fn(),
   listChatAgents: vi.fn(),

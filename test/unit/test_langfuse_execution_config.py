@@ -3,7 +3,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
-from langchain.messages import HumanMessage
 from langgraph.types import Command
 
 from backend.agents.base_agent import AgentStreamEnd, BaseAgent
@@ -190,13 +189,9 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             "metadata": {"run_id": "run-1"},
             "tags": ["chat", "LeaderAgent"],
         }
-        input_message = SimpleNamespace(
-            content="hello",
-            image_content=None,
-            msg_type="text",
-            msg_metadata={"attachment_file_ids": ["file-1"]},
-            langchain_msg=HumanMessage(content="hello"),
-        )
+        from backend.agents.services.input_message_service import AgentInputMsg
+        input_message = AgentInputMsg("hello", "text", None, {"attachment_file_ids": ["file-1"]})
+        self.enterContext(patch.object(thread_service, "materialize_attachments", AsyncMock(return_value=["demo/file"])))
 
         with (
             patch.object(
@@ -225,7 +220,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                     "worker_id": "worker-1",
                 },
                 thread_input_message=input_message,
-                current_user=SimpleNamespace(uid="user-1"),
+                current_user=SimpleNamespace(uid="user-1", id=1),
                 db=SimpleNamespace(),
             )
             events = [json.loads(chunk) async for chunk in stream]
@@ -299,7 +294,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
                     "uid": "user-1",
                     "thread_id": "thread-1",
                 },
-                current_user=SimpleNamespace(uid="user-1"),
+                current_user=SimpleNamespace(uid="user-1", id=1),
                 db=SimpleNamespace(),
             )
             events = [json.loads(chunk) async for chunk in stream]

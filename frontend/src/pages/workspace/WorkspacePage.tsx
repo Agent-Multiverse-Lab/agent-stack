@@ -2,79 +2,34 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw, Search, X } from "lucide-react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
-import { listThreads } from "@/api/thread";
-import { listSandboxWorkspace, uploadSandboxFile } from "@/api/sandbox";
+import { NewFolder } from "@/components/common/new-folder";
+import { listWorkspace, uploadWorkspaceFile, WORKSPACE_ROOT } from "@/api/workspace";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/i18n";
-import WorkspaceFileList from "@/pages/sandbox/components/WorkspaceFileList";
-import WorkspaceFileDialog from "@/pages/sandbox/components/WorkspaceFileDialog";
-import WorkspacePreview from "@/pages/sandbox/components/WorkspacePreview";
-import WorkspaceTree from "@/pages/sandbox/components/WorkspaceTree";
-import type { WorkspaceEntry, WorkspaceTreeNode } from "@/pages/sandbox/types";
+import WorkspaceFileList from "@/pages/workspace/components/WorkspaceFileList";
+import WorkspaceFileDialog from "@/pages/workspace/components/WorkspaceFileDialog";
+import WorkspacePreview from "@/pages/workspace/components/WorkspacePreview";
+import WorkspaceTree from "@/pages/workspace/components/WorkspaceTree";
+import type { WorkspaceEntry, WorkspaceTreeNode } from "@/pages/workspace/types";
 
 function buildTree(entriesByPath: Record<string, WorkspaceEntry[]>): WorkspaceTreeNode[] {
   const buildNode = (name: string, path: string): WorkspaceTreeNode => ({
     name, path,
     children: (entriesByPath[path] ?? [])
-      .filter((entry) => entry.kind === "directory" && !(path === "/workspace" && entry.name === "outputs"))
+      .filter((entry) => entry.kind === "directory")
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
       .map((entry) => buildNode(entry.name, entry.path)),
   });
-  return [buildNode("workspace", "/workspace")];
+  return [buildNode("workspace", WORKSPACE_ROOT)];
 }
 
-export default function SandboxPage() {
+export default function WorkspacePage() {
+  const threadId = "";
   const { t } = useTranslation();
-  const [threadId, setThreadId] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError("");
-    void listThreads({ limit: 100 }).then((response) => {
-      if (!active) return;
-      setThreadId(response.items[0]?.thread_id ?? "");
-    }).catch((caught: unknown) => {
-      if (active) setError(caught instanceof Error ? caught.message : t("Request failed"));
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [revision, t]);
-
-  if (loading) {
-    return (
-      <main aria-label={t("Sandbox")} className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-(--page-padding)">
-          <h2 className="text-sm font-medium">{t("Workspace")}</h2>
-        </header>
-        <div className="grid min-h-0 flex-1 place-items-center" role="status" aria-label={t("Loading...")}><Spinner /></div>
-      </main>
-    );
-  }
-  if (error || !threadId) {
-    return (
-      <main aria-label={t("Sandbox")} className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-(--page-padding)">
-          <h2 className="text-sm font-medium">{t("Workspace")}</h2>
-          <Button variant="ghost" size="icon-sm" aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}><RefreshCw /></Button>
-        </header>
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-          <p role={error ? "alert" : "status"}>{error || t("No sessions")}</p>
-        </div>
-      </main>
-    );
-  }
-  return <SandboxWorkspace key={threadId} threadId={threadId} />;
-}
-
-function SandboxWorkspace({ threadId }: { threadId: string }) {
-  const { t } = useTranslation();
-  const [currentPath, setCurrentPath] = useState("/workspace");
+  const [currentPath, setCurrentPath] = useState(WORKSPACE_ROOT);
   const [entriesByPath, setEntriesByPath] = useState<Record<string, WorkspaceEntry[]>>({});
   const [selectedEntry, setSelectedEntry] = useState<WorkspaceEntry | null>(null);
   const [editing, setEditing] = useState(false);
@@ -96,12 +51,9 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     let active = true;
     setLoading(true);
     setError("");
-    void listSandboxWorkspace(threadId, currentPath).then((response) => {
+    void listWorkspace(threadId, currentPath).then((response) => {
       if (!active) return;
-      const filteredEntries = response.entries.filter(
-        (entry) => !(currentPath === "/workspace" && entry.name === "outputs")
-      );
-      const entries: WorkspaceEntry[] = filteredEntries.map((entry) => ({
+      const entries: WorkspaceEntry[] = response.entries.map((entry) => ({
         name: entry.name, path: entry.path, kind: entry.kind,
         size: entry.size, modifiedAt: entry.modified_at, fileType: entry.file_type ?? undefined,
       }));
@@ -136,7 +88,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     setUploadError("");
     try {
       for (const file of files) {
-        await uploadSandboxFile(threadId, currentPath, file);
+        await uploadWorkspaceFile(threadId, currentPath, file);
       }
       setRevision((value) => value + 1);
     } catch (caught: unknown) {
@@ -179,15 +131,15 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   );
 
   return (
-    <main aria-label={t("Sandbox")} className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
+    <main aria-label={t("Workspace")} className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border bg-card px-(--page-padding)">
         <div className="flex min-w-0 items-center gap-2.5">
           <h2 className="shrink-0 text-sm font-medium">{t("Workspace")}</h2>
-          {currentPath !== "/workspace" && (
+          {currentPath !== WORKSPACE_ROOT && (
             <>
               <span aria-hidden="true" className="text-border">/</span>
               <Button variant="ghost" size="icon-sm" className="rounded-md" aria-label={t("Go to parent folder")}
-                onClick={() => openFolder(currentPath.slice(0, currentPath.lastIndexOf("/")) || "/workspace")}><ArrowLeft /></Button>
+                onClick={() => openFolder(currentPath.slice(0, currentPath.lastIndexOf("/")) || WORKSPACE_ROOT)}><ArrowLeft /></Button>
               <span className="min-w-0 truncate text-sm font-medium text-muted-foreground">
                 {currentPath.split("/").at(-1)}
               </span>
@@ -195,6 +147,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          <NewFolder parent={currentPath} onCreated={() => setRevision((value) => value + 1)} />
           {searchOpen && (
             <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("Filter this folder")}
               className="h-8 w-52 rounded-md bg-background shadow-none"
@@ -218,14 +171,14 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           </div>
         </aside>
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-          <ResizablePanel id="sandbox-files" defaultSize="100%" minSize={expanded ? "0%" : "240px"}>
+          <ResizablePanel id="workspace-files" defaultSize="100%" minSize={expanded ? "0%" : "240px"}>
             {files}
           </ResizablePanel>
           <ResizableHandle aria-label={t("Resize preview")} disabled={!previewOpen || expanded}
             className={previewOpen && !expanded
               ? "w-1 bg-transparent after:bg-transparent before:h-8 before:w-0.5 before:rounded-full before:bg-border"
               : "hidden"} />
-          <ResizablePanel id="sandbox-preview" panelRef={previewPanel} defaultSize="0%" collapsedSize="0%"
+          <ResizablePanel id="workspace-preview" panelRef={previewPanel} defaultSize="0%" collapsedSize="0%"
             minSize="280px" maxSize={expanded ? "100%" : "70%"} collapsible={!previewOpen}>
             <div ref={previewContainer} className="relative h-full min-w-0 overflow-hidden bg-card" />
           </ResizablePanel>

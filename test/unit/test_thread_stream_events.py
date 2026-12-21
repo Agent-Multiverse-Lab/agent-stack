@@ -64,7 +64,7 @@ class FakeAgent:
 @contextmanager
 def use_agent(agent, *, slug="test-agent", agent_session_metadata=None):
     """替换仓储和执行实例，保留实际的会话绑定和运行上下文构造。"""
-    agent_session = SimpleNamespace(agent_id=slug, agent_session_metadata=agent_session_metadata or {})
+    agent_session = SimpleNamespace(project_id="project-1", agent_id=slug, agent_session_metadata=agent_session_metadata or {})
     agent_sessions = SimpleNamespace(
         get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
     )
@@ -85,6 +85,7 @@ def use_agent(agent, *, slug="test-agent", agent_session_metadata=None):
 
 class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.object(thread_service, "session_files", AsyncMock(return_value=SimpleNamespace(workdir="demo"))))
         self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
         # 本组验证流协议；持久化和审计 SQL 由独立测试验证。
         for current in (
@@ -96,7 +97,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_build_agent_runtime_looks_up_uuid_thread_for_user(self):
         thread_id = "b2308e62-68a3-433e-b051-7e0c218a9249"
-        agent_session = SimpleNamespace(uid="user-1", agent_id="test-agent")
+        agent_session = SimpleNamespace(project_id="project-1", uid="user-1", agent_id="test-agent")
         agent_session_repository = SimpleNamespace(
             get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
         )
@@ -149,7 +150,7 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_resume_uses_owned_thread_agent_and_rejects_a_different_slug(self):
-        agent_session = SimpleNamespace(agent_id="custom-leader")
+        agent_session = SimpleNamespace(project_id="project-1", agent_id="custom-leader")
         agent_sessions = SimpleNamespace(get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session))
         agent_item = SimpleNamespace(
             slug="custom-leader", name="自定义角色", backend_id="LeaderAgent",

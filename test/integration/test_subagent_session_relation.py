@@ -15,6 +15,7 @@ from backend.database.models import (
     Project,
 )
 from test.support.sqlite import AsyncSessionAdapter
+from test.support.workspace import project_session
 
 
 class SubagentSessionRelationTest(unittest.IsolatedAsyncioTestCase):
@@ -33,14 +34,14 @@ class SubagentSessionRelationTest(unittest.IsolatedAsyncioTestCase):
         self.db = AsyncSessionAdapter(self.session)
         self.repository = AgentSessionRepository(self.db)
 
-        self.parent = AgentSession(
+        self.parent = project_session(self,
             uid="user-1",
             thread_id="parent-thread",
             agent_id="leader_agent",
             title="Parent",
             agent_session_metadata={},
         )
-        self.child = AgentSession(
+        self.child = project_session(self,
             uid="user-1",
             thread_id="child-thread",
             agent_id="search_agent",
@@ -89,7 +90,7 @@ class SubagentSessionRelationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(stored_relation.deleted_at)
 
     async def test_relation_rejects_cross_user_agent_session(self) -> None:
-        other = AgentSession(
+        other = project_session(self,
             uid="user-2",
             thread_id="other-thread",
             agent_id="search_agent",

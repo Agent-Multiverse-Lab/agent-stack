@@ -7,8 +7,8 @@
 - **PostgreSQL**：业务状态唯一真相（用户、会话、消息、Run 与租约、模型配置、知识元数据），状态转移与终态收敛以数据库事务为准。
 - **Redis / Redis Stream / ARQ**：仅作运行时通道与可重建缓存（ARQ 队列、取消信号、append-only 事件流、已启用脱敏模型目录缓存），不承接状态真相。
 - **RustFS / Milvus / Neo4j**：RustFS 存原始上传文件与解析产物；Milvus 存知识分块与实体向量；Neo4j 存知识图谱节点与关系。
-- **Workspace** 按用户持久保存文件。API 和 Agent 文件工具直接读写同一目录，文件生命周期独立于 Run 和 VM。
-- **Sandbox Service** 通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。Cube 按用户和挂载的 Agent 技能视图复用 MicroVM。Docker 为首次执行命令的 Run 创建容器，用容器名和标签关联 Run。Run 进入终态后，沙箱服务通过回收通知或后台巡检删除容器。API 和 Agent Worker 无需访问 Docker Socket。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
+- **Workspace** 按账号持久化。项目保存工作区内的相对路径，会话的项目归属不可变。普通聊天自动分配独立目录。API 和 Agent Worker 共享同一个 `USER_DATA_DIR`，工作目录失效时保留历史并暂停运行。详见[项目绑定工作目录](docs/develop-guides/decisions/implemented/2026-12-21-project-workspace.md)。
+- **Sandbox Service** 目前独立运行。项目挂载接入前，主、子 Agent 均不提供命令工具。该服务通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。Cube 按用户和挂载的 Agent 技能视图复用 MicroVM。Docker 为首次执行命令的 Run 创建容器，用容器名和标签关联 Run。Run 进入终态后，沙箱服务通过回收通知或后台巡检删除容器。API 和 Agent Worker 无需访问 Docker Socket。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
 
 ## 核心域不变量
 

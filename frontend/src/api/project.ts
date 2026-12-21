@@ -2,6 +2,8 @@ import { apiClient } from "@/api/client"
 
 export interface ProjectResponse {
   project_id: string
+  workdir_path: string
+  directory_mode: "linked" | "managed"
   name: string
   pinned: boolean
   pinned_at: string | null
@@ -21,8 +23,10 @@ export const listProjects = () =>
  * @param name 项目名称。
  * @returns 新创建的项目详情。
  */
-export const createProject = (name: string) =>
-  apiClient.apiPost<ProjectResponse, { name: string }>("/api/projects", { name }, { requiresAuth: true })
+export const createProject = (name: string, path: string, requestId: string) => {
+  const payload = { name, request_id: requestId, workdir: { mode: "linked", path } }
+  return apiClient.apiPost<ProjectResponse, typeof payload>("/api/projects", payload, { requiresAuth: true })
+}
 
 /**
  * 更新项目名称或置顶状态。
@@ -39,7 +43,7 @@ export const updateProject = async (projectId: string, fields: { name?: string; 
 }
 
 /**
- * 软删除指定项目，并将其下会话转为未归属状态。
+ * 归档项目及其会话，保留工作区文件。
  * @param projectId 项目的对外 UUID。
  * @returns 删除完成后的空响应。
  */

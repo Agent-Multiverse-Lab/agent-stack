@@ -1,4 +1,3 @@
-from test import PROJECT_ROOT
 import ast
 import json
 import unittest
@@ -20,6 +19,7 @@ from backend.agents.repositories.agent_session_repository import (
 )
 from backend.api.entities.thread import ThreadMessageResponse
 from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall, User
+from test import PROJECT_ROOT
 
 
 def load_message_persistence():
@@ -489,8 +489,13 @@ class MessagePersistenceSchemaTest(unittest.TestCase):
                     },
                 ),
                 (
+                    Project.__table__,
+                    dict(uid="user-1", project_id="project-1", name="Test", directory_mode="linked", workdir_path="demo"),
+                ),
+                (
                     AgentSession.__table__,
                     {
+                        "project_id": "project-1",
                         "id": 7,
                         "uid": "user-1",
                         "thread_id": "thread-1",

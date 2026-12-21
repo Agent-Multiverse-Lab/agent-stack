@@ -17,6 +17,11 @@ class _SQLiteStartupConnection:
         self.db = db
         self.statements = []
         db.create_function("to_regclass", 1, self._table_name)
+        db.execute("""
+            CREATE VIEW pg_attribute AS
+            SELECT 'project' AS attrelid, name AS attname, 0 AS attisdropped
+            FROM pragma_table_info('project')
+        """)
 
     def _table_name(self, name):
         row = self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
@@ -72,6 +77,12 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
         create_all_patch = patch.object(Base.metadata, "create_all", side_effect=create_all)
         self.create_all = create_all_patch.start()
         self.addCleanup(create_all_patch.stop)
+
+    async def test_old_project_requires_fresh_deployment_before_creating_tables(self):
+        self.db.execute("CREATE TABLE project (id INTEGER PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "0045"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
 
     async def test_old_session_relation_requires_upgrade_before_creating_tables(self):
         self.db.execute("CREATE TABLE subagent_session_relation (id INTEGER PRIMARY KEY)")

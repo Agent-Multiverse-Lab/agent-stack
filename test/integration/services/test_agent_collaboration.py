@@ -40,6 +40,7 @@ from backend.database.models import (
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lease
 from test.support.schema import create_test_tables
+from test.support.workspace import project_session
 
 
 @unittest.skipUnless(os.environ.get("RUN_REQUEST_DISPATCH_TEST") == "1", "需要独立的 PostgreSQL 测试库")
@@ -96,7 +97,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             db.add(User(uid="u", email="agent@example.test", password_hash="unused"))
             db.add(Agent(slug="general", name="通用", backend_id="LeaderAgent", internal_only=False))
             db.add(Agent(slug="search", name="检索", backend_id="SubAgentGraph", internal_only=True))
-            root = AgentSession(uid="u", title="测试", thread_id="root", agent_id="general")
+            root = project_session(self, uid="u", title="测试", thread_id="root", agent_id="general")
             db.add(root)
             await db.flush()
             run = await TurnService(db).start_turn(
@@ -377,7 +378,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(worker.close)
         async with self.session() as db:
-            root = AgentSession(uid="u", title="独立测试", thread_id="arq", agent_id="general")
+            root = project_session(self, uid="u", title="独立测试", thread_id="arq", agent_id="general")
             db.add(root)
             await db.flush()
             message = Message(agent_session_id=root.id, role="human", content="查资料", message_type="text")

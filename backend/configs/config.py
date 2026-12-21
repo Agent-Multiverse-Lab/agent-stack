@@ -69,6 +69,7 @@ class Config(BaseSettings):
     )
 
     # ---------- 存储 ----------
+    user_data_dir: str = Field(default="./docker/volumes/agent-stack/threads", description="用户工作区持久化根目录")
     save_dir: str = Field(default="./save", description="生成产物的存储目录")
     model_location: str = Field(default="./model", description="本地模型存放目录")
 

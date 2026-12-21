@@ -8,9 +8,10 @@ from pydantic import BaseModel, Field
 from backend.api.entities.agent import QueueStateResponse
 
 
-class ThreadRequest(BaseModel):
+class ThreadRequest(BaseModel, extra="forbid"):
     """创建顶层对话的请求。"""
 
+    workdir_naming_text: str = Field(default="", max_length=32768)
     title: str | None = None
     agent_id: str
     metadata: dict[str, Any] | None = None
@@ -147,11 +148,10 @@ class ThreadDetailResponse(BaseModel):
     queue_state: QueueStateResponse = Field(default_factory=QueueStateResponse)
 
 
-class ThreadUpdateRequest(BaseModel):
+class ThreadUpdateRequest(BaseModel, extra="forbid"):
     """更新当前用户拥有的对话。"""
 
     title: str | None = Field(default=None, max_length=255)
-    project_id: str | None = Field(default=None, min_length=1, max_length=64)
     pinned: bool | None = None
     metadata: dict[str, Any] | None = None
 

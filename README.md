@@ -23,7 +23,7 @@ Web 端提供登录、会话和聊天界面。FastAPI 接收请求，派发时�
 | `CitationAgent` | 核对回答声明与检索证据 |
 | `ImageProcessingAgent` | 装配已配置的图像处理 MCP 工具，并校验工具返回的内嵌单帧图像能否完整解码 |
 
-知识模块负责文件解析、切块、索引与检索；RustFS 保存文件和解析产物，Milvus 保存向量索引。工作区文件由 API 和 Agent Worker 直接访问。执行命令时，Agent Worker 通过独立 ARQ 队列交给 Sandbox Service，由该服务按部署配置调用 CubeSandbox 或 Docker。MCP 服务需单独部署并在 `.env` 中配置，未配置时相应工具不可用。
+知识模块负责文件解析、切块、索引与检索；RustFS 保存文件和解析产物，Milvus 保存向量索引。工作区文件由 API 和 Agent Worker 直接访问。同一项目共享文件，普通聊天有独立目录。项目挂载接入前，聊天不提供命令执行工具。MCP 服务需单独部署并在 `.env` 中配置，未配置时相应工具不可用。
 
 ## 系统结构
 
@@ -91,16 +91,16 @@ flowchart TB
 Copy-Item .env.template .env
 uv sync
 docker compose up -d postgres redis rustfs milvus
-# 已有 Alembic 基线的数据库
+# 仅适用于已有 Alembic 基线且尚无项目和会话的数据库
 uv run --no-sync alembic upgrade head
 docker compose up -d --build api agent-worker task-worker
 ```
 
-首次启动空数据库时，历史迁移 `0002` 依赖已有的会话表。跳过上面的升级命令，先执行 `docker compose up -d --build agent-worker`，等 Worker 完成建表，确认是全新数据库且表结构与当前代码一致后执行 `uv run --no-sync alembic stamp head`，然后启动 API 和任务进程。已有数据的数据库按实际版本升级。
+首次启动空数据库时，历史迁移 `0002` 依赖已有的会话表。跳过上面的升级命令，先执行 `docker compose up -d --build agent-worker`，等 Worker 完成建表，确认是全新数据库且表结构与当前代码一致后执行 `uv run --no-sync alembic stamp head`，然后启动 API 和任务进程。迁移 `0045_project_workdir` 不支持已有项目或会话的数据升级。此类部署请保留原库，使用独立新库。
 
 知识文件上传后默认交给独立任务进程解析。使用 Compose 自带的 RustFS 时在开发环境配置 `MINIO_ENDPOINT=rustfs:9000`，详见[知识任务和定时计划](docs/develop-guides/development.md#知识任务和定时计划)。
 
-上面的服务可直接使用工作区。需要执行 Shell 命令时，先为 Worker 和沙箱服务设置相同的 `SANDBOX_SERVICE_SECRET`。默认按 [CubeSandbox 指南](docker/cube/README.md) 准备节点和模板，再运行 `docker compose up -d --build agent-worker sandbox-service`。使用本机 Docker 的步骤见 [Docker 执行后端](docs/develop-guides/development.md#docker-执行后端)。
+打开[工作区](docs/develop-guides/development.md#项目工作区)即可管理个人文件。工作区数据默认在 `./docker/volumes/agent-stack/threads`，备份时请包含该目录。文件操作无需启动沙箱服务。
 
 另开终端启动前端：
 

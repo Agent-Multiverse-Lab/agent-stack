@@ -1,10 +1,12 @@
 import asyncio
 import base64
 import binascii
+import hashlib
 import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -13,6 +15,7 @@ from langchain.messages import HumanMessage
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import backend.agents.buildin as agent
@@ -39,14 +42,17 @@ from backend.database.repositories.model_message_audit_repository import (
 )
 from backend.extensions.skills.service import SkillService
 from backend.model import get_enabled_model, load_chat_model
+from backend.service.attachment_service import materialize_attachments
 from backend.service.langfuse_service import with_langfuse_config
 from backend.service.model_message_audit_service import ModelMessageAuditCollector
+from backend.service.project_service import create_task_project
 from backend.service.tool_message_audit_service import ToolMessageAuditCollector
 from backend.storage import get_storage
 from backend.storage.minio import ATTACHMENT_BUCKET_NAME
 from backend.utils import logger
 from backend.utils.auth import AuthenticatedUser
 from backend.utils.interrupt_utils import AskHumanPayload, parse_interrupt_questions
+from backend.workspace.bindings import open_workdir, session_files
 
 _THREAD_CURSOR_VERSION = 2
 _SYSTEM_THREAD_METADATA_KEYS = frozenset({"backend_id"})
@@ -109,13 +115,27 @@ async def create_thread(
     title: str | None,
     metadata: dict[str, Any] | None,
     project_id: str | None = None,
+    idempotency_key: str,
+    workdir_naming_text: str = "",
 ) -> AgentSession:
     """创建当前用户绑定顶层 Agent 的对话。"""
-    user = await UserRepository(db).get_by_uid(uid)
+    # 同一账号的重试在分配任务目录前串行检查，避免重复创建目录。
+    user = await UserRepository(db).get_by_uid(uid, for_update=True)
     if user is None:
         raise LookupError("用户不存在")
+    thread_id = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, idempotency_key])))
+    intent = json.dumps([agent_id, project_id, title, metadata, workdir_naming_text], sort_keys=True)
+    digest = hashlib.sha256(intent.encode()).hexdigest()
+    existing = await db.scalar(select(AgentSession).where(AgentSession.uid == uid, AgentSession.thread_id == thread_id))
+    if existing is not None:
+        if existing.deleted_at is not None or existing.creation_digest != digest:
+            raise ThreadConflictError("该幂等键已用于其他会话请求")
+        return existing
     if project_id is not None:
-        await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
+        project = await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
+        if project.directory_mode != "linked":
+            raise LookupError("项目不可选")
+        await asyncio.to_thread(open_workdir, uid, str(project.workdir_path))
 
     agent = await AgentRepository(db).get_by_slug_for_run_type(
         slug=agent_id,
@@ -128,9 +148,13 @@ async def create_thread(
     thread_metadata = await _normalize_thread_metadata(db, metadata)
     thread_metadata["backend_id"] = str(agent.backend_id)
 
+    if project_id is None:
+        project = await create_task_project(db, uid, workdir_naming_text or title or "")
+        project_id = str(project.project_id)
     return await AgentSessionRepository(db).create_agent_session(
         uid=uid,
-        thread_id=str(uuid.uuid4()),
+        thread_id=thread_id,
+        creation_digest=digest,
         agent_slug=str(agent.slug),
         title=title_text,
         agent_session_metadata=thread_metadata,
@@ -382,11 +406,10 @@ async def update_thread(
     fields: set[str],
     title: str | None,
     metadata: dict[str, Any] | None,
-    project_id: str | None = None,
     pinned: bool | None = None,
 ) -> dict[str, Any]:
     """更新当前用户对话的可变字段。"""
-    allowed_fields = {"title", "metadata", "project_id", "pinned"}
+    allowed_fields = {"title", "metadata", "pinned"}
     if not fields or not fields.issubset(allowed_fields):
         raise ValueError("未提供可更新的对话字段")
 
@@ -411,10 +434,6 @@ async def update_thread(
                 thread_metadata.pop(key, None)
 
     organization = {}
-    if "project_id" in fields:
-        if project_id is not None:
-            await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
-        organization["project_id"] = project_id
     if "pinned" in fields:
         if pinned is None:
             raise ValueError("置顶状态不能为 null")
@@ -647,6 +666,8 @@ async def _build_agent_runtime(
         defaults=agent_record.agent_config,
         created_by_run_id=created_by_run_id,
     )
+    files = await session_files(db, str(user.uid), str(current_thread.project_id))
+    context.workdir_path = files.workdir
     context.skill_root = await SkillService(db).prepare_for_run(
         uid=str(user.uid), thread_id=thread_id, agent_slug=agent_record.slug, builtin_root=context.skill_root,
     )
@@ -1240,7 +1261,6 @@ async def stream_agent_response(
     query = thread_input_message.content
 
     image_content = thread_input_message.image_content
-    human_msg: HumanMessage = thread_input_message.langchain_msg
     async with _scoped_session(db) as session:
         agent_session, agent_item, agent_instance, agent_context = await _build_agent_runtime(
             agent_slug=agent_slug,
@@ -1253,6 +1273,15 @@ async def stream_agent_response(
             created_by_run_id=runtime_metadata.get("created_by_run_id"),
             model_spec=runtime_metadata["model_spec"],
         )
+        file_ids = thread_input_message.msg_metadata.get("attachment_file_ids")
+        if file_ids:
+            paths = await materialize_attachments(
+                session, uid=str(current_user.uid), user_id=int(current_user.id),
+                message_id=int(runtime_metadata["trigger_message_id"]), file_ids=file_ids,
+                workdir=agent_context.workdir_path,
+            )
+            thread_input_message = replace(thread_input_message, content=query + "\n附件路径：" + json.dumps(paths, ensure_ascii=False))
+        human_msg: HumanMessage = thread_input_message.langchain_msg
         runtime_metadata.update(
             {
                 "query": query,

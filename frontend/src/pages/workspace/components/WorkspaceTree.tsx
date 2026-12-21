@@ -7,7 +7,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { WorkspaceTreeNode } from "@/pages/sandbox/types";
+import type { WorkspaceTreeNode } from "@/pages/workspace/types";
 
 interface WorkspaceTreeProps {
   nodes: WorkspaceTreeNode[];
@@ -29,9 +29,7 @@ export default function WorkspaceTree({
   const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootNode = nodes[0];
-  const primaryFolders = (rootNode?.children ?? []).filter(
-    (folder) => folder.name !== "outputs" && folder.path !== "/workspace/outputs",
-  );
+  const primaryFolders = rootNode?.children ?? [];
 
   return (
     <div className="flex h-full min-h-0 w-[180px] shrink-0 flex-col overflow-hidden bg-card">
@@ -86,11 +84,11 @@ export default function WorkspaceTree({
             variant="ghost"
             className={cn(
               "h-8 w-full justify-start gap-2 rounded-md px-2 text-[13px] font-medium",
-              currentPath === "/workspace" &&
+              currentPath === rootNode.path &&
                 "bg-selection text-selection-foreground hover:bg-selection",
             )}
-            aria-current={currentPath === "/workspace" ? "page" : undefined}
-            onClick={() => onSelect("/workspace")}
+            aria-current={currentPath === rootNode.path ? "page" : undefined}
+            onClick={() => onSelect(rootNode.path)}
           >
             <img src={folderIcon} alt="" className="size-4 shrink-0" />
             <span className="truncate">workspace</span>

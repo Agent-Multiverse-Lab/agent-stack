@@ -19,7 +19,6 @@ from backend.configs import config
 from backend.database import Base, get_db
 from backend.database.models import (
     Agent,
-    AgentSession,
     KnowledgeBase,
     ModelProvider,
     User,
@@ -27,6 +26,7 @@ from backend.database.models import (
 from backend.service import knowledge_service
 from backend.utils.auth import get_current_user
 from backend.worker import task_worker
+from test.support.workspace import project_session
 
 TEST_URL = os.getenv("TASK_TEST_POSTGRES_URL") or os.getenv("SANDBOX_TEST_POSTGRES_URL")
 
@@ -66,7 +66,7 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
             )
             await db.flush()
             db.add(
-                AgentSession(
+                project_session(self,
                     thread_id="thread",
                     agent_id="leader",
                     uid="owner",

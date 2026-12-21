@@ -238,9 +238,9 @@ describe("AgentMessageComposer", () => {
       files: [
         {
           type: "file" as const,
-          value: "/workspace/report.md",
+          value: "/home/user/workspace/report.md",
           label: "report.md",
-          description: "/workspace/report.md",
+          description: "/home/user/workspace/report.md",
         },
       ],
       knowledgeBases: [
@@ -321,7 +321,7 @@ describe("AgentMessageComposer", () => {
 
   it("deletes an entire @mention token atomically on Backspace", () => {
     const setDraft = vi.fn();
-    const draft = "Read @file:/workspace/report.md";
+    const draft = "Read @file:/home/user/workspace/report.md";
     render(
       <AgentMessageComposer
         {...baseProps}

@@ -30,7 +30,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.db.execute(User.__table__.insert().values(
             uid="user-1", email="user@example.test", password_hash="unused",
         ))
-        self.db.execute(AgentSession.__table__.insert().values(
+        self.db.execute(AgentSession.__table__.insert().values(project_id="project-1",
             id=1, uid="user-1", thread_id="thread-1", agent_id="agent", title="test",
         ))
         self.run = AgentRun(

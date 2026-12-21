@@ -1,9 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ArrowDown, PanelRight } from "lucide-react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 
 import {
+  checkThreadWorkdir,
   createThread,
   generateThreadTitle,
   getThreadDetail,
@@ -89,6 +90,10 @@ export default function ChatPage() {
   const errorText = (caught: unknown) =>
     caught instanceof Error ? caught.message : t("Request failed");
   const { threadId } = useParams();
+  const [search] = useSearchParams();
+  const location = useLocation();
+  const projectId = threadId ? undefined : search.get("project") || undefined;
+  const creation = useRef<{ intent: string; key: string } | null>(null);
   const navigate = useNavigate();
   const {
     models,
@@ -107,6 +112,19 @@ export default function ChatPage() {
   const threadVersion = useRef(0);
   const submissionInFlight = useRef(false);
   const steeringInFlight = useRef<string | null>(null);
+  const [workdirError, setWorkdirError] = useState("");
+  const [checkRevision, setCheckRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setWorkdirError("");
+    if (threadId) {
+      void checkThreadWorkdir(threadId).catch((cause: unknown) => {
+        if (active && cause instanceof ApiError && cause.status === 409) setWorkdirError(cause.message);
+      });
+    }
+    return () => { active = false };
+  }, [threadId, checkRevision]);
+
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -116,7 +134,7 @@ export default function ChatPage() {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("state");
+  const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("files");
 
   const [entryAgentId, setEntryAgentId] = useState<string>();
 
@@ -469,8 +487,9 @@ export default function ChatPage() {
     if (typeof boundModelSpec === "string" && boundModelSpec) selectModel(boundModelSpec);
   }, [boundModelSpec, thread.state.thread?.thread_id, selectModel]);
   useEffect(() => {
+    creation.current = null;
     onRouteChange(threadId);
-  }, [threadId]);
+  }, [threadId, projectId]);
 
   useEffect(() => () => onUnmount(), []);
   useEffect(() => {
@@ -669,7 +688,12 @@ export default function ChatPage() {
         const agentId = entryAgentId ?? (await listChatAgents())[0]?.id;
         if (operation.current !== expected) return;
         if (!agentId) throw new Error(t("No agent is available for chat"));
-        const created = await createThread(agentId, selectedModelId || undefined);
+        const namingText = projectId ? "" : submission.query.slice(0, 256);
+        const intent = JSON.stringify([agentId, selectedModelId, projectId, namingText]);
+        if (creation.current?.intent !== intent) {
+          creation.current = { intent, key: crypto.randomUUID() };
+        }
+        const created = await createThread(agentId, selectedModelId || undefined, projectId, namingText, creation.current.key);
         if (operation.current !== expected) return;
         currentThread = created;
         thread.setThread(currentThread);
@@ -905,13 +929,14 @@ export default function ChatPage() {
   );
   const pending = runState.pendingInteraction;
   const inputDisabled =
+    Boolean(workdirError) ||
     loading ||
     runState.cancelling ||
     runState.resuming ||
     Boolean(pending) ||
     submitting;
   const docked = threadState.messages.length > 0 || Boolean(pending);
-  const displayedError = attachmentState.uploadError || error;
+  const displayedError = attachmentState.uploadError || (workdirError ? "" : error);
   const agentSessionTitle =
     threadState.thread?.title ||
     (threadId ? t("Untitled Session") : t("New chat"));
@@ -1029,6 +1054,12 @@ export default function ChatPage() {
                 </h1>
               </div>
             )}
+            {workdirError && (
+              <div role="alert" className="flex items-center justify-between gap-2 rounded-md bg-destructive-muted px-3 py-2 text-sm text-destructive">
+                <span>{workdirError}</span>
+                <Button variant="outline" size="sm" onClick={() => setCheckRevision((current) => current + 1)}>{t("Retry")}</Button>
+              </div>
+            )}
             {displayedError && (
               <p
                 role="alert"
@@ -1078,6 +1109,11 @@ export default function ChatPage() {
                 onRemove={(requestId) => void removeQueuedRequest(requestId)}
               />
             )}
+            {projectId && !threadState.thread && (
+              <p className="mb-2 truncate text-sm text-muted-foreground">
+                {t("New chat in {{project}}", { project: location.state?.projectName || t("Project") })}
+              </p>
+            )}
             <AgentMessageComposer
               draft={draft}
               setDraft={setDraft}
@@ -1103,6 +1139,7 @@ export default function ChatPage() {
       </div>
 
       <ChatWorkspaceSidebar
+        key={threadState.thread?.thread_id}
         open={sidebarOpen}
         tab={sidebarTab}
         onTabChange={setSidebarTab}

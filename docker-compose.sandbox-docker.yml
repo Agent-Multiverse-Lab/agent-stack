@@ -7,11 +7,11 @@ x-docker-volumes: &docker-volumes
 
 services:
   api:
-    volumes: *docker-volumes
+    volumes: [*skills, *skill-views]
   agent-worker:
     environment:
       SANDBOX_PROVIDER: docker
-    volumes: *docker-volumes
+    volumes: [*skills, *skill-views]
   sandbox-service:
     environment:
       SANDBOX_PROVIDER: docker

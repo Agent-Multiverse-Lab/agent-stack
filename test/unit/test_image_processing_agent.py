@@ -3,12 +3,14 @@ from unittest.mock import AsyncMock, patch, sentinel
 
 from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
 from backend.agents.library.subagents.image_processing import IMAGE_AGENT
+from test.support.workspace import bind_context
 
 
 class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
     async def test_selected_mcp_tools_are_attached_to_common_graph(self):
         module = "backend.agents.buildin.subagents.subagent_graph"
         context = SubAgentContext(uid="user-1", thread_id="thread-1")
+        bind_context(self, context)
         context.update_context(IMAGE_AGENT.context)
         context.update_context({"mcps": ["image_server"], "provider_id": "test-provider", "model": "test/model"})
         agent = SubAgentGraph()
@@ -34,6 +36,7 @@ class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_image_role_still_requires_available_mcp_tools(self):
         context = SubAgentContext(uid="user-1", thread_id="thread-1")
+        bind_context(self, context)
         context.update_context(IMAGE_AGENT.context)
         with patch("backend.agents.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])):
             with self.assertRaisesRegex(ValueError, "没有可用的 MCP 工具"):

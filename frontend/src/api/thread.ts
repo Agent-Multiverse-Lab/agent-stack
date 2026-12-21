@@ -80,6 +80,7 @@ export interface ThreadListResponse {
 }
 
 interface CreateThreadRequest {
+  workdir_naming_text?: string;
   agent_id: string;
   project_id?: string;
   metadata: Record<string, unknown>;
@@ -126,12 +127,12 @@ export const listThreads = (options?: {
 /**
  * 更新会话标题、所属项目或置顶状态。
  * @param threadId 会话 ID。
- * @param fields 需要更新的字段，project_id 传 null 表示移出项目。
+ * @param fields 需要更新的字段。
  * @returns 更新后的会话元数据。
  */
 export const updateThread = async (
   threadId: string,
-  fields: { title?: string; project_id?: string | null; pinned?: boolean },
+  fields: { title?: string; pinned?: boolean },
 ): Promise<ThreadMetadataResponse> => {
   const response = await apiClient.apiFetch(
     `/api/chat/thread/${encodeURIComponent(threadId)}`,
@@ -183,11 +184,17 @@ export const deleteThread = (threadId: string) =>
  * @param projectId 可选的归属项目 UUID。
  * @returns 新建会话的完整元数据。
  */
-export const createThread = (agentId: string, modelSpec?: string, projectId?: string) =>
+export const createThread = (
+  agentId: string, modelSpec: string | undefined, projectId: string | undefined,
+  namingText: string, key: string,
+) =>
   apiClient.apiPost<ThreadResponse, CreateThreadRequest>(
-    "/api/chat/thread",
-    { agent_id: agentId, metadata: modelSpec ? { model_spec: modelSpec } : {}, project_id: projectId },
-    { requiresAuth: true },
+    "/api/agent/threads",
+    {
+      agent_id: agentId, metadata: modelSpec ? { model_spec: modelSpec } : {},
+      project_id: projectId, workdir_naming_text: namingText,
+    },
+    { requiresAuth: true, headers: { "Idempotency-Key": key } },
   );
 
 /**
@@ -200,3 +207,9 @@ export const getThreadDetail = (threadId: string) =>
     `/api/chat/thread/${encodeURIComponent(threadId)}`,
     { requiresAuth: true },
   );
+
+/** 单独检查目录，目录失效时仍可展示历史消息。 */
+export const checkThreadWorkdir = (threadId: string) =>
+  apiClient.apiFetch(`/api/agent/threads/${encodeURIComponent(threadId)}/workdir`, {
+    method: "GET", requiresAuth: true, cache: "no-store",
+  });

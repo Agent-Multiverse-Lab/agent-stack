@@ -31,6 +31,7 @@ from backend.sandbox.providers.docker.provider import RUN_LABEL, SCOPE_LABEL, Do
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
 from test.support.schema import create_test_tables
+from test.support.workspace import project_session
 
 
 def finish_run_and_crash(url, schema, run_id, owner):
@@ -356,7 +357,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             await conn.run_sync(create_test_tables, Project, AgentSession, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
-            db.add(AgentSession(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
+            db.add(project_session(self, id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
             await db.flush()
             db.add(AgentRun(id=rid, agent_session_id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test"))
             await db.flush()

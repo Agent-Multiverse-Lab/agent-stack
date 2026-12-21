@@ -1,11 +1,11 @@
 import { useState } from "react";
 
-import { deleteSandboxFile, renameSandboxFile } from "@/api/sandbox";
+import { deleteWorkspaceFile, renameWorkspaceFile } from "@/api/workspace";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useTranslation } from "@/i18n";
-import type { WorkspaceEntry } from "@/pages/sandbox/types";
+import type { WorkspaceEntry } from "@/pages/workspace/types";
 
 interface WorkspaceFileDialogProps {
   threadId: string;
@@ -27,10 +27,10 @@ export default function WorkspaceFileDialog({ threadId, entry, action, onClose, 
     setError("");
     try {
       if (action === "rename") {
-        const response = await renameSandboxFile(threadId, entry.path, name.trim());
+        const response = await renameWorkspaceFile(threadId, entry.path, name.trim());
         onComplete(response.path);
       } else {
-        await deleteSandboxFile(threadId, entry.path);
+        await deleteWorkspaceFile(threadId, entry.path);
         onComplete(null);
       }
     } catch (caught) {
