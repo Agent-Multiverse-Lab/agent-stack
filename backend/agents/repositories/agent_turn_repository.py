@@ -2,11 +2,11 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from backend.database.models import AgentRun, AgentSession, AgentSessionRelation, AgentTurn
+from backend.database.models import MODEL_AUDIT_MESSAGE_TYPE, AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message
 
 TURN_TERMINAL = frozenset({"completed", "cancelled", "failed"})
 
@@ -27,11 +27,108 @@ class AgentTurnRepository:
         await self.session.flush()
         return turn
 
+    async def set_current(self, turn: AgentTurn, run: AgentRun) -> None:
+        """执行段必须属于本会话的开放轮次，接续后消费原等待点。"""
+        if run.turn_id != turn.id or run.agent_session_id != turn.agent_session_id:
+            raise ValueError("当前 Run 不属于目标 Turn")
+        if turn.status not in {"running", "waiting"} or turn.finished_at is not None:
+            raise ValueError("Turn 当前状态不能接续执行")
+        turn.current_run_id = run.id
+        turn.waitpoint = None
+        turn.status = "running"
+        await self.session.flush()
+
     async def open_for_session(self, session_id: int) -> AgentTurn | None:
         result = await self.session.execute(
             select(AgentTurn).where(AgentTurn.agent_session_id == session_id, AgentTurn.finished_at.is_(None))
         )
         return result.scalar_one_or_none()
+
+    async def get_for_scope(self, session: AgentSession, turn_id: str) -> AgentTurn | None:
+        """只在已授权会话内查找轮次，列表游标也使用同一约束。"""
+        return await self.session.scalar(select(AgentTurn).where(
+            AgentTurn.id == turn_id, AgentTurn.agent_session_id == session.id,
+        ))
+
+    @staticmethod
+    def _views(uid: str):
+        """执行段由指针确定，恢复与转向不重置整轮开始时间。"""
+        segment = aliased(AgentRun)
+        started = (
+            select(func.min(segment.started_at))
+            .where(segment.turn_id == AgentTurn.id, segment.agent_session_id == AgentTurn.agent_session_id, segment.uid == uid)
+            .correlate(AgentTurn).scalar_subquery()
+        )
+        return (
+            select(AgentTurn, AgentRun, started)
+            .outerjoin(AgentRun, and_(
+                AgentRun.id == AgentTurn.current_run_id,
+                AgentRun.turn_id == AgentTurn.id,
+                AgentRun.agent_session_id == AgentTurn.agent_session_id,
+                AgentRun.uid == uid,
+            ))
+            .execution_options(populate_existing=True)
+        )
+
+    async def list_current_views(self, *, session_ids: list[int], uid: str) -> dict:
+        """一次读取这一页会话的开放轮次或最近结束的轮次。"""
+        if not session_ids:
+            return {}
+        ranked = (
+            select(AgentTurn.id, func.row_number().over(
+                partition_by=AgentTurn.agent_session_id,
+                order_by=(AgentTurn.finished_at.is_(None).desc(), AgentTurn.created_at.desc(), AgentTurn.id.desc()),
+            ).label("position"))
+            .where(AgentTurn.agent_session_id.in_(session_ids))
+            .subquery()
+        )
+        rows = await self.session.execute(
+            self._views(uid).join(ranked, ranked.c.id == AgentTurn.id).where(ranked.c.position == 1)
+        )
+        return {turn.agent_session_id: (turn, run, started) for turn, run, started in rows.all()}
+
+    async def list_page(self, session: AgentSession, *, after: str | None, limit: int, order: str) -> list:
+        """按创建时间和 ID 稳定翻页，多取一行判断是否还有下一页。"""
+        query = self._views(session.uid).where(AgentTurn.agent_session_id == session.id)
+        created, key = AgentTurn.created_at, AgentTurn.id
+        descending = order == "desc"
+        if after is not None:
+            anchor = await self.get_for_scope(session, after)
+            if anchor is None:
+                raise ValueError("after 不属于当前会话")
+            time_after = created < anchor.created_at if descending else created > anchor.created_at
+            id_after = key < anchor.id if descending else key > anchor.id
+            query = query.where(or_(time_after, and_(created == anchor.created_at, id_after)))
+        ordering = (created.desc(), key.desc()) if descending else (created, key)
+        return list((await self.session.execute(query.order_by(*ordering).limit(limit + 1))).all())
+
+    async def list_runs(self, session: AgentSession, turn: AgentTurn) -> list[AgentRun]:
+        """只读取显式绑定的执行段，不借用相邻轮次。"""
+        rows = await self.session.execute(
+            select(AgentRun).where(
+                AgentRun.agent_session_id == session.id, AgentRun.thread_id == session.thread_id,
+                AgentRun.uid == session.uid, AgentRun.turn_id == turn.id,
+            ).order_by(AgentRun.created_at, AgentRun.id)
+        )
+        return list(rows.scalars())
+
+    async def list_model_usage_audits(self, turn: AgentTurn) -> list[Message]:
+        """包含已转为正文的模型操作，每次调用只保留最后一条记录。"""
+        rows = await self.session.execute(
+            select(Message)
+            .join(AgentRun, AgentRun.id == Message.agent_run_id)
+            .where(
+                AgentRun.turn_id == turn.id, AgentRun.agent_session_id == turn.agent_session_id,
+                Message.agent_session_id == turn.agent_session_id, Message.role.in_(("ai", "assistant")),
+                or_(Message.message_type == MODEL_AUDIT_MESSAGE_TYPE,
+                    and_(Message.operation_id.is_not(None), AgentRun.output_message_id == Message.id)),
+            )
+            .order_by(Message.id.desc())
+        )
+        latest = {}
+        for item in rows.scalars():
+            latest.setdefault((item.agent_run_id, item.operation_id or item.id), item)
+        return list(latest.values())
 
     async def lock_turn(self, turn_id: str) -> AgentTurn | None:
         result = await self.session.execute(
@@ -56,7 +153,10 @@ class AgentTurnRepository:
         if status == "interrupted":
             interrupt = (run.run_metadata or {}).get("interrupt") or {}
             turn.status = "waiting"
-            turn.waitpoint = {"run_id": run.id, "kind": "human", "id": interrupt.get("interrupt_id")}
+            if run.error_type == "cooperation_wait":
+                turn.waitpoint = {"run_id": run.id, "kind": "cooperation", "id": run.id, "groups": interrupt["groups"]}
+            else:
+                turn.waitpoint = {"run_id": run.id, "kind": "human", "id": interrupt.get("interrupt_id")}
         elif status == "pending" and (wait := get_turn_wait(run)):
             turn.status = "waiting"
             turn.waitpoint = {"run_id": run.id, "kind": "cooperation", "id": wait["token"]}
@@ -69,12 +169,13 @@ class AgentTurnRepository:
             turn.result_run_id = run.id if status == "completed" else None
             turn.finished_at = run.finished_at or datetime.now(UTC)
 
-    async def get_child(self, caller: AgentRun, thread_id: str) -> AgentSession | None:
+    async def get_child(self, caller: AgentRun, target: str, *, by_path: bool = False) -> AgentSession | None:
+        key = AgentSession.cooperation_path if by_path else AgentSession.thread_id
         result = await self.session.execute(
             select(AgentSession)
             .join(AgentSessionRelation, AgentSessionRelation.child_agent_session_id == AgentSession.id)
             .where(
-                AgentSession.thread_id == thread_id,
+                key == target,
                 AgentSession.uid == caller.uid,
                 AgentSession.deleted_at.is_(None),
                 AgentSessionRelation.uid == caller.uid,
@@ -117,6 +218,47 @@ class AgentTurnRepository:
         )
         row = result.one_or_none()
         return (row[0], row[1]) if row else None
+
+    async def cooperation_waiters(self, child_turn_id: str | None = None) -> list[str]:
+        """发现已提交的协作等待点。定时扫描也覆盖唤醒消息丢失和超时。"""
+        query = select(AgentTurn.id).where(
+            AgentTurn.status == "waiting", AgentTurn.waitpoint["kind"].as_string() == "cooperation",
+            AgentTurn.waitpoint["groups"].is_not(None),
+        )
+        if child_turn_id is not None:
+            target = aliased(AgentTurn)
+            parents = select(AgentSessionRelation.parent_agent_session_id).join(
+                target, target.agent_session_id == AgentSessionRelation.child_agent_session_id,
+            ).where(target.id == child_turn_id, AgentSessionRelation.deleted_at.is_(None))
+            query = query.where(AgentTurn.agent_session_id.in_(parents))
+        return list((await self.session.execute(query)).scalars())
+
+    async def ready_responses(self, groups: list[dict], now: datetime) -> dict[str, bool]:
+        """仅回答已就绪或已超时的中断，其他并行等待继续留在图中。"""
+        turn_ids = {key for group in groups for key in group.get("turn_ids", [])}
+        input_ids = {key for group in groups for key in group.get("input_ids", [])}
+        states = {}
+        if turn_ids:
+            rows = await self.session.execute(select(AgentTurn.id, AgentTurn.status).where(AgentTurn.id.in_(turn_ids)))
+            states = dict(rows.all())
+        inputs = {}
+        if input_ids:
+            rows = await self.session.execute(
+                select(AgentRunRequest.request_id, AgentRunRequest.status, AgentTurn.status)
+                .outerjoin(AgentRun, AgentRun.id == AgentRunRequest.dispatched_run_id)
+                .outerjoin(AgentTurn, AgentTurn.id == AgentRun.turn_id)
+                .where(AgentRunRequest.request_id.in_(input_ids))
+            )
+            inputs = {key: status if status != "dispatched" else turn_status for key, status, turn_status in rows}
+        responses = {}
+        for group in groups:
+            keys = group.get("turn_ids") or group.get("input_ids")
+            source = states if group.get("turn_ids") else inputs
+            predicate = all if group["mode"] == "all" else any
+            complete = predicate(source.get(key) in TURN_TERMINAL | {"rejected", None} for key in keys)
+            if complete or (group.get("deadline") and now >= datetime.fromisoformat(group["deadline"])):
+                responses[group["id"]] = complete
+        return responses
 
     async def wait_ready(self, wait: dict) -> bool:
         """一个检查点可能有多个并行等待调用，逐一满足后一次性恢复。"""

@@ -7,7 +7,7 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.agents.repositories.agent_session_repository import AgentSessionRepository
+from backend.agents.repositories.agent_message_repository import AgentMessageRepository
 from backend.database.models import AgentRunRequest
 
 _QUEUE_ORDER = (
@@ -219,7 +219,7 @@ class AgentRunRequestQueueRepository:
         request.error = error
         request.updated_at = current_time
         await self.session.flush()
-        await AgentSessionRepository(self.session).mark_queued_input_message_status(
+        await AgentMessageRepository(self.session).mark_queued_input_message_status(
             int(request.trigger_message_id), status="failed"
         )
         return request
@@ -241,7 +241,7 @@ class AgentRunRequestQueueRepository:
         request.error = error
         request.updated_at = current_time
         await self.session.flush()
-        await AgentSessionRepository(self.session).mark_queued_input_message_status(
+        await AgentMessageRepository(self.session).mark_queued_input_message_status(
             int(request.trigger_message_id), status="rejected"
         )
         return request
@@ -255,7 +255,7 @@ class AgentRunRequestQueueRepository:
         request.status = "cancelled"
         request.updated_at = datetime.now(UTC)
         await self.session.flush()
-        await AgentSessionRepository(self.session).cancel_queued_input_message(
+        await AgentMessageRepository(self.session).cancel_queued_input_message(
             int(request.trigger_message_id)
         )
         return request
@@ -284,5 +284,5 @@ class AgentRunRequestQueueRepository:
             item.updated_at = now
             message_ids.append(int(item.trigger_message_id))
         await self.session.flush()
-        await AgentSessionRepository(self.session).cancel_queued_input_messages(message_ids)
+        await AgentMessageRepository(self.session).cancel_queued_input_messages(message_ids)
         return len(queued)

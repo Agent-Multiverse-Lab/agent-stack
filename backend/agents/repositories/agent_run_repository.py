@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -261,7 +261,7 @@ class AgentRunRepository:
         )
         return result.scalar_one_or_none()
 
-    async def _source_stopped(self, parent: AgentRun | None) -> bool:
+    async def source_stopped(self, parent: AgentRun | None) -> bool:
         if parent is None:
             return True
         if parent.agent_status in {"interrupted", "yielded"} and getattr(parent, "turn_id", None):
@@ -307,7 +307,7 @@ class AgentRunRepository:
                 if created_by_run_id
                 else None
             )
-            if await self._source_stopped(parent_run):
+            if await self.source_stopped(parent_run):
                 return RunStopState(True, "cancel_requested", execution.id)
         return RunStopState(False, None, execution.id)
 
@@ -463,7 +463,13 @@ class AgentRunRepository:
             .where(
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
-                AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES),
+                or_(
+                    AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES),
+                    and_(
+                        AgentRun.agent_status == "interrupted", AgentRun.error_type == "cooperation_wait",
+                        AgentRun.run_metadata["next_run_id"].as_string().is_(None),
+                    ),
+                ),
                 AgentSession.uid == uid,
                 AgentSession.thread_id == thread_id,
                 AgentSession.deleted_at.is_(None),
@@ -520,6 +526,7 @@ class AgentRunRepository:
                 AgentRun.uid == uid,
                 AgentRun.thread_id == thread_id,
                 AgentRun.agent_status == "interrupted",
+                or_(AgentRun.error_type.is_(None), AgentRun.error_type != "cooperation_wait"),
                 AgentSession.uid == uid,
                 AgentSession.thread_id == thread_id,
                 AgentSession.deleted_at.is_(None),
@@ -532,19 +539,19 @@ class AgentRunRepository:
         return result.scalar_one_or_none()
 
     async def suspend_for_turns(self, run_id: str, worker_id: str, groups: list[dict]) -> AgentRun:
-        """保存检查点等待条件，释放执行租约，保留本会话的单活位置。"""
+        """供直接挂起入口使用。真实图执行通过 RunLifecycle 连同检查点一起结算。"""
         run = await self._lock_owned_run(run_id, worker_id=worker_id)
-        if run is None or run.agent_status != "running" or not groups:
+        if run is None or run.agent_status != "running" or not run.turn_id or not groups:
             raise RuntimeError("无法挂起当前 Run")
-        execution = await self.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id, for_update=True)
-        if execution is None:
-            raise RuntimeError("等待时未持有执行租约")
-        await self.agent_run_execution_repo.close_execution(execution, status="suspended")
-        run.run_metadata = {**(run.run_metadata or {}), "turn_wait": {"groups": groups, "token": str(execution.id)}}
-        run.worker_id = run.heartbeat_at = run.lease_expires_at = None
-        run.agent_status = "pending"
-        await self.turns.sync_run(run)
-        await self.session.flush()
+        turn = await self.turns.lock_turn(run.turn_id)
+        if turn is None or turn.current_run_id != run.id or turn.status != "running":
+            raise RuntimeError("等待条件不属于当前轮次")
+        result = await self.set_agent_terminal(
+            run_id, worker_id=worker_id, status="interrupted", error_type="cooperation_wait",
+            error=json.dumps({"name": "cooperation_wait", "groups": groups}),
+        )
+        if not result.changed:
+            raise RuntimeError("协作等待时已失去执行租约")
         return run
 
     async def set_running(
@@ -584,7 +591,7 @@ class AgentRunRepository:
                 if created_by_run_id
                 else None
             )
-            if await self._source_stopped(parent_run):
+            if await self.source_stopped(parent_run):
                 current_status = "cancel_requested"
                 run.agent_status = "cancel_requested"
 
@@ -939,7 +946,7 @@ class AgentRunRepository:
                     if created_by_run_id
                     else None
                 )
-                if await self._source_stopped(parent_run):
+                if await self.source_stopped(parent_run):
                     run.agent_status = "cancelled"
                     run.finished_at = current_time
                     await self.close_running_audit_messages(
