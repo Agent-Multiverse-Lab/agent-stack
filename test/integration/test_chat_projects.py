@@ -1,6 +1,5 @@
 """Project HTTP 契约、真实 Repository SQL 与迁移验证。"""
 
-from test import PROJECT_ROOT
 import base64
 import importlib.util
 import json
@@ -16,15 +15,16 @@ from alembic.operations import Operations
 from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
-from backend.api.router.project_router import router as project_router
-from backend.api.router.thread_router import router as thread_router
-from backend.database import get_db
-from backend.database.models import AgentRun, AgentSession, AgentTurn, Message, Project, AgentSessionRelation
 from backend.agents.repositories import AgentSessionRepository
+from backend.agents.services import session_service as thread_service
+from backend.api.router.public_v1.agents import public_agents_router
+from backend.api.router.workspace.projects import router as project_router
+from backend.database import get_db
+from backend.database.models import AgentRun, AgentSession, AgentSessionRelation, AgentTurn, Message, Project
 from backend.database.repositories import ProjectRepository
 from backend.service import project_service
-from backend.agents.services import session_service as thread_service
 from backend.utils.auth import get_current_user
+from test import PROJECT_ROOT
 from test.support.sqlite import AsyncSessionAdapter
 
 
@@ -41,7 +41,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
         self.agent_sessions = AgentSessionRepository(self.db)
         self.app = FastAPI()
         self.app.include_router(project_router, prefix="/api")
-        self.app.include_router(thread_router, prefix="/api")
+        self.app.include_router(public_agents_router, prefix="/api")
         self.app.dependency_overrides[get_db] = lambda: self.db
         self.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="user-1")
 
@@ -74,38 +74,38 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("Research", project["name"])
             self.assertFalse(project["pinned"])
             path = f'/api/projects/{project["project_id"]}'
-            self.assertEqual(422, (await client.patch(path, json={"name": None})).status_code)
-            self.assertEqual(422, (await client.patch(path, json={"pinned": None})).status_code)
-            updated = await client.patch(path, json={"name": "Renamed", "pinned": True})
+            self.assertEqual(422, (await client.put(path, json={"name": None})).status_code)
+            self.assertEqual(422, (await client.put(path, json={"pinned": None})).status_code)
+            updated = await client.put(path, json={"name": "Renamed", "pinned": True})
             self.assertTrue(updated.json()["pinned"])
             self.assertEqual("Renamed", updated.json()["name"])
             listed = (await client.get("/api/projects")).json()
             self.assertEqual([project["project_id"]], [row["project_id"] for row in listed])
-            thread_path = f"/api/chat/thread/{agent_session.thread_id}"
+            thread_path = f"/api/v1/agents/sessions/{agent_session.thread_id}"
             for fields in ({"project_id": foreign.project_id},):
-                self.assertEqual(404, (await client.patch(thread_path, json=fields)).status_code)
-            for method in (client.patch, client.delete):
-                kwargs = {"json": {"name": "Stolen"}} if method == client.patch else {}
+                self.assertEqual(404, (await client.post(thread_path, json=fields)).status_code)
+            for method in (client.put, client.delete):
+                kwargs = {"json": {"name": "Stolen"}} if method == client.put else {}
                 self.assertEqual(404, (await method(f"/api/projects/{foreign.project_id}", **kwargs)).status_code)
-            self.assertEqual(404, (await client.get(f"/api/chat/thread?project_id={foreign.project_id}")).status_code)
-            self.assertEqual(422, (await client.get("/api/chat/thread?project_id=   ")).status_code)
-            bound = await client.patch(thread_path, json={"project_id": project["project_id"], "pinned": True})
+            self.assertEqual(404, (await client.get(f"/api/v1/agents/sessions?project_id={foreign.project_id}")).status_code)
+            self.assertEqual(422, (await client.get("/api/v1/agents/sessions?project_id=   ")).status_code)
+            bound = await client.post(thread_path, json={"project_id": project["project_id"], "pinned": True})
             self.assertEqual(project["project_id"], bound.json()["project_id"])
             self.assertTrue(bound.json()["pinned"])
-            self.assertEqual([], (await client.get("/api/chat/thread?unassigned=true")).json()["items"])
-            self.assertEqual(1, len((await client.get("/api/chat/thread?pinned=true")).json()["items"]))
-            self.assertEqual(1, len((await client.get(f'/api/chat/thread?project_id={project["project_id"]}')).json()["items"]))
+            self.assertEqual([], (await client.get("/api/v1/agents/sessions?unassigned=true")).json()["items"])
+            self.assertEqual(1, len((await client.get("/api/v1/agents/sessions?is_pinned=true")).json()["items"]))
+            self.assertEqual(1, len((await client.get(f'/api/v1/agents/sessions?project_id={project["project_id"]}')).json()["items"]))
             # 未传归属字段时保持原值，显式 null 才移出。
-            renamed = (await client.patch(thread_path, json={"title": "Updated"})).json()
+            renamed = (await client.post(thread_path, json={"title": "Updated"})).json()
             self.assertEqual(project["project_id"], renamed["project_id"])
-            removed = (await client.patch(thread_path, json={"project_id": None, "pinned": False})).json()
+            removed = (await client.post(thread_path, json={"project_id": None, "pinned": False})).json()
             self.assertIsNone(removed["project_id"])
             self.assertFalse(removed["pinned"])
-            await client.patch(thread_path, json={"project_id": project["project_id"]})
+            await client.post(thread_path, json={"project_id": project["project_id"]})
             self.assertEqual(204, (await client.delete(path)).status_code)
             self.assertIsNone(agent_session.project_id)
             self.assertIsNone(agent_session.deleted_at)
-            self.assertEqual(404, (await client.patch(thread_path, json={"project_id": project["project_id"]})).status_code)
+            self.assertEqual(404, (await client.post(thread_path, json={"project_id": project["project_id"]})).status_code)
 
     async def test_old_cursor_resumes_at_the_next_session_with_the_same_activity_time(self):
         now = datetime(2026, 11, 13, tzinfo=UTC)
@@ -115,7 +115,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
         payload = {"version": 2, "activity_at": now.isoformat(), "conversation_id": last_seen.id, "pinned_at": None}
         cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
-            page = await client.get("/api/chat/thread", params={"cursor": cursor})
+            page = await client.get("/api/v1/agents/sessions", params={"after": cursor})
         self.assertEqual(200, page.status_code)
         self.assertEqual([older.thread_id], [item["thread_id"] for item in page.json()["items"]])
         self.assertIsNone(page.json()["next_cursor"])

@@ -89,7 +89,7 @@ class TaskIntegrationTests(TaskCase):
     async def create_schedule(self, minutes=None):
         due = datetime.now(UTC) + timedelta(hours=1)
         response = await self.client.post(
-            "/agent/schedules",
+            "/scheduled-tasks",
             json={
                 "thread_id": "thread",
                 "start_at": due.isoformat(),
@@ -125,7 +125,7 @@ class TaskIntegrationTests(TaskCase):
 
     async def test_schedule_ownership_pause_resume_and_delete(self):
         sid, due = await self.create_schedule()
-        path = "/agent/schedules/" + sid
+        path = "/scheduled-tasks/" + sid
         self.uid = "other"
         self.assertEqual((await self.client.delete(path)).status_code, 404)
         self.assertEqual((await self.client.patch(path, json={"enabled": False})).status_code, 404)

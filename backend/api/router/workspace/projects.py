@@ -19,7 +19,7 @@ async def list_projects(current_user: AuthenticatedUser, db: AsyncSession = Depe
     return await project_service.list_projects(db, uid=current_user.uid)
 
 
-@router.patch("/{project_id}", response_model=ProjectResponse)
+@router.put("/{project_id}", response_model=ProjectResponse)
 async def update_project(
     project_id: str, payload: ProjectUpdateRequest,
     current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),

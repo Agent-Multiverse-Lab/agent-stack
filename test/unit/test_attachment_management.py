@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 from sqlalchemy.dialects import postgresql
 
-from backend.api.router.library_router import router
-from backend.service import library_service
+from backend.api.router.public_v1.agents import public_agents_router as router
 from backend.database.repositories import AttachmentRepository
+from backend.service import attachment_service
 
 NOW = datetime(2026, 8, 4, 10, 0, tzinfo=UTC)
 FILE_ID_1 = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
@@ -56,11 +56,11 @@ class FakeAttachmentRepository:
         self.renamed_to = None
         self.deleted_attachment = None
 
-    async def list_library_attachments_for_user(self, **values):
+    async def list_attachments_for_user(self, **values):
         self.list_arguments = values
         return self.rows[: values["limit"]]
 
-    async def get_library_attachment_by_file_id_for_user(self, **values):
+    async def get_attachment_by_file_id_for_user(self, **values):
         self.get_arguments = values
         return self.attachment
 
@@ -106,7 +106,7 @@ class AttachmentRepositoryTest(unittest.IsolatedAsyncioTestCase):
         session = CaptureSession()
         await AttachmentRepository(
             session
-        ).list_library_attachments_for_user(
+        ).list_attachments_for_user(
             user_id=7,
             limit=20,
             before_id=120,
@@ -137,16 +137,16 @@ class AttachmentRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attachment.deleted_at, attachment.updated_at)
 
 
-class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
+class AttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.repository = FakeAttachmentRepository()
         self.storage = FakeStorage()
         self.repository_patch = patch(
-            "backend.service.library_service.AttachmentRepository",
+            "backend.service.attachment_service.AttachmentRepository",
             return_value=self.repository,
         )
         self.storage_patch = patch(
-            "backend.service.library_service.get_storage",
+            "backend.service.attachment_service.get_storage",
             return_value=self.storage,
         )
         self.repository_patch.start()
@@ -158,7 +158,7 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
         first = make_attachment(3)
         self.repository.rows = [first, make_attachment(2)]
 
-        result = await library_service.list_library_attachments(
+        result = await attachment_service.list_attachments(
             SimpleNamespace(),
             user_id=7,
             limit=1,
@@ -179,7 +179,7 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_hides_pending_or_missing_record(self):
         with self.assertRaisesRegex(LookupError, "不存在或已删除"):
-            await library_service.get_library_attachment(
+            await attachment_service.get_attachment(
                 SimpleNamespace(),
                 user_id=7,
                 attachment_id=str(FILE_ID_1),
@@ -190,7 +190,7 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
         self.repository.attachment = attachment
         object_name = attachment.object_name
 
-        result = await library_service.rename_library_attachment(
+        result = await attachment_service.rename_attachment(
             SimpleNamespace(),
             user_id=7,
             attachment_id=str(FILE_ID_1),
@@ -208,14 +208,14 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
     async def test_rename_rejects_path_and_suffix_change(self):
         self.repository.attachment = make_attachment(3)
         with self.assertRaises(ValueError):
-            await library_service.rename_library_attachment(
+            await attachment_service.rename_attachment(
                 SimpleNamespace(),
                 user_id=7,
                 attachment_id=str(FILE_ID_1),
                 file_name="folder/new.pdf",
             )
         with self.assertRaises(ValueError):
-            await library_service.rename_library_attachment(
+            await attachment_service.rename_attachment(
                 SimpleNamespace(),
                 user_id=7,
                 attachment_id=str(FILE_ID_1),
@@ -226,7 +226,7 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
         attachment = make_attachment(3)
         self.repository.attachment = attachment
 
-        await library_service.delete_library_attachment(
+        await attachment_service.delete_attachment(
             SimpleNamespace(),
             user_id=7,
             attachment_id=str(FILE_ID_1),
@@ -243,10 +243,10 @@ class LibraryAttachmentUseCaseTest(unittest.IsolatedAsyncioTestCase):
                     route.methods
                 )
 
-        self.assertIn("GET", methods_by_path["/libraries/attachments"])
+        self.assertEqual({"GET", "POST"}, methods_by_path["/v1/agents/files"])
         self.assertEqual(
             {"GET", "PATCH", "DELETE"},
-            methods_by_path["/libraries/attachments/{attachment_id}"],
+            methods_by_path["/v1/agents/files/{file_id}"],
         )
 
 

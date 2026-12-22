@@ -36,7 +36,7 @@ class AttachmentRepository:
         await self.session.flush()
         return attachment
 
-    async def list_library_attachments_for_user(
+    async def list_attachments_for_user(
         self,
         *,
         user_id: int | str,
@@ -61,7 +61,7 @@ class AttachmentRepository:
         )
         return list(result.scalars().all())
 
-    async def get_library_attachment_by_file_id_for_user(
+    async def get_attachment_by_file_id_for_user(
         self,
         *,
         file_id: str,

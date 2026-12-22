@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories.agent_repository import AgentRepository
-from backend.api.router.agent_router import agent_router
+from backend.api.router.agents.management import agent_router
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent
 from backend.utils.auth import get_current_user
@@ -129,8 +129,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.db.session.flush()
         app = self.create_app(authenticated=True)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.get("/api/agent/z_disabled_child/context")
-            self.assertEqual((await client.get("/api/agent/missing/context")).status_code, 404)
+            response = await client.get("/api/agent/z_disabled_child")
+            self.assertEqual((await client.get("/api/agent/missing")).status_code, 404)
         self.assertEqual(response.status_code, 200)
         context = response.json()
         self.assertEqual(context["system_prompt"], "Stored prompt")
@@ -141,6 +141,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["summary_tool_result_token_limit"], 300)
         self.assertEqual(context["mcps"], ["documents"])
         self.assertEqual(set(context["tools"]), {
+            "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs",
             "list_agents", "spawn_agent", "send_task", "get_turn", "wait_for_turns", "cancel_turn",
             "knowledge_search", "web_search",
         })
@@ -150,7 +151,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({"uid", "thread_id", "run_id", "request_id"}.isdisjoint(context))
         app = self.create_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            self.assertEqual((await client.get("/api/agent/z_disabled_child/context")).status_code, 401)
+            self.assertEqual((await client.get("/api/agent/z_disabled_child")).status_code, 401)
 
     async def test_context_of_unregistered_backend_only_shows_stored_tools(self):
         row = await self.repository.get_by_slug("z_disabled_child")
@@ -159,7 +160,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.db.session.flush()
         app = self.create_app(authenticated=True)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.get("/api/agent/z_disabled_child/context")
+            response = await client.get("/api/agent/z_disabled_child")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["tools"], ["stored_tool"])
         self.assertEqual(response.json()["skills"], [])
@@ -167,7 +168,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
     async def test_context_without_model_binding_returns_empty_model_fields(self):
         app = self.create_app(authenticated=True)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.get("/api/agent/LeaderAgent/context")
+            response = await client.get("/api/agent/LeaderAgent")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["provider_id"], "")
         self.assertEqual(response.json()["model"], "")
@@ -183,7 +184,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         original = {field: getattr(row, field) for field in protected_fields}
         app = self.create_app(authenticated=True)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.patch("/api/agent/z_disabled_child", json={"name": "  修改后的子 Agent  "})
+            response = await client.put("/api/agent/z_disabled_child", json={"name": "  修改后的子 Agent  "})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(
                 response.json(),
@@ -198,7 +199,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             items = (await client.get("/api/agent")).json()
             saved = next(item for item in items if item["id"] == "z_disabled_child")
             self.assertEqual(saved, response.json())
-            response = await client.patch("/api/agent/z_disabled_child", json={"description": "", "enabled": True})
+            response = await client.put("/api/agent/z_disabled_child", json={"description": "", "enabled": True})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["name"], "修改后的子 Agent")
             self.assertEqual(response.json()["description"], "")
@@ -215,7 +216,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
     async def test_top_level_and_database_only_agents_can_be_updated(self):
         app = self.create_app(authenticated=True)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.patch(
+            response = await client.put(
                 "/api/agent/LeaderAgent",
                 json={"name": "数据库主 Agent", "description": "修改后的主 Agent 描述", "enabled": False},
             )
@@ -223,7 +224,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["name"], "数据库主 Agent")
             self.assertFalse(response.json()["internal_only"])
             self.assertFalse(response.json()["enabled"])
-            response = await client.patch("/api/agent/A_database_main", json={"name": "仅数据库中的 Agent"})
+            response = await client.put("/api/agent/A_database_main", json={"name": "仅数据库中的 Agent"})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["name"], "仅数据库中的 Agent")
             self.assertTrue(response.json()["enabled"])
@@ -239,11 +240,11 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
     async def test_updates_require_authentication_and_missing_agent_returns_404(self):
         app = self.create_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.patch("/api/agent/LeaderAgent", json={"name": "拒绝未认证修改"})
+            response = await client.put("/api/agent/LeaderAgent", json={"name": "拒绝未认证修改"})
             self.assertEqual(response.status_code, 401)
         app = self.create_app(authenticated=True)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            response = await client.patch("/api/agent/missing_agent", json={"enabled": False})
+            response = await client.put("/api/agent/missing_agent", json={"enabled": False})
             self.assertEqual(response.status_code, 404)
         self.assertEqual((await self.repository.get_by_slug("LeaderAgent")).name, "数据库名称 LeaderAgent")
         self.assertIsNone(await self.repository.get_by_slug("missing_agent"))
@@ -266,7 +267,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             for payload in invalid:
                 with self.subTest(payload=payload):
-                    response = await client.patch("/api/agent/m_internal_child", json=payload)
+                    response = await client.put("/api/agent/m_internal_child", json=payload)
                     self.assertEqual(response.status_code, 422)
         self.db.session.expire_all()
         persisted = await self.repository.get_by_slug("m_internal_child")

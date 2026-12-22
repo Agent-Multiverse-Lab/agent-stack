@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pydantic import ValidationError
 
 from backend.agents.services import schedule_service
-from backend.api.entities.tasks import ScheduleCreate
+from backend.api.entities.schedules import ScheduleCreate
 
 
 class ScheduleTests(unittest.TestCase):

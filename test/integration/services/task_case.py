@@ -14,6 +14,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from backend.agents.services import request_service
 from backend.api.router.knowledge_router import router as knowledge_router
 from backend.api.router.knowledge_workspace_router import router as workspace_router
+from backend.api.router.schedules import router as schedule_router
 from backend.api.router.task_router import router as task_router
 from backend.configs import config
 from backend.database import Base, get_db
@@ -91,6 +92,7 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
 
         app = FastAPI()
         app.include_router(task_router)
+        app.include_router(schedule_router)
         app.include_router(knowledge_router)
         app.include_router(workspace_router)
         self.uid = "owner"

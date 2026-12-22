@@ -15,10 +15,11 @@ class EntitySchemaBoundaryTest(unittest.TestCase):
             "validator",
         }
         forbidden_methods = {"model_post_init", "__pydantic_post_init__"}
-        entities_dir = PROJECT_ROOT / "backend" / "api" / "entities"
+        api = PROJECT_ROOT / "backend" / "api"
+        schemas = [*(api / "entities").glob("*.py"), *(api / "router").rglob("schemas.py")]
 
         violations: list[str] = []
-        for path in sorted(entities_dir.glob("*.py")):
+        for path in sorted(schemas):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if (

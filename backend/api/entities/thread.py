@@ -29,10 +29,37 @@ class ThreadTitleResponse(BaseModel):
     title: str
 
 
+class TurnRunResponse(BaseModel):
+    """轮次中的执行段不公开内部执行配置。"""
+
+    run_id: str
+    turn_id: str
+    run_type: str
+    status: str
+    created_by_run_id: str | None
+    model_spec: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class TurnSummaryResponse(BaseModel):
+    id: str
+    status: str
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    current_run_id: str | None
+    current_run: TurnRunResponse | None
+    result_run_id: str | None
+    waitpoint: dict[str, Any] | None
+    cancellation_pending: bool
+
+
 class ThreadSummaryResponse(BaseModel):
     """对话列表与详情共用的基础信息。"""
 
     thread_id: str
+    current_turn: TurnSummaryResponse | None = None
     title: str
     project_id: str | None = None
     pinned: bool = False
@@ -117,6 +144,36 @@ class ThreadMessageResponse(BaseModel):
     updated_at: datetime
 
 
+class TurnUsageResponse(BaseModel):
+    available: bool
+    complete: bool
+    operations: int
+    missing_operations: int
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+class TurnResponse(TurnSummaryResponse):
+    thread_id: str
+    runs: list[TurnRunResponse]
+    output: ThreadMessageResponse | None
+    usage: TurnUsageResponse
+    error: dict[str, str | None] | None
+
+
+class TurnListResponse(BaseModel):
+    data: list[TurnSummaryResponse]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+
+class TurnItemsResponse(BaseModel):
+    messages: list[ThreadMessageResponse]
+    next_before_message_id: int | None
+
+
 class ThreadListResponse(BaseModel):
     """对话列表游标页。"""
 
@@ -154,15 +211,3 @@ class ThreadUpdateRequest(BaseModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=64)
     pinned: bool | None = None
     metadata: dict[str, Any] | None = None
-
-
-class UploadedAttachmentResponse(BaseModel):
-    """上传成功的用户附件。"""
-
-    file_id: str
-    file_name: str
-    content_type: str
-    file_size: int
-    bucket_name: str
-    object_name: str
-    access_url: str

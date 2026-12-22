@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository, AgentSessionRepository
 from backend.agents.services.request_service import SubmitAgentRunRequestInput, submit_agent_run_request
-from backend.api.entities.tasks import ScheduleCreate
+from backend.api.entities.schedules import ScheduleCreate
 from backend.database.models import AgentSchedule, User
 from backend.exception import AgentRunConflictError
 from backend.model import get_enabled_model

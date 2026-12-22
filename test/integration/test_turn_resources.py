@@ -1,0 +1,274 @@
+"""通过 HTTP 和真实 SQLite 关系验证会话与轮次投影。"""
+
+import unittest
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from backend.api.router.public_v1.agents import public_agents_router
+from backend.database import get_db
+from backend.database.models import (
+    AgentInputReceipt,
+    AgentRun,
+    AgentRunRequest,
+    AgentSession,
+    AgentSessionRelation,
+    AgentTurn,
+    Attachment,
+    Message,
+    MessageAttachment,
+    Project,
+    ToolCall,
+)
+from backend.utils.auth import get_current_user
+from test.support.sqlite import AsyncSessionAdapter
+
+
+class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        AgentRun.metadata.create_all(engine, tables=[
+            model.__table__ for model in (
+                Project, AgentSession, AgentSessionRelation, AgentTurn, AgentRun, AgentRunRequest, AgentInputReceipt,
+                Message, Attachment, MessageAttachment, ToolCall,
+            )
+        ])
+        self.db = Session(engine, expire_on_commit=False)
+        self.addCleanup(self.db.close)
+        self.enterContext(patch("backend.agents.services.public_items.get_storage"))
+        app = FastAPI()
+        app.include_router(public_agents_router)
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="u")
+        app.dependency_overrides[get_db] = lambda: AsyncSessionAdapter(self.db)
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ))
+        self.path = "/v1/agents/sessions/thread/turns"
+        self.start = datetime(2026, 1, 1, tzinfo=UTC)
+        for index, thread_id, uid in [(1, "thread", "u"), (2, "other", "u"), (3, "foreign", "v")]:
+            self.db.add(AgentSession(id=index, uid=uid, thread_id=thread_id, agent_id="leader", title="chat"))
+        self.db.flush()
+        self.first = self.add_turn("a", "first", 1)
+        self.second = self.add_turn("b", "last", 2)
+        self.db.add(AgentRun(
+            id="earlier", turn_id="b", uid="u", agent_session_id=1, thread_id="thread", agent_id="leader",
+            run_type="chat", agent_status="yielded", started_at=self.start, created_at=self.start,
+        ))
+        self.db.add(Message(id=3, role="assistant", content="partial", agent_session_id=1, agent_run_id="earlier"))
+        self.db.commit()
+
+    def add_turn(self, key, run_id, message_id):
+        end = self.start + timedelta(minutes=2)
+        turn = AgentTurn(
+            id=key, agent_session_id=1, status="completed", created_at=self.start,
+            finished_at=end, current_run_id=run_id, result_run_id=run_id,
+        )
+        run = AgentRun(
+            id=run_id, uid="u", thread_id="thread", agent_session_id=1, turn_id=key, agent_id="leader",
+            agent_status="completed", run_metadata={"private": "hidden"}, output_message_id=message_id,
+            started_at=self.start + timedelta(minutes=1), finished_at=end, created_at=self.start + timedelta(minutes=1),
+        )
+        message = Message(
+            id=message_id, role="assistant", agent_session_id=1, agent_run_id=run_id,
+            content=run_id, operation_id="call", execution_status="completed",
+            usage={"input_tokens": 2, "output_tokens": 3, "total_tokens": 5},
+        )
+        self.db.add_all([turn, run, message])
+        return turn
+
+    async def test_only_result_pointer_owns_output_and_latest_audit_counts_once(self):
+        self.db.add_all([
+            Message(id=4, agent_session_id=1, agent_run_id="last", message_type="model_audit",
+                    role="assistant", operation_id="call", execution_status="completed",
+                    usage={"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}),
+            Message(id=5, agent_session_id=1, agent_run_id="earlier", message_type="model_audit",
+                    role="assistant", operation_id="call", execution_status="completed",
+                    usage={"input_tokens": True, "output_tokens": 1, "total_tokens": 2}),
+        ])
+        self.db.commit()
+        response = await self.client.get(self.path + "/b")
+        self.assertEqual(200, response.status_code, response.text)
+        data = response.json()
+        self.assertEqual(["earlier", "last"], [item["run_id"] for item in data["runs"]])
+        self.assertEqual(data["output"]["content"], "last")
+        self.assertNotIn("private", response.text)
+        self.assertEqual(data["usage"], {
+            "available": True, "complete": False, "operations": 1, "missing_operations": 1,
+            "input_tokens": 3, "output_tokens": 4, "total_tokens": 7,
+        })
+        self.second.result_run_id = None
+        self.db.commit()
+        self.assertIsNone((await self.client.get(self.path + "/b")).json()["output"])
+
+    async def test_result_message_cannot_be_borrowed_from_other_run(self):
+        self.db.get(AgentRun, "last").output_message_id = 1
+        self.db.commit()
+        self.assertEqual(409, (await self.client.get(self.path + "/b")).status_code)
+
+    async def test_session_history_excludes_internal_run_configuration(self):
+        for path in ("/v1/agents/sessions/thread", "/v1/agents/sessions/thread/items"):
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn("hidden", response.text)
+
+    async def test_cursor_order_scope_and_deleted_session(self):
+        for order, keys in (("asc", "ab"), ("desc", "ba")):
+            page = (await self.client.get(self.path, params={"order": order, "limit": 1})).json()
+            self.assertEqual((page["last_id"], page["has_more"]), (keys[0], True))
+            tail = (await self.client.get(self.path, params={"order": order, "limit": 1, "after": keys[0]})).json()
+            self.assertEqual((tail["first_id"], tail["has_more"]), (keys[1], False))
+        for thread in ("other", "foreign"):
+            self.assertEqual(404, (await self.client.get(f"/v1/agents/sessions/{thread}/turns/b")).status_code)
+        self.assertEqual(400, (await self.client.get("/v1/agents/sessions/other/turns?after=b")).status_code)
+        self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign/turns")).status_code)
+        self.db.get(AgentSession, 1).deleted_at = self.start
+        self.db.commit()
+        self.assertEqual(404, (await self.client.get(self.path + "/b")).status_code)
+
+    async def test_history_page_is_scoped_to_turn(self):
+        page = (await self.client.get(self.path + "/b/items?message_limit=1")).json()
+        self.assertEqual([item["content"] for item in page["messages"]], ["last"])
+        self.assertEqual(page["next_before_message_id"], 2)
+        tail = (await self.client.get(self.path + "/b/items?before_message_id=2")).json()
+        self.assertEqual([item["content"] for item in tail["messages"]], ["partial"])
+        self.assertEqual(400, (await self.client.get(self.path + "/b/items?before_message_id=1")).status_code)
+
+    async def command(self, action, *, session="thread", key=None, **data):
+        event = {"type": f"agent.session.input.{action}", **data}
+        return await self.client.post(
+            f"/v1/agents/sessions/{session}/events", json={"events": [event]},
+            headers={"Idempotency-Key": key or action},
+        )
+
+    def wait_for_answer(self):
+        self.second.status = "waiting"
+        self.second.finished_at = self.second.result_run_id = None
+        self.second.waitpoint = {"kind": "human", "run_id": "last", "id": "ask"}
+        run = self.db.get(AgentRun, "last")
+        run.agent_status = "interrupted"
+        run.run_metadata = {"model_spec": "test:model", "interrupt": {"name": "ask_user", "questions": [
+            {"question_id": "q", "question": "继续？", "options": [{"label": "继续", "value": "yes"}]},
+        ]}}
+        self.db.commit()
+
+    async def test_child_question_requires_its_own_root_and_live_waitpoint(self):
+        self.wait_for_answer()
+        self.db.get(AgentRun, "last").run_type = "subagent"
+        self.db.get(AgentSession, 1).cooperation_path = "/root/search"
+        self.db.get(AgentSession, 1).tree_root_thread_id = "other"
+        self.db.add(AgentSession(id=4, uid="u", agent_id="leader", title="unrelated", thread_id="unrelated"))
+        edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
+        self.db.add(edge)
+        self.db.commit()
+        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
+        url = "/v1/agents/sessions/other/cooperation"
+        for thread in ("thread", "foreign"):
+            self.assertEqual(404, (await self.client.get(f"/v1/agents/sessions/{thread}/cooperation")).status_code)
+        response = await self.client.get(url)
+        self.assertEqual(200, response.status_code, response.text)
+        child = response.json()["members"][1]
+        self.assertEqual((child["thread_id"], child["turn_id"], child["run_id"]), ("thread", "b", "last"))
+        self.assertNotIn("model_spec", response.text)
+        question = child["pending_interaction"]
+        self.assertEqual("继续？", question["questions"][0]["question"])
+        payload = {
+            "expected_run_id": child["run_id"], "waitpoint_id": question["waitpoint_id"],
+            "turn_id": child["turn_id"], "key": "answer-child", "response": {"type": "answer", "answers": {"q": "yes"}},
+        }
+        for extra in ({}, {"root_thread_id": "foreign"}, {"root_thread_id": "unrelated"}):
+            self.assertEqual(404, (await self.command("resume", **payload, **extra)).status_code)
+        payload["root_thread_id"] = "other"
+        result = await self.command("resume", **payload)
+        self.assertEqual(202, result.status_code, result.text)
+        self.assertEqual(result.json()["turn_id"], "b")
+        self.assertIsNone((await self.client.get(url)).json()["members"][1]["pending_interaction"])
+        self.assertEqual(result.json()["run_id"], (await self.command("resume", **payload)).json()["run_id"])
+        edge.deleted_at = self.start
+        self.db.commit()
+        self.assertEqual(404, (await self.client.get("/v1/agents/sessions/thread/cooperation")).status_code)
+        self.assertEqual(404, (await self.command("resume", **payload)).status_code)
+        enqueue.assert_awaited_once_with(result.json()["run_id"])
+
+    async def test_resume_checks_waitpoint_and_replays_once(self):
+        self.wait_for_answer()
+        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
+        payload = {
+            "turn_id": "b", "expected_run_id": "last", "waitpoint_id": "ask", "key": "answer",
+            "response": {"type": "answer", "answers": {"q": "yes"}},
+        }
+        stale = {**payload, "waitpoint_id": "stale"}
+        self.assertEqual(409, (await self.command("resume", **stale)).status_code)
+        self.assertEqual(422, (await self.command("resume", **payload, model_spec="other")).status_code)
+        result = await self.command("resume", **payload)
+        self.assertEqual(202, result.status_code, result.text)
+        run_id = result.json()["run_id"]
+        self.assertEqual((result.json()["turn_id"], self.second.current_run_id), ("b", run_id))
+        self.assertEqual(run_id, (await self.command("resume", **payload)).json()["run_id"])
+        self.assertEqual(409, (await self.command("resume", **stale)).status_code)
+        enqueue.assert_awaited_once_with(run_id)
+        receipt = await self.client.get("/v1/agents/sessions/thread/receipt?idempotency_key=answer")
+        self.assertEqual(receipt.status_code, 200, receipt.text)
+        self.assertEqual((receipt.json()["run_id"], receipt.json()["turn_id"]), (run_id, "b"))
+        self.assertNotIn("intent_hash", receipt.json())
+        self.assertEqual(404, (await self.client.get("/v1/agents/sessions/other/receipt?idempotency_key=answer")).status_code)
+        conflict = await self.command("cancel", turn_id="b", expected_run_id=run_id, key="answer")
+        self.assertEqual(409, conflict.status_code)
+        cancel = await self.command("cancel", turn_id="b", expected_run_id="last")
+        self.assertEqual(409, cancel.status_code)
+        self.assertEqual("pending", self.db.get(AgentRun, run_id).agent_status)
+
+    async def test_resume_replay_after_assigning_a_turn_to_an_ungrouped_run(self):
+        self.wait_for_answer()
+        parent = AgentRun(
+            id="ungrouped", uid="u", thread_id="other", agent_session_id=2, agent_id="leader",
+            agent_status="interrupted", run_type="chat", run_metadata=self.db.get(AgentRun, "last").run_metadata,
+        )
+        self.db.add(parent)
+        self.db.commit()
+        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
+        payload = {"session": "other", "expected_run_id": parent.id, "response": {"type": "answer", "answers": {"q": "yes"}}}
+        first = await self.command("resume", **payload)
+        self.assertEqual(202, first.status_code, first.text)
+        self.assertTrue(parent.turn_id)
+        replay = await self.command("resume", **payload)
+        self.assertEqual(202, replay.status_code, replay.text)
+        self.assertEqual(first.json()["run_id"], replay.json()["run_id"])
+        enqueue.assert_awaited_once_with(first.json()["run_id"])
+        conflict = await self.command("resume", key="new", **payload)
+        self.assertEqual(409, conflict.status_code)
+
+    async def test_cancel_only_current_run_of_owned_turn(self):
+        self.wait_for_answer()
+        payload = {"turn_id": "b", "expected_run_id": "last"}
+        self.assertEqual(404, (await self.command("cancel", session="other", **payload)).status_code)
+        self.assertEqual(409, (await self.command("cancel", turn_id="b", expected_run_id="first")).status_code)
+        for _ in range(2):
+            result = await self.command("cancel", **payload)
+            self.assertEqual(202, result.status_code, result.text)
+            self.assertEqual("cancelled", result.json()["status"])
+        self.assertEqual("cancelled", self.second.status)
+        self.assertIsNone(self.second.waitpoint)
+
+    async def test_thread_recovers_current_turn_outside_message_page(self):
+        self.wait_for_answer()
+        result = await self.client.get("/v1/agents/sessions/thread?before_message_id=2&message_limit=1")
+        self.assertEqual(200, result.status_code, result.text)
+        data = result.json()
+        self.assertEqual(data["messages"][0]["content"], "first")
+        self.assertEqual(data["pending_interaction"]["created_by_run_id"], "last")
+        self.assertIsNone(data["active_run"])
+        current = data["thread"]["current_turn"]
+        self.assertEqual((current["id"], current["status"]), ("b", "requires_action"))
+        self.assertTrue(current["started_at"].startswith("2026-01-01T00:00:00"))
+        listing = (await self.client.get("/v1/agents/sessions")).json()
+        entry = next(row for row in listing["items"] if row["thread_id"] == "thread")
+        self.assertEqual(entry["current_turn"], current)

@@ -11,6 +11,8 @@ from pydantic import (
     StringConstraints,
 )
 
+from backend.api.session_urls import input_events_url
+
 
 class AgentContext(BaseModel):
     """Agent 运行上下文配置。"""
@@ -37,24 +39,6 @@ class AgentResponse(BaseModel):
     internal_only: bool
     enabled: bool
     context: AgentContext | None = None
-
-
-class AgentRunCreateRequest(BaseModel):
-    """创建 Agent Run 的请求。"""
-
-    query: str | None = Field(default=None, description="问题")
-    agent_id: str = Field(default=..., description="Agent 标识")
-    thread_id: str = Field(default=..., description="对话 thread_id")
-    model_spec: str | None = Field(
-        default=None,
-        description="可选模型标识（provider_id:model_id）；省略时沿用会话绑定模型",
-    )
-    dispatch_policy: Literal["enqueue", "reject", "steer"] = "enqueue"
-    request_metadata: dict[str, Any] = Field(
-        default_factory=dict,
-        description="请求元数据：type（chat/resume）、request_id、attachment_file_ids、resume.answers",
-    )
-    image_content: str | None = Field(None, description="图像文件")
 
 
 class QueueStateResponse(BaseModel):
@@ -101,7 +85,7 @@ class QueuedAgentRunResponse(BaseModel):
                 if active_run is not None and request.dispatch_policy == "steer"
                 else None
             ),
-            request_events_url=f"/api/agent/runs/requests/{request_id}/events",
+            request_events_url=input_events_url(str(request.thread_id), request_id),
         )
 
 
