@@ -1,0 +1,35 @@
+"""历史会话树只沿有效且同属一个用户的关系回填。"""
+
+from importlib import import_module
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import create_engine, inspect
+
+
+def test_cooperation_session_backfill_and_downgrade():
+    migration = import_module("migrate.versions.0048_cooperation_sessions")
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        sql = conn.exec_driver_sql
+        sql("""CREATE TABLE agent_session (
+            id INTEGER PRIMARY KEY, uid TEXT, thread_id TEXT, project_id TEXT, deleted_at TEXT)""")
+        sql("""CREATE TABLE agent_session_relation (
+            parent_agent_session_id INTEGER, child_agent_session_id INTEGER, uid TEXT, deleted_at TEXT)""")
+        sql("""INSERT INTO agent_session VALUES
+            (1,'u','a','p',NULL),(2,'u','b',NULL,NULL),(3,'u','c',NULL,NULL),
+            (4,'v','foreign',NULL,NULL),(5,'u','gone',NULL,'deleted'),(6,'u','detached',NULL,NULL)""")
+        sql("""INSERT INTO agent_session_relation VALUES
+            (1,2,'u',NULL),(2,3,'u',NULL),(1,4,'u',NULL),(2,5,'u',NULL),(1,6,'u','removed')""")
+        migration.upgrade()
+        rows = sql("SELECT tree_root_thread_id, cooperation_path, project_id FROM agent_session ORDER BY id").all()
+        assert rows == [
+            ("a", "/root", "p"), ("a", "/root/child-2", "p"), ("a", "/root/child-2/child-3", "p"),
+            (None, None, None), (None, None, None), ("detached", "/root", None),
+        ]
+        migration.downgrade()
+        assert {item["name"] for item in inspect(conn).get_columns("agent_session")} == {
+            "id", "uid", "thread_id", "project_id", "deleted_at",
+        }
+        assert sql("SELECT count(*) FROM agent_session").scalar() == 6
+    engine.dispose()
