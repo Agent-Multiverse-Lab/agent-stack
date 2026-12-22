@@ -5,6 +5,7 @@ from __future__ import annotations
 from langchain.agents.middleware import AgentMiddleware, hook_config
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository
+from backend.agents.services.queue_control import is_steerable_run
 from backend.database.session import session_context
 
 
@@ -20,14 +21,10 @@ def _last_message_has_tool_calls(state: object) -> bool:
 
 
 async def should_stop_for_steer(run_id: str) -> bool:
-    """仅当当前 Run 是运行中的主会话 chat Run 且线程有待执行 steer 时返回 True。"""
+    """仅当当前 Run 是可转向的主会话执行段 且线程有待执行 steer 时返回 True。"""
     async with session_context() as db:
         run = await AgentRunRepository(db).get_run(run_id)
-        if (
-            run is None
-            or str(run.agent_status) != "running"
-            or str(getattr(run, "run_type", "chat")) != "chat"
-        ):
+        if not is_steerable_run(run):
             return False
         return await AgentRunRequestQueueRepository(db).has_queued_steer_for_thread(
             str(run.thread_id)

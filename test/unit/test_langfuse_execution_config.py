@@ -8,7 +8,7 @@ from langgraph.types import Command
 
 from backend.agents.base_agent import AgentStreamEnd, BaseAgent
 from backend.agents.base_context import BaseContext
-from backend.agents.services import session_service as thread_service
+from backend.agents.services import execution as thread_service
 from backend.service.langfuse_service import with_langfuse_config
 
 MODEL_SPEC = "test-provider:test-model"
@@ -206,7 +206,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(thread_service, "save_message_from_langgraph_state", AsyncMock(return_value=None)) as persist,
             patch.object(
-                thread_service, "_reslove_agent_interrupt", wraps=thread_service._reslove_agent_interrupt,
+                thread_service, "_resolve_agent_interrupt", wraps=thread_service._resolve_agent_interrupt,
             ) as interrupt,
             patch.object(
                 thread_service,
@@ -279,7 +279,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(thread_service, "save_message_from_langgraph_state", AsyncMock(return_value=None)) as persist,
             patch.object(
-                thread_service, "_reslove_agent_interrupt", wraps=thread_service._reslove_agent_interrupt,
+                thread_service, "_resolve_agent_interrupt", wraps=thread_service._resolve_agent_interrupt,
             ) as interrupt,
             patch.object(
                 thread_service,

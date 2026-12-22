@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.messages import AIMessage
 
-from backend.agents.services import session_service as service
+from backend.agents.services import titles as service
 
 
 class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
@@ -16,7 +16,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 service,
-                "_require_thread",
+                "require_thread",
                 AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(return_value=model)) as load,
@@ -32,7 +32,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 service,
-                "_require_thread",
+                "require_thread",
                 AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(side_effect=RuntimeError("unavailable"))),
@@ -46,7 +46,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 service,
-                "_require_thread",
+                "require_thread",
                 AsyncMock(return_value=SimpleNamespace(agent_session_metadata={})),
             ),
             patch.object(service, "load_chat_model", new_callable=AsyncMock) as load,
@@ -59,7 +59,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_inaccessible_thread_never_calls_model(self):
         with (
-            patch.object(service, "_require_thread", AsyncMock(side_effect=LookupError("missing"))),
+            patch.object(service, "require_thread", AsyncMock(side_effect=LookupError("missing"))),
             patch.object(service, "load_chat_model", new_callable=AsyncMock) as load,
         ):
             with self.assertRaises(LookupError):

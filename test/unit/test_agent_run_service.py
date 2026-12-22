@@ -5,40 +5,26 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend.api.entities.agent import AgentRunCreateRequest
 from backend.agents.services import run_service as agent_run_service
 from backend.service.arq_queue_servcie import build_agent_chunk_envolope
 from backend.utils.agent_run_utils import format_agent_run_sse
 
 
 class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
-    def test_request_uses_unified_metadata(self):
-        self.assertIn("model_spec", AgentRunCreateRequest.model_fields)
-        self.assertIn("request_metadata", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("thread_metadata", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("msg_metadata", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("attachment_ids", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("is_resume", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("created_by_run_id", AgentRunCreateRequest.model_fields)
+    def test_event_rejects_client_control_of_identity_and_metadata(self):
+        from pydantic import ValidationError
 
-        req = AgentRunCreateRequest(
-            query="你好",
-            agent_id="LeaderAgent",
-            thread_id="thread-1",
-            model_spec="dashscope:qwen3.8-max",
-            request_metadata={"type": "chat", "request_id": "req-1"},
-        )
-        self.assertEqual(req.model_spec, "dashscope:qwen3.8-max")
+        from backend.api.router.public_v1.agents.schemas import MessageEvent
 
-        for forbidden_key in ("model", "model_spec"):
-            with self.subTest(forbidden_key=forbidden_key):
-                request = AgentRunCreateRequest(
-                    query="你好",
-                    agent_id="LeaderAgent",
-                    thread_id="thread-1",
-                    request_metadata={"type": "chat", forbidden_key: "dashscope:qwen3.8-max"},
-                )
-                self.assertEqual(request.request_metadata[forbidden_key], "dashscope:qwen3.8-max")
+        event = {
+            "type": "agent.session.input.message",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "你好"}]}],
+            "options": {"model": "dashscope:qwen3.8-max"},
+        }
+        self.assertEqual(MessageEvent.model_validate(event).options.model, "dashscope:qwen3.8-max")
+        for name in ("thread_id", "agent_id", "created_by_run_id", "model_spec", "request_metadata", "is_resume"):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                MessageEvent.model_validate({**event, name: "untrusted"})
 
     def test_format_sse_uses_queue_envelope(self):
         envelope = build_agent_chunk_envolope(

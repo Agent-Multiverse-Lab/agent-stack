@@ -9,15 +9,15 @@ from test.support.agent_stream import DEFAULT_AGENT_ID, DEFAULT_QUERY, _check_co
 
 def test_run_stream_contract() -> None:
     """离线复核立即派发和等待区派发都跟随服务返回的事件 URL。"""
-    run = {"run_id": "r1", "stream_url": "/api/agent/runs/r1/events?thread_id=t1"}
-    queued = {"request_events_url": "/api/agent/runs/requests/q1/events", "status": "queued"}
+    run = {"run_id": "r1", "stream_url": "/api/v1/agents/sessions/t1/events?run_id=r1"}
+    queued = {"request_events_url": "/api/v1/agents/sessions/t1/events?input_id=q1", "status": "queued"}
 
     for accepted in (run, queued):
         responses = [
             httpx.Response(200, json={"thread_id": "t1"}),
-            httpx.Response(202 if accepted is queued else 200, json=accepted),
+            httpx.Response(202, json=accepted),
         ]
-        expected_paths = ["/api/chat/thread", "/api/agent/runs"]
+        expected_paths = ["/api/v1/agents/sessions", "/api/v1/agents/sessions/t1/events"]
         if accepted is queued:
             responses.append(httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=(
                 ': ping\n\nevent: queued\ndata: {"status":"queued"}\n\n'
@@ -41,7 +41,10 @@ def test_run_stream_contract() -> None:
         assert [request.method for request in requests[:2]] == ["POST", "POST"]
         assert all(request.method == "GET" for request in requests[2:])
         assert json.loads(requests[0].content) == {"agent_id": DEFAULT_AGENT_ID, "metadata": {"model_spec": "test:model"}}
-        assert json.loads(requests[1].content) == {"agent_id": DEFAULT_AGENT_ID, "thread_id": "t1", "query": DEFAULT_QUERY}
+        assert all("Idempotency-Key" in r.headers for r in requests[:2])
+        assert json.loads(requests[1].content) == {"events": [{"type": "agent.session.input.message", "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": DEFAULT_QUERY}]},
+        ]}]}
 
 
 def test_collaboration_requires_two_independent_turns() -> None:

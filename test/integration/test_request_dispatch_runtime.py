@@ -1,7 +1,6 @@
 """真实 LangGraph 轮次退出、队列路由与 Worker 恢复的回归测试。"""
 
 import asyncio
-import json
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -15,7 +14,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from backend.agents.middlewares import steer_stop_middleware as steer
 from backend.agents.repositories.agent_run_repository import RunTerminalResult
-from backend.agents.services import session_service as thread_service
+from backend.agents.services import checkpoint_messages as thread_service
+from backend.api.entities.agent import QueueStateResponse
 
 
 @asynccontextmanager
@@ -179,204 +179,149 @@ class PartialReconciliationTest(unittest.IsolatedAsyncioTestCase):
         audits.reconcile_to_history.assert_not_awaited()
         agent_sessions.add_message_by_thread_id.assert_not_awaited()
 
-
 class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        import ast
-        from pathlib import Path
-        from typing import Any
+    async def asyncSetUp(self):
+        import httpx
+        from fastapi import FastAPI
 
-        from fastapi import Depends, HTTPException, status
-        from fastapi.responses import JSONResponse, StreamingResponse
+        from backend.api.router.public_v1.agents import controllers, events, public_agents_router
+        from backend.database import get_db
+        from backend.utils.auth import get_current_user
 
-        from backend.api.entities.agent import (
-            AgentRunCreateRequest,
-            AgentRunRequestViewResponse,
-            QueuedAgentRunResponse,
-            QueueStateResponse,
-            RejectedAgentRunResponse,
-            ThreadQueueSnapshotResponse,
+        self.enterContext(patch.object(events, "config", SimpleNamespace(enable_run_queue=True)))
+        self.submit = self.enterContext(patch.object(controllers.request_service, "submit_agent_run_request", AsyncMock()))
+        self.queue = SimpleNamespace(
+            get_thread_queue_snapshot=AsyncMock(), continue_thread_queue=AsyncMock(), get_request_view=AsyncMock(),
+            stream_request_events=Mock(), cancel_queued_request=AsyncMock(), steer_queued_request=AsyncMock(),
         )
-        from backend.exception import AgentRunConflictError
-        from backend.agents.services.request_service import SubmitAgentRunRequestInput
+        for method, mock in vars(self.queue).items():
+            self.enterContext(patch.object(controllers.queue, method, mock))
+        self.enterContext(patch.object(controllers.SessionController, "require_session", AsyncMock(
+            return_value=SimpleNamespace(agent_id="a", id=1),
+        )))
+        self.enterContext(patch.object(controllers.SessionController, "receipt", AsyncMock(
+            return_value={"event_id": "event", "session_id": "t"},
+        )))
+        app = FastAPI()
+        app.include_router(public_agents_router)
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="u", id=1)
+        app.dependency_overrides[get_db] = lambda: SimpleNamespace(close=AsyncMock())
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test/v1/agents/sessions/t/",
+        ))
+        self.message = {"type": "agent.session.input.message", "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+        ]}
 
-        tree = ast.parse(Path("backend/api/router/agent_router.py").read_text())
-        target_names = {
-            "create_agent_run",
-            "_conflict_response",
-            "list_thread_queued_requests",
-            "continue_thread_queued_requests",
-            "get_agent_run_request",
-            "stream_agent_run_request_events",
-            "cancel_queued_agent_run_request",
-            "steer_queued_agent_run_request",
-        }
-        nodes = [
-            n
-            for n in tree.body
-            if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef)
-            and n.name in target_names
-        ]
-        for node in nodes:
-            node.decorator_list = []
-        self.module = dict(
-            AgentRunCreateRequest=AgentRunCreateRequest,
-            AgentRunRequestViewResponse=AgentRunRequestViewResponse,
-            QueuedAgentRunResponse=QueuedAgentRunResponse,
-            QueueStateResponse=QueueStateResponse,
-            RejectedAgentRunResponse=RejectedAgentRunResponse,
-            ThreadQueueSnapshotResponse=ThreadQueueSnapshotResponse,
-            AuthenticatedUser=Any,
-            AsyncSession=Any,
-            Depends=Depends,
-            get_db=Mock(),
-            HTTPException=HTTPException,
-            JSONResponse=JSONResponse,
-            StreamingResponse=StreamingResponse,
-            status=status,
-            config=SimpleNamespace(enable_run_queue=True),
-            AgentRunConflictError=AgentRunConflictError,
-            agent_run_request_service=SimpleNamespace(
-                SubmitAgentRunRequestInput=SubmitAgentRunRequestInput,
-                submit_agent_run_request=AsyncMock(),
-            ),
-            agent_run_request_queue_service=SimpleNamespace(
-                get_thread_queue_snapshot=AsyncMock(),
-                continue_thread_queue=AsyncMock(),
-                get_request_view=AsyncMock(),
-                stream_request_events=Mock(),
-                cancel_queued_request=AsyncMock(),
-                steer_queued_request=AsyncMock(),
-            ),
-        )
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), "router", "exec"), self.module)
+    async def post(self, event, key="key"):
+        return await self.client.post("events", headers={"Idempotency-Key": key}, json={"events": [event]})
+
+    async def test_idempotency_header_reaches_input_service(self):
+        from backend.api.entities.agent import QueuedAgentRunResponse
+
+        self.submit.return_value = QueuedAgentRunResponse(thread_id="t", dispatch_policy="enqueue", request_id="q1")
+        for key, expected in [("key", 202), (" ", 422), ("x" * 129, 422)]:
+            response = await self.post(self.message, key)
+            self.assertEqual(response.status_code, expected, response.text)
+        for data in ([], [self.message], [self.message, self.message]):
+            request = await self.client.post("events", json={"events": data}, headers={} if len(data) == 1 else {"Idempotency-Key": "key"})
+            self.assertEqual(request.status_code, 422)
+        self.submit.assert_awaited_once()
+        request = self.submit.await_args.kwargs["request_input"]
+        self.assertEqual((request.agent_id, request.thread_id, request.idempotency_key), ("a", "t", "key"))
+        self.assertEqual(request.dispatch_policy, "enqueue")
+        self.assertIsNone(request.model_spec)
 
     async def test_dispatch_policy_defaults_queued_and_rejected_responses(self):
-        from pydantic import ValidationError
+        from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 
-        request_model = self.module["AgentRunCreateRequest"]
-        queued_model = self.module["QueuedAgentRunResponse"]
-        rejected_model = self.module["RejectedAgentRunResponse"]
-        default_req = request_model(agent_id="a", thread_id="t")
-        self.assertEqual(default_req.dispatch_policy, "enqueue")
-        self.assertIsNone(default_req.model_spec)
-        with self.assertRaises(ValidationError):
-            request_model(agent_id="a", thread_id="t", dispatch_policy="queue")
-
-        self.module["agent_run_request_service"].submit_agent_run_request.return_value = SimpleNamespace(
-            id="run-1",
-            thread_id="t",
-            agent_status="pending",
-            request_id="q0",
+        self.assertEqual(422, (await self.post({**self.message, "options": {"mode": "queue"}})).status_code)
+        self.assertEqual(422, (await self.post({**self.message, "agent_id": "untrusted"})).status_code)
+        self.submit.return_value = SimpleNamespace(
+            id="run-1", thread_id="t", turn_id="one", agent_status="pending", request_id="q0",
             run_metadata={"model_spec": "dashscope:qwen"},
         )
-        direct_result = await self.module["create_agent_run"](
-            request_model(agent_id="a", thread_id="t", model_spec="dashscope:qwen"),
-            SimpleNamespace(uid="u"),
-            object(),
-        )
-        self.assertEqual(direct_result["model_spec"], "dashscope:qwen")
-
-        enqueue_response = queued_model(
-            thread_id="t",
-            dispatch_policy="enqueue",
-            request_id="q1",
-            model_spec="dashscope:qwen",
-            queue_position=1,
-            request_events_url="/api/agent/runs/requests/q1/events",
-        )
-        self.module["agent_run_request_service"].submit_agent_run_request.return_value = enqueue_response
-        result = await self.module["create_agent_run"](default_req, SimpleNamespace(uid="u"), object())
-        self.assertEqual(result.status_code, 202)
-        self.assertEqual(json.loads(result.body), enqueue_response.model_dump())
-
-        rejected_response = rejected_model(
-            thread_id="t",
-            request_id="q-rej",
-            error="当前会话有正在执行或排队中的任务",
-        )
-        self.module["agent_run_request_service"].submit_agent_run_request.return_value = rejected_response
-        rej = await self.module["create_agent_run"](
-            request_model(agent_id="a", thread_id="t", dispatch_policy="reject"),
-            SimpleNamespace(uid="u"),
-            object(),
-        )
-        self.assertEqual(rej["status"], "rejected")
-        self.assertEqual(rej["request_id"], "q-rej")
-        self.assertIsNone(rej["run_id"])
+        response = await self.post({**self.message, "options": {"model": "dashscope:qwen"}})
+        self.assertEqual(response.json()["model_spec"], "dashscope:qwen")
+        self.assertEqual(self.submit.await_args.kwargs["request_input"].model_spec, "dashscope:qwen")
+        self.submit.return_value = QueuedAgentRunResponse(thread_id="t", request_id="q1", dispatch_policy="enqueue")
+        self.assertEqual((await self.post(self.message)).json()["status"], "queued")
+        self.submit.return_value = RejectedAgentRunResponse(thread_id="t", request_id="q2", error="busy")
+        rejected = (await self.post({**self.message, "options": {"mode": "reject"}})).json()
+        self.assertEqual((rejected["status"], rejected["request_id"], rejected["run_id"]), ("rejected", "q2", None))
 
     async def test_queue_snapshot_continue_request_sse_cancel_and_steer_routes(self):
-        from fastapi import HTTPException
+        from backend.api.entities.agent import QueuedAgentRunResponse, ThreadQueueSnapshotResponse
+        from backend.exception import AgentRunConflictError
 
-        conflict_cls = self.module["AgentRunConflictError"]
-        queued_model = self.module["QueuedAgentRunResponse"]
-        snapshot_model = self.module["ThreadQueueSnapshotResponse"]
-        state_model = self.module["QueueStateResponse"]
-        user = SimpleNamespace(uid="u")
-
-        # 快照接口
-        expected_snapshot = snapshot_model(
-            requests=[],
-            queue=state_model(status="paused", paused_reason="failed", blocking_run_id="r0", can_continue=True),
+        self.queue.get_thread_queue_snapshot.return_value = ThreadQueueSnapshotResponse(
+            requests=[], queue=QueueStateResponse(status="paused", paused_reason="failed", blocking_run_id="r0", can_continue=True),
         )
-        self.module["agent_run_request_queue_service"].get_thread_queue_snapshot.return_value = expected_snapshot
-        self.assertEqual(
-            await self.module["list_thread_queued_requests"]("t", user, object()),
-            expected_snapshot,
+        self.assertTrue((await self.client.get("queue")).json()["queue"]["can_continue"])
+        self.queue.continue_thread_queue.return_value = SimpleNamespace(
+            id="next", thread_id="t", turn_id="turn", agent_status="pending", request_id="q1", run_metadata={"model_spec": "a:b"},
         )
-
-        # continue 接口
-        self.module["agent_run_request_queue_service"].continue_thread_queue.return_value = SimpleNamespace(
-            id="run-cont",
-            thread_id="t",
-            agent_status="pending",
-            request_id="q-cont",
-            run_metadata={"model_spec": "dashscope:qwen"},
+        result = await self.post({"type": "agent.session.input.continue"})
+        self.assertEqual(result.json()["stream_url"], "/api/v1/agents/sessions/t/events?run_id=next")
+        cancel = {"type": "agent.session.input.cancel_input", "input_id": "q1"}
+        for item in [None, SimpleNamespace(thread_id="another")]:
+            self.queue.get_request_view.return_value = item
+            self.assertEqual(404, (await self.client.get("inputs/q1")).status_code)
+            self.assertEqual(404, (await self.client.get("events?input_id=q1")).status_code)
+            self.assertEqual(404, (await self.post(cancel)).status_code)
+        self.queue.cancel_queued_request.assert_not_awaited()
+        self.queue.get_request_view.return_value = SimpleNamespace(thread_id="t")
+        self.queue.stream_request_events.return_value = iter(["event: queued\ndata: {}\n\n"])
+        sse = await self.client.get("events?input_id=q1")
+        self.assertIn("text/event-stream", sse.headers["content-type"])
+        self.assertIn("event: queued", sse.text)
+        self.queue.cancel_queued_request.return_value = {"request_id": "q1", "status": "cancelled"}
+        self.assertEqual((await self.post(cancel)).json()["status"], "cancelled")
+        self.queue.cancel_queued_request.side_effect = AgentRunConflictError("已开始", run_id="run-9")
+        conflict = await self.post(cancel)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json(), {"detail": "已开始", "run_id": "run-9"})
+        self.queue.steer_queued_request.return_value = QueuedAgentRunResponse(
+            thread_id="t", dispatch_policy="steer", request_id="q1", steering_run_id="active",
         )
-        continued = await self.module["continue_thread_queued_requests"]("t", user, object())
-        self.assertEqual(continued["run_id"], "run-cont")
-        self.assertEqual(continued["stream_url"], "/api/agent/runs/run-cont/events?thread_id=t")
-
-        # 单条请求与 Request SSE
-        self.module["agent_run_request_queue_service"].get_request_view.return_value = None
-        with self.assertRaises(HTTPException) as missing_req:
-            await self.module["get_agent_run_request"]("missing", user, object())
-        self.assertEqual(missing_req.exception.status_code, 404)
-
-        self.module["agent_run_request_queue_service"].get_request_view.return_value = SimpleNamespace(
-            request_id="q1", status="queued"
-        )
-        sse_resp = await self.module["stream_agent_run_request_events"]("q1", user, object())
-        self.assertEqual(sse_resp.media_type, "text/event-stream")
-
-        # cancel & steer
-        self.module["agent_run_request_queue_service"].cancel_queued_request.return_value = {
-            "request_id": "q1",
-            "status": "cancelled",
-        }
-        self.assertEqual(
-            await self.module["cancel_queued_agent_run_request"]("q1", user, object()),
-            {"request_id": "q1", "status": "cancelled"},
-        )
-        self.module["agent_run_request_queue_service"].cancel_queued_request.side_effect = conflict_cls(
-            "请求已开始执行", run_id="run-9"
-        )
-        conflict_resp = await self.module["cancel_queued_agent_run_request"]("q1", user, object())
-        self.assertEqual(conflict_resp.status_code, 409)
-        self.assertEqual(json.loads(conflict_resp.body), {"detail": "请求已开始执行", "run_id": "run-9"})
-
-        self.module["agent_run_request_queue_service"].steer_queued_request.return_value = queued_model(
-            thread_id="t",
-            dispatch_policy="steer",
-            request_id="q1",
-            model_spec="dashscope:qwen",
-            queue_position=1,
-            steering_run_id="run-active",
-            request_events_url="/api/agent/runs/requests/q1/events",
-        )
-        steered = await self.module["steer_queued_agent_run_request"]("q1", user, object())
+        steered = await self.post({"type": "agent.session.input.promote", "input_id": "q1"})
         self.assertEqual(steered.status_code, 202)
-        self.assertEqual(json.loads(steered.body)["steering_run_id"], "run-active")
+        self.assertEqual(steered.json()["steering_run_id"], "active")
+
+    async def test_session_stream_scopes_ids_and_resets_offset_on_new_run(self):
+        from backend.api.router.public_v1.agents import subscriptions
+
+        async def frames(**kwargs):
+            yield "id: 52-1\nevent: end\ndata: {}\n\n"
+
+        sessions = Mock()
+        sessions.get_top_level_for_user = AsyncMock(side_effect=[SimpleNamespace(id=1), SimpleNamespace(id=1), None])
+        turns = Mock()
+        turns.list_current_views = AsyncMock(side_effect=[
+            {1: (None, SimpleNamespace(id=run_id), None)} for run_id in ("first", "second")
+        ])
+        with (
+            patch.object(subscriptions, "session_context", fake_session),
+            patch.object(subscriptions, "AgentSessionRepository", return_value=sessions),
+            patch.object(subscriptions, "AgentTurnRepository", return_value=turns),
+            patch.object(subscriptions, "stream_agent_run_events", side_effect=frames) as stream,
+        ):
+            events = [frame async for frame in subscriptions.session_events("u", "s", "first", "42-7")]
+        self.assertEqual([frame.splitlines()[0] for frame in events], ["id: first:52-1", "id: second:52-1"])
+        self.assertEqual([c.kwargs["after_id"] for c in stream.call_args_list], ["42-7", "0-0"])
+
+    async def test_stream_resumes_at_scoped_offset(self):
+        from backend.api.router.public_v1.agents import controllers, events
+
+        with patch.object(controllers.SessionController, "require_run", AsyncMock()), patch.object(
+            events.run_service, "stream_agent_run_events", Mock(return_value=iter(["event: end\ndata: {}\n\n"])),
+        ) as stream:
+            response = await self.client.get("events?run_id=r", headers={"Last-Event-ID": "r:42-7"})
+            self.assertEqual(response.status_code, 200)
+            stream.assert_called_once_with(run_id="r", current_uid="u", thread_id="t", after_id="42-7")
+            for cursor in ("other:42-7", "not-a-cursor"):
+                response = await self.client.get("events?run_id=r", headers={"Last-Event-ID": cursor})
+                self.assertEqual(response.status_code, 400)
 
 
 class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
@@ -407,8 +352,9 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(worker_lease.postgres_manager, "get_async_session_context", fake_session),
             patch.object(worker_lease, "AgentRunRepository", return_value=fake_repo),
+            patch.object(worker_lease, "recover_cooperation_waits", AsyncMock()) as recover_waits,
             patch(
-                "backend.agents.services.request_queue_service.dispatch_next_queued_request",
+                "backend.agents.services.scheduler.dispatch_next_queued_request",
                 AsyncMock(),
             ) as dispatch_mock,
             patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
@@ -424,6 +370,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
             signal_mock.reset_mock()
             timed_out_count = await worker_lease.recover_unclaimed_pending_runs()
+            recover_waits.assert_awaited_once_with()
             self.assertEqual(1, timed_out_count)
             enqueue_mock.assert_awaited_once_with("r-pending")
             signal_mock.assert_not_awaited()

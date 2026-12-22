@@ -10,10 +10,14 @@ from uuid import uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
+from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.agents.services import request_service as agent_run_request_service
+from backend.agents.services import scheduler
 from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.database.base import Base
 from backend.database.models import (
     Agent,
+    AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
     AgentRunRequest,
@@ -26,9 +30,7 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
 from backend.exception import AgentRunConflictError
-from backend.agents.services import request_queue_service as agent_run_request_queue_service, request_service as agent_run_request_service
 from backend.service import attachment_service
 
 
@@ -86,6 +88,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                         Attachment,
                         MessageAttachment,
                         ToolCall,
+                        AgentInputReceipt,
                         AgentRun,
                         AgentRunExecution,
                         AgentRunRequest,
@@ -183,13 +186,13 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                 agent_run_request_service, "get_enabled_model", self.resolve_mock
             ),
             patch.object(
-                agent_run_request_queue_service, "get_enabled_model", self.resolve_mock
+                scheduler, "get_enabled_model", self.resolve_mock
             ),
             patch.object(
-                agent_run_request_queue_service, "enqueue_agent_run", self.enqueue_mock
+                scheduler, "enqueue_agent_run", self.enqueue_mock
             ),
             patch.object(attachment_service, "get_storage", return_value=self.storage),
-            patch.object(agent_run_request_queue_service.logger, "exception"),
+            patch.object(scheduler.logger, "exception"),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -333,7 +336,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                 request_id="req-enq",
                 model_spec="test:initial",
                 queue_position=1,
-                request_events_url="/api/agent/runs/requests/req-enq/events",
+                request_events_url="/api/v1/agents/sessions/thread-1/events?input_id=req-enq",
             ),
         )
 
@@ -348,7 +351,7 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(steered.queue_position, 1)
         self.assertEqual(steered.steering_run_id, "blocker")
         self.assertEqual(
-            steered.request_events_url, "/api/agent/runs/requests/req-steer/events"
+            steered.request_events_url, "/api/v1/agents/sessions/thread-1/events?input_id=req-steer"
         )
 
         # 同线程第二条 steer 返回冲突
@@ -516,6 +519,35 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
                 request_metadata={"type": "chat", "request_id": "req-steer-resume"},
                 dispatch_policy="steer",
             )
+
+    async def test_steer_binds_active_turn_model_and_rejects_cancelling(self):
+        first = await self._submit()
+        first.agent_status = "running"
+        self.db.commit()
+        values = {"dispatch_policy": "steer", "request_metadata": {"type": "chat", "request_id": "steer"}}
+        with self.assertRaisesRegex(ValueError, "转向输入继承"):
+            await self._submit(**values, model_spec="test:switched")
+        queued = await self._submit(**values)
+        self.assertEqual(queued.model_spec, "test:initial")
+        first.agent_status = "cancel_requested"
+        self.db.commit()
+        with self.assertRaisesRegex(AgentRunConflictError, "正在取消"):
+            await self._submit(request_metadata={"request_id": "late"})
+
+    async def test_input_receipt_replays_only_the_same_intent(self):
+        values = {"idempotency_key": "client-key", "request_metadata": {"type": "chat"}, "query": "original"}
+        first = await self._submit(**values)
+        run_id = first.id
+        again = await self._submit(**values)
+        self.assertEqual(again.id, run_id)
+        for change in ({"query": "changed"}, {"model_spec": "test:switched"}, {"dispatch_policy": "steer"}):
+            with self.assertRaisesRegex(AgentRunConflictError, "Idempotency-Key"):
+                await self._submit(**{**values, **change})
+        self.assertEqual(self._counts(), (1, 1, 1, 0))
+        self.enqueue_mock.assert_awaited_once_with(run_id)
+        receipt = self.db.query(AgentInputReceipt).one()
+        self.assertEqual((receipt.run_id, receipt.event_type), (run_id, "message"))
+        self.assertIsNotNone(receipt.turn_id)
 
     async def test_idempotency_conflicts_and_validation(self):
         with self.assertRaises(ValueError):

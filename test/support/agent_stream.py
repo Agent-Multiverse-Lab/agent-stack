@@ -1,6 +1,7 @@
 """真实 API 冒烟测试和离线协议测试共用的 HTTP/SSE 客户端。"""
 
 import json
+from uuid import uuid4
 
 import httpx
 from httpx_sse import connect_sse
@@ -53,7 +54,7 @@ def _check_collaboration(messages: list[dict], thread_id: str, run_id: str) -> N
 
 
 def _wait_for_event(client: httpx.Client, path: str, event_name: str) -> dict:
-    if not isinstance(path, str) or not path.startswith("/api/agent/runs/"):
+    if not isinstance(path, str) or not path.startswith("/api/v1/agents/sessions/"):
         raise AssertionError(f"响应缺少有效的运行事件路径：{path!r}")
     with connect_sse(client, "GET", path) as source:
         source.response.raise_for_status()
@@ -69,11 +70,15 @@ def run_smoke(
     client: httpx.Client, agent_id: str, model_spec: str, query: str, *, collaboration: bool = False,
 ) -> str:
     thread = client.post(
-        "/api/chat/thread", json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
+        "/api/v1/agents/sessions", headers={"Idempotency-Key": str(uuid4())},
+        json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
     ).raise_for_status().json()
     thread_id = thread["thread_id"]
     run = client.post(
-        "/api/agent/runs", json={"agent_id": agent_id, "thread_id": thread_id, "query": query},
+        f"/api/v1/agents/sessions/{thread_id}/events", headers={"Idempotency-Key": str(uuid4())},
+        json={"events": [{"type": "agent.session.input.message", "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": query}]},
+        ]}]},
     ).raise_for_status().json()
 
     if run.get("request_events_url"):
@@ -85,6 +90,6 @@ def run_smoke(
     assert end["run_id"] == run["run_id"] and end["thread_id"] == thread_id, end
     assert end["status"] == "completed", end
     if collaboration:
-        detail = client.get(f"/api/chat/thread/{thread_id}").raise_for_status().json()
+        detail = client.get(f"/api/v1/agents/sessions/{thread_id}").raise_for_status().json()
         _check_collaboration(detail["messages"], thread_id, run["run_id"])
     return run["run_id"]

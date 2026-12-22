@@ -9,9 +9,10 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRunRepository, AgentSessionRepository
+from backend.agents.models.inputs import AgentInputReceipt
+from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
 from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
-from backend.agents.services.request_queue_service import enqueue_committed_run
+from backend.agents.services.scheduler import enqueue_committed_run
 from backend.agents.services.turn_service import TurnService
 from backend.database.models import AgentRun, User
 from backend.database.session import session_context
@@ -37,6 +38,7 @@ async def create_resume_agent_run(
     thread_id: str,
     request_metadata: dict[str, Any],
     model_spec: str | None = None,
+    receipt: AgentInputReceipt | None = None,
 ) -> AgentRun:
     if model_spec is not None or {"model", "model_spec"} & request_metadata.keys():
         raise ValueError("恢复请求继承父 Run 模型，不能指定模型")
@@ -47,7 +49,7 @@ async def create_resume_agent_run(
 
     run_metadata = dict(request_metadata)
     run_metadata.pop("type")
-    for internal_key in ("turn_wait", "waitpoint_id", "previous_run_id", "next_run_id", "interrupt"):
+    for internal_key in ("cooperation_resume", "turn_wait", "waitpoint_id", "previous_run_id", "next_run_id", "interrupt"):
         run_metadata.pop(internal_key, None)
     run_metadata.pop("waiting_for_turns", None)
     resume = run_metadata.get("resume")
@@ -67,6 +69,9 @@ async def create_resume_agent_run(
         uid=str(current_user.uid), thread_id=thread_id, agent_id=agent_id,
         interrupted_run_id=interrupted_run_id, request_id=request_id, run_metadata=run_metadata,
     )
+    if receipt is not None:
+        receipt.run_id, receipt.turn_id = run.id, run.turn_id
+        db.add(receipt)
     await db.commit()
     if not created:
         return run
@@ -187,7 +192,7 @@ async def get_agent_run_result(
         if str(run.agent_status) != "completed":
             return None
 
-        message = await AgentSessionRepository(db).get_run_result_message(run_id)
+        message = await AgentMessageRepository(db).get_run_result_message(run_id)
         if message is None:
             raise RuntimeError(f"Agent Run 未保存最终消息：{run_id}")
         return str(message.content)
@@ -197,6 +202,7 @@ async def stream_agent_run_events(
     run_id: str,
     current_uid: str,
     thread_id: str,
+    after_id: str = "0-0",
 ) -> AsyncIterator[str]:
     async with session_context() as db:
         run = await AgentRunRepository(db).get_user_run(
@@ -207,7 +213,6 @@ async def stream_agent_run_events(
         if run is None:
             return
 
-    after_id = "0-0"
     while True:
         events = await read_agent_run_events(run_id, after_id=after_id)
         for event_id, envelope in events:
@@ -230,6 +235,11 @@ async def stream_agent_run_events(
                 return
 
             status = str(run.agent_status)
+            if status == "interrupted" and getattr(run, "error_type", None) == "cooperation_wait":
+                if not (run.run_metadata or {}).get("next_run_id"):
+                    # 等待期间不发人工提问。恢复后沿用客户端已有的同轮切流协议。
+                    continue
+                status = "yielded"
             if status == "yielded":
                 yield format_agent_run_sse(
                     after_id,
@@ -241,7 +251,7 @@ async def stream_agent_run_events(
                 )
                 return
             if status == "completed":
-                message = await AgentSessionRepository(db).get_run_result_message(
+                message = await AgentMessageRepository(db).get_run_result_message(
                     run_id
                 )
                 if message is not None:

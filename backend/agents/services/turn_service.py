@@ -1,33 +1,33 @@
-"""Turn 生命周期。请求与恢复由入口持有会话锁，checkpoint 结算独立持锁并提交。"""
-
-import json
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from uuid import uuid4
+"""轮次的人工恢复、取消及用户可见的结果。"""
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import (
-    AgentRunRepository,
-    AgentRunRequestQueueRepository,
-    AgentSessionRepository,
-    AgentTurnRepository,
-)
-from backend.database.models import AgentRun, AgentRunRequest, AgentSession, AgentTurn, Message
+from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentSessionRepository, AgentTurnRepository
+from backend.agents.services.public_items import list_session_items, serialize_messages
+from backend.agents.services.public_resources import public_run, turn_core
+from backend.agents.services.run_creation import create_resume_run
+from backend.agents.services.thread_access import require_thread
+from backend.database.models import AgentRun, AgentSession, AgentTurn, Message
 from backend.exception import AgentRunConflictError
-from backend.model import get_enabled_model
 
 
-@dataclass(frozen=True)
-class TurnSettlement:
-    """已提交的裁决。Worker 只负责交付后继、通知和事件。"""
-
-    run_id: str
-    status: str
-    turn_id: str | None
-    next_run_id: str | None
-    signal_run_ids: tuple[str, ...]
+def _summarize_turn_usage(audits: list[Message]) -> dict:
+    """只累计已完成操作的可靠用量，显式报告缺失。"""
+    totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    counted = 0
+    for audit in audits:
+        usage = audit.usage if isinstance(audit.usage, dict) else {}
+        if not audit.operation_id or audit.execution_status != "completed":
+            continue
+        if any(type(usage.get(key)) is not int or usage[key] < 0 for key in totals):
+            continue
+        for key in totals:
+            totals[key] += usage[key]
+        counted += 1
+    return {
+        "available": counted > 0, "complete": bool(audits) and counted == len(audits),
+        "operations": counted, "missing_operations": len(audits) - counted, **totals,
+    }
 
 
 class TurnService:
@@ -36,85 +36,97 @@ class TurnService:
         self.turns = AgentTurnRepository(db)
         self.runs = AgentRunRepository(db)
         self.sessions = AgentSessionRepository(db)
-        self.queue = AgentRunRequestQueueRepository(db)
 
-    async def _create_run(
-        self,
-        turn: AgentTurn,
-        session: AgentSession,
-        *,
-        agent_slug: str,
-        request_id: str,
-        trigger_message_id: int | None,
-        run_metadata: dict,
-        run_type: str,
-        run_id: str | None = None,
-        created_by_run_id: str | None = None,
-    ) -> AgentRun:
-        if turn.agent_session_id != session.id or turn.finished_at is not None:
-            raise AgentRunConflictError("执行段必须属于本会话未结束的轮次")
-        run = await self.runs.create_run(
-            turn_id=str(turn.id), run_id=run_id or str(uuid4()),
-            thread_id=str(session.thread_id), agent_session_id=int(session.id), uid=str(session.uid),
-            agent_slug=agent_slug, request_id=request_id, trigger_message_id=trigger_message_id,
-            run_type=run_type, created_by_run_id=created_by_run_id, run_metadata=run_metadata,
-        )
-        turn.current_run_id = run.id
-        turn.waitpoint = None
-        turn.status = "running"
-        await self.db.flush()
-        return run
+    async def _require_turn(self, uid: str, thread_id: str, turn_id: str) -> tuple[AgentSession, AgentTurn]:
+        session = await require_thread(self.sessions, uid, thread_id)
+        turn = await self.turns.get_for_scope(session, turn_id)
+        if turn is None:
+            raise LookupError("轮次不存在")
+        return session, turn
 
-    async def start_turn(
-        self,
-        agent_session: AgentSession,
-        *,
-        agent_slug: str,
-        request_id: str,
-        trigger_message_id: int,
-        run_metadata: dict,
-        run_id: str | None = None,
-        created_by_run_id: str | None = None,
-    ) -> AgentRun:
-        turn = await self.turns.create_turn(int(agent_session.id))
-        return await self._create_run(
-            turn, agent_session, run_id=run_id,
-            agent_slug=agent_slug,
-            request_id=request_id,
-            trigger_message_id=trigger_message_id,
-            run_type="subagent" if created_by_run_id else "chat",
-            created_by_run_id=created_by_run_id,
-            run_metadata=run_metadata,
+    async def list_turn_page(self, *, uid: str, thread_id: str, after: str | None, limit: int, order: str) -> dict:
+        """分页读取摘要，不加载整轮消息。"""
+        session = await require_thread(self.sessions, uid, thread_id)
+        rows = await self.turns.list_page(session, after=after, limit=limit, order=order)
+        data = [turn_core(*row) for row in rows[:limit]]
+        return {
+            "data": data, "has_more": len(rows) > limit,
+            "first_id": data[0]["id"] if data else None,
+            "last_id": data[-1]["id"] if data else None,
+        }
+
+    async def list_turn_items(
+        self, *, uid: str, thread_id: str, turn_id: str, message_limit: int, before_message_id: int | None,
+    ) -> dict:
+        """沿用会话历史的投影与显示顺序，仅返回本轮记录。"""
+        session, turn = await self._require_turn(uid, thread_id, turn_id)
+        return await list_session_items(
+            self.db, session, message_limit=message_limit, before_message_id=before_message_id, turn_id=turn.id,
         )
 
-    async def dispatch_request(
-        self, agent_session: AgentSession, request: AgentRunRequest, *,
-        run_metadata: dict, run_id: str | None = None, continuing: AgentTurn | None = None,
+    async def get_turn_snapshot(self, *, uid: str, thread_id: str, turn_id: str) -> dict:
+        """只承认显式结果指针，允许迁移前已结束的轮次没有结果。"""
+        session, turn = await self._require_turn(uid, thread_id, turn_id)
+        runs = await self.turns.list_runs(session, turn)
+        current = next((run for run in runs if run.id == turn.current_run_id), None)
+        if turn.current_run_id and current is None:
+            raise AgentRunConflictError("当前执行不属于该轮次")
+        output = None
+        if turn.result_run_id is not None:
+            if (
+                turn.status != "completed" or current is None or current.id != turn.result_run_id
+                or current.agent_status != "completed" or current.output_message_id is None
+            ):
+                raise AgentRunConflictError("结果执行与轮次归属不一致")
+            message = await AgentMessageRepository(self.db).get_run_result_message(current.id)
+            if message is None or message.id != current.output_message_id:
+                raise AgentRunConflictError("结果消息与执行段归属不一致")
+            output, = await serialize_messages(self.db, session, [message], public=True)
+        started = min((run.started_at for run in runs if run.started_at), default=None)
+        return {
+            **turn_core(turn, current, started),
+            "thread_id": thread_id,
+            "runs": [public_run(run) for run in runs],
+            "output": output,
+            "usage": _summarize_turn_usage(await self.turns.list_model_usage_audits(turn)),
+            "error": {"type": current.error_type, "message": "执行失败"} if turn.status == "failed" and current else None,
+        }
+
+    async def lock_control_target(
+        self, *, uid: str, thread_id: str, turn_id: str, expected_run_id: str, waitpoint_id: str | None = None,
+        root_thread_id: str | None = None,
     ) -> AgentRun:
-        """首次派发和安全点接续共享同一套输入绑定及请求回执逻辑。"""
-        if request.uid != agent_session.uid or request.thread_id != agent_session.thread_id:
-            raise AgentRunConflictError("请求不属于当前会话")
-        if continuing is None:
-            turn = await self.turns.create_turn(int(agent_session.id))
+        """与结算保持相同的会话、执行段、轮次锁序，拒绝过期页面上的操作。"""
+        if root_thread_id is None:
+            session, _ = await self._require_turn(uid, thread_id, turn_id)
         else:
-            turn = continuing
-            if turn.status != "running" or request.dispatch_policy != "steer" or request.status != "queued":
-                raise AgentRunConflictError("转向请求不属于正在执行的轮次")
-            run_metadata = {**run_metadata, "previous_run_id": turn.current_run_id}
-        run = await self._create_run(
-            turn, agent_session, run_id=run_id,
-            agent_slug=str(request.agent_id), request_id=str(request.request_id),
-            trigger_message_id=int(request.trigger_message_id), run_type="chat", run_metadata=run_metadata,
+            root = await require_thread(self.sessions, uid, root_thread_id)
+            members = await self.sessions.list_tree_for_user(root_agent_session_id=root.id, uid=uid)
+            session = next((item for item in members if item.thread_id == thread_id and item.id != root.id), None)
+            if session is None or waitpoint_id is None:
+                raise LookupError("协作会话不存在")
+        locked = await self.sessions.get_agent_session_by_thread_id_for_user(
+            thread_id=thread_id, user_id=uid, for_update=True,
         )
-        if request.status == "queued":
-            await self.sessions.promote_queued_input_message(int(request.trigger_message_id), str(run.id))
+        if locked is None or locked.id != session.id:
+            raise LookupError("会话不存在")
+        run = await self.runs.lock_user_run(run_id=expected_run_id, uid=uid, thread_id=thread_id)
+        if run is None or run.agent_session_id != locked.id or run.turn_id != turn_id:
+            raise AgentRunConflictError("执行段不属于目标轮次")
+        turn = await self.turns.lock_turn(turn_id)
+        if turn is None or turn.agent_session_id != locked.id:
+            raise LookupError("轮次不存在")
+        if waitpoint_id is None:
+            if turn.current_run_id != run.id or turn.status not in {"running", "waiting", "cancel_requested", "cancelled"}:
+                raise AgentRunConflictError("轮次已结束或执行段已变化")
+        elif turn.current_run_id == run.id:
+            if (turn.waitpoint or {}).get("id") != waitpoint_id:
+                raise AgentRunConflictError("等待点已变化")
         else:
-            await self.sessions.bind_input_message_to_run(run)
-        now = datetime.now(UTC)
-        await self.queue.mark_dispatched(str(request.request_id), run_id=str(run.id), now=now)
-        request.status = "dispatched"
-        request.dispatched_run_id = str(run.id)
-        request.dispatched_at = request.updated_at = now
+            # 恢复成功后等待点已清除。重放还要由 resume_turn 复核请求标识与回答。
+            child = await self.runs.get_resume_child(run.id)
+            if child is None or child.turn_id != turn.id or (child.run_metadata or {}).get("waitpoint_id") != waitpoint_id:
+                raise AgentRunConflictError("等待点已经变化或已消费")
         return run
 
     async def cancel_run(
@@ -230,13 +242,6 @@ class TurnService:
         ):
             raise AgentRunConflictError("当前会话有正在执行的任务")
 
-        # 模型配置由父 Run 决定，回答请求不能替换模型。
-        parent_metadata = dict(parent.run_metadata or {})
-        parent_model_spec = parent_metadata.get("model_spec")
-        if not isinstance(parent_model_spec, str) or not parent_model_spec:
-            raise ValueError("父 Run 缺少模型配置")
-        run_metadata = {**run_metadata, "model_spec": parent_model_spec}
-
         if getattr(parent, "turn_id", None):
             turn = await self.turns.lock_turn(str(parent.turn_id))
             if turn is None or turn.agent_session_id != parent.agent_session_id or turn.status != "waiting":
@@ -250,99 +255,8 @@ class TurnService:
             # 老数据首次人工恢复时，在同一事务补齐被中断 Run 的轮次。
             turn = await self.turns.create_turn(int(parent.agent_session_id))
             parent.turn_id = turn.id
-        resume = await self._create_run(
-            turn, agent_session,
-            agent_slug=str(parent.agent_id),
-            request_id=request_id,
-            trigger_message_id=None,
-            run_type="resume",
-            created_by_run_id=str(parent.id),
-            run_metadata=run_metadata,
+            turn.current_run_id = parent.id
+        resume = await create_resume_run(
+            self.runs, self.turns, turn, agent_session, parent, request_id=request_id, metadata=run_metadata,
         )
         return resume, True
-
-    async def _pending_steer(self, run: AgentRun) -> AgentRunRequest | None:
-        if run.agent_status != "running" or run.run_type != "chat":
-            return None
-        head = await self.queue.pop_next_queued_for_thread(run.thread_id)
-        if head is None or head.dispatch_policy != "steer":
-            return None
-        if head.uid != run.uid or head.agent_id != run.agent_id:
-            raise AgentRunConflictError("转向请求与当前执行段归属不一致")
-        try:
-            await get_enabled_model(self.db, (head.agent_request_config or {}).get("model_spec"), category="chat")
-        except (LookupError, ValueError) as exc:
-            # 未产生输出时不可伪造完成。事务回滚后仍可显式重试该输入。
-            await self.queue.mark_failed(head.request_id, error=str(exc))
-            return None
-        return head
-
-    async def settle_checkpoint(
-        self, *, thread_id: str, uid: str, run_id: str, worker_id: str,
-        persist_messages: Callable[[], Awaitable[Message | None]],
-        interrupt: dict | None = None,
-    ) -> TurnSettlement:
-        """与提交请求、人工恢复串行。任何一步失败都撤销本次输出和执行段切换。"""
-        try:
-            session = await self.sessions.get_agent_session_by_thread_id_for_user(
-                thread_id=thread_id, user_id=uid, for_update=True,
-            )
-            run = await self.runs.lock_for_output_update(run_id, worker_id=worker_id)
-            if session is None or run.agent_session_id != session.id or run.uid != uid or run.thread_id != thread_id:
-                raise AgentRunConflictError("执行段与会话归属不一致")
-            turn = await self.turns.lock_turn(run.turn_id) if run.turn_id else None
-            if run.turn_id and (
-                turn is None or turn.current_run_id != run.id or turn.agent_session_id != session.id
-                or turn.status not in {"running", "cancel_requested"}
-            ):
-                raise AgentRunConflictError("执行段已失效，不能提交本轮结果")
-
-            steer = await self._pending_steer(run) if interrupt is None else None
-
-            output = await persist_messages()
-            if output is not None:
-                if str(output.agent_run_id) != run_id or output.agent_session_id != session.id:
-                    raise AgentRunConflictError("输出消息不属于当前执行段")
-                await self.runs.set_output_message(run_id=run_id, output_message_id=int(output.id), worker_id=worker_id)
-            if run.agent_status == "cancel_requested":
-                status = "cancelled"
-            elif interrupt is not None:
-                status = "interrupted"
-            elif steer is not None:
-                status = "yielded"
-            elif output is not None:
-                status = "completed"
-            else:
-                raise ValueError("最终 checkpoint 缺少当前 Run 的回答")
-
-            terminal = await self.runs.set_agent_terminal(
-                run_id, worker_id=worker_id, status=status,
-                error=json.dumps(interrupt, ensure_ascii=False) if interrupt is not None else None,
-                error_type=str(interrupt.get("name") or "interrupted") if interrupt is not None else None,
-            )
-            if terminal.run is None or not terminal.changed:
-                raise AgentRunConflictError("执行归属或租约失效，终态未写入")
-            status = str(terminal.run.agent_status)
-            next_run_id = None
-            if status == "yielded":
-                if steer is None:
-                    raise AgentRunConflictError("缺少接续请求")
-                if turn is None:
-                    # 兼容迁移前已在执行、尚未分组的 chat Run。
-                    turn = await self.turns.create_turn(int(session.id))
-                    run.turn_id = turn.id
-                    turn.current_run_id = run.id
-                successor = await self.dispatch_request(
-                    session, steer, continuing=turn,
-                    run_metadata={**(steer.agent_request_config or {}), "request_id": str(steer.request_id)},
-                )
-                next_run_id = str(successor.id)
-                run.run_metadata = {**(run.run_metadata or {}), "next_run_id": next_run_id}
-            receipt = TurnSettlement(
-                run_id, status, run.turn_id, next_run_id, tuple(terminal.cascaded_signal_run_ids),
-            )
-            await self.db.commit()
-            return receipt
-        except BaseException:
-            await self.db.rollback()
-            raise

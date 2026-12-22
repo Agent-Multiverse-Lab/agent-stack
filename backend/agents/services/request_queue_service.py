@@ -3,116 +3,29 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
-from backend.agents.services.turn_service import TurnService
+from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
+from backend.agents.services.queue_control import get_thread_queue_state, is_steerable_run
+from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
 from backend.api.entities.agent import (
     AgentRunRequestViewResponse,
     QueuedAgentRunResponse,
-    QueueStateResponse,
     ThreadQueueSnapshotResponse,
 )
+from backend.api.session_urls import input_events_url, run_events_url
 from backend.database.models import AgentRun, AgentRunRequest, AgentSession, Message, User
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError
-from backend.model import get_enabled_model
-from backend.service.arq_queue_servcie import enqueue_agent_run
-from backend.utils import logger
 
 REQUEST_TERMINAL_STATUSES = frozenset({"cancelled", "rejected", "failed"})
 REQUEST_SSE_POLL_INTERVAL_SECONDS = 0.5
 REQUEST_SSE_HEARTBEAT_SECONDS = 15.0
 REQUEST_SSE_MAX_SECONDS = 30 * 60.0
-
-
-def _as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
-
-
-def is_steerable_run(run: AgentRun | None) -> bool:
-    """确认当前 Run 正在运行且为主会话 chat Run，允许被 steer 引导。"""
-    return (
-        run is not None
-        and str(run.agent_status) == "running"
-        and str(getattr(run, "run_type", "chat")) == "chat"
-    )
-
-
-async def should_end_run_for_steer(run_id: str) -> bool:
-    """判断当前运行中的 chat Run 是否应在安全点让位给排队中的 steer 请求。"""
-    async with session_context() as db:
-        run = await AgentRunRepository(db).get_run(run_id)
-        if not is_steerable_run(run):
-            return False
-        return await AgentRunRequestQueueRepository(db).has_queued_steer_for_thread(
-            str(run.thread_id)
-        )
-
-
-async def get_thread_queue_state(
-    *,
-    db: AsyncSession,
-    uid: str,
-    thread_id: str,
-    head: AgentRunRequest | None = None,
-    head_loaded: bool = False,
-    run_repo: AgentRunRepository | None = None,
-    active_run: AgentRun | None = None,
-    active_run_loaded: bool = False,
-    pending_interaction: AgentRun | None = None,
-    pending_interaction_loaded: bool = False,
-) -> QueueStateResponse:
-    """基于队头、活跃 Run、待回答中断与最新顶层 Run 实时派生队列五态。"""
-    if not head_loaded:
-        head = await AgentRunRequestQueueRepository(db).peek_queue_head_for_thread(
-            thread_id
-        )
-    if head is None:
-        return QueueStateResponse(status="idle")
-
-    runs = run_repo or AgentRunRepository(db)
-    if not active_run_loaded:
-        active_run = await runs.get_latest_active_for_thread(
-            uid=uid, thread_id=thread_id
-        )
-    if active_run is not None:
-        return QueueStateResponse(status="running")
-
-    if not pending_interaction_loaded:
-        pending_interaction = await runs.get_pending_interaction_run(
-            uid=uid, thread_id=thread_id
-        )
-    if pending_interaction is not None:
-        return QueueStateResponse(
-            status="interrupted",
-            blocking_run_id=str(pending_interaction.id),
-        )
-
-    latest_run = await runs.get_latest_top_level_for_thread(
-        uid=uid, thread_id=thread_id
-    )
-    if latest_run is not None and str(latest_run.agent_status) in {
-        "failed",
-        "cancelled",
-    }:
-        if latest_run.finished_at is None:
-            raise RuntimeError(f"终态 Run 缺少 finished_at：{latest_run.id}")
-        if _as_utc(head.created_at) <= _as_utc(latest_run.finished_at):
-            return QueueStateResponse(
-                status="paused",
-                paused_reason=str(latest_run.agent_status),  # type: ignore[arg-type]
-                blocking_run_id=str(latest_run.id),
-                can_continue=True,
-            )
-
-    return QueueStateResponse(status="ready")
 
 
 def _build_request_view(
@@ -142,12 +55,12 @@ def _build_request_view(
         content=content,
         run_id=run_id,
         stream_url=(
-            f"/api/agent/runs/{run_id}/events?thread_id={thread_id}"
+            run_events_url(thread_id, run_id)
             if run_id is not None
             else None
         ),
         request_events_url=(
-            f"/api/agent/runs/requests/{request_id}/events"
+            input_events_url(thread_id, request_id)
             if status == "queued"
             else None
         ),
@@ -217,182 +130,11 @@ async def get_thread_queue_snapshot(
     return ThreadQueueSnapshotResponse(requests=requests, queue=queue)
 
 
-async def enqueue_committed_run(
-    db: AsyncSession,
-    run: AgentRun,
-    *,
-    enqueue_fn: Callable[[str], Awaitable[None]] | None = None,
-) -> AgentRun:
-    """在事务提交后投递 AgentRun 到 ARQ，入队失败时标记未认领 Run 为 failed。"""
-    enqueue = enqueue_fn or enqueue_agent_run
-    try:
-        await enqueue(str(run.id))
-    except Exception as exc:
-        logger.exception("Agent Run 入队失败：run_id=%s", run.id)
-        terminal = await AgentRunRepository(db).set_agent_terminal(
-            str(run.id),
-            status="failed",
-            error=f"Agent Run 入队失败：{exc}",
-            error_type=type(exc).__name__,
-        )
-        await db.commit()
-        return terminal.run or run
-    return run
-
-
-def _is_active_run_unique_conflict(exc: IntegrityError) -> bool:
-    orig = getattr(exc, "orig", None)
-    cause = getattr(orig, "__cause__", None)
-    constraint = getattr(orig, "constraint_name", None) or getattr(
-        cause, "constraint_name", None
-    )
-    if constraint in {"uq_agent_run_one_executing_per_thread", "uq_agent_turn_one_open_per_session"}:
-        return True
-    detail = str(orig or exc)
-    return "uq_agent_run_one_executing_per_thread" in detail or "uq_agent_turn_one_open_per_session" in detail or (
-        "UNIQUE constraint failed" in detail and ("agent_run.thread_id" in detail or "agent_turn.agent_session_id" in detail)
-    )
-
-
-async def dispatch_request_to_run(
-    db: AsyncSession,
-    *,
-    request: AgentRunRequest,
-    agent_session: AgentSession,
-    run_metadata: dict[str, Any],
-    run_id: str | None = None,
-) -> AgentRun | None:
-    """在 savepoint 内将 AgentRunRequest 落库转换为 AgentRun，冲突时保留 queued。"""
-    try:
-        async with db.begin_nested():
-            return await TurnService(db).dispatch_request(
-                agent_session, request, run_metadata=run_metadata, run_id=run_id,
-            )
-    except IntegrityError as exc:
-        if not _is_active_run_unique_conflict(exc):
-            raise
-        logger.info(
-            "AgentRun 单活约束冲突，保留等待区请求：request_id=%s thread_id=%s",
-            request.request_id,
-            request.thread_id,
-        )
-        return None
-
-
-async def dispatch_head_in_transaction(
-    *,
-    db: AsyncSession,
-    agent_session: AgentSession,
-    allow_paused: bool = False,
-    expected_request_id: str | None = None,
-    skip_model_check_request_id: str | None = None,
-) -> tuple[AgentRun | None, str | None]:
-    """在已持会话锁事务内按队头顺序尝试转换为 AgentRun，跳过并收敛毒丸请求。"""
-    queue_repo = AgentRunRequestQueueRepository(db)
-    uid = str(agent_session.uid)
-    thread_id = str(agent_session.thread_id)
-    last_poison_error: str | None = None
-
-    while True:
-        head = await queue_repo.pop_next_queued_for_thread(thread_id)
-        if head is None:
-            return None, last_poison_error
-        if expected_request_id is not None and str(head.request_id) != expected_request_id:
-            return None, last_poison_error
-
-        state = await get_thread_queue_state(
-            db=db,
-            uid=uid,
-            thread_id=thread_id,
-            head=head,
-            head_loaded=True,
-        )
-        if allow_paused:
-            if state.status not in {"paused", "ready"}:
-                return None, last_poison_error
-        elif state.status != "ready":
-            return None, last_poison_error
-
-        run_metadata = {
-            **dict(head.agent_request_config or {}),
-            "request_id": str(head.request_id),
-        }
-        if str(head.request_id) != skip_model_check_request_id:
-            try:
-                await get_enabled_model(
-                    db, run_metadata.get("model_spec"), category="chat"
-                )
-            except (LookupError, ValueError) as exc:
-                last_poison_error = str(exc)
-                logger.warning(
-                    "等待区队头请求模型不可用，收敛为 failed：request_id=%s error=%s",
-                    head.request_id,
-                    last_poison_error,
-                )
-                await queue_repo.mark_failed(
-                    str(head.request_id), error=last_poison_error
-                )
-                if expected_request_id is not None:
-                    return None, last_poison_error
-                continue
-
-        run = await dispatch_request_to_run(
-            db,
-            request=head,
-            agent_session=agent_session,
-            run_metadata=run_metadata,
-        )
-        return run, last_poison_error
-
-
-async def dispatch_next_queued_request(thread_id: str) -> AgentRun | None:
-    """在会话行锁下仅对 ready 状态出队队头请求，跳过毒丸，提交后投入 ARQ。"""
-    async with session_context() as db:
-        agent_session = await db.scalar(
-            select(AgentSession)
-            .where(
-                AgentSession.thread_id == thread_id,
-                AgentSession.deleted_at.is_(None),
-            )
-            .with_for_update()
-        )
-        if agent_session is None:
-            return None
-        run, last_poison_error = await dispatch_head_in_transaction(
-            db=db,
-            agent_session=agent_session,
-            allow_paused=False,
-        )
-        if run is None:
-            if last_poison_error is not None:
-                await db.commit()
-            return None
-        await db.commit()
-        return await enqueue_committed_run(db, run)
-
-
-async def recover_ready_queued_requests() -> list[str]:
-    """扫描存在 queued 请求的会话，仅对 ready 状态补派发队头。"""
-    async with session_context() as db:
-        thread_ids = await AgentRunRequestQueueRepository(
-            db
-        ).list_threads_with_queued_requests()
-
-    dispatched_run_ids: list[str] = []
-    for thread_id in thread_ids:
-        try:
-            run = await dispatch_next_queued_request(thread_id)
-            if run is not None:
-                dispatched_run_ids.append(str(run.id))
-        except Exception:
-            logger.exception("恢复派发等待区请求失败：thread_id=%s", thread_id)
-    return dispatched_run_ids
-
-
 async def continue_thread_queue(
     *,
     db: AsyncSession,
     current_user: User,
+    idempotency_key: str | None = None,
     thread_id: str,
 ) -> AgentRun:
     """在会话行锁内确认队列处于 paused，按队头顺序恢复派发并投入 ARQ。"""
@@ -409,6 +151,16 @@ async def continue_thread_queue(
         )
         if agent_session is None:
             raise LookupError("当前会话不存在或已删除")
+
+        receipt, replay = await AgentInputReceiptRepository(db).accept_locked(
+            uid, thread_id, idempotency_key, "queue.continue", {},
+        )
+        if replay:
+            run = await AgentRunRepository(db).get_user_run(run_id=receipt.run_id, uid=uid, thread_id=thread_id)
+            if run is None:
+                raise AgentRunConflictError("该回执对应的执行已不存在")
+            await db.commit()
+            return run
 
         queue_repo = AgentRunRequestQueueRepository(db)
         head = await queue_repo.peek_queue_head_for_thread(thread_id)
@@ -434,6 +186,9 @@ async def continue_thread_queue(
             agent_session=agent_session,
             allow_paused=True,
         )
+        if receipt is not None and run is not None:
+            receipt.input_id, receipt.run_id, receipt.turn_id = run.request_id, run.id, run.turn_id
+            db.add(receipt)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -496,6 +251,7 @@ async def cancel_queued_request(
     *,
     db: AsyncSession,
     current_user: User,
+    idempotency_key: str | None = None,
     request_id: str,
 ) -> dict[str, str]:
     """在会话行锁下软取消等待区请求；进行中的 steer 在活跃 Run 结束前禁止取消。"""
@@ -509,8 +265,18 @@ async def cancel_queued_request(
                 request_id=request_id,
             )
         )
+        receipt, replay = await AgentInputReceiptRepository(db).accept_locked(
+            uid, agent_session.thread_id, idempotency_key, "input.cancel", {"input_id": request_id},
+        )
+        if replay:
+            response = receipt.response
+            await db.commit()
+            return response
         status = str(request.status)
         if status in REQUEST_TERMINAL_STATUSES:
+            if receipt is not None:
+                receipt.input_id, receipt.response = request_id, {"request_id": request_id, "status": status}
+                db.add(receipt)
             await db.commit()
             return {"request_id": str(request.request_id), "status": status}
         if status == "dispatched":
@@ -535,8 +301,11 @@ async def cancel_queued_request(
             agent_session=agent_session,
             allow_paused=False,
         )
-        await db.commit()
         response = {"request_id": str(cancelled.request_id), "status": "cancelled"}
+        if receipt is not None:
+            receipt.input_id, receipt.response = request_id, response
+            db.add(receipt)
+        await db.commit()
     except Exception:
         await db.rollback()
         raise
@@ -550,18 +319,26 @@ async def steer_queued_request(
     *,
     db: AsyncSession,
     current_user: User,
+    idempotency_key: str | None = None,
     request_id: str,
 ) -> QueuedAgentRunResponse:
     """在会话行锁下将普通排队请求升级为 steer，仅允许在运行中的 chat Run 期间执行。"""
     uid = str(current_user.uid)
     try:
-        queue_repo, run_repo, _agent_session, request = (
+        queue_repo, run_repo, agent_session, request = (
             await _require_owned_request_with_thread_lock(
                 db=db,
                 uid=uid,
                 request_id=request_id,
             )
         )
+        receipt, replay = await AgentInputReceiptRepository(db).accept_locked(
+            uid, agent_session.thread_id, idempotency_key, "input.promote", {"input_id": request_id},
+        )
+        if replay:
+            result = QueuedAgentRunResponse.model_validate(receipt.response)
+            await db.commit()
+            return result
         status = str(request.status)
         if status == "dispatched":
             await _raise_dispatched_conflict(run_repo, request)
@@ -584,6 +361,9 @@ async def steer_queued_request(
                 active_run,
                 queue_position=1,
             )
+            if receipt is not None:
+                receipt.input_id, receipt.response = request_id, result.model_dump()
+                db.add(receipt)
             await db.commit()
             return result
 
@@ -605,6 +385,9 @@ async def steer_queued_request(
             active_run,
             queue_position=1,
         )
+        if receipt is not None:
+            receipt.input_id, receipt.response = request_id, result.model_dump()
+            db.add(receipt)
         await db.commit()
         return result
     except Exception:
@@ -665,7 +448,7 @@ async def stream_request_events(
                             "status": "dispatched",
                             "run_id": run_id,
                             "stream_url": (
-                                f"/api/agent/runs/{run_id}/events?thread_id={thread_id}"
+                                run_events_url(thread_id, run_id)
                                 if run_id is not None
                                 else None
                             ),

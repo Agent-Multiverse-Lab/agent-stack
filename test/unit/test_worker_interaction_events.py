@@ -6,7 +6,7 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
-from backend.agents.services.turn_service import TurnSettlement
+from backend.agents.services.run_lifecycle import TurnSettlement
 from test import PROJECT_ROOT
 
 

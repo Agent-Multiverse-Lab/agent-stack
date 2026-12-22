@@ -11,12 +11,12 @@ from backend.agents.repositories.agent_run_repository import (
     AGENT_RUN_TERMINAL_STATUSES,
 )
 from backend.agents.repositories.agent_turn_repository import get_turn_wait
+from backend.agents.services.execution import resume_agent_response, stream_agent_response
 from backend.agents.services.input_message_service import build_agent_input_msg
-from backend.agents.services.request_queue_service import (
+from backend.agents.services.run_lifecycle import TurnSettlement
+from backend.agents.services.scheduler import (
     dispatch_next_queued_request,
 )
-from backend.agents.services.session_service import resume_agent_response, stream_agent_response
-from backend.agents.services.turn_service import TurnSettlement
 from backend.database import postgres_manager
 from backend.database.models import AgentRun, Message, User
 from backend.sandbox.transport import run_owner
@@ -27,6 +27,7 @@ from backend.worker.lease import (
     AgentRunController,
     create_run_owner,
     notify_run_terminal,
+    recover_cooperation_waits,
     release_run_for_retry,
     set_run_running,
     set_run_terminal,
@@ -326,7 +327,18 @@ async def process_agent_run(ctx, run_id: str):
                             raise asyncio.CancelledError(f"当前 Agent run： {run_id}已取消")
 
                         elif status == "waiting_for_turns":
-                            await suspend_for_turns(run_id, worker_id, strem_agent_chunk["groups"])
+                            await stream_event_smoother.release()
+                            if settlement is None:
+                                await suspend_for_turns(run_id, worker_id, strem_agent_chunk["groups"])
+                            elif settlement.status != "interrupted":
+                                await finalize_run(
+                                    run_id, worker_id=worker_id, thread_id=str(thread_id),
+                                    status=settlement.status, settlement=settlement,
+                                )
+                                return {"run_id": run_id, "status": settlement.status}
+                            else:
+                                await notify_run_terminal(run_id, settlement.status, settlement.turn_id, settlement.signal_run_ids)
+                                await recover_cooperation_waits(waiting_turn_id=settlement.turn_id)
                             return {"run_id": run_id, "status": "waiting_for_turns"}
                         elif status == "ask_human":
                             interrupt_payload = strem_agent_chunk.get("pending_interrupt")

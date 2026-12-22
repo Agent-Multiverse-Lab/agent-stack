@@ -7,9 +7,19 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories.agent_run_repository import RunTerminalResult
+from backend.agents.repositories.agent_run_request_queue_repository import AgentRunRequestQueueRepository
+from backend.agents.services.run_creation import RunCreation
+from backend.agents.services.run_lifecycle import RunLifecycle
 from backend.agents.services.turn_service import TurnService
 from backend.database.models import (
-    AgentRun, AgentRunExecution, AgentRunRequest, AgentSession, AgentTurn, Message, Project, ToolCall,
+    AgentRun,
+    AgentRunExecution,
+    AgentRunRequest,
+    AgentSession,
+    AgentTurn,
+    Message,
+    Project,
+    ToolCall,
 )
 from backend.exception import AgentRunConflictError
 from test.support.sqlite import AsyncSessionAdapter
@@ -30,14 +40,15 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.sql.close)
         self.db = AsyncSessionAdapter(self.sql)
         self.service = TurnService(self.db)
-        self.enterContext(patch("backend.agents.services.turn_service.get_enabled_model", AsyncMock()))
+        self.lifecycle = RunLifecycle(self.db)
+        self.enterContext(patch("backend.agents.services.run_lifecycle.get_enabled_model", AsyncMock()))
         session = AgentSession(id=1, uid="u", thread_id="thread", agent_id="leader", title="test")
         self.sql.add(session)
         self.sql.flush()
         original = Message(agent_session_id=1, role="user", content="go")
         self.sql.add(original)
         self.sql.flush()
-        run = await self.service.start_turn(
+        run = await RunCreation(self.db).start_turn(
             session, agent_slug="leader", run_id="first", request_id="initial",
             trigger_message_id=original.id, run_metadata={"model_spec": "test:model"},
         )
@@ -67,7 +78,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
             self.sql.flush()
             return message
 
-        return await self.service.settle_checkpoint(
+        return await self.lifecycle.settle_checkpoint(
             thread_id="thread", uid="u", run_id=run_id, worker_id="owner",
             persist_messages=persist, interrupt=interrupt,
         )
@@ -90,16 +101,47 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         successor = await self.service.runs.set_running(receipt.next_run_id, worker_id="owner")
         self.assertEqual(successor.turn_id, self.turn_id)
         self.assertEqual(successor.run_metadata["previous_run_id"], "first")
-        self.assertFalse(await self.service.runs._source_stopped(first))
+        self.assertFalse(await self.service.runs.source_stopped(first))
         result = await self.settle(successor.id, answer="done")
         self.sql.expire_all()
         self.assertEqual((result.status, turn.status, turn.result_run_id), ("completed", "completed", successor.id))
         self.assertEqual(self.sql.get(Message, successor.output_message_id).content, "done")
-        self.assertTrue(await self.service.runs._source_stopped(first))
+        self.assertTrue(await self.service.runs.source_stopped(first))
+
+    async def test_promoted_steer_after_resume_keeps_original_model_and_turn(self):
+        await self.settle(interrupt={
+            "name": "ask_user", "interrupt_id": "ask",
+            "questions": [{"question_id": "q", "question": "继续？", "options": [{"label": "继续", "value": "yes"}]}],
+        })
+        resume, _ = await self.service.resume_turn(
+            uid="u", thread_id="thread", agent_id="leader", interrupted_run_id="first",
+            request_id="answer", run_metadata={"resume": {"answers": {"q": "yes"}}},
+        )
+        await self.service.runs.set_running(resume.id, worker_id="owner")
+        self.queue_steer()
+        self.sql.get(AgentRunRequest, "steer").agent_request_config = {"model_spec": "other:model"}
+        self.sql.commit()
+        result = await self.settle(resume.id)
+        self.assertEqual(result.status, "yielded")
+        successor = self.sql.get(AgentRun, result.next_run_id)
+        self.assertEqual((successor.turn_id, successor.run_metadata["model_spec"]), (self.turn_id, "test:model"))
+
+    async def test_steer_rejects_another_sessions_input_and_rolls_back(self):
+        message_id = self.queue_steer()
+        self.sql.add(AgentSession(id=2, uid="other", thread_id="foreign", agent_id="leader", title="foreign"))
+        self.sql.flush()
+        self.sql.get(Message, message_id).agent_session_id = 2
+        self.sql.commit()
+        with self.assertRaisesRegex(AgentRunConflictError, "排队输入"):
+            await self.settle()
+        self.assertEqual(self.sql.get(AgentTurn, self.turn_id).current_run_id, "first")
+        self.assertEqual(self.sql.get(AgentRun, "first").agent_status, "running")
+        self.assertEqual(self.sql.get(AgentRunRequest, "steer").status, "queued")
+        self.assertIsNone(self.sql.get(Message, message_id).agent_run_id)
 
     async def test_steer_failure_restores_owner_queue_and_open_execution(self):
         message_id = self.queue_steer()
-        with patch.object(self.service.queue, "mark_dispatched", side_effect=ValueError("injected")):
+        with patch.object(AgentRunRequestQueueRepository, "mark_dispatched", side_effect=ValueError("injected")):
             with self.assertRaisesRegex(ValueError, "injected"):
                 await self.settle()
         self.assertEqual(self.sql.get(AgentTurn, self.turn_id).current_run_id, "first")
@@ -110,7 +152,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sql.query(AgentRun).count(), 1)
 
     async def test_rejected_terminal_rolls_back_answer_and_binding(self):
-        with patch.object(self.service.runs, "set_agent_terminal", return_value=RunTerminalResult(None, False)):
+        with patch.object(self.lifecycle.runs, "set_agent_terminal", return_value=RunTerminalResult(None, False)):
             with self.assertRaises(AgentRunConflictError):
                 await self.settle(answer="must roll back")
         self.assertIsNone(self.sql.get(AgentRun, "first").output_message_id)

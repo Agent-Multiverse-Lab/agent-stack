@@ -1,4 +1,3 @@
-from test import PROJECT_ROOT
 import asyncio
 import importlib.util
 import unittest
@@ -27,12 +26,13 @@ from backend.agents.library import AgentLibrary
 from backend.agents.library.leader import LEADER_AGENT
 from backend.agents.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
 from backend.agents.repositories.agent_repository import AgentRepository
+from backend.agents.services import execution as thread_service
 from backend.agents.services import run_service as agent_run_service
-from backend.agents.services import session_service as thread_service
 from backend.database.models import Agent
 from backend.exception import AgentRunTimeOut
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lifespan as worker_lifespan
+from test import PROJECT_ROOT
 
 
 class SessionAdapter:

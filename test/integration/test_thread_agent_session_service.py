@@ -11,7 +11,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 from backend.agents.services import session_service as thread_service
-from backend.api.router.thread_router import router
+from backend.api.router.public_v1.agents import public_agents_router as router
 from test import PROJECT_ROOT
 
 FILE_ID_1 = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
@@ -244,6 +244,9 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.db = FakeSession()
+        self.enterContext(patch("backend.agents.services.session_service.AgentTurnRepository.list_current_views", AsyncMock(return_value={})))
+        self.enterContext(patch("backend.agents.services.public_items.AgentMessageRepository", side_effect=lambda _: self.agent_sessions))
+        self.enterContext(patch("backend.agents.services.public_items.AgentRunRepository", side_effect=lambda _: self.runs))
         self.agent_sessions = FakeAgentSessionRepository()
         self.runs = FakeAgentRunRepository()
         self.requests = FakeAgentRunRequestQueueRepository()
@@ -271,7 +274,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
                 return_value=self.requests,
             ),
             patch(
-                "backend.agents.services.session_service.MessageAttachmentRepository",
+                "backend.agents.services.public_items.MessageAttachmentRepository",
                 return_value=self.message_attachments,
             ),
             patch(
@@ -283,7 +286,7 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
                 return_value=self.agents,
             ),
             patch(
-                "backend.agents.services.session_service.get_storage",
+                "backend.agents.services.public_items.get_storage",
                 return_value=self.storage,
             ),
             patch.object(
@@ -653,11 +656,11 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             if hasattr(route, "methods"):
                 methods_by_path.setdefault(route.path, set()).update(route.methods)
 
-        self.assertIn("POST", methods_by_path["/chat/thread"])
-        self.assertIn("GET", methods_by_path["/chat/thread"])
-        self.assertIn("GET", methods_by_path["/chat/thread/{thread_id}"])
-        self.assertIn("PATCH", methods_by_path["/chat/thread/{thread_id}"])
-        self.assertIn("DELETE", methods_by_path["/chat/thread/{thread_id}"])
+        self.assertIn("POST", methods_by_path["/v1/agents/sessions"])
+        self.assertIn("GET", methods_by_path["/v1/agents/sessions"])
+        self.assertIn("GET", methods_by_path["/v1/agents/sessions/{session_id}"])
+        self.assertIn("POST", methods_by_path["/v1/agents/sessions/{session_id}"])
+        self.assertIn("POST", methods_by_path["/v1/agents/sessions/{session_id}/archive"])
 
 
 class DropConversationSummaryMigrationTest(unittest.TestCase):

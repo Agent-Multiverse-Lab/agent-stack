@@ -6,6 +6,7 @@ from uuid import uuid4
 from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
 from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
 from backend.agents.repositories.agent_turn_repository import get_turn_wait
+from backend.agents.services.cooperation_recovery import recover_wait
 from backend.database import postgres_manager
 from backend.database.models import AgentRun
 from backend.sandbox.client import enqueue_sandbox_release
@@ -215,18 +216,33 @@ async def _enqueue_pending(run: AgentRun) -> None:
 async def suspend_for_turns(run_id: str, worker_id: str, groups: list[dict]) -> None:
     async with postgres_manager.get_async_session_context() as db:
         run = await AgentRunRepository(db).suspend_for_turns(run_id, worker_id, groups)
-    # 提交后复查，覆盖子任务先完成、等待条件后落库的竞态。
-    try:
+    await recover_cooperation_waits(waiting_turn_id=run.turn_id)
+
+
+async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, child_turn_id: str | None = None) -> None:
+    """就绪通知与定期巡检共用行锁裁决。提交后才投递，失败保留 pending。"""
+    if waiting_turn_id:
+        candidates = [waiting_turn_id]
+    else:
         async with postgres_manager.get_async_session_context() as db:
-            wait = get_turn_wait(run)
-            ready = wait is not None and await AgentTurnRepository(db).wait_ready(wait)
-        if ready:
-            await _enqueue_pending(run)
-    except Exception:
-        logger.exception("等待条件复查失败，交给定期补投 run_id=%s", run_id)
+            candidates = await AgentTurnRepository(db).cooperation_waiters(child_turn_id)
+    for turn_id in candidates:
+        try:
+            async with postgres_manager.get_async_session_context() as db:
+                successor = await recover_wait(db, turn_id)
+                run_id = successor.id if successor else None
+            if run_id:
+                await enqueue_agent_run(run_id)
+        except Exception:
+            logger.exception("协作等待恢复失败，交给巡检 turn_id=%s", turn_id)
 
 
 async def wake_turn_waiters(turn_id: str) -> None:
+    # 新等待点创建同轮恢复段，升级前挂起的 pending 记录保留旧唤醒协议。
+    try:
+        await recover_cooperation_waits(child_turn_id=turn_id)
+    except Exception:
+        logger.exception("协作等待扫描失败，交给巡检 turn_id=%s", turn_id)
     try:
         async with postgres_manager.get_async_session_context() as db:
             turns = AgentTurnRepository(db)
@@ -257,6 +273,7 @@ async def recover_unclaimed_pending_runs() -> int:
             await _enqueue_pending(run)
         except Exception:
             logger.exception("未认领的 pending Agent Run 重新入队失败：run_id=%s", run.id)
+    await recover_cooperation_waits()
     return len(timed_out_runs)
 
 

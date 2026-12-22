@@ -3,7 +3,7 @@ import asyncio
 import backend.agents.buildin as agent
 from backend.agents.library import discover_agents
 from backend.agents.repositories import AgentRepository
-from backend.agents.services.request_queue_service import (
+from backend.agents.services.scheduler import (
     recover_ready_queued_requests,
 )
 from backend.configs import config
