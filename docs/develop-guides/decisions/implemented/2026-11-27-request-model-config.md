@@ -13,7 +13,7 @@ Owner：请求 Service、数据库模型、Agent Context 与模型构造
 
 - 会话绑定和 Run 配置继续保存在现有 JSON 中，模型键统一为 `model_spec`。
 - Request 的 `agent_request_config` JSON 在首次接收时保存解析后的模型标识。
-  同一请求重提复用首次配置；enqueue、steer 和派发使用这份配置创建 Run。
+  普通排队与派发沿用首次冻结的配置。转向接续时沿用当前执行段的模型。
 - 恢复继承父 Run；子角色指定模型优先，否则继承父 Run。
 - Worker 按当前用户和线程读取会话，校验 Run 的角色与会话绑定一致。恢复入口缺少角色时沿用该会话的角色。
 - Worker 开始执行时读取 SQL 角色配置，将它与 Run 身份、模型快照合成该角色的 Context。
@@ -32,7 +32,7 @@ Owner：请求 Service、数据库模型、Agent Context 与模型构造
 
 ## 后果
 
-同 ID 携不同模型重提仍使用首次配置，enqueue 和 steer 都保持这一规则。
+旧客户端仅用请求 ID 重试时仍复用首次配置。携带幂等键后，模型或正文变化会触发冲突。详见[轮次与输入回执](2026-12-22-turn-resources.md)。
 恢复与子 Agent 保持继承规则，同名模型按供应商区分；响应和历史读取新键。
 旧格式输入明确报错，配置迁移以 Alembic revision `0036_request_model_spec` 为切换点。
 请求配置为后续运行参数提供持久化位置，目前包含模型标识，工具审批功能不随此决定启用。

@@ -36,11 +36,11 @@ uv run --no-sync python -m backend.worker.task_worker
 - 从 `GET /settings` 读取集合能力、模型和 `settings_revision`。保存时带回同名修订，409 表示需要重新读取配置。新集合启用文本匹配。旧集合缺少相应索引时，改用支持的条件或另行迁移集合。查询不会触发迁移。
 - 向 `POST /search` 提交 `{"query":"GX-17","limit":8,"options":{"search_mode":"hybrid","required_terms":"采购","excluded_terms":"草案","rerank":false}}` 可单次测试混合检索。向量和 BM25 默认权重分别为 0.7 和 0.3。切换为 `keyword` 可跳过查询嵌入。测试选项不写入库配置。
 - 已发布旧分块缺少行号时，引用可打开文件。新分块在入库时记录行号，正文修订或代次变化后请重新检索。抽取图谱会对每个分块调用模型，长文件请先核对配额和任务超时。详见[检索与引用规则](decisions/implemented/2026-12-21-knowledge-retrieval.md)。
-- 使用内置 `knowledge_search` 时，在 `POST /api/chat/thread` 或 `PATCH /api/chat/thread/{thread_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
+- 使用内置 `knowledge_search` 时，在 `POST /api/v1/agents/sessions`（创建时需提供 `Idempotency-Key` 请求头）或 `POST /api/v1/agents/sessions/{session_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
-- API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/agent/schedules` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
-- `GET /api/agent/schedules` 查看计划，向 `/api/agent/schedules/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据 `last_request_id` 访问 `GET /api/agent/runs/requests/{request_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
+- API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
+- `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
 
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
 
@@ -67,7 +67,7 @@ uv run --no-sync python -m pytest -q test/integration/services test/unit/test_ag
 5. 在 `/api/evaluation/knowledge-bases/{kb_id}` 下上传 `datasets/upload` 或提交 `datasets/generate`，
    再用 `POST /runs` 提交数据集标识和检索参数，按运行标识读取逐题结果。
 
-URL 导入读取逗号分隔的 `YUXI_URL_WHITELIST`。外部库凭据使用 `MODEL_CREDENTIAL_KEY` 加密。
+URL 导入读取逗号分隔的 `KNOWLEDGE_URL_WHITELIST`。外部库凭据使用 `MODEL_CREDENTIAL_KEY` 加密。
 Office 预览需要 LibreOffice。RapidOCR 使用锁文件中的 ONNX 模型包。其他引擎按需配置
 `MINERU_SERVER_URL`、`MINERU_API_KEY`、`DEEPSEEK_OCR_API_KEY` 或 `PADDLEOCR_API_TOKEN`，
 具体服务地址与密钥见[解析适配](../../backend/knowledge/parsing/hosted.py)。
@@ -76,13 +76,12 @@ Office 预览需要 LibreOffice。RapidOCR 使用锁文件中的 ONNX 模型包�
 
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建独立 schema 的测试实例。存储验证仅接受本机地址，
 创建随机桶、图标识和集合并在测试结束时清理。接口到存储的完整链路使用固定模型响应。
-可将 `YUXI_V080_ROOT` 指向本地正式版源码目录。路由测试只读取 Python 语法树，
-核对 67 个方法和路径是否出现在本项目的 OpenAPI 中，未设置时跳过该项。
+路由测试使用本地契约清单，核对 67 个方法和路径是否出现在本项目的 OpenAPI 中。
 
 ```bash
 uv sync --locked
 uv run --no-sync alembic heads
-YUXI_V080_ROOT=../Yuxi-v0.8.0 uv run --no-sync python -m pytest -q test/unit/knowledge_v080 test/unit/test_knowledge_workbench.py test/unit/test_entity_schema_boundaries.py
+uv run --no-sync python -m pytest -q test/unit/knowledge_contracts test/unit/test_knowledge_workbench.py test/unit/test_entity_schema_boundaries.py
 : "${TASK_TEST_POSTGRES_URL:?请指定独立测试数据库}"
 uv run --no-sync python -m pytest -q test/integration/test_knowledge_workspace.py test/integration/services/test_knowledge_workbench.py test/integration/services/test_knowledge_publication.py -k 'not agent and not resuming and not tool and not selected_for_run'
 RUN_KNOWLEDGE_OCR_TEST=1 uv run --no-sync python -m pytest -q test/unit/test_knowledge_workbench.py::test_rapidocr_onnx
@@ -173,7 +172,7 @@ description: 检查表格列名与缺失值
 ```
 
 上传包最多 8 MiB，解压后最多 8 MiB 和 128 个文件，正文最多 256 KiB。脚本由用户审阅后再决定是否交给沙箱执行。
-共享安装需要 `ADMIN_EMAILS` 中的管理员。读取和修改统一通过 [Skill 路由](../../backend/api/router/skill_router.py)。
+共享安装需要 `ADMIN_EMAILS` 中的管理员。读取和修改统一通过 [Skill 路由](../../backend/api/router/extensions/skills.py)。
 更新请求把读取到的 `revision` 作为 `expected_revision` 提交，删除使用同名查询参数。收到 409 时重新读取并核对差异。
 发布与撤权时序见 [Skill 安装、授权与 Agent 读取](decisions/implemented/2026-12-14-agent-skills.md)。
 
