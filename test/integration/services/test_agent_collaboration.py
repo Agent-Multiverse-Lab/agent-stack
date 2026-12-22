@@ -176,6 +176,16 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 waiter.cancel()
                 await asyncio.gather(waiter, return_exceptions=True)
 
+    async def bind_answer(self, run_id, worker_id="worker-b"):
+        async with self.session() as db:
+            run = await db.get(AgentRun, run_id)
+            output = Message(agent_session_id=run.agent_session_id, agent_run_id=run_id, role="assistant", content="done")
+            db.add(output)
+            await db.flush()
+            await AgentRunRepository(db).set_output_message(
+                run_id=run_id, worker_id=worker_id, output_message_id=output.id,
+            )
+
     async def spawn(self, call="first"):
         return await self.service.submit(tool_call_id=call, description="检索", agent_slug="search")
 
@@ -185,6 +195,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         self.enqueue.assert_awaited_once_with(first["run_id"])
         async with self.session() as db:
             await AgentRunRepository(db).set_running(first["run_id"], worker_id="worker-b")
+        await self.bind_answer(first["run_id"])
         await lease.set_run_terminal(first["run_id"], worker_id="worker-b", status="completed")
         followups = await asyncio.gather(
             *(
@@ -252,6 +263,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 await AgentTurnRepository(db).wait_ready({"groups": [{"turn_ids": ids, "mode": "any"}]})
             )
             await AgentRunRepository(db).set_running(second["run_id"], worker_id="worker-b")
+        await self.bind_answer(second["run_id"])
         await lease.set_run_terminal(second["run_id"], status="completed", worker_id="worker-b")
         self.wake.assert_awaited_once()
         self.assertEqual(self.wake.await_args.args, ("a",))
@@ -273,6 +285,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             runs = AgentRunRepository(db)
             await runs.set_running(first["run_id"], worker_id="worker-b")
             await runs.set_running(second["run_id"], worker_id="worker-c")
+        await self.bind_answer(first["run_id"])
         await lease.set_run_terminal(first["run_id"], status="completed", worker_id="worker-b")
         self.wake.assert_not_awaited()
         groups = [{"id": "early", "mode": "any", "turn_ids": [first["turn_id"], second["turn_id"]]}]
@@ -409,6 +422,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                     }
                 ).encode()
             else:
+                await self.bind_answer(runtime_metadata["run_id"], runtime_metadata["worker_id"])
                 yield b'{"status":"finished"}'
 
         async def resume(*, resume_input, runtime_metadata, **kwargs):
@@ -416,6 +430,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             (result,) = await ctx.collaboration.inspect_turns([task["turn_id"]])
             self.assertEqual(result["status"], "completed")
             steps.append(("resume", runtime_metadata["run_id"]))
+            await self.bind_answer(runtime_metadata["run_id"], runtime_metadata["worker_id"])
             yield b'{"status":"finished"}'
 
         with patch.object(job, "stream_agent_response", stream), patch.object(job, "resume_agent_response", resume):

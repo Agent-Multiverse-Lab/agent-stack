@@ -98,7 +98,10 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.repo = ResumeRepository()
         self.repo.parent.turn_id = "turn-1"
-        self.turn = SimpleNamespace(id="turn-1", agent_session_id=7, status="waiting")
+        self.turn = SimpleNamespace(
+            id="turn-1", agent_session_id=7, status="waiting", current_run_id="parent-run", finished_at=None,
+            waitpoint={"kind": "human", "id": "point-1", "run_id": "parent-run"},
+        )
         self.enterContext(patch("backend.agents.services.turn_service.AgentRunRepository", return_value=self.repo))
         self.enterContext(patch("backend.agents.services.turn_service.AgentTurnRepository.lock_turn", AsyncMock(return_value=self.turn)))
         self.agent_session_repo = SimpleNamespace(
@@ -106,17 +109,14 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
                 return_value=SimpleNamespace(id=7, thread_id="thread-1", uid="user-1")
             )
         )
-        self.db = SimpleNamespace(commit=AsyncMock())
+        self.db = SimpleNamespace(commit=AsyncMock(), flush=AsyncMock())
         self.enqueue = AsyncMock()
-        self.repo_patch = patch.object(agent_run_service, "AgentRunRepository", return_value=self.repo)
-        self.agent_session_repo_patch = patch.object(
-            agent_run_service, "AgentSessionRepository", return_value=self.agent_session_repo
+        self.agent_session_repo_patch = patch(
+            "backend.agents.services.turn_service.AgentSessionRepository", return_value=self.agent_session_repo,
         )
         self.enqueue_patch = patch.object(agent_run_service, "enqueue_agent_run", self.enqueue)
-        self.repo_patch.start()
         self.agent_session_repo_patch.start()
         self.enqueue_patch.start()
-        self.addCleanup(self.repo_patch.stop)
         self.addCleanup(self.agent_session_repo_patch.stop)
         self.addCleanup(self.enqueue_patch.stop)
 
@@ -136,11 +136,20 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created["run_type"], "resume")
         self.assertEqual(created["turn_id"], "turn-1")
         self.assertEqual(self.turn.status, "running")
+        self.assertEqual(self.turn.current_run_id, run.id)
+        self.assertIsNone(self.turn.waitpoint)
+        self.assertEqual(created["run_metadata"]["waitpoint_id"], "point-1")
         self.assertIsNone(created["trigger_message_id"])
         self.assertEqual(created["run_metadata"]["resume"], {"answers": ANSWERS})
         self.assertEqual(created["run_metadata"]["model_spec"], "parent:model")
         self.assertEqual(self.repo.parent.agent_status, "interrupted")
         self.enqueue.assert_awaited_once_with(run.id)
+
+    async def test_stale_waitpoint_cannot_resume_a_different_segment(self):
+        self.turn.waitpoint["run_id"] = "old-run"
+        with self.assertRaisesRegex(agent_run_service.AgentRunConflictError, "等待点"):
+            await self.submit()
+        self.enqueue.assert_not_awaited()
 
     async def test_absent_parent_model_does_not_accept_request_model(self):
         self.repo.parent.run_metadata.pop("model_spec")
@@ -491,7 +500,7 @@ class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
     async def test_handler_chunk_routes_to_existing_terminal(self):
         payload = {"name": "ask_user", "questions": QUESTIONS}
         finalize, end = await self.run_stream([{"status": "ask_human", "pending_interrupt": payload}])
-        finalize.assert_awaited_once_with("resume-run", worker_id=ANY, thread_id="thread-1", status="interrupted", payload=payload)
+        finalize.assert_awaited_once_with("resume-run", worker_id=ANY, thread_id="thread-1", status="interrupted", payload=payload, settlement=None)
         end.assert_awaited_once_with("resume-run", {**payload, "status": "interrupted"}, "thread-1")
 
     async def test_empty_stream_is_failed_and_cancellation_is_awaited(self):

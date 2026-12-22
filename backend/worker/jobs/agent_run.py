@@ -16,6 +16,7 @@ from backend.agents.services.request_queue_service import (
     dispatch_next_queued_request,
 )
 from backend.agents.services.session_service import resume_agent_response, stream_agent_response
+from backend.agents.services.turn_service import TurnSettlement
 from backend.database import postgres_manager
 from backend.database.models import AgentRun, Message, User
 from backend.sandbox.transport import run_owner
@@ -25,6 +26,7 @@ from backend.worker.lease import (
     WORKER_MAX_TRIES,
     AgentRunController,
     create_run_owner,
+    notify_run_terminal,
     release_run_for_retry,
     set_run_running,
     set_run_terminal,
@@ -73,6 +75,7 @@ async def finalize_run(
     payload: dict[str, Any] | None = None,
     error: str | None = None,
     error_type: str | None = None,
+    settlement: TurnSettlement | None = None,
 ) -> tuple[str | None, bool]:
     terminal_error = error
     terminal_error_type = error_type
@@ -80,15 +83,21 @@ async def finalize_run(
         terminal_error = json.dumps(payload, ensure_ascii=False)
         terminal_error_type = str(payload.get("name") or "interrupted")
 
-    agent_status, changed = await set_run_terminal(
-        run_id,
-        status=status,
-        worker_id=worker_id,
-        error=terminal_error,
-        error_type=terminal_error_type,
-    )
+    if settlement is None:
+        agent_status, changed = await set_run_terminal(
+            run_id, status=status, worker_id=worker_id, error=terminal_error, error_type=terminal_error_type,
+        )
+    else:
+        if settlement.run_id != run_id:
+            raise ValueError("结算回执不属于当前 Run")
+        agent_status, changed = settlement.status, True
+        await notify_run_terminal(
+            run_id, agent_status, settlement.turn_id, settlement.signal_run_ids, next_run_id=settlement.next_run_id,
+        )
 
     end_payload = dict(payload or {}) if status == agent_status else {}
+    if settlement is not None and settlement.next_run_id:
+        end_payload["next_run_id"] = settlement.next_run_id
     end_payload["status"] = agent_status
     if error is not None and status == agent_status:
         end_payload["error"] = error
@@ -248,6 +257,12 @@ async def process_agent_run(ctx, run_id: str):
                 character_limit=512,
                 interval_ms=100,
             )
+            settlement: TurnSettlement | None = None
+
+            def record_settlement(receipt: TurnSettlement) -> None:
+                nonlocal settlement
+                settlement = receipt
+
             if run_type == "resume" or turn_wait:
                 answers = {item["id"]: True for item in turn_wait["groups"]} if turn_wait else metadata["resume"]["answers"]
                 stream_thread_events: AsyncIterator = resume_agent_response(
@@ -255,6 +270,7 @@ async def process_agent_run(ctx, run_id: str):
                     thread_id=thread_id,
                     runtime_metadata=metadata,
                     current_user=user,
+                    on_settled=record_settlement,
                 )
             else:
                 if agent_input_message_formatted is None:
@@ -265,6 +281,7 @@ async def process_agent_run(ctx, run_id: str):
                     runtime_metadata=metadata,
                     thread_input_message=agent_input_message_formatted,
                     current_user=user,
+                    on_settled=record_settlement,
                 )
 
             agent_stream_started = True
@@ -304,8 +321,8 @@ async def process_agent_run(ctx, run_id: str):
                                     current_thread_id,
                                 )
 
-                        # 提问在会话事务中已写入终态，由 finalize_run 按数据库的最终裁决发布事件。
-                        if status != "ask_human" and await run_controller.is_cancelled():
+                        # 已提交的终态会使 is_cancelled() 返回 True，以服务回执为准。
+                        if settlement is None and status != "ask_human" and await run_controller.is_cancelled():
                             raise asyncio.CancelledError(f"当前 Agent run： {run_id}已取消")
 
                         elif status == "waiting_for_turns":
@@ -324,6 +341,7 @@ async def process_agent_run(ctx, run_id: str):
                                 thread_id=str(thread_id),
                                 status="interrupted",
                                 payload=interrupt_payload,
+                                settlement=settlement,
                             )
                             terminal_flag = (
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
@@ -348,6 +366,7 @@ async def process_agent_run(ctx, run_id: str):
                                 status="completed",
                                 thread_id=str(thread_id),
                                 payload={**strem_agent_chunk, "chunk": strem_agent_chunk},
+                                settlement=settlement,
                             )
                             dispatch_on_exit = changed and agent_status == "completed"
                             terminal_flag = (

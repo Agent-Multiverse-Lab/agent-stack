@@ -6,6 +6,7 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+from backend.agents.services.turn_service import TurnSettlement
 from test import PROJECT_ROOT
 
 
@@ -13,6 +14,8 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.namespace = {
             "Any": Any,
+            "TurnSettlement": TurnSettlement,
+            "notify_run_terminal": AsyncMock(),
             "json": json,
             "set_run_terminal": AsyncMock(),
             "dispatch_next_queued_request": AsyncMock(),
@@ -40,6 +43,18 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
             "question_id": "continue", "question": "Continue?",
             "options": [{"label": "Yes", "value": "yes"}],
         }]
+
+    async def test_committed_yield_does_not_write_a_second_terminal_or_publish_completion(self):
+        receipt = TurnSettlement("r", "yielded", "turn", "next", ())
+        outcome = await self.finalize(
+            "r", thread_id="t", worker_id="worker", status="completed", settlement=receipt,
+        )
+        self.assertEqual(outcome, ("yielded", True))
+        self.namespace["set_run_terminal"].assert_not_awaited()
+        self.namespace["notify_run_terminal"].assert_awaited_once_with("r", "yielded", "turn", (), next_run_id="next")
+        self.namespace["write_end_stream_event"].assert_awaited_once_with(
+            "r", {"status": "yielded", "next_run_id": "next"}, "t",
+        )
 
     def test_maps_thread_service_ask_human_to_independent_interaction_event(self):
         pending = {

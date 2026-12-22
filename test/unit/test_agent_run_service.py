@@ -104,7 +104,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
         db = SimpleNamespace(commit=AsyncMock())
         with patch(
-            "backend.agents.services.run_service.AgentRunRepository",
+            "backend.agents.services.turn_service.AgentRunRepository",
             return_value=repo,
         ):
             with self.assertRaisesRegex(
@@ -145,7 +145,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         publish_mock = AsyncMock()
         with (
             patch(
-                "backend.agents.services.run_service.AgentRunRepository",
+                "backend.agents.services.turn_service.AgentRunRepository",
                 return_value=repo,
             ),
             patch(

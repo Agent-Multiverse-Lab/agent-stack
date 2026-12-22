@@ -13,7 +13,7 @@ from .agent_run_execution_repository import AgentRunExecutionRepository
 from .agent_turn_repository import AgentTurnRepository, get_turn_wait
 
 AGENT_RUN_TERMINAL_STATUSES = frozenset(
-    {"completed", "failed", "cancelled", "interrupted"}
+    {"completed", "failed", "cancelled", "interrupted", "yielded"}
 )
 # 持有租约、需要 reaper 关注的 Run 状态。
 AGENT_RUN_LEASED_STATUSES = frozenset({"running", "cancel_requested"})
@@ -264,7 +264,7 @@ class AgentRunRepository:
     async def _source_stopped(self, parent: AgentRun | None) -> bool:
         if parent is None:
             return True
-        if parent.agent_status == "interrupted" and getattr(parent, "turn_id", None):
+        if parent.agent_status in {"interrupted", "yielded"} and getattr(parent, "turn_id", None):
             turn = await self.turns.open_for_session(parent.agent_session_id)
             return turn is None or turn.id != parent.turn_id or turn.status == "cancel_requested"
         return parent.agent_status in AGENT_RUN_TERMINAL_STATUSES | {"cancel_requested"}
@@ -543,6 +543,7 @@ class AgentRunRepository:
         run.run_metadata = {**(run.run_metadata or {}), "turn_wait": {"groups": groups, "token": str(execution.id)}}
         run.worker_id = run.heartbeat_at = run.lease_expires_at = None
         run.agent_status = "pending"
+        await self.turns.sync_run(run)
         await self.session.flush()
         return run
 
@@ -565,7 +566,6 @@ class AgentRunRepository:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds 必须大于 0")
 
-        current_time = now or datetime.now(UTC)
         run = await self._lock_update(run_id)
         if run is None:
             return None
@@ -595,6 +595,7 @@ class AgentRunRepository:
         # 正常路径不应存在开放 execution；若存在，说明上次执行没有正常收口，
         # 先以 lease_expired 结束它，再创建新 execution。
         stale = await self.agent_run_execution_repo.get_active_execution(run_id, for_update=True)
+        current_time = now or datetime.now(UTC)
         if stale is not None:
             await self.agent_run_execution_repo.close_execution(
                 stale,
@@ -617,6 +618,8 @@ class AgentRunRepository:
         run.heartbeat_at = execution.heartbeat_at
         run.lease_expires_at = execution.lease_expires_at
         run.error = None
+        if wait:
+            await self.turns.sync_run(run)
         run.error_type = None
         await self.session.flush()
         return run
@@ -641,7 +644,6 @@ class AgentRunRepository:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds 必须大于 0")
 
-        current_time = now or datetime.now(UTC)
         run = await self._lock_update(run_id)
         if (
             run is None
@@ -650,11 +652,10 @@ class AgentRunRepository:
             or run.lease_expires_at is None
         ):
             return False
-        if _as_utc(run.lease_expires_at) <= _as_utc(current_time):
-            return False
-
         execution = await self.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id, for_update=True)
-        if execution is None:
+        # 行锁等待可能跨过到期时间，在取得两个锁后重新读时钟。
+        current_time = now or datetime.now(UTC)
+        if execution is None or _as_utc(run.lease_expires_at) <= _as_utc(current_time):
             return False
         if not await self.agent_run_execution_repo.renew_execution(
             execution.id,
@@ -743,7 +744,7 @@ class AgentRunRepository:
                 select(AgentRun.id).where(
                     ((AgentRun.run_type == "subagent") & AgentRun.created_by_run_id.in_(callers))
                     | AgentRun.turn_id.in_(branches),
-                    AgentRun.agent_status.not_in({"completed", "failed", "cancelled"}),
+                    AgentRun.agent_status.not_in({"completed", "failed", "cancelled", "yielded"}),
                 )
             )
             frontier = sorted(set(result.scalars().all()) - seen)
@@ -980,18 +981,19 @@ class AgentRunRepository:
         run = await self._lock_update(run_id)
         if run is None or run.worker_id != worker_id:
             return False
-        if str(run.agent_status) not in {"running", "cancel_requested"}:
+        if str(run.agent_status) not in AGENT_RUN_LEASED_STATUSES or run.lease_expires_at is None:
             return False
 
-        current_time = datetime.now(UTC)
         execution = await self.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id, for_update=True)
-        if execution is not None:
-            await self.agent_run_execution_repo.close_execution(
-                execution,
-                status="retry_released",
-                now=current_time,
-            )
-        if str(run.agent_status) == "running":
+        current_time = datetime.now(UTC)
+        if (
+            execution is None or execution.lease_expires_at is None
+            or _as_utc(execution.lease_expires_at) <= current_time
+            or _as_utc(run.lease_expires_at) <= current_time
+        ):
+            return False
+        await self.agent_run_execution_repo.close_execution(execution, status="retry_released", now=current_time)
+        if run.agent_status == "running":
             run.agent_status = "pending"
         run.worker_id = None
         run.heartbeat_at = None
@@ -1017,7 +1019,6 @@ class AgentRunRepository:
         if status not in AGENT_RUN_TERMINAL_STATUSES:
             raise ValueError(f"不支持的 Agent Run 终态：{status}")
 
-        current_time = datetime.now(UTC)
         run = await self._lock_update(run_id)
         if run is None:
             return RunTerminalResult(None, False)
@@ -1028,7 +1029,7 @@ class AgentRunRepository:
                 status="orphaned",
                 error="Run was already terminal while its execution was open",
                 error_type="OrphanedExecution",
-                now=current_time,
+                now=datetime.now(UTC),
             )
             return RunTerminalResult(run, False)
         if run.worker_id != worker_id:
@@ -1046,19 +1047,30 @@ class AgentRunRepository:
                 worker_id=worker_id,
                 for_update=True,
             )
+        current_time = datetime.now(UTC)
+        if worker_id is not None:
             if execution is not None:
-                if (
-                    execution.lease_expires_at is None
-                    or _as_utc(execution.lease_expires_at) <= _as_utc(current_time)
-                ):
+                if execution.lease_expires_at is None or _as_utc(execution.lease_expires_at) <= current_time:
                     return RunTerminalResult(run, False)
             else:
                 lease = getattr(run, "lease_expires_at", None)
-                if lease is not None and _as_utc(lease) <= _as_utc(current_time):
+                if lease is not None and _as_utc(lease) <= current_time:
                     return RunTerminalResult(run, False)
 
         if current_status == "cancel_requested":
             status, error, error_type = "cancelled", None, None
+        if status == "completed" and getattr(run, "turn_id", None):
+            output = await self.session.scalar(
+                select(Message.id).where(
+                    Message.id == run.output_message_id,
+                    Message.agent_run_id == run.id,
+                    Message.agent_session_id == run.agent_session_id,
+                    Message.role.in_(("ai", "assistant")),
+                    func.coalesce(Message.message_type, 'text').not_in(AUDIT_MESSAGE_TYPES),
+                )
+            )
+            if output is None:
+                raise ValueError("完成前必须绑定当前 Run 和会话的有效回答")
         if status == "interrupted" and error is not None:
             interrupt_payload = json.loads(error)
             if not isinstance(interrupt_payload, dict):
@@ -1098,7 +1110,7 @@ class AgentRunRepository:
         )
         cascaded_signal_run_ids: list[str] = []
         await self.turns.sync_run(run)
-        if status != "interrupted":
+        if status not in {"interrupted", "yielded"}:
             _, cascaded_signal_run_ids = await self.cascade_cancel_descendants(
                 [run_id],
                 now=current_time,

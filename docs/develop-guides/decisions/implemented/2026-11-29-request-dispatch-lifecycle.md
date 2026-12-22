@@ -23,9 +23,9 @@ Owner：请求与队列 Service/Repository、AgentRunRequest Schema、Worker 恢
   - 所有对话提交在 `AgentSession FOR UPDATE` 锁内检查活跃 Run、待回答中断与等待区队头，非空队列禁止新请求插队；
   - `reject` 在繁忙或队列非空时持久化 `AgentRunRequest(status='rejected')` 与输入 `Message(status='rejected')`（不绑定附件、不覆盖会话模型），返回 `rejected` 视图以保证同 `request_id` 幂等；
   - 出队转换在 `begin_nested()` 内执行并捕获单活唯一索引冲突；若冻结模型不可用，在同事务内将该请求与未绑定输入消息标为 `failed` 并记录 `error`，继续派发下一条可用队头。
-- **纯安全点 `steer` 与 `completed` 终态**：
+- **安全点 `steer` 与同轮接续**
   - 仅允许对 `running` 的 `chat` Run 提交或升级 `steer`（空闲、`paused`、`pending`、`cancel_requested`、`resume` 或已存在 `steer` 均返回 `409`，重复升级同一条幂等）；
-  - 移除单条空闲 `Run now` 与 Worker 120 秒宽限期硬打断，`SteerStopMiddleware` 通过 `abefore_model` 与无工具轮次的 `aafter_model` 在安全点退出；让位 Run 正常收敛为 `completed`；活跃 Run 运行中禁止取消已生效的 `steer`（返回 `409`），`paused` 或非运行态允许取消。
+  - `SteerStopMiddleware` 通过 `abefore_model` 与无工具轮次的 `aafter_model` 在安全点退出。结算时重新检查队头，成功接手后旧段进入 `yielded`，同一 Turn 继续执行。活跃 Run 运行中禁止取消已生效的 `steer`（返回 `409`）。详见[轮次结算](2026-12-21-turn-lifecycle.md)。
 - **队列五态投影、Request SSE 与 30 秒自愈**：
   - 实时派生 `idle` / `running` / `interrupted` / `paused` / `ready`：无活跃 Run 与中断且最新顶层 Run（`chat`/`resume`）为 `failed`/`cancelled`，且队头 `created_at <= latest_run.finished_at` 时进入 `paused`，阻止自动派发；
   - 新增 `GET /api/agent/threads/{thread_id}/requests`、`POST /api/agent/threads/{thread_id}/requests/continue`、`GET /api/agent/runs/requests/{request_id}` 与 `GET /api/agent/runs/requests/{request_id}/events`（按 `COUNT(*)` 推送排队位置及 `run_created` / `cancelled` / `rejected` / `failed`）；

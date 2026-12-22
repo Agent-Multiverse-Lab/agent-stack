@@ -289,14 +289,29 @@ async def set_run_terminal(
         signal_run_ids = list(terminal.cascaded_signal_run_ids)
 
         current_agent_status = str(terminal.run.agent_status) if terminal.run else None
-    turn_id = getattr(terminal.run, "turn_id", None)
-    if current_agent_status in {"completed", "failed", "cancelled"} and turn_id:
-        await wake_turn_waiters(str(turn_id))
-    # interrupted 也可能已经随 checkpoint 提交。重复通知按 Run 去重。
-    if current_agent_status in AGENT_RUN_TERMINAL_STATUSES:
-        await enqueue_sandbox_release(run_id)
-    await _publish_cascaded_cancel_signals(signal_run_ids)
+        turn_id = getattr(terminal.run, "turn_id", None)
+    await notify_run_terminal(run_id, current_agent_status, turn_id, signal_run_ids)
     return current_agent_status, terminal.changed
+
+
+async def notify_run_terminal(
+    run_id: str, status: str | None, turn_id: str | None, signal_run_ids: Sequence[str],
+    *, next_run_id: str | None = None,
+) -> None:
+    """只执行提交后的副作用。转向的后继已持久化，投递失败时由 pending 扫描补投。"""
+    if status in {"completed", "failed", "cancelled"} and turn_id:
+        await wake_turn_waiters(str(turn_id))
+    if status in AGENT_RUN_TERMINAL_STATUSES:
+        try:
+            await enqueue_sandbox_release(run_id)
+        except Exception:
+            logger.exception("沙箱释放通知失败，交给巡检 run_id=%s", run_id)
+    await _publish_cascaded_cancel_signals(signal_run_ids)
+    if next_run_id:
+        try:
+            await enqueue_agent_run(next_run_id)
+        except Exception:
+            logger.exception("转向后继投递失败，保留 pending run_id=%s", next_run_id)
 
 
 async def _check_run_stopped(run_id: str, worker_id: str):

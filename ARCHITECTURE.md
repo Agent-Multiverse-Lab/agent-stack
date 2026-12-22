@@ -14,10 +14,10 @@
 
 - **Agent 会话**通过 `agent_session_id` 关联消息和 Run。Thread 接口、历史链接和 LangGraph 检查点共用稳定的 `thread_id`。服务端按用户归属校验会话访问权限。
 - **Agent 协作**使用统一的工具、Skill 和 MCP 扩展。每个 Agent 都能发起协作。会话关系记录分支，调用方只能操作自己直接委派的轮次。详见 [Agent 扩展与跨会话协作](docs/develop-guides/decisions/implemented/2026-12-15-agent-extensions.md)。
-- **Turn** 在实际派发时创建，每个会话最多有一个开放轮次。人工恢复在原轮次中创建新 Run。等待协作结果时释放 Worker 租约，唤醒后在原 Run 下创建新 execution。
+- **Turn** 在派发首个输入时创建，每个会话最多有一个开放轮次。[TurnService](backend/agents/services/turn_service.py) 记录当前执行、最终结果和等待点。转向与人工恢复在同一轮创建新 Run。协作等待释放 Worker 租约，唤醒后重领原 Run 并创建新 execution。
 - **Skill** 的内容、授权和 Agent 关联保存在 PostgreSQL。Worker 为当前用户和角色准备只读 `/skill`，文件工具和命令沙箱使用同一份内容。详见 [Skill 安装、授权与 Agent 读取](docs/develop-guides/decisions/implemented/2026-12-14-agent-skills.md)。
 - **Agent 消息流**由 `BaseAgent` 原样交给会话服务。聊天和恢复共用[流解析模块](backend/agents/services/agent_stream.py)，会话服务负责持久化和中断处理。详见[事件解析边界](docs/develop-guides/decisions/implemented/2026-12-12-agent-stream-parsing.md)。
-- **Run**：长耗时执行由独立 ARQ Worker 异步消费；同一时刻一个 Run 仅由单一有效租约 Worker 执行，终态单向收敛（`completed` / `failed` / `cancelled` / `interrupted`）。队列与 `steer` / `reject` / Request SSE 边界见 [请求分发与等待队列生命周期](docs/develop-guides/decisions/implemented/2026-11-29-request-dispatch-lifecycle.md)。
+- **Run** 由 ARQ Worker 以独占租约执行。转向时旧段进入 `yielded`，普通完成要求有效回答与 `completed` 同时提交。失败、取消和提问分别进入 `failed`、`cancelled` 和 `interrupted`。详见[轮次结算](docs/develop-guides/decisions/implemented/2026-12-21-turn-lifecycle.md)与[请求队列](docs/develop-guides/decisions/implemented/2026-11-29-request-dispatch-lifecycle.md)。
 - **Model**：显式使用 `provider_id:model_id` 选型并校验可用性，**不做静默降级**；请求接收时冻结运行配置快照供 Run 消费，详见 [请求配置与模型标识边界](docs/develop-guides/decisions/implemented/2026-11-27-request-model-config.md)。 密钥优先使用明文，内置供应商可回退到固定部署配置，取值规则见[供应商密钥来源](docs/develop-guides/decisions/implemented/2026-12-01-provider-api-key-env.md)。
 - **知识任务与定时计划** 表结构和事务边界见[决策记录](docs/develop-guides/decisions/implemented/2026-12-12-task-service-schedules.md)。知识任务由独立进程领取和续租。Agent Worker 将到期计划提交到会话的请求队列。
 - **Knowledge** 按知识库锁定嵌入模型，首次建立集合时确定维度。向量、关键词与混合检索共用[检索配置与引用规则](docs/develop-guides/decisions/implemented/2026-12-21-knowledge-retrieval.md)。检索测试的临时选项只影响当前请求。PostgreSQL 记录导入回执、文档修订、分块和抽取证据、发布代次与评估数据。[工作台](docs/develop-guides/decisions/implemented/2026-12-21-knowledge-workbench.md)以服务端身份和显式共享范围授权。检索工具逐次核对会话选择与库归属。聊天附件与知识库文件分属独立边界。详见[知识文档的任务、发布与读取边界](docs/develop-guides/decisions/implemented/2026-12-14-knowledge-publication.md)。

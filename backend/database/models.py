@@ -142,12 +142,27 @@ class AgentTurn(Base):
         comment="所属会话ID",
     )
     status = Column(String(32), nullable=False, server_default="running", comment="整轮任务状态")
+    current_run_id = Column(String(64), nullable=True, comment="当前执行段")
+    result_run_id = Column(String(64), nullable=True, comment="产生最终回答的执行段")
+    waitpoint = Column(JSON(none_as_null=True), nullable=True, comment="当前等待点及其所属 Run")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
     finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
 
     __table_args__ = (
         # Run 的复合外键同时校验轮次和会话归属。
         UniqueConstraint("id", "agent_session_id", name="uq_agent_turn_id_session"),
+        ForeignKeyConstraint(
+            ["id", "current_run_id"], ["agent_run.turn_id", "agent_run.id"],
+            name="fk_agent_turn_current_run", use_alter=True, deferrable=True, initially="DEFERRED",
+        ).ddl_if(dialect="postgresql"),
+        ForeignKeyConstraint(
+            ["id", "result_run_id"], ["agent_run.turn_id", "agent_run.id"],
+            name="fk_agent_turn_result_run", use_alter=True, deferrable=True, initially="DEFERRED",
+        ).ddl_if(dialect="postgresql"),
+        CheckConstraint(
+            "result_run_id IS NULL OR (status = 'completed' AND current_run_id IS NOT NULL AND result_run_id = current_run_id)",
+            name="ck_agent_turn_result_current",
+        ),
         CheckConstraint(
             "(status IN ('running', 'waiting', 'cancel_requested') AND finished_at IS NULL) OR "
             "(status IN ('completed', 'failed', 'cancelled') AND finished_at IS NOT NULL)",
@@ -350,6 +365,7 @@ class AgentRun(Base):
             ["agent_turn.id", "agent_turn.agent_session_id"],
             name="fk_agent_run_turn",
         ),
+        UniqueConstraint("turn_id", "id", name="uq_agent_run_turn_id"),
         Index("ix_agent_run_turn_status", "turn_id", "agent_status"),
         Index(
             "ix_agent_run_agent_session_status",
@@ -383,7 +399,7 @@ class AgentRun(Base):
         index=True,
         comment="运行类型 chat, subagent, resume",
     )
-    agent_status = Column(String(32), nullable=False, default="pending", comment="运行状态 pending, running, cancel_requested, interrupted, completed, failed, cancelled")
+    agent_status = Column(String(32), nullable=False, default="pending", comment="运行状态 pending, running, cancel_requested, interrupted, yielded, completed, failed, cancelled")
 
     worker_id = Column(String(128), nullable=True, comment="当前执行Worker标识")
     heartbeat_at = Column(DateTime(timezone=True), nullable=True, comment="最近一次租约续期时间")
@@ -450,7 +466,7 @@ class AgentRunExecution(Base):
     )
     execution_no = Column(Integer, nullable=False, comment="Run内执行序号，从1递增")
     worker_id = Column(String(128), nullable=False, comment="执行Worker标识")
-    status = Column(String(32), nullable=False, comment="执行状态 running/completed/failed/cancelled/interrupted/suspended/retry_released/lease_expired/orphaned")
+    status = Column(String(32), nullable=False, comment="执行状态 running/completed/failed/cancelled/interrupted/yielded/suspended/retry_released/lease_expired/orphaned")
     started_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), comment="开始时间"
     )

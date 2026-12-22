@@ -189,7 +189,8 @@ export interface AgentRunMessagesEvent extends AgentRunStreamEvent {
 
 export interface AgentRunEndEvent extends AgentRunStreamEvent {
   type: "end"
-  status: "completed" | "failed" | "cancelled" | "interrupted"
+  status: "completed" | "failed" | "cancelled" | "interrupted" | "yielded"
+  next_run_id?: string | null
   error?: string
 }
 

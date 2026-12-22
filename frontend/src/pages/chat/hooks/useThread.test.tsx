@@ -69,6 +69,22 @@ const toolEvent = (event: string, fields: Record<string, unknown> = {}, threadId
     } },
   })
 
+it("replaces partial text with a database snapshot exactly once", () => {
+  const { result } = renderHook(() => useThread())
+  const messages = (delta: Record<string, unknown>) => streamEvent("messages", {
+    items: [{ stream_event: [{ message_id: "assistant-1", ...delta }] }],
+  })
+  const snapshot = messages({ type: "message_snapshot", content: "Hello world" })
+  act(() => {
+    result.current.applyRunMessageEvent(messages({ type: "message_delta", content_delta: "Hello" }), "run-1")
+    result.current.applyRunMessageEvent(snapshot, "run-1")
+    result.current.applyRunMessageEvent(snapshot, "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { content: "Hello world" },
+  ])
+})
+
 it("merges streamed text and assigns distinct optimistic message ids", () => {
   const { result } = renderHook(() => useThread())
   const event: AgentRunStreamEvent = {

@@ -316,7 +316,7 @@ export function useThread() {
   }
 
   const appendAiText = useCallback(
-    (chunks: StreamTextChunk[]) => {
+    (chunks: StreamTextChunk[], replace = false) => {
       if (!chunks.length) return;
       updateMessages((previous) => {
         const messages = [...previous];
@@ -358,7 +358,7 @@ export function useThread() {
               ...message.payload,
               event: {
                 ...currentEvent,
-                content: content + chunk.content,
+                content: replace ? chunk.content : content + chunk.content,
               },
             },
           };
@@ -545,6 +545,14 @@ export function useThread() {
           typeof delta.thread_id === "string"
             ? delta.thread_id
             : event.thread_id;
+        if (delta.type === "message_snapshot" && typeof delta.message_id === "string" &&
+            typeof delta.content === "string") {
+          streamSmoother.flushRun(runId);
+          appendAiText([{
+            messageId: delta.message_id, content: delta.content, threadId, runId, createdAt: event.created_at,
+          }], true);
+          continue;
+        }
         const toolChunk = toAIMessageChunk(delta);
         if (toolChunk) {
           const identity = resolveToolCallIdentity(event, threadId, toolChunk);

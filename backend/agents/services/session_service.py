@@ -3,7 +3,7 @@ import base64
 import binascii
 import json
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
@@ -23,6 +23,7 @@ from backend.agents.repositories import AgentRepository, AgentRunRepository, Age
 from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
 from backend.agents.services.input_message_service import AgentInputMsg
 from backend.agents.services.request_queue_service import get_thread_queue_state
+from backend.agents.services.turn_service import TurnService, TurnSettlement
 from backend.database import (
     Agent,
     AgentRun,
@@ -653,12 +654,11 @@ async def _build_agent_runtime(
     return current_thread, agent_record, agent_class(), context
 
 
-def _reslove_interrupt_state(interrupt_chunk):
-    interrupt_payload = json.loads(interrupt_chunk)["pending_interrupt"]
-    return (
-        str(interrupt_payload.get("name") or "interrupted"),
-        json.dumps(interrupt_payload, ensure_ascii=False),
-    )
+def _reslove_interrupt_state(interrupt_chunk: bytes) -> dict:
+    payload = json.loads(interrupt_chunk)["pending_interrupt"]
+    if not isinstance(payload, dict):
+        raise ValueError("等待点载荷必须是对象")
+    return payload
 
 
 async def save_partial_message(
@@ -915,53 +915,39 @@ async def save_message_from_langgraph_state(
     checkpoint: StateSnapshot,
     db: AsyncSession,
     interrupt_chunks: list[bytes] | None = None,
-) -> str | None:
-    """按本次执行的 checkpoint 持久化消息和中断。"""
+    partial_only: bool = False,
+) -> TurnSettlement | None:
+    """转换图消息。中途快照只保留已有内容，最终 checkpoint 交给 TurnService 结算。"""
+    async def persist_messages() -> Message | None:
+        output = None
+        for message in checkpoint.values.get("messages", []):
+            if message.type == "ai":
+                saved = await save_ai_message(
+                    db=db, thread_id=thread_id, user_id=context.uid, agent_run_id=run_id, message=message,
+                )
+                # 完整 checkpoint 也包含历史消息，恢复时不能把父段回答当成本段输出。
+                if saved is not None and str(saved.agent_run_id) == run_id:
+                    output = saved
+            elif message.type == "tool":
+                await save_tool_message(db=db, message=message)
+        return output
 
-    agent_run_repo = AgentRunRepository(db)
-    await agent_run_repo.lock_for_output_update(run_id, worker_id=worker_id)
+    if partial_only:
+        runs = AgentRunRepository(db)
+        await runs.lock_for_output_update(run_id, worker_id=worker_id)
+        output = await persist_messages()
+        if output is not None:
+            await runs.set_output_message(run_id=run_id, output_message_id=int(output.id), worker_id=worker_id)
+        await db.commit()
+        return None
 
-    saved_ai_message: Message | None = None
-    for message in checkpoint.values.get("messages", []):
-        if message.type == "ai":
-            current_ai_message = await save_ai_message(
-                db=db,
-                thread_id=thread_id,
-                user_id=context.uid,
-                agent_run_id=run_id,
-                message=message,
-            )
-            # FIXEME: Resume 重读的父 Run AI Message 不能成为新 Run 的 output。
-            if (
-                current_ai_message is not None
-                and str(current_ai_message.agent_run_id) == run_id
-            ):
-                saved_ai_message = current_ai_message
-        elif message.type == "tool":
-            await save_tool_message(db=db, message=message)
-
-    if saved_ai_message is not None:
-        await agent_run_repo.set_output_message(
-            run_id=run_id,
-            output_message_id=int(saved_ai_message.id),
-            worker_id=worker_id,
-        )
-
-    interrupt_message = None
-    interrupt_type = None
-    for interrupt_chunk in interrupt_chunks or []:
-        interrupt_type, interrupt_message = _reslove_interrupt_state(interrupt_chunk)
-    if interrupt_message is not None:
-        await agent_run_repo.set_agent_terminal(
-            run_id,
-            status="interrupted",
-            error=interrupt_message,
-            error_type=interrupt_type,
-            worker_id=worker_id,
-        )
-
-    await db.commit()
-    return None
+    if interrupt_chunks and len(interrupt_chunks) > 1:
+        raise ValueError("存在多个独立人工等待点，无法安全恢复")
+    return await TurnService(db).settle_checkpoint(
+        thread_id=thread_id, uid=str(context.uid), run_id=run_id, worker_id=worker_id,
+        persist_messages=persist_messages,
+        interrupt=_reslove_interrupt_state(interrupt_chunks[0]) if interrupt_chunks else None,
+    )
 
 
 def _build_ask_human_interrupt(
@@ -1043,18 +1029,19 @@ def build_agent_interrupt_message(
     return {"status": "ask_human", **ask_human.to_dict()}
 
 
+def _pending_interrupts(checkpoint) -> list:
+    return [
+        event for task in getattr(checkpoint, "tasks", ()) or ()
+        if getattr(task, "result", None) is None
+        for event in getattr(task, "interrupts", ()) or ()
+    ]
+
+
 def _reslove_agent_interrupt(agent_state) -> Any | None:
-    # lc-v3 消息写一下，tasks和interrupts下都有消息拿，直接从tasks拿，形如
-    # tasks=(PregelTask 这种，先处理单个task的情况，后续有多个task再处理
-    if hasattr(agent_state, "tasks") and agent_state.tasks:
-        for task in agent_state.tasks:
-            if hasattr(task, "interrupts") and task.interrupts:
-                return task.interrupts[0]
-    else:
-        return None
+    events = _pending_interrupts(agent_state)
+    return events[0] if events else None
 
 
-# FIXEME: interrupt 只从 checkpoint StateSnapshot.interrupts 判断。
 async def check_agent_interrupt_handler(
     *,
     checkpoint: StateSnapshot,
@@ -1062,17 +1049,19 @@ async def check_agent_interrupt_handler(
     chunk_iterator,
     context,
 ) -> AsyncIterator[bytes]:
+    events = _pending_interrupts(checkpoint)
     waits = []
-    for task in getattr(checkpoint, "tasks", ()) or ():
-        for event in getattr(task, "interrupts", ()) or ():
-            value = getattr(event, "value", None)
-            if isinstance(value, dict) and value.get("name") == "wait_for_turns":
-                waits.append({
-                    "id": event.id,
-                    "tool_call_id": value.get("tool_call_id"),
-                    "turn_ids": value["turn_ids"],
-                    "mode": value["mode"],
-                })
+    for event in events:
+        value = getattr(event, "value", None)
+        if isinstance(value, dict) and value.get("name") == "wait_for_turns":
+            waits.append({
+                "id": event.id,
+                "tool_call_id": value.get("tool_call_id"),
+                "turn_ids": value["turn_ids"],
+                "mode": value["mode"],
+            })
+    if len(events) > 1 and len(waits) != len(events):
+        raise ValueError("只有协作等待支持多个并行中断")
     if waits:
         runtime_metadata["waiting_for_turns"] = True
         yield chunk_iterator(status="waiting_for_turns", groups=waits)
@@ -1083,6 +1072,8 @@ async def check_agent_interrupt_handler(
             thread_id=context.thread_id,
             run_id=context.run_id,
         )
+        if interrupt_id := getattr(interrupt_value, "id", None):
+            pending_interrupt["interrupt_id"] = str(interrupt_id)
         status = pending_interrupt.pop("status")
         runtime_metadata["interrupt"] = pending_interrupt
         yield chunk_iterator(
@@ -1183,7 +1174,7 @@ async def _save_partial_stream_checkpoint(
             return
     await save_message_from_langgraph_state(
         thread_id=context.thread_id, run_id=context.run_id, worker_id=worker_id,
-        context=context, checkpoint=checkpoint, db=db,
+        context=context, checkpoint=checkpoint, db=db, partial_only=True,
     )
 
 
@@ -1217,6 +1208,39 @@ def _encode_stream_event(
     return json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n"
 
 
+async def _finish_checkpoint(
+    *, db, checkpoint, thread_id, context, runtime_metadata, make_event,
+    on_settled: Callable[[TurnSettlement], None] | None,
+) -> AsyncIterator[bytes]:
+    chunks = [
+        chunk async for chunk in check_agent_interrupt_handler(
+            checkpoint=checkpoint, runtime_metadata=runtime_metadata, chunk_iterator=make_event, context=context,
+        )
+    ]
+    if runtime_metadata.pop("waiting_for_turns", False):
+        for chunk in chunks:
+            yield chunk
+        return
+    try:
+        async with _scoped_session(db) as session:
+            receipt = await save_message_from_langgraph_state(
+                thread_id=thread_id, run_id=runtime_metadata["run_id"], worker_id=runtime_metadata["worker_id"],
+                context=context, checkpoint=checkpoint, db=session, interrupt_chunks=chunks,
+            )
+    except Exception:
+        logger.exception("最终输出与执行段结算失败")
+        yield make_event(status="error", error="最终输出持久化或绑定失败", error_type="output_persistence_error")
+        return
+
+    if on_settled is not None and receipt is not None:
+        on_settled(receipt)
+    if chunks:
+        for chunk in chunks:
+            yield chunk
+    else:
+        yield make_event(status="finished", stop_reason=None, runtime_metadata=runtime_metadata)
+
+
 async def stream_agent_response(
     *,
     agent_slug: str,
@@ -1225,6 +1249,7 @@ async def stream_agent_response(
     thread_input_message: AgentInputMsg,
     current_user: AuthenticatedUser,
     db: AsyncSession | None = None,
+    on_settled: Callable[[TurnSettlement], None] | None = None,
 ) -> AsyncIterator[Any]:
     """合并 SQL 配置与 Worker 的运行身份，使用一次性 Context 快照启动 Agent。
 
@@ -1310,51 +1335,11 @@ async def stream_agent_response(
         ):
             yield make_event(**chunk)
 
-        checkpoint = result.final_checkpoint()
-        interrupt_chunks: list[bytes] = []
-        async for interrupt_chunk in check_agent_interrupt_handler(
-            checkpoint=checkpoint,
-            runtime_metadata=runtime_metadata,
-            chunk_iterator=make_event,
-            context=agent_context,
+        async for event in _finish_checkpoint(
+            db=db, checkpoint=result.final_checkpoint(), thread_id=thread_id, context=agent_context,
+            runtime_metadata=runtime_metadata, make_event=make_event, on_settled=on_settled,
         ):
-            interrupt_chunks.append(interrupt_chunk)
-
-        if runtime_metadata.pop("waiting_for_turns", False):
-            for chunk in interrupt_chunks:
-                yield chunk
-            return
-        # finish之前先save所有的的信息
-        try:
-            async with _scoped_session(db) as session:
-                stop_reason = await save_message_from_langgraph_state(
-                    thread_id=thread_id,
-                    run_id=runtime_metadata.get("run_id"),
-                    worker_id=runtime_metadata["worker_id"],
-                    context=agent_context,
-                    checkpoint=checkpoint,
-                    db=session,
-                    interrupt_chunks=interrupt_chunks,
-                )
-        except Exception as e:
-            logger.exception(f"Error saving messages from LangGraph state: {e}")
-            yield make_event(
-                status="error",
-                error="最终输出持久化或绑定失败",
-                error_type="output_persistence_error",
-            )
-            return
-
-        if interrupt_chunks:
-            for interrupt_chunk in interrupt_chunks:
-                yield interrupt_chunk
-            return
-
-        yield make_event(
-            status="finished",
-            stop_reason=stop_reason,
-            runtime_metadata=runtime_metadata,
-        )
+            yield event
     except asyncio.CancelledError:
         # 取消由 Worker 收敛终态，这里先把已经流出的部分输出落库。
         logger.warning("Agent stream 已取消：保存部分输出")
@@ -1420,6 +1405,7 @@ async def resume_agent_response(
     runtime_metadata: dict,
     current_user: AuthenticatedUser,
     db: AsyncSession | None = None,
+    on_settled: Callable[[TurnSettlement], None] | None = None,
 ) -> AsyncIterator[bytes]:
     runtime_metadata = dict(runtime_metadata or {})
     run_id = runtime_metadata.get("run_id")
@@ -1455,8 +1441,17 @@ async def resume_agent_response(
         runtime_metadata.update({"thread_id": thread_id, "uid": current_user.uid})
         graph = await agent_instance.get_agent(agent_context)
         checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
-        if _reslove_agent_interrupt(checkpoint) is None:
+        pending = _reslove_agent_interrupt(checkpoint)
+        if pending is None:
             raise ValueError("当前 checkpoint 没有待恢复中断")
+        expected_id = runtime_metadata.get("waitpoint_id")
+        if expected_id and (len(_pending_interrupts(checkpoint)) != 1 or getattr(pending, "id", None) != expected_id):
+            graph = None  # 等待点不匹配，不能把旧图消息持久化到本段。
+            raise ValueError("当前 checkpoint 的人工等待点已变化")
+        wait = runtime_metadata.get("turn_wait")
+        if wait and {item["id"] for item in wait["groups"]} != {event.id for event in _pending_interrupts(checkpoint)}:
+            graph = None
+            raise ValueError("当前 checkpoint 的协作等待点已变化")
         langfuse_config = with_langfuse_config(
             user_id=str(current_user.uid),
             thread_id=thread_id,
@@ -1486,49 +1481,11 @@ async def resume_agent_response(
         ):
             yield make_event(**chunk)
 
-        checkpoint = result.final_checkpoint()
-        interrupt_chunks = [
-            chunk
-            async for chunk in check_agent_interrupt_handler(
-                checkpoint=checkpoint,
-                runtime_metadata=runtime_metadata,
-                chunk_iterator=make_event,
-                context=agent_context,
-            )
-        ]
-        if runtime_metadata.pop("waiting_for_turns", False):
-            for chunk in interrupt_chunks:
-                yield chunk
-            return
-        try:
-            async with _scoped_session(db) as session:
-                stop_reason = await save_message_from_langgraph_state(
-                    thread_id=thread_id,
-                    run_id=run_id,
-                    worker_id=runtime_metadata["worker_id"],
-                    context=agent_context,
-                    checkpoint=checkpoint,
-                    db=session,
-                    interrupt_chunks=interrupt_chunks,
-                )
-        except Exception as e:
-            logger.exception(f"Error saving messages from LangGraph state: {e}")
-            yield make_event(
-                status="error",
-                error="最终输出持久化或绑定失败",
-                error_type="output_persistence_error",
-            )
-            return
-        if interrupt_chunks:
-            for interrupt_chunk in interrupt_chunks:
-                yield interrupt_chunk
-            return
-
-        yield make_event(
-            status="finished",
-            stop_reason=stop_reason,
-            runtime_metadata=runtime_metadata,
-        )
+        async for event in _finish_checkpoint(
+            db=db, checkpoint=result.final_checkpoint(), thread_id=thread_id, context=agent_context,
+            runtime_metadata=runtime_metadata, make_event=make_event, on_settled=on_settled,
+        ):
+            yield event
     except asyncio.CancelledError:
         logger.warning("Agent Resume stream 已取消：保存部分输出")
         async with postgres_manager.get_async_session_context() as new_db:

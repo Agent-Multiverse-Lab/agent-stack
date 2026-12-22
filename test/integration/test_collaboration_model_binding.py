@@ -104,7 +104,11 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "未结束"):
             await self.service.submit(**kwargs)
         runs = AgentRunRepository(self.session)
-        await runs.set_running(first["run_id"], worker_id="owner")
+        run = await runs.set_running(first["run_id"], worker_id="owner")
+        output = Message(agent_session_id=run.agent_session_id, agent_run_id=run.id, role="assistant", content="done")
+        self.db.add(output)
+        self.db.flush()
+        await runs.set_output_message(run_id=run.id, worker_id="owner", output_message_id=output.id)
         await runs.set_agent_terminal(first["run_id"], status="completed", worker_id="owner")
         second = await self.service.submit(**kwargs)
         self.assertEqual(first["thread_id"], second["thread_id"])

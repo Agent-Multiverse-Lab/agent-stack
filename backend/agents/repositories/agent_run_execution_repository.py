@@ -100,13 +100,13 @@ class AgentRunExecutionRepository:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds 必须大于 0")
 
-        current_time = now or datetime.now(UTC)
         result = await self.session.execute(
             select(AgentRunExecution)
             .where(AgentRunExecution.id == execution_id)
             .with_for_update()
         )
         execution = result.scalar_one_or_none()
+        current_time = now or datetime.now(UTC)
         if (
             execution is None
             or execution.finished_at is not None

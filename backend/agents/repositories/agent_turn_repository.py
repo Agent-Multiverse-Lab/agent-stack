@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -49,13 +49,24 @@ class AgentTurnRepository:
         turn = await self.lock_turn(str(run.turn_id))
         if turn is None or turn.finished_at is not None:
             return
+        if turn.current_run_id is not None and turn.current_run_id != run.id:
+            raise ValueError("非当前 Run 不能修改 Turn")
+        turn.current_run_id = run.id
         status = str(run.agent_status)
         if status == "interrupted":
+            interrupt = (run.run_metadata or {}).get("interrupt") or {}
             turn.status = "waiting"
-        elif status == "cancel_requested":
+            turn.waitpoint = {"run_id": run.id, "kind": "human", "id": interrupt.get("interrupt_id")}
+        elif status == "pending" and (wait := get_turn_wait(run)):
+            turn.status = "waiting"
+            turn.waitpoint = {"run_id": run.id, "kind": "cooperation", "id": wait["token"]}
+        elif status in {"running", "cancel_requested"}:
             turn.status = status
+            turn.waitpoint = None
         elif status in TURN_TERMINAL:
             turn.status = status
+            turn.waitpoint = None
+            turn.result_run_id = run.id if status == "completed" else None
             turn.finished_at = run.finished_at or datetime.now(UTC)
 
     async def get_child(self, caller: AgentRun, thread_id: str) -> AgentSession | None:
@@ -99,8 +110,8 @@ class AgentTurnRepository:
                 origin.uid == caller.uid,
                 origin.run_type == "subagent",
                 AgentRun.uid == caller.uid,
+                AgentRun.id == func.coalesce(AgentTurn.result_run_id, AgentTurn.current_run_id),
             )
-            .order_by(AgentRun.created_at.desc(), (AgentRun.run_type == "resume").desc(), AgentRun.id.desc())
             .limit(1)
             .execution_options(populate_existing=True)
         )

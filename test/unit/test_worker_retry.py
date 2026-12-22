@@ -51,6 +51,7 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             return status, True
 
         self.namespace = {
+            "TurnSettlement": object,
             "get_turn_wait": get_turn_wait,
             "run_owner": ContextVar("test_run_owner", default=""),
             "func": lambda task, **kwargs: task,

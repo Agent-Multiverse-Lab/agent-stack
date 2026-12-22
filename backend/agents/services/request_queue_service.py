@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -264,28 +263,10 @@ async def dispatch_request_to_run(
     run_id: str | None = None,
 ) -> AgentRun | None:
     """在 savepoint 内将 AgentRunRequest 落库转换为 AgentRun，冲突时保留 queued。"""
-    was_queued = str(request.status) == "queued"
-    target_run_id = run_id or str(uuid.uuid4())
-    now = datetime.now(UTC)
     try:
         async with db.begin_nested():
-            run = await TurnService(db).start_turn(
-                agent_session,
-                run_id=target_run_id,
-                agent_slug=str(request.agent_id),
-                request_id=str(request.request_id),
-                trigger_message_id=int(request.trigger_message_id),
-                run_metadata=run_metadata,
-            )
-            agent_sessions = AgentSessionRepository(db)
-            if was_queued:
-                await agent_sessions.promote_queued_input_message(
-                    int(request.trigger_message_id), str(run.id)
-                )
-            else:
-                await agent_sessions.bind_input_message_to_run(run)
-            await AgentRunRequestQueueRepository(db).mark_dispatched(
-                str(request.request_id), run_id=str(run.id), now=now
+            return await TurnService(db).dispatch_request(
+                agent_session, request, run_metadata=run_metadata, run_id=run_id,
             )
     except IntegrityError as exc:
         if not _is_active_run_unique_conflict(exc):
@@ -296,12 +277,6 @@ async def dispatch_request_to_run(
             request.thread_id,
         )
         return None
-
-    request.status = "dispatched"
-    request.dispatched_run_id = str(run.id)
-    request.dispatched_at = now
-    request.updated_at = now
-    return run
 
 
 async def dispatch_head_in_transaction(

@@ -2,6 +2,7 @@
 
 import unittest
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -116,6 +117,29 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
             lease_seconds=30,
             now=now + timedelta(seconds=31),
         ))
+
+    async def test_owner_expires_while_blocked_on_row_lock(self):
+        start = datetime.now(UTC)
+        await self.repository.set_running("run-1", worker_id="owner", lease_seconds=10, now=start)
+        self.db.commit()
+        original = self.repository._lock_update
+
+        async def acquire_after_expiry(run_id):
+            run = await original(run_id)
+            clock.now.return_value = start + timedelta(seconds=11)
+            return run
+
+        with (
+            patch("backend.agents.repositories.agent_run_repository.datetime") as clock,
+            patch.object(self.repository, "_lock_update", side_effect=acquire_after_expiry),
+        ):
+            clock.now.return_value = start + timedelta(seconds=9)
+            self.assertFalse(await self.repository.renew_lease("run-1", worker_id="owner"))
+            clock.now.return_value = start + timedelta(seconds=9)
+            result = await self.repository.set_agent_terminal("run-1", worker_id="owner", status="failed")
+            self.assertFalse(result.changed)
+            self.assertFalse(await self.repository.release_for_retry("run-1", worker_id="owner"))
+        self.assertEqual(self._reload().agent_status, "running")
 
     async def test_reconcile_fails_expired_runs_and_cancels_cancel_requested(self):
         now = datetime.now(UTC)
