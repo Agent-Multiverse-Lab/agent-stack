@@ -36,7 +36,7 @@ ResolvedAddresses = list[ipaddress.IPv4Address | ipaddress.IPv6Address]
 
 async def fetch_url_content(url: str, max_size: int = MAX_DOWNLOAD_SIZE) -> tuple[bytes, str]:
     """抓取 URL 内容，校验白名单、Content-Type 和大小上限，返回 (内容, 最终 URL)。"""
-    whitelist = [v for v in os.getenv("YUXI_URL_WHITELIST", "").split(",") if v.strip()]
+    whitelist = [v for v in os.getenv("KNOWLEDGE_URL_WHITELIST", "").split(",") if v.strip()]
     if not whitelist:
         raise ValueError("URL 导入未启用，请联系管理员配置域名白名单")
 

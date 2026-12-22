@@ -1,4 +1,4 @@
-"""Yuxi v0.8.0 抽取结果规范化与长度限制。"""
+"""图谱抽取结果规范化与长度限制。"""
 
 from collections.abc import Callable
 from typing import Any

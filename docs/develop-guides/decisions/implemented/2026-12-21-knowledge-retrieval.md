@@ -12,7 +12,7 @@ Owner：Knowledge、Task Worker、Web
 
 ## 决策
 
-沿用[发布与读取边界](2026-12-14-knowledge-publication.md)，配置更新规则由本文修订。设计参考 [Yuxi 的统一检索与阅读](https://github.com/xerrors/Yuxi/blob/5a8faa855ff0f09f78a47afaf730549914742da8/docs/develop-guides/decisions/implemented/2026-11-13-knowledge-query-and-source-reading.md)和[文本检索](https://github.com/xerrors/Yuxi/blob/5a8faa855ff0f09f78a47afaf730549914742da8/docs/develop-guides/decisions/implemented/2026-10-02-milvus-3-text-retrieval.md)。保留 agent-stack 的个人库、React 工作区、Milvus 2.6 和现有发布指针。
+沿用[发布与读取边界](2026-12-14-knowledge-publication.md)，配置更新规则由本文修订。保留个人库、React 工作区、Milvus 2.6 和现有发布指针。
 
 - Web 建库从启用目录选择嵌入模型。服务端校验后在库设置内锁定模型，首次入库确定维度。兼容未提交模型的老客户端，沿用首次索引时绑定的规则。
 - [配置服务](../../../../backend/service/knowledge_workspace_service.py)在库行锁内按提交字段合并 JSON，保存配置修订和创建时的模型约束。新客户端带上次读到的配置修订，过期返回 409。旧客户端缺省字段保留，显式提交的字段仍按后写优先处理。

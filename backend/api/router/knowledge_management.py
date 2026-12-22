@@ -108,7 +108,7 @@ async def remove(scope: Manage, db: Database):
 
 @router.get(KB + "/export", status_code=501)
 async def export_status(scope: Read):
-    """正式版保留的未开放操作。保持与 v0.8.0 一致的权限检查和 HTTP 状态。"""
+    """校验导出权限，导出功能尚未开放时返回 HTTP 501。"""
     raise HTTPException(501, "知识库导出暂不支持")
 
 

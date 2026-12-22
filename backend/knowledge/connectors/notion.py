@@ -134,7 +134,7 @@ class _NotionClient:
             "Authorization": f"Bearer {self.token}",
             "Notion-Version": self.notion_version,
             "Content-Type": "application/json",
-            "User-Agent": "yuxi-notion-kb/1.0",
+            "User-Agent": "agent-stack-notion-kb/1.0",
         }
         url = f"{NOTION_API_BASE}{path}"
 

@@ -1,4 +1,4 @@
-"""Milvus 查询参数元数据，沿用 Yuxi v0.8.0 的名称与选项。"""
+"""Milvus 查询参数的名称、选项与默认值。"""
 
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
