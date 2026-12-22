@@ -11,10 +11,13 @@ const mocks = vi.hoisted(() => ({
   consumeStream: vi.fn(),
   cancelRun: vi.fn(),
   resumeRun: vi.fn(),
+  resumeTurn: vi.fn(),
+  cancelTurn: vi.fn(),
   cancelQueued: vi.fn(),
   steerQueued: vi.fn(),
   continueQueue: vi.fn(),
 }));
+vi.mock("@/api/turn", () => ({ resumeTurn: mocks.resumeTurn, cancelTurn: mocks.cancelTurn }));
 vi.mock("@/api/agent-run", () => ({
   IDLE_QUEUE_STATE: {
     status: "idle",
@@ -179,6 +182,67 @@ const detail: ThreadDetailResponse = {
   next_before_message_id: null,
 };
 
+it("restores the explicit Turn even if the active projection and message page are stale", () => {
+  const { result } = renderHook(() => useAgentRun());
+  const current = {
+    ...detail.active_run!, run_id: "result", turn_id: "turn", status: "completed",
+    started_at: "2026-10-18T00:01:00Z",
+  };
+  act(() => {
+    const active = result.current.restoreRunFromThread({
+      ...detail,
+      thread: {
+        ...detail.thread,
+        current_turn: {
+          id: "turn", status: "completed", created_at: start, started_at: start,
+          completed_at: "2026-10-18T00:02:00Z", current_run_id: "result", current_run: current,
+          result_run_id: "result", waitpoint: null, cancellation_pending: false,
+        },
+      },
+    });
+    expect(active).toBeNull();
+  });
+  expect(result.current.state).toMatchObject({
+    runId: "result", runStatus: "completed", startedAt: Date.parse(start), streamUrl: null,
+  });
+});
+
+it("targets a specific waitpoint and keeps the Turn start across resume and cancellation", async () => {
+  const { result } = renderHook(() => useAgentRun());
+  const target = { threadId: "thread", turnId: "turn" };
+  act(() => result.current.restoreRunFromThread({
+    ...detail,
+    active_run: null,
+    thread: {
+      ...detail.thread,
+      current_turn: {
+        id: "turn", status: "requires_action", created_at: start, started_at: start,
+        current_run_id: "old-run", completed_at: null, result_run_id: null,
+        current_run: { ...detail.active_run!, turn_id: "turn", status: "interrupted" },
+        waitpoint: { id: "ask", run_id: "old-run", kind: "human" }, cancellation_pending: false,
+      },
+    },
+    pending_interaction: { name: "ask_user", created_by_run_id: "old-run", questions: [] },
+  }));
+  mocks.resumeTurn.mockResolvedValue({
+    run_id: "new", turn_id: "turn", thread_id: "thread", status: "pending", run_type: "resume",
+  });
+  mocks.cancelTurn.mockResolvedValue({ status: "cancel_requested" });
+  const answers = { q: "yes" };
+  await act(async () => {
+    await result.current.resumeRun("old-run", {
+      thread_id: "thread", request_id: "request", answers,
+    });
+    await result.current.cancelCurrentRun();
+  });
+  expect(mocks.resumeTurn).toHaveBeenCalledWith(target, {
+    expected_run_id: "old-run", waitpoint_id: "ask", request_id: "request", answers,
+  });
+  expect(mocks.cancelTurn).toHaveBeenCalledWith(target, "new");
+  expect(result.current.state.startedAt).toBe(Date.parse(start));
+  expect(mocks.resumeRun).not.toHaveBeenCalled();
+});
+
 it.each(["create", "resume"])(
   "clears the old Run's start when a new %s Run is accepted",
   async (kind) => {
@@ -202,13 +266,7 @@ it.each(["create", "resume"])(
         });
       } else {
         await result.current.resumeRun("old-run", {
-          agent_id: "LeaderAgent",
-          thread_id: "thread",
-          request_metadata: {
-            type: "resume",
-            request_id: "request",
-            resume: { answers: { question: "answer" } },
-          },
+          thread_id: "thread", request_id: "request", answers: { question: "answer" },
         });
       }
     });
@@ -249,7 +307,7 @@ it.each(["enqueue", "steer"] as const)("keeps the active stream when a busy %s r
   });
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");
-  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "LeaderAgent", "thread", [], undefined, policy);
+  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "thread", [], undefined, policy);
 });
 
 it("restores, updates, steers, continues paused queue, and evaluates isSteerable", async () => {
@@ -279,7 +337,7 @@ it("restores, updates, steers, continues paused queue, and evaluates isSteerable
     request_id: "req-1", queue_position: 1, steering_run_id: "old-run", stream_url: null,
   });
   await act(async () => {
-    await result.current.steerQueuedRequest("req-1");
+    await result.current.steerQueuedRequest("thread", "req-1");
   });
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");

@@ -26,7 +26,7 @@ export const listAgents = (signal?: AbortSignal) =>
  */
 export const getAgentContext = (agentId: string, signal?: AbortSignal) =>
   apiClient.apiGet<AgentContext>(
-    `/api/agent/${encodeURIComponent(agentId)}/context`,
+    `/api/agent/${encodeURIComponent(agentId)}`,
     {
       requiresAuth: true,
       signal,
@@ -46,7 +46,7 @@ export const updateAgent = async (
   const response = await apiClient.apiFetch(
     `/api/agent/${encodeURIComponent(agentId)}`,
     {
-      method: "PATCH",
+      method: "PUT",
       requiresAuth: true,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),

@@ -28,7 +28,7 @@ export const uploadChatAttachments = (files: File[]) => {
   const body = new FormData()
   files.forEach((file) => body.append("files", file, file.name))
   return apiClient.apiPost<UploadedAttachmentResponse[], FormData>(
-    "/api/chat/attachment/upload",
+    "/api/v1/agents/files",
     body,
     { requiresAuth: true }
   )

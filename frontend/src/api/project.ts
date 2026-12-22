@@ -32,7 +32,7 @@ export const createProject = (name: string) =>
  */
 export const updateProject = async (projectId: string, fields: { name?: string; pinned?: boolean }): Promise<ProjectResponse> => {
   const response = await apiClient.apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, {
-    method: "PATCH", requiresAuth: true,
+    method: "PUT", requiresAuth: true,
     headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields),
   })
   return response.json()

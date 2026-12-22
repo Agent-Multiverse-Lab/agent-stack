@@ -1,4 +1,5 @@
 import { apiClient } from "@/api/client"
+import { sendSessionEvent, sessionPath } from "@/api/agent-session"
 import i18n from "@/i18n"
 
 export interface ThreadRunMetadataResponse {
@@ -42,19 +43,10 @@ export const IDLE_QUEUE_STATE: QueueStateResponse = Object.freeze({
   can_continue: false,
 })
 
-export interface AgentRunCreateRequest {
-  dispatch_policy?: DispatchPolicy
-  query?: string | null
-  agent_id: string
+export interface ResumeAnswer {
   thread_id: string
-  model_spec?: string | null
-  request_metadata: {
-    type: "chat" | "resume"
-    request_id?: string
-    attachment_file_ids?: string[]
-    resume?: { answers: Record<string, string> }
-  }
-  image_content?: string | null
+  request_id: string
+  answers: Record<string, string>
 }
 
 export interface AgentRunCreateResponse {
@@ -194,60 +186,41 @@ export interface AgentRunEndEvent extends AgentRunStreamEvent {
   error?: string
 }
 
-/**
- * 提交普通对话输入，将附件 ID 放在 request_metadata（type 为 chat），并在顶层附带可选 model_spec。
- */
 export const createAgentRun = (
   query: string,
-  agentId: string,
   threadId: string,
   attachmentFileIds: string[],
   modelSpec?: string,
   dispatchPolicy: DispatchPolicy = "enqueue",
+  idempotencyKey?: string,
 ) =>
-  apiClient.apiPost<
-    AgentRunCreateResponse | QueuedAgentRunResponse | RejectedAgentRunResponse,
-    AgentRunCreateRequest
-  >(
-    "/api/agent/runs",
+  sendSessionEvent<AgentRunCreateResponse | QueuedAgentRunResponse | RejectedAgentRunResponse>(
+    threadId,
     {
-      query,
-      dispatch_policy: dispatchPolicy,
-      agent_id: agentId,
-      thread_id: threadId,
-      ...(modelSpec ? { model_spec: modelSpec } : {}),
-      request_metadata: {
-        type: "chat",
+      type: "agent.session.input.message",
+      input: [{ role: "user", content: query ? [{ type: "input_text", text: query }] : [] }],
+      options: {
+        mode: dispatchPolicy === "enqueue" ? "follow_up" : dispatchPolicy,
         attachment_file_ids: attachmentFileIds,
+        ...(modelSpec && dispatchPolicy !== "steer" ? { model: modelSpec } : {}),
       },
     },
-    { requiresAuth: true }
+    idempotencyKey,
   )
 
-/**
- * 根据会话详情中的 Run ID 和会话 ID，重建已有 Run 的 SSE 订阅地址。
- */
 export const buildAgentRunStreamUrl = (runId: string, threadId: string) =>
-  `/api/agent/runs/${encodeURIComponent(runId)}/events?thread_id=${encodeURIComponent(threadId)}`
+  `${sessionPath(threadId)}/events?run_id=${encodeURIComponent(runId)}`
 
-/**
- * 构造等待区请求的 SSE 订阅地址。
- */
-export const buildAgentRunRequestStreamUrl = (requestId: string) =>
-  `/api/agent/runs/requests/${encodeURIComponent(requestId)}/events`
+export const buildAgentRunRequestStreamUrl = (threadId: string, requestId: string) =>
+  `${sessionPath(threadId)}/events?input_id=${encodeURIComponent(requestId)}`
 
-/**
- * 提交 Agent 提问的回答，创建新的 Resume Run 继续父 Run 的 checkpoint。
- */
-export const resumeAgentRun = (
-  createdByRunId: string,
-  request: AgentRunCreateRequest
-) =>
-  apiClient.apiPost<AgentRunResumeResponse, AgentRunCreateRequest>(
-    `/api/agent/runs/${encodeURIComponent(createdByRunId)}/resume`,
-    request,
-    { requiresAuth: true }
-  )
+export const resumeAgentRun = (createdByRunId: string, request: ResumeAnswer) =>
+  sendSessionEvent<AgentRunResumeResponse>(request.thread_id, {
+    type: "agent.session.input.resume",
+    expected_run_id: createdByRunId,
+    response: { type: "answer", answers: request.answers },
+  }, request.request_id)
+
 
 /**
  * 解析完整 SSE 数据块并提取事件 ID；缺少 data 或 type 时返回 null，非法 JSON 抛出异常。
@@ -354,12 +327,13 @@ const REQUEST_TERMINAL_EVENTS = new Set([
  * 订阅等待区请求的 SSE 事件流（queued 位置变化、run_created 或终态）。
  */
 export const consumeAgentRunRequestStream = async (
+  threadId: string,
   requestId: string,
   signal: AbortSignal,
   onEvent?: (event: AgentRunRequestStreamEvent) => void | Promise<void>
 ): Promise<AgentRunRequestStreamEvent | null> => {
   const response = await apiClient.apiFetch(
-    buildAgentRunRequestStreamUrl(requestId),
+    buildAgentRunRequestStreamUrl(threadId, requestId),
     {
       requiresAuth: true,
       method: "GET",
@@ -401,59 +375,27 @@ export const consumeAgentRunRequestStream = async (
   return lastEvent
 }
 
-/**
- * 请求取消指定 Run，返回后端当前状态；cancel_requested 仍需等待最终取消结果。
- */
-export const cancelAgentRun = (runId: string) =>
-  apiClient.apiPost<AgentRunCancelResponse>(
-    `/api/agent/runs/${encodeURIComponent(runId)}/cancel`,
-    undefined,
-    { requiresAuth: true }
-  )
+export const cancelAgentRun = (threadId: string, runId: string) =>
+  sendSessionEvent<AgentRunCancelResponse>(threadId, { type: "agent.session.input.cancel", expected_run_id: runId })
 
-/**
- * 读取会话当前等待区请求列表与派生队列状态快照。
- */
 export const getThreadQueueSnapshot = (threadId: string) =>
-  apiClient.apiGet<ThreadQueueSnapshotResponse>(
-    `/api/agent/threads/${encodeURIComponent(threadId)}/requests`,
-    { requiresAuth: true }
-  )
+  apiClient.apiGet<ThreadQueueSnapshotResponse>(`${sessionPath(threadId)}/queue`, { requiresAuth: true })
 
-/**
- * 在 paused 状态下按队头顺序恢复派发并投入 ARQ。
- */
-export const continueThreadQueue = (threadId: string) =>
-  apiClient.apiPost<AgentRunCreateResponse>(
-    `/api/agent/threads/${encodeURIComponent(threadId)}/requests/continue`,
-    undefined,
-    { requiresAuth: true }
-  )
+export const continueThreadQueue = (threadId: string, key?: string) =>
+  sendSessionEvent<AgentRunCreateResponse>(threadId, { type: "agent.session.input.continue" }, key)
 
-/**
- * 按 request_id 查询单条请求视图，可随所属监听流程一并取消。
- */
-export const getAgentRunRequest = (requestId: string, signal?: AbortSignal) =>
+export const getAgentRunRequest = (threadId: string, requestId: string, signal?: AbortSignal) =>
   apiClient.apiGet<AgentRunRequestViewResponse>(
-    `/api/agent/runs/requests/${encodeURIComponent(requestId)}`,
-    { requiresAuth: true, ...(signal ? { signal } : {}) }
+    `${sessionPath(threadId)}/inputs/${encodeURIComponent(requestId)}`,
+    { requiresAuth: true, ...(signal ? { signal } : {}) },
   )
 
-/**
- * 逻辑软取消等待区中尚未晋升为 Run 的排队请求。
- */
-export const cancelQueuedAgentRunRequest = (requestId: string) =>
-  apiClient.apiDelete<CancelledAgentRunRequestResponse>(
-    `/api/agent/runs/requests/${encodeURIComponent(requestId)}`,
-    { requiresAuth: true }
-  )
+export const cancelQueuedAgentRunRequest = (threadId: string, requestId: string, key?: string) =>
+  sendSessionEvent<CancelledAgentRunRequestResponse>(threadId, {
+    type: "agent.session.input.cancel_input", input_id: requestId,
+  }, key)
 
-/**
- * 将等待区请求原地升级为 steer（仅允许存在运行中的 chat Run，返回 202）。
- */
-export const steerQueuedAgentRunRequest = (requestId: string) =>
-  apiClient.apiPost<QueuedAgentRunResponse>(
-    `/api/agent/runs/requests/${encodeURIComponent(requestId)}/steer`,
-    undefined,
-    { requiresAuth: true }
-  )
+export const steerQueuedAgentRunRequest = (threadId: string, requestId: string, key?: string) =>
+  sendSessionEvent<QueuedAgentRunResponse>(threadId, {
+    type: "agent.session.input.promote", input_id: requestId,
+  }, key)

@@ -20,6 +20,7 @@ import {
   getThreadQueueSnapshot,
   type AgentRunEndEvent,
 } from "@/api/agent-run";
+import { ChildQuestions } from "@/pages/chat/components/ChildQuestions";
 import { AskUser } from "@/pages/chat/components/AskUser";
 import { AgentMessageComposer } from "@/pages/chat/components/AgentMessageComposer";
 import { QueuedRequestList } from "@/pages/chat/components/QueuedRequestList";
@@ -192,6 +193,7 @@ export default function ChatPage() {
         let firstEventAt: number | null = null;
         try {
           const lastEvent = await consumeAgentRunRequestStream(
+            id,
             requestId,
             streamController.signal,
             async (reqEvent) => {
@@ -243,6 +245,7 @@ export default function ChatPage() {
 
         try {
           const latest = await getAgentRunRequest(
+            id,
             requestId,
             streamController.signal,
           );
@@ -633,7 +636,7 @@ export default function ChatPage() {
 
   /**
    * 处理普通发送：需要时先创建会话，再提交 chat Run、刷新消息并订阅事件。
-   * 运行中无论是 enqueue 还是 steer 均立即发送 POST /api/agent/runs 持久化到数据库等待区。
+   * 运行中无论是 enqueue 还是 steer 均立即发送 会话事件接口 持久化到数据库等待区。
    */
   async function submit(dispatchPolicy: "enqueue" | "steer" = "enqueue") {
     if (run.getState().pendingInteraction) return;
@@ -727,7 +730,7 @@ export default function ChatPage() {
     );
     setError("");
     try {
-      await run.cancelQueuedRequest(requestId);
+      await run.cancelQueuedRequest(currentThread.thread_id, requestId);
       if (operation.current !== expected) return;
       const snapshot = await syncQueuedRequests(currentThread.thread_id, expected);
       if (
@@ -764,7 +767,7 @@ export default function ChatPage() {
     setSteeringRequestId(requestId);
     setError("");
     try {
-      await run.steerQueuedRequest(requestId);
+      await run.steerQueuedRequest(currentThread.thread_id, requestId);
       if (
         threadVersion.current !== submittedThreadVersion ||
         operation.current !== activeExpected
@@ -864,10 +867,7 @@ export default function ChatPage() {
     }
   }
 
-  /**
-   * 将提问组件提交的 question_id → 选项 value 字典放入 request_metadata.resume。
-   * 携带当前会话和 Agent、type=resume 及新请求 ID，成功后订阅新的 Resume Run。
-   */
+  /** 提交当前等待点的回答，随后订阅接续执行。 */
   async function submitResume(answers: Record<string, string>) {
     const interaction = run.getState().pendingInteraction;
     const currentThread = thread.getState().thread;
@@ -877,13 +877,9 @@ export default function ChatPage() {
     setError("");
     try {
       await run.resumeRun(interaction.created_by_run_id, {
-        agent_id: currentThread.agent_id,
         thread_id: currentThread.thread_id,
-        request_metadata: {
-          type: "resume",
-          request_id: crypto.randomUUID(),
-          resume: { answers },
-        },
+        request_id: crypto.randomUUID(),
+        answers,
       });
       if (operation.current === expected) {
         await monitorRun(currentThread.thread_id, expected);
@@ -1054,6 +1050,9 @@ export default function ChatPage() {
               >
                 <ArrowDown size={17} />
               </Button>
+            )}
+            {!loading && !pending && threadState.thread?.thread_id === threadId && threadId && (
+              <ChildQuestions key={threadId} root={threadId} active={active} />
             )}
             {!loading && pending && (
               <AskUser

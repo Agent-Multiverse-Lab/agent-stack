@@ -16,6 +16,8 @@ import type { ThreadDetailResponse } from "@/api/thread";
 
 const mocks = vi.hoisted(() => ({
   getThreadDetail: vi.fn(),
+  children: vi.fn(),
+  answerChild: vi.fn(),
   getQueueSnapshot: vi.fn(),
   getRequest: vi.fn(),
   consume: vi.fn(),
@@ -79,6 +81,11 @@ vi.mock("@/api/agent-run", () => ({
   steerQueuedAgentRunRequest: mocks.steerQueued,
   buildAgentRunStreamUrl: (runId: string, threadId: string) => `/runs/${runId}/events?thread=${threadId}`,
   buildAgentRunRequestStreamUrl: (requestId: string) => `/requests/${requestId}/events`,
+}));
+vi.mock("@/api/cooperation", () => ({ getCooperationTree: mocks.children }));
+vi.mock("@/api/turn", async (original) => ({
+  ...await original<typeof import("@/api/turn")>(),
+  resumeTurn: mocks.answerChild,
 }));
 vi.mock("@/api/thread", () => ({
   getThreadDetail: mocks.getThreadDetail,
@@ -163,6 +170,7 @@ beforeEach(() => {
   streams.length = 0;
   reqStreams.length = 0;
   HTMLElement.prototype.scrollTo = vi.fn();
+  mocks.children.mockResolvedValue({ members: [] });
   mocks.getThreadDetail.mockImplementation(async (id: string) =>
     detail(id, id === "B" ? new Date(startMs + 1_000).toISOString() : start),
   );
@@ -175,6 +183,7 @@ beforeEach(() => {
   });
   mocks.consumeRequest.mockImplementation(
     (
+      _threadId: string,
       requestId: string,
       signal: AbortSignal,
       onEvent?: (ev: AgentRunRequestStreamEvent) => void | Promise<void>,
@@ -197,7 +206,31 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("submits resume answers with the current agent and unified request metadata", async () => {
+it("answers only the waiting child without replacing the parent stream", async () => {
+  mocks.children.mockResolvedValueOnce({ members: [{
+    thread_id: "child", turn_id: "task", run_id: "work", path: "/root/search", status: "waiting",
+    pending_interaction: {
+      name: "ask_user", created_by_run_id: "work", waitpoint_id: "point", questions: [],
+    },
+  }] });
+  mocks.answerChild.mockResolvedValue({ run_id: "child-next" });
+  renderChat();
+  expect(await screen.findByText("/root/search")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Answer question" }));
+  await waitFor(() => expect(mocks.answerChild).toHaveBeenCalledWith(
+    { threadId: "child", turnId: "task" },
+    {
+      root_thread_id: "A", expected_run_id: "work", waitpoint_id: "point",
+      request_id: expect.any(String), answers: { database: "postgresql" },
+    },
+  ));
+  await waitFor(() => expect(screen.queryByText("/root/search")).toBeNull());
+  expect(streams).toHaveLength(1);
+  expect(streams[0].signal.aborted).toBe(false);
+  expect(mocks.resume).not.toHaveBeenCalled();
+});
+
+it("submits answers for the interrupted run with a session and idempotency key", async () => {
   mocks.getThreadDetail.mockResolvedValue({
     ...detail("A"),
     active_run: null,
@@ -217,12 +250,7 @@ it("submits resume answers with the current agent and unified request metadata",
   renderChat();
   fireEvent.click(await screen.findByRole("button", { name: "Answer question" }));
   await waitFor(() => expect(mocks.resume).toHaveBeenCalledWith("parent-run", {
-    agent_id: "LeaderAgent",
-    thread_id: "A",
-    request_metadata: {
-      type: "resume", request_id: expect.any(String),
-      resume: { answers: { database: "postgresql" } },
-    },
+    thread_id: "A", request_id: expect.any(String), answers: { database: "postgresql" },
   }));
   await waitFor(() => expect(streams).toHaveLength(1));
   expect(mocks.consume.mock.calls[0][0]).toBe("/runs/resume-run/events");
@@ -288,7 +316,7 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
   renderChat();
   await waitFor(() => expect(streams).toHaveLength(1));
 
-  // 1. 运行中发起 enqueue 立即调 POST /api/agent/runs 并通过队列快照刷新等待区与 Request SSE，不中断当前流
+  // 1. 运行中发起 enqueue 立即调 POST 会话事件 并通过队列快照刷新等待区与 Request SSE，不中断当前流
   mocks.create.mockResolvedValueOnce({
     run_id: null, thread_id: "A", status: "queued", dispatch_policy: "enqueue",
     request_id: "req-drop", queue_position: 1, steering_run_id: null, stream_url: null,
@@ -297,7 +325,7 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
 
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Drop me" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
-  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("Drop me", "LeaderAgent", "A", [], "model", "enqueue"));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("Drop me", "A", [], "model", "enqueue"));
   expect(await screen.findByText("Drop me")).toBeTruthy();
   expect(streams).toHaveLength(1);
   expect(streams[0].signal.aborted).toBe(false);
@@ -343,7 +371,7 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
   });
   mocks.getQueueSnapshot.mockResolvedValueOnce(makeSnapshot([{ ...queuedNext, dispatch_policy: "steer" }]));
   fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith("req-next"));
+  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith("A", "req-next"));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Steer" })).toBeNull());
   expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
 
@@ -416,7 +444,7 @@ it("finishes an in-flight enqueue submission when Request SSE hands over to anot
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Another request" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
   await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
-  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "LeaderAgent", "A", [], "model", "enqueue");
+  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "A", [], "model", "enqueue");
 });
 
 it("does not let an old submission clear a new submission after switching away and back", async () => {
@@ -618,6 +646,7 @@ it("reconnects Request SSE after non-terminal EOF and hands over when dispatched
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(mocks.getRequest).toHaveBeenCalledWith(
+      "A",
       queuedItem.request_id,
       expect.any(AbortSignal),
     );
@@ -704,6 +733,7 @@ it("hands over directly when Request SSE fails and status check reports dispatch
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(mocks.getRequest).toHaveBeenCalledWith(
+      "A",
       queuedItem.request_id,
       expect.any(AbortSignal),
     );
@@ -789,7 +819,7 @@ it("aborts an in-flight Request status check when switching threads", async () =
         queued_requests: [],
       });
     mocks.getRequest.mockImplementationOnce(
-      (_requestId: string, signal: AbortSignal) =>
+      (_threadId: string, _requestId: string, signal: AbortSignal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener(
             "abort",
@@ -811,10 +841,11 @@ it("aborts an in-flight Request status check when switching threads", async () =
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(mocks.getRequest).toHaveBeenCalledWith(
+      "A",
       queuedItem.request_id,
       expect.any(AbortSignal),
     );
-    const statusSignal = mocks.getRequest.mock.calls[0][1] as AbortSignal;
+    const statusSignal = mocks.getRequest.mock.calls[0][2] as AbortSignal;
     expect(statusSignal.aborted).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "B" }));
@@ -976,7 +1007,7 @@ it("keeps the composer available when Steer POST finishes after Request SSE run_
   renderChat();
   await waitFor(() => expect(reqStreams).toHaveLength(1));
   fireEvent.click(await screen.findByRole("button", { name: "Steer" }));
-  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith(queuedItem.request_id));
+  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith("A", queuedItem.request_id));
   expect(screen.getByLabelText("Message")).toHaveProperty("disabled", false);
   expect(screen.getByRole("button", { name: "Queue" })).toHaveProperty("disabled", false);
 
@@ -1214,7 +1245,7 @@ it("keeps composer input enabled while a queued Steer request is in flight", asy
   renderChat();
   const steerButton = await screen.findByRole("button", { name: "Steer" });
   fireEvent.click(steerButton);
-  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith(queuedItem.request_id));
+  await waitFor(() => expect(mocks.steerQueued).toHaveBeenCalledWith("A", queuedItem.request_id));
 
   expect(steerButton).toHaveProperty("disabled", true);
   fireEvent.click(steerButton);

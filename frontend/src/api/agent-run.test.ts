@@ -1,5 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest"
 
+import { getInputReceipt } from "@/api/agent-session"
+import { createThread } from "@/api/thread"
+import { cancelTurn, resumeTurn } from "@/api/turn"
 import { apiClient } from "@/api/client"
 import {
   cancelQueuedAgentRunRequest,
@@ -11,7 +14,7 @@ import {
   resumeAgentRun,
   steerQueuedAgentRunRequest,
 } from "@/api/agent-run"
-import type { AgentRunCreateRequest, AgentRunRequestStreamEvent } from "@/api/agent-run"
+import type { ResumeAnswer, AgentRunRequestStreamEvent } from "@/api/agent-run"
 
 vi.mock("@/api/client", () => ({
   apiClient: { apiGet: vi.fn(), apiPost: vi.fn(), apiDelete: vi.fn(), apiFetch: vi.fn() },
@@ -20,97 +23,87 @@ vi.mock("@/i18n", () => ({ default: { t: (value: string) => value } }))
 
 beforeEach(() => vi.clearAllMocks())
 
-it("sends model_spec at top level and attachments in the chat request metadata with default enqueue policy", async () => {
-  await createAgentRun("Analyze", "LeaderAgent", "thread-1", ["file-1"], "provider:model")
-  expect(apiClient.apiPost).toHaveBeenCalledWith(
-    "/api/agent/runs",
-    {
-      query: "Analyze",
-      dispatch_policy: "enqueue",
-      agent_id: "LeaderAgent",
-      thread_id: "thread-1",
-      model_spec: "provider:model",
-      request_metadata: {
-        type: "chat",
-        attachment_file_ids: ["file-1"],
-      },
-    },
-    { requiresAuth: true },
-  )
+const keyedOptions = { requiresAuth: true, headers: { "Idempotency-Key": expect.any(String) } }
 
-  await createAgentRun("Reject busy", "LeaderAgent", "thread-1", [], undefined, "reject")
-  expect(apiClient.apiPost).toHaveBeenLastCalledWith(
-    "/api/agent/runs",
-    {
-      query: "Reject busy",
-      dispatch_policy: "reject",
-      agent_id: "LeaderAgent",
-      thread_id: "thread-1",
-      request_metadata: {
-        type: "chat",
-        attachment_file_ids: [],
-      },
-    },
-    { requiresAuth: true },
-  )
+const session = "/api/v1/agents/sessions/thread-1"
+const events = session + "/events"
 
-  await createAgentRun("Steer busy", "LeaderAgent", "thread-1", [], undefined, "steer")
-  expect(apiClient.apiPost).toHaveBeenLastCalledWith(
-    "/api/agent/runs",
-    expect.objectContaining({ dispatch_policy: "steer" }),
-    { requiresAuth: true },
-  )
+it("scopes receipt lookup and turn controls to the session and uses the original key", async () => {
+  const options = { requiresAuth: true, headers: { "Idempotency-Key": "key" } }
+  await createAgentRun("hi", "thread-1", [], undefined, "enqueue", "key")
+  expect(apiClient.apiPost).toHaveBeenCalledWith(events, expect.any(Object), options)
+  await getInputReceipt("thread-1", "a/b")
+  expect(apiClient.apiGet).toHaveBeenCalledWith(session + "/receipt?idempotency_key=a%2Fb", { requiresAuth: true })
+  const target = { threadId: "thread 1", turnId: "turn" }
+  const path = "/api/v1/agents/sessions/thread%201/events"
+  await resumeTurn(target, { expected_run_id: "run", waitpoint_id: "ask", request_id: "key", answers: { q: "yes" } })
+  expect(apiClient.apiPost).toHaveBeenLastCalledWith(path, { events: [{
+    type: "agent.session.input.resume", expected_run_id: "run", waitpoint_id: "ask", turn_id: "turn",
+    response: { type: "answer", answers: { q: "yes" } },
+  }] }, options)
+  await cancelTurn(target, "run", "stop")
+  expect(apiClient.apiPost).toHaveBeenLastCalledWith(path, { events: [{
+    type: "agent.session.input.cancel", turn_id: "turn", expected_run_id: "run",
+  }] }, { requiresAuth: true, headers: { "Idempotency-Key": "stop" } })
 })
 
-it("uses the shared request for the resume endpoint", async () => {
-  const request: AgentRunCreateRequest = {
-    agent_id: "LeaderAgent",
-    thread_id: "thread-1",
-    request_metadata: {
-      type: "resume",
-      request_id: "resume-request-1",
-      resume: { answers: { database: "postgresql" } },
-    },
+it("submits a typed message and omits model overrides on steer", async () => {
+  for (const policy of ["enqueue", "reject", "steer"] as const) {
+    await createAgentRun("Analyze", "thread-1", ["file-1"], "provider:model", policy)
+    expect(apiClient.apiPost).toHaveBeenLastCalledWith(events, { events: [{
+      type: "agent.session.input.message",
+      input: [{ role: "user", content: [{ type: "input_text", text: "Analyze" }] }],
+      options: {
+        mode: policy === "enqueue" ? "follow_up" : policy,
+        attachment_file_ids: ["file-1"],
+        ...(policy === "steer" ? {} : { model: "provider:model" }),
+      },
+    }] }, keyedOptions)
+  }
+})
+
+it("resumes an old ungrouped run through the event endpoint", async () => {
+  const request: ResumeAnswer = {
+    thread_id: "thread-1", request_id: "key", answers: { q: "yes" },
   }
   await resumeAgentRun("parent-run", request)
-  expect(apiClient.apiPost).toHaveBeenCalledWith(
-    "/api/agent/runs/parent-run/resume", request, { requiresAuth: true },
-  )
+  expect(apiClient.apiPost).toHaveBeenCalledWith(events, { events: [{
+    type: "agent.session.input.resume", expected_run_id: "parent-run", response: { type: "answer", answers: { q: "yes" } },
+  }] }, { requiresAuth: true, headers: { "Idempotency-Key": "key" } })
 })
 
-it("cancels and steers queued requests through dedicated waiting-area endpoints", async () => {
-  await cancelQueuedAgentRunRequest("req-1")
-  expect(apiClient.apiDelete).toHaveBeenCalledWith(
-    "/api/agent/runs/requests/req-1",
-    { requiresAuth: true },
-  )
+it("retries lost session and event responses with the original body and key", async () => {
+  for (const submit of [() => createThread("leader"), () => createAgentRun("hi", "thread-1", [])]) {
+    const post = vi.mocked(apiClient.apiPost)
+    post.mockClear().mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce({})
+    await submit()
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(post.mock.calls[0][2]).toEqual(keyedOptions)
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0])
+    post.mockClear().mockRejectedValueOnce(new Error("conflict"))
+    await expect(submit()).rejects.toThrow("conflict")
+    expect(post).toHaveBeenCalledTimes(1)
+  }
+})
 
-  await steerQueuedAgentRunRequest("req-2")
-  expect(apiClient.apiPost).toHaveBeenCalledWith(
-    "/api/agent/runs/requests/req-2/steer",
-    undefined,
-    { requiresAuth: true },
-  )
-
+it("addresses queue commands and input reads in the selected session", async () => {
+  await cancelQueuedAgentRunRequest("thread-1", "req-1")
+  expect(apiClient.apiPost).toHaveBeenLastCalledWith(events, {
+    events: [{ type: "agent.session.input.cancel_input", input_id: "req-1" }],
+  }, keyedOptions)
+  await steerQueuedAgentRunRequest("thread-1", "req-2")
+  expect(apiClient.apiPost).toHaveBeenLastCalledWith(events, {
+    events: [{ type: "agent.session.input.promote", input_id: "req-2" }],
+  }, keyedOptions)
   await getThreadQueueSnapshot("thread-1")
-  expect(apiClient.apiGet).toHaveBeenCalledWith(
-    "/api/agent/threads/thread-1/requests",
-    { requiresAuth: true },
-  )
-
+  expect(apiClient.apiGet).toHaveBeenCalledWith(session + "/queue", { requiresAuth: true })
   await continueThreadQueue("thread-1")
-  expect(apiClient.apiPost).toHaveBeenCalledWith(
-    "/api/agent/threads/thread-1/requests/continue",
-    undefined,
-    { requiresAuth: true },
-  )
-
+  expect(apiClient.apiPost).toHaveBeenLastCalledWith(events, { events: [{ type: "agent.session.input.continue" }] }, keyedOptions)
   const requestController = new AbortController()
-  await getAgentRunRequest("req-3", requestController.signal)
-  expect(apiClient.apiGet).toHaveBeenCalledWith(
-    "/api/agent/runs/requests/req-3",
-    { requiresAuth: true, signal: requestController.signal },
-  )
+  await getAgentRunRequest("thread-1", "req-3", requestController.signal)
+  expect(apiClient.apiGet).toHaveBeenCalledWith(session + "/inputs/req-3", {
+    requiresAuth: true, signal: requestController.signal,
+  })
 })
 
 it("parses Request SSE frames, skips heartbeat comments, and stops on terminal events", async () => {
@@ -118,7 +111,7 @@ it("parses Request SSE frames, skips heartbeat comments, and stops on terminal e
   const chunks = [
     ": ping\n\n",
     'event: queued\ndata: {"request_id":"req-1","thread_id":"t-1","status":"queued","position":2}\n\n',
-    'event: run_created\ndata: {"request_id":"req-1","thread_id":"t-1","status":"dispatched","run_id":"run-9","stream_url":"/api/agent/runs/run-9/events?thread_id=t-1"}\n\n',
+    'event: run_created\ndata: {"request_id":"req-1","thread_id":"t-1","status":"dispatched","run_id":"run-9","stream_url":"/api/v1/agents/sessions/t-1/events?run_id=run-9"}\n\n',
   ]
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -130,7 +123,7 @@ it("parses Request SSE frames, skips heartbeat comments, and stops on terminal e
 
   const received: AgentRunRequestStreamEvent[] = []
   const terminal = await consumeAgentRunRequestStream(
-    "req-1",
+    "t-1", "req-1",
     new AbortController().signal,
     (event) => {
       received.push(event)
@@ -138,7 +131,7 @@ it("parses Request SSE frames, skips heartbeat comments, and stops on terminal e
   )
 
   expect(apiClient.apiFetch).toHaveBeenCalledWith(
-    "/api/agent/runs/requests/req-1/events",
+    "/api/v1/agents/sessions/t-1/events?input_id=req-1",
     expect.objectContaining({ method: "GET", requiresAuth: true, cache: "no-store" }),
   )
   expect(received).toEqual([
@@ -149,7 +142,7 @@ it("parses Request SSE frames, skips heartbeat comments, and stops on terminal e
       thread_id: "t-1",
       status: "dispatched",
       run_id: "run-9",
-      stream_url: "/api/agent/runs/run-9/events?thread_id=t-1",
+      stream_url: "/api/v1/agents/sessions/t-1/events?run_id=run-9",
     },
   ])
   expect(terminal).toEqual(received[1])

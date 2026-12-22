@@ -12,7 +12,7 @@ import {
   steerQueuedAgentRunRequest,
 } from "@/api/agent-run";
 import type {
-  AgentRunCreateRequest,
+  ResumeAnswer,
   AgentRunStreamEvent,
   QueueStateResponse,
   ThreadRunMetadataResponse,
@@ -21,6 +21,9 @@ import type {
   QueuedRunRequestItem,
   ThreadDetailResponse,
 } from "@/api/thread";
+import { cancelTurn, resumeTurn } from "@/api/turn";
+import type { TurnTarget } from "@/api/turn";
+import { resolveThreadTurn } from "@/pages/chat/thread-turn";
 import type {
   AgentRunCreateInput,
   HumanQuestion,
@@ -28,6 +31,9 @@ import type {
 } from "@/pages/chat/types";
 
 interface RunState {
+  sessionId: string | null;
+  turn: TurnTarget | null;
+  waitpointId: string | null;
   runId: string | null;
   runType: string | null;
   runStatus: string | null;
@@ -45,6 +51,9 @@ type RunStateUpdater = (previous: RunState) => RunState;
 
 /** 创建空的 Run 状态，供 Hook 初始化和切换会话时重置。 */
 const initialState = (): RunState => ({
+  sessionId: null,
+  turn: null,
+  waitpointId: null,
   runId: null,
   runType: null,
   runStatus: null,
@@ -115,11 +124,12 @@ export function useAgentRun() {
     () => isActiveStatus(current.current.runStatus),
     [],
   );
-  /** 判断当前活动 Run 是否支持被 steer（仅 running 的 chat Run）。 */
+  /** 主会话首次执行和同轮恢复执行都能在安全点转向。 */
   const isSteerable = useCallback(
     () =>
       current.current.runStatus === "running" &&
-      current.current.runType === "chat",
+      (current.current.runType === "chat" ||
+        (current.current.runType === "resume" && current.current.turn !== null)),
     [],
   );
   /** 同步更新异步流程读取的状态 ref 和驱动页面渲染的 React state。 */
@@ -136,15 +146,17 @@ export function useAgentRun() {
     const expected = ++version.current;
     const run = await createAgentRun(
       request.query,
-      request.agentId,
       request.threadId,
       request.attachmentFileIds,
-      request.modelSpec,
+      request.dispatchPolicy === "steer" ? undefined : request.modelSpec,
       request.dispatchPolicy,
     );
     if (version.current === expected && run.run_id !== null) {
       update((previous) => ({
         ...previous,
+        sessionId: run.thread_id,
+        turn: run.turn_id ? { threadId: run.thread_id, turnId: run.turn_id } : null,
+        waitpointId: null,
         runId: run.run_id,
         runType: "chat",
         runStatus: run.status,
@@ -160,20 +172,32 @@ export function useAgentRun() {
   /** 提交父 Run 的回答，切换到新 Resume Run，并清除已提交的待回答交互。 */
   async function resumeRun(
     createdByRunId: string,
-    request: AgentRunCreateRequest,
+    request: ResumeAnswer,
   ) {
     const expected = ++version.current;
     const op = ++resumeOp.current;
     update((previous) => ({ ...previous, resuming: true }));
     try {
-      const run = await resumeAgentRun(createdByRunId, request);
+      const { turn, waitpointId, runId } = getState();
+      const { request_id, answers } = request;
+      const run = turn && waitpointId && runId === createdByRunId
+        ? await resumeTurn(turn, {
+            expected_run_id: createdByRunId,
+            waitpoint_id: waitpointId,
+            request_id,
+            answers,
+          })
+        : await resumeAgentRun(createdByRunId, request);
       if (version.current === expected) {
         update((previous) => ({
           ...previous,
+          sessionId: run.thread_id,
+          turn: run.turn_id ? { threadId: run.thread_id, turnId: run.turn_id } : null,
+          waitpointId: null,
           runId: run.run_id,
           runType: run.run_type,
           runStatus: run.status,
-          startedAt: null,
+          startedAt: turn && turn.turnId === run.turn_id ? previous.startedAt : null,
           streamUrl: run.stream_url,
           pendingInteraction: null,
           cancelling: false,
@@ -187,27 +211,26 @@ export function useAgentRun() {
   }
 
   /**
-   * 从会话详情恢复 Run、等待区状态和待回答交互，优先采用 active_run，再采用消息中的最近 Run。
+   * 从轮次恢复正在执行的 Run、整轮计时与有效的人工等待点。
    */
   function restoreRunFromThread(
     detail: ThreadDetailResponse,
   ): ThreadRunMetadataResponse | null {
     version.current += 1;
-    const latestRun =
-      [...detail.messages].reverse().find((message) => message.run)?.run ??
-      null;
-    const activeRun = detail.active_run;
-    const restored = activeRun ?? latestRun;
+    const { active: activeRun, run: restored, startedAt, interaction } = resolveThreadTurn(detail);
     update((previous) => ({
       ...previous,
-      pendingInteraction: detail.pending_interaction,
+      pendingInteraction: interaction,
       queuedRequests: detail.queued_requests ?? [],
       queueState: detail.queue_state ?? IDLE_QUEUE_STATE,
+      sessionId: detail.thread.thread_id,
+      turn: restored?.turn_id ? { threadId: detail.thread.thread_id, turnId: restored.turn_id } : null,
+      waitpointId: interaction ? detail.thread.current_turn?.waitpoint?.id ?? null : null,
       runId: restored?.run_id ?? null,
       runType: restored?.run_type ?? null,
       runStatus: restored?.status ?? null,
       startedAt:
-        parseStartedAt(restored?.started_at) ??
+        parseStartedAt(startedAt) ??
         (previous.runId === restored?.run_id ? previous.startedAt : null),
       streamUrl: activeRun
         ? buildAgentRunStreamUrl(activeRun.run_id, detail.thread.thread_id)
@@ -252,6 +275,7 @@ export function useAgentRun() {
           };
           update((previous) => ({
             ...previous,
+            waitpointId: typeof event.interrupt_id === "string" ? event.interrupt_id : null,
             pendingInteraction,
           }));
         }
@@ -273,11 +297,11 @@ export function useAgentRun() {
 
   /** 请求取消当前活动 Run，防止重复点击，并忽略已切换 Run 的迟到响应。 */
   async function cancelCurrentRun() {
-    const { runId, cancelling } = getState();
-    if (!runId || cancelling || !isActive()) return;
+    const { runId, cancelling, turn, sessionId } = getState();
+    if (!sessionId || !runId || cancelling || !isActive()) return;
     update((previous) => ({ ...previous, cancelling: true }));
     try {
-      const response = await cancelAgentRun(runId);
+      const response = turn ? await cancelTurn(turn, runId) : await cancelAgentRun(sessionId, runId);
       const latest = getState();
       if (latest.runId === runId && isActiveStatus(latest.runStatus)) {
         update((previous) => ({
@@ -327,13 +351,13 @@ export function useAgentRun() {
   );
 
   /** 逻辑软取消等待区中的指定排队请求。 */
-  async function cancelQueuedRequest(requestId: string) {
-    return cancelQueuedAgentRunRequest(requestId);
+  async function cancelQueuedRequest(threadId: string, requestId: string) {
+    return cancelQueuedAgentRunRequest(threadId, requestId);
   }
 
   /** 将等待区请求原地升级为 steer（202）。 */
-  async function steerQueuedRequest(requestId: string) {
-    return steerQueuedAgentRunRequest(requestId);
+  async function steerQueuedRequest(threadId: string, requestId: string) {
+    return steerQueuedAgentRunRequest(threadId, requestId);
   }
 
   /** 在 paused 状态下按队头顺序恢复派发。 */
@@ -346,6 +370,9 @@ export function useAgentRun() {
       if (version.current === expected) {
         update((previous) => ({
           ...previous,
+          sessionId: threadId,
+          turn: result.turn_id ? { threadId, turnId: result.turn_id } : null,
+          waitpointId: null,
           runId: result.run_id,
           runType: "chat",
           runStatus: result.status,
