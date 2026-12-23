@@ -12,24 +12,13 @@ from backend.agents.services import request_service, run_service
 from backend.agents.services.public_resources import resume_response
 from backend.agents.services.thread_access import require_thread
 from backend.agents.services.turn_service import TurnService
-from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
-from backend.api.session_urls import run_events_url
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.errors import agent_response as respond
 from backend.database import get_db
 from backend.exception import AgentRunConflictError
-from backend.utils.auth import AuthenticatedUser
 
-from .responses import respond
+from .responses import dispatch_response
 from .schemas import CancelEvent, ContinueEvent, InputImage, InputText, MessageEvent, ResumeEvent, SessionEvent
-
-
-def dispatch_response(run) -> dict:
-    if isinstance(run, QueuedAgentRunResponse | RejectedAgentRunResponse):
-        return run.model_dump()
-    return {
-        "run_id": run.id, "turn_id": run.turn_id, "thread_id": run.thread_id,
-        "status": run.agent_status, "request_id": run.request_id, "model_spec": run.run_metadata["model_spec"],
-        "stream_url": run_events_url(run.thread_id, run.id),
-    }
 
 
 class SessionController:

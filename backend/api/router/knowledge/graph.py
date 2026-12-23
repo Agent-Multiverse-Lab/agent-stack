@@ -7,7 +7,9 @@ import networkx as nx
 from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.router.knowledge_access import Database, KnowledgeRoute, Manage, Read, require_admin
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
+from backend.api.responses.knowledge import KnowledgeRoute
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.graph import build
@@ -15,7 +17,6 @@ from backend.knowledge.imports import require_documents
 from backend.service import knowledge_catalog as catalog
 from backend.service import knowledge_service as service
 from backend.service import task_service
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(dependencies=[Depends(require_admin)], route_class=KnowledgeRoute)
 graph = APIRouter(dependencies=[Depends(require_admin)], prefix="/graph", route_class=KnowledgeRoute, tags=["knowledge"])

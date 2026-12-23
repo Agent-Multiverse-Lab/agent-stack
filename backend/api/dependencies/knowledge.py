@@ -3,25 +3,13 @@
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.router.knowledge_response import respond
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.database import get_db
 from backend.knowledge.access import authorize, principal
-from backend.utils.auth import AuthenticatedUser
 
 Database = Annotated[AsyncSession, Depends(get_db)]
-
-
-class KnowledgeRoute(APIRoute):
-    def get_route_handler(self):
-        handler = super().get_route_handler()
-
-        async def handle(request):
-            return await respond(handler(request))
-
-        return handle
 
 
 async def require_admin(user: AuthenticatedUser, db: Database):

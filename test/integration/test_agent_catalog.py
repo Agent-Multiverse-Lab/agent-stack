@@ -9,10 +9,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories.agent_repository import AgentRepository
+from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent
-from backend.utils.auth import get_current_user
 
 
 class SessionAdapter:

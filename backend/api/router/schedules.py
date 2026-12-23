@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.services import schedule_service as schedules
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.entities.schedules import ScheduleCreate, ScheduleUpdate, ScheduleView
-from backend.api.router.public_v1.agents.responses import respond
+from backend.api.errors import agent_response as respond
 from backend.configs import config
 from backend.database import get_db
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(prefix="/scheduled-tasks", tags=["scheduled-tasks"])
 Database = Annotated[AsyncSession, Depends(get_db)]

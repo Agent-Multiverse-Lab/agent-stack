@@ -4,11 +4,11 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.agents.services import request_queue_service, run_service
+from backend.api.sse import event_stream
 from backend.configs import config
 from backend.exception import AgentRunConflictError
 
 from .controllers import Context
-from .responses import event_stream
 from .schemas import CancelEvent, CommandKey, SessionEventCreate
 from .subscriptions import session_events, split_cursor
 

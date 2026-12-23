@@ -6,11 +6,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
 from backend.api.entities.skill import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
 from backend.database import get_db
 from backend.extensions.skills.package import MAX_BYTES
 from backend.extensions.skills.service import ExpiredDraft, SkillConflict, SkillService
-from backend.utils.auth import AdminUser, AuthenticatedUser
 
 router = APIRouter(prefix="/skills", tags=["Skills"])
 

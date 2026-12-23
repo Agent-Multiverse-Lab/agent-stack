@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.entities.auth import (
     LoginRequest,
     RegisterRequest,
@@ -11,7 +12,6 @@ from backend.database import get_db
 from backend.database.repositories import UserRepository
 from backend.utils import logger
 from backend.utils.auth import (
-    AuthenticatedUser,
     create_access_token,
     hash_password,
     is_admin_user,

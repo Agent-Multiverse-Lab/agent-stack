@@ -1,26 +1,14 @@
-"""会话 API 的错误与流响应。"""
+"""将已接收和直接执行的会话请求转换为派发响应。"""
 
-from fastapi import HTTPException
-from fastapi.responses import StreamingResponse
-
-from backend.agents.services.session_service import ThreadConflictError
-from backend.exception import AgentRunConflictError
+from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
+from backend.api.session_urls import run_events_url
 
 
-async def respond(operation, *, invalid: int = 422):
-    try:
-        return await operation
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except (ThreadConflictError, AgentRunConflictError) as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(invalid, str(exc)) from exc
-
-
-def event_stream(events):
-    return StreamingResponse(
-        events, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+def dispatch_response(run) -> dict:
+    if isinstance(run, QueuedAgentRunResponse | RejectedAgentRunResponse):
+        return run.model_dump()
+    return {
+        "run_id": run.id, "turn_id": run.turn_id, "thread_id": run.thread_id,
+        "status": run.agent_status, "request_id": run.request_id, "model_spec": run.run_metadata["model_spec"],
+        "stream_url": run_events_url(run.thread_id, run.id),
+    }

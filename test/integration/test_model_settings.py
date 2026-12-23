@@ -5,12 +5,13 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 
+from backend.api.dependencies.auth import get_current_user
 from backend.api.entities.model import ModelProviderResponse
-from backend.api.router.model_provider_router import router
+from backend.api.router.models import router
 from backend.configs import config
 from backend.database import User, get_db
 from backend.model import service
-from backend.utils.auth import get_current_user, is_admin_user
+from backend.utils.auth import is_admin_user
 from test.support.sqlite import SQLiteModelTestCase
 
 

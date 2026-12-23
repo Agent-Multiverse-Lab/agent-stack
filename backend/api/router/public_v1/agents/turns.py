@@ -8,9 +8,9 @@ from backend.agents.services.public_items import list_session_items
 from backend.agents.services.public_resources import public_run
 from backend.api.entities.agent import AgentRunRequestViewResponse
 from backend.api.entities.thread import TurnItemsResponse, TurnListResponse, TurnResponse
+from backend.api.errors import agent_response as respond
 
 from .controllers import Context
-from .responses import respond
 
 router = APIRouter(prefix="/sessions/{session_id}")
 

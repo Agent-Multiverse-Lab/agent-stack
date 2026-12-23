@@ -24,13 +24,13 @@ from backend.agents.backends.composite_backend import create_composite_backend
 from backend.agents.base_context import BaseContext
 from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
 from backend.agents.services.agent_service import get_agent_context
+from backend.api.dependencies.auth import get_current_user
 from backend.api.router.extensions.skills import router
 from backend.configs import config
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
 from backend.extensions.skills.middleware import SkillsMiddleware
 from backend.extensions.skills.service import SkillService
-from backend.utils.auth import get_current_user
 from test.support.schema import create_test_tables
 
 DOC = "---\nname: data-check\ndescription: Inspect columns\nmetadata:\n  version: '1.0'\n---\nRead the table.\n"

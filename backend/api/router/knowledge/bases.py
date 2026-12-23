@@ -12,6 +12,8 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.dependencies.knowledge import check_personal_route, require_personal_access
 from backend.api.entities.knowledge import (
     KnowledgeBaseCreateRequest,
     KnowledgeBaseDeleteResponse,
@@ -34,17 +36,16 @@ from backend.api.entities.knowledge import (
     KnowledgeUploadResponse,
 )
 from backend.api.entities.tasks import TaskDetail
-from backend.api.router import knowledge_graph, knowledge_management
-from backend.api.router.knowledge_access import check_personal_route, require_personal_access
-from backend.api.router.knowledge_response import respond
+from backend.api.errors import knowledge_response as respond
+from backend.api.responses.knowledge import serialize_knowledge_file
+from backend.api.router.knowledge import graph, management
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(dependencies=[Depends(check_personal_route)], prefix="/knowledge", tags=["knowledge"])
-router.include_router(knowledge_management.member_router)
-router.include_router(knowledge_management.router)
-router.include_router(knowledge_graph.router)
+router.include_router(management.member_router)
+router.include_router(management.router)
+router.include_router(graph.router)
 
 
 @router.post("/bases", response_model=KnowledgeBaseResponse)
@@ -145,7 +146,7 @@ async def list_knowledge_files(
             kb_id=kb_id,
         )
     )
-    return [_knowledge_file_response(item) for item in knowledge_files]
+    return [serialize_knowledge_file(item) for item in knowledge_files]
 
 
 @router.post("/bases/{kb_id}/files", response_model=KnowledgeUploadResponse)
@@ -174,7 +175,7 @@ async def upload_knowledge_file(
             auto_index=auto_index,
         )
     )
-    return KnowledgeUploadResponse(**_knowledge_file_response(knowledge_file).model_dump(), task_id=task_id)
+    return KnowledgeUploadResponse(**serialize_knowledge_file(knowledge_file).model_dump(), task_id=task_id)
 
 
 @router.post("/bases/{kb_id}/files/{file_id}/parse", status_code=202, response_model=TaskDetail)
@@ -457,22 +458,4 @@ async def get_knowledge_status(
             kb_id=kb_id,
             knowledge_type=knowledge_type,
         )
-    )
-
-
-def _knowledge_file_response(knowledge_file) -> KnowledgeFileResponse:
-    """将知识文件模型转换为 API 响应。"""
-    return KnowledgeFileResponse(
-        file_id=knowledge_file.file_id,
-        kb_id=knowledge_file.kb_id,
-        folder_id=knowledge_file.folder_id,
-        original_file_name=knowledge_file.original_file_name,
-        original_object_name=knowledge_file.original_object_name,
-        markdown_object_name=knowledge_file.markdown_object_name,
-        content_type=knowledge_file.content_type,
-        file_size=knowledge_file.file_size,
-        status=knowledge_file.status,
-        error_message=knowledge_file.error_message,
-        created_at=knowledge_file.created_at,
-        updated_at=knowledge_file.updated_at,
     )

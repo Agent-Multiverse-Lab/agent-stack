@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from backend.api.router.knowledge_access import Database, KnowledgeRoute, Manage, Read, require_admin
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
+from backend.api.responses.knowledge import KnowledgeRoute
 from backend.database.models import KnowledgeDataset, KnowledgeTask
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.exception.knowledge_exception import KnowledgeConflict
@@ -16,7 +18,6 @@ from backend.knowledge.access import authorize
 from backend.knowledge.evaluation.jobs import Question, require_dataset
 from backend.knowledge.imports import require_documents
 from backend.service.task_service import stage_task, task_data
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(dependencies=[Depends(require_admin)], prefix="/evaluation", tags=["knowledge"], route_class=KnowledgeRoute)
 KB = "/knowledge-bases/{kb_id}"

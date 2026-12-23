@@ -5,15 +5,15 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.entities.tasks import (
     TaskDetail,
     TaskStatus,
     TaskView,
 )
-from backend.api.router.knowledge_response import respond
+from backend.api.errors import knowledge_response as respond
 from backend.database import get_db
 from backend.service import task_service as tasks
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(tags=["任务中心"])
 Database = Annotated[AsyncSession, Depends(get_db)]

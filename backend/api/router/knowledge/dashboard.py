@@ -3,10 +3,11 @@
 from fastapi import APIRouter
 from sqlalchemy import func, select
 
-from backend.api.router.knowledge_access import Database, KnowledgeRoute
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.dependencies.knowledge import Database
+from backend.api.responses.knowledge import KnowledgeRoute
 from backend.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile
 from backend.knowledge.access import principal
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(prefix="/dashboard", tags=["knowledge"], route_class=KnowledgeRoute)
 

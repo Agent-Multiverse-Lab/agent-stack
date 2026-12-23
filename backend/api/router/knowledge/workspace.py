@@ -1,12 +1,12 @@
 """知识库工作区 HTTP 接口。"""
 
 from typing import Literal
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.dependencies.knowledge import check_personal_route
 from backend.api.entities.knowledge_workspace import (
     KnowledgeBaseUpdate,
     KnowledgeEvaluationCreate,
@@ -15,12 +15,11 @@ from backend.api.entities.knowledge_workspace import (
     KnowledgeTaskCreate,
 )
 from backend.api.entities.tasks import TaskDetail
-from backend.api.router.knowledge_access import check_personal_route
-from backend.api.router.knowledge_response import respond
+from backend.api.errors import knowledge_response as respond
+from backend.api.responses.files import download_response
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
 from backend.service import knowledge_workspace_service as workspace
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(dependencies=[Depends(check_personal_route)], prefix="/knowledge/bases/{kb_id}", tags=["knowledge"])
 
@@ -88,11 +87,7 @@ async def download_file(
     name, content_type, content = await respond(
         knowledge_service.download_file(db, uid=current_user.uid, kb_id=kb_id, file_id=file_id)
     )
-    return Response(
-        content,
-        media_type=content_type,
-        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe="")},
-    )
+    return download_response(content, name, media_type=content_type)
 
 
 @router.get("/tasks")

@@ -28,7 +28,6 @@ from backend.service.langfuse_service import with_langfuse_config
 from backend.service.model_message_audit_service import ModelMessageAuditCollector
 from backend.service.tool_message_audit_service import ToolMessageAuditCollector
 from backend.utils import logger
-from backend.utils.auth import AuthenticatedUser
 
 
 async def _build_agent_runtime(
@@ -306,7 +305,7 @@ async def stream_agent_response(
     thread_id: str,
     runtime_metadata: dict,
     thread_input_message: AgentInputMsg,
-    current_user: AuthenticatedUser,
+    current_user: User,
     db: AsyncSession | None = None,
     on_settled: Callable[[TurnSettlement], None] | None = None,
 ) -> AsyncIterator[Any]:
@@ -462,7 +461,7 @@ async def resume_agent_response(
     resume_input: dict[str, str | bool],
     thread_id: str,
     runtime_metadata: dict,
-    current_user: AuthenticatedUser,
+    current_user: User,
     db: AsyncSession | None = None,
     on_settled: Callable[[TurnSettlement], None] | None = None,
 ) -> AsyncIterator[bytes]:

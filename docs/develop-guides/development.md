@@ -92,7 +92,7 @@ RUN_KNOWLEDGE_STORAGE_TEST=1 uv run --no-sync python -m pytest -q test/integrati
 
 | 现象 | 定位依据和修复 | 验证用例 |
 | --- | --- | --- |
-| 上传后返回响应触发 `MissingGreenlet` | 堆栈指向 `_knowledge_file_response` 读取 `updated_at`。首次 flush 后再写处理参数和摘要会追加 UPDATE，导致自动更新时间过期。两个字段随 INSERT 写入。 | `test_same_file_name_and_concurrent_moves` |
+| 上传后返回响应触发 `MissingGreenlet` | 堆栈指向 `serialize_knowledge_file` 读取 `updated_at`。首次 flush 后再写处理参数和摘要会追加 UPDATE，导致自动更新时间过期。两个字段随 INSERT 写入。 | `test_same_file_name_and_concurrent_moves` |
 | Dify 构造缺少 `work_dir` | 工厂创建只读连接器时仍使用原执行器构造签名。连接器改为无状态，配置在请求内解密。 | `test_external_connector_and_redaction` |
 | RapidOCR 无法选择 PP-OCRv6 | 检查 `OCRVersion` 与 `ModelType` 枚举，3.8.1 缺少模型所需的值。锁定 3.9.2，用合成文字图跑真实识别。 | `test_rapidocr_onnx` |
 | 清图结束后仍有两块抽取结果 | 日志显示租约丢失。清图先设置 `indexed` 触发自动刷新，最后一次 `TaskLease.file` 仍要求 `extracting`。把状态切换移到最终租约检查之后，与任务结果同事务提交。 | `test_graph_resume_and_fusion` |

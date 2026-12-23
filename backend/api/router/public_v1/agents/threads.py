@@ -15,9 +15,9 @@ from backend.api.entities.thread import (
     ThreadTitleResponse,
     ThreadUpdateRequest,
 )
+from backend.api.errors import agent_response as respond
 
 from .controllers import Context
-from .responses import respond
 from .schemas import CommandKey
 
 router = APIRouter(prefix="/sessions")

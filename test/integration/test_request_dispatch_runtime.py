@@ -184,9 +184,9 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         import httpx
         from fastapi import FastAPI
 
+        from backend.api.dependencies.auth import get_current_user
         from backend.api.router.public_v1.agents import controllers, events, public_agents_router
         from backend.database import get_db
-        from backend.utils.auth import get_current_user
 
         self.enterContext(patch.object(events, "config", SimpleNamespace(enable_run_queue=True)))
         self.submit = self.enterContext(patch.object(controllers.request_service, "submit_agent_run_request", AsyncMock()))

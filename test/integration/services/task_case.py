@@ -12,10 +12,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.agents.services import request_service
-from backend.api.router.knowledge_router import router as knowledge_router
-from backend.api.router.knowledge_workspace_router import router as workspace_router
+from backend.api.dependencies.auth import get_current_user
+from backend.api.router.background_jobs import router as task_router
+from backend.api.router.knowledge import knowledge_router
 from backend.api.router.schedules import router as schedule_router
-from backend.api.router.task_router import router as task_router
 from backend.configs import config
 from backend.database import Base, get_db
 from backend.database.models import (
@@ -26,7 +26,6 @@ from backend.database.models import (
     User,
 )
 from backend.service import knowledge_service
-from backend.utils.auth import get_current_user
 from backend.worker import task_worker
 
 TEST_URL = os.getenv("TASK_TEST_POSTGRES_URL") or os.getenv("SANDBOX_TEST_POSTGRES_URL")
@@ -94,7 +93,6 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
         app.include_router(task_router)
         app.include_router(schedule_router)
         app.include_router(knowledge_router)
-        app.include_router(workspace_router)
         self.uid = "owner"
         app.dependency_overrides[get_db] = session
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid=self.uid)

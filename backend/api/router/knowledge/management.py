@@ -2,15 +2,17 @@
 
 import asyncio
 from typing import Literal, get_args
-from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from backend.api.dependencies.auth import AuthenticatedUser
+from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
 from backend.api.entities.knowledge import KnowledgeMarkdownUpdate, KnowledgeRevision
 from backend.api.entities.knowledge_workspace import KnowledgeFileUpdate, KnowledgeFolderCreate, Processing
-from backend.api.router.knowledge_access import Database, KnowledgeRoute, Manage, Read, require_admin
+from backend.api.responses.files import download_response
+from backend.api.responses.knowledge import KnowledgeRoute
 from backend.database.models import KnowledgeFile, KnowledgeFolder
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.knowledge import documents, imports
@@ -23,7 +25,6 @@ from backend.service import knowledge_catalog as catalog
 from backend.service import knowledge_service as service
 from backend.service import knowledge_workspace_service as workspace
 from backend.service import task_service
-from backend.utils.auth import AuthenticatedUser
 
 router = APIRouter(dependencies=[Depends(require_admin)], route_class=KnowledgeRoute)
 KB = "/knowledge-bases/{kb_id}"
@@ -420,7 +421,7 @@ async def download(scope: Read, db: Database, doc_id: str, variant: Literal["ori
         name = doc["file_name"] + ".md"
     else:
         name, _, data = await service.download_file(db, uid=base.uid, kb_id=base.kb_id, file_id=doc_id)
-    return Response(data, media_type="application/octet-stream", headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe="")})
+    return download_response(data, name)
 
 
 @router.get(DOCS + "/{doc_id}/basic")

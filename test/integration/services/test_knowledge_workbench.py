@@ -24,12 +24,6 @@ UPLOAD = "/knowledge/files/upload?kb_id=kb"
 class WorkbenchTests(TaskCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        from backend.api.router import evaluation_router, knowledge_dashboard_router, knowledge_graph_router
-
-        self.client._transport.app.include_router(knowledge_dashboard_router)
-
-        self.client._transport.app.include_router(evaluation_router)
-        self.client._transport.app.include_router(knowledge_graph_router)
         self.objects = {}
 
         async def put(bucket, name, data, mime):

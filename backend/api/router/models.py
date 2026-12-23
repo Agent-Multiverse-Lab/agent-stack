@@ -3,6 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.entities.model import (
     ModelApiResponse,
     ModelProvider,
@@ -22,7 +23,6 @@ from backend.model.service import (
     test_provider_connection,
     update_model_provider,
 )
-from backend.utils.auth import AuthenticatedUser
 
 
 class ModelSettingsRoute(APIRoute):

@@ -1,8 +1,7 @@
-from urllib.parse import quote
-
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.entities.sandbox import (
     SandboxFileContentResponse,
     SandboxFileOperationResponse,
@@ -11,9 +10,9 @@ from backend.api.entities.sandbox import (
     SandboxWorkspaceEntry,
     SandboxWorkspaceResponse,
 )
+from backend.api.responses.files import download_response
 from backend.database import get_db
 from backend.service import sandbox_service
-from backend.utils.auth import AuthenticatedUser
 from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
@@ -94,14 +93,9 @@ async def download_workspace_file(
         )
     except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)
-    return Response(
-        content=content,
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
-            "Cache-Control": "no-store",
-        },
-    )
+    response = download_response(content, filename)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.post("/workspace/rename", response_model=SandboxFileOperationResponse)

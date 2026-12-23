@@ -21,6 +21,7 @@ from backend.agents.repositories import AgentMessageRepository, AgentRunReposito
 from backend.agents.services import request_queue_service as agent_run_request_queue_service
 from backend.agents.services import request_service as agent_run_request_service
 from backend.agents.services import scheduler
+from backend.api.dependencies.auth import get_current_user
 from backend.api.entities.agent import RejectedAgentRunResponse
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.configs import config
@@ -43,7 +44,6 @@ from backend.database.models import (
 )
 from backend.exception import AgentRunConflictError
 from backend.service import attachment_service
-from backend.utils.auth import get_current_user
 from test import PROJECT_ROOT
 from test.support.schema import create_test_tables
 
