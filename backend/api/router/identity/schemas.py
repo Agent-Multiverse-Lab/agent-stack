@@ -1,4 +1,4 @@
-"""认证接口的请求与响应 Schema。"""
+"""认证接口的请求与响应。"""
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 

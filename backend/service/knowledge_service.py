@@ -10,8 +10,6 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.entities.knowledge import KnowledgeSearchOptions
-from backend.api.entities.knowledge_workspace import KnowledgeSettings
 from backend.configs import config as sys_config
 from backend.database.models import (
     KnowledgeBase,
@@ -40,6 +38,7 @@ from backend.knowledge.graph import GraphExtractor
 from backend.knowledge.parsing import is_supported_file_extension
 from backend.knowledge.parsing.hosted import asset_prefix, convert
 from backend.knowledge.retrieval import highlights, source_for, text_filter, validate_retrieval
+from backend.knowledge.schemas import KnowledgeSearchOptions, KnowledgeSettings
 from backend.knowledge.store.milvus.milvus import MilvusKnowledge
 from backend.knowledge.store.neo4j.neo4j_store import get_graph_store
 from backend.model import (

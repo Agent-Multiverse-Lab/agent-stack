@@ -1,4 +1,4 @@
-"""知识库组织、处理设置与持久任务的 API 契约。"""
+"""知识库处理与检索配置、目录和文件操作参数。"""
 
 from typing import Annotated, Literal
 
@@ -83,22 +83,8 @@ class KnowledgeFileUpdate(BaseModel):
     folder_id: str | None = None
 
 
-class KnowledgeTaskCreate(BaseModel):
-    params: Processing = Field(default_factory=Processing)
-    operation: Literal["parse", "index", "extract", "delete"]
-    file_ids: list[str] = Field(min_length=1, max_length=500)
+class KnowledgeSearchOptions(RetrievalSettings):
+    """仅显式提交的字段覆盖库设置。空数组与未指定文件范围有不同语义。"""
 
-
-class KnowledgeEvaluationSample(BaseModel):
-    query_id: str = Field(min_length=1)
-    query: str = Field(min_length=1, max_length=2000)
-    split: Literal["validation", "test"] = "validation"
-    relevant_chunk_ids: list[str] = Field(min_length=1)
-
-
-class KnowledgeEvaluationCreate(BaseModel):
-    dataset_id: str = Field(min_length=1, max_length=255)
-    dataset_version: str = Field(default="1", min_length=1)
-    corpus_version: str = Field(default="1", min_length=1)
-    ks: list[int] = Field(default_factory=lambda: [3, 5, 8], min_length=1, max_length=10)
-    samples: list[KnowledgeEvaluationSample] = Field(min_length=1, max_length=200)
+    model_config = ConfigDict(extra="forbid")
+    file_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.agents.base_context import BaseContext
 from backend.agents.buildin import AGENT_CLASSES
 from backend.agents.repositories import AgentRepository
-from backend.api.entities.agent import AgentContext
+from backend.agents.schemas import AgentContext
 from backend.database.models import User
 from backend.extensions.skills.service import SkillService
 

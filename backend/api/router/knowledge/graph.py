@@ -5,11 +5,11 @@ from typing import Literal
 
 import networkx as nx
 from fastapi import APIRouter, Body, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
 from backend.api.responses.knowledge import KnowledgeRoute
+from backend.api.router.knowledge.schemas import ExtractorOptions
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.graph import build
@@ -21,15 +21,6 @@ from backend.service import task_service
 router = APIRouter(dependencies=[Depends(require_admin)], route_class=KnowledgeRoute)
 graph = APIRouter(dependencies=[Depends(require_admin)], prefix="/graph", route_class=KnowledgeRoute, tags=["knowledge"])
 ROOT = "/knowledge-bases/{kb_id}/graph-build"
-
-
-class ExtractorOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    model_spec: str = Field(min_length=1)
-    schema_text: str = Field("", alias="schema", max_length=16000)
-    concurrency_count: int = Field(1, ge=1, le=1000)
-    timeout_seconds: float = Field(60, gt=0, le=600, strict=True)
-    model_params: dict = Field(default_factory=dict)
 
 
 @router.post(ROOT + "/config")

@@ -18,6 +18,10 @@ APPLICATION_MODULES = (
     "backend.utils.auth", "backend.utils.interrupt_utils", "backend.utils.agent_run_utils",
 )
 IMPORT_BOUNDARIES = {
+    "backend/agents/": ("backend.api",),
+    "backend/extensions/": ("backend.api",),
+    "backend/knowledge/": ("backend.api",),
+    "backend/service/": ("backend.api",),
     "backend/model/": APPLICATION_MODULES,
     "backend/knowledge/file_parser/": (
         *APPLICATION_MODULES,

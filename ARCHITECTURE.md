@@ -13,6 +13,7 @@
 ## 核心域不变量
 
 - **Agent 会话**通过 `agent_session_id` 关联消息和 Run。Thread 接口、历史链接和 LangGraph 检查点共用稳定的 `thread_id`。服务端按用户归属校验会话访问权限。
+- **API 模型** 集中在各路由目录的 `schemas.py`。与服务共享的类型由业务模块定义，在对应路由的模型文件中显式导出。详见[按使用范围组织 API 模型](docs/develop-guides/decisions/implemented/2026-12-23-api-schemas.md)。
 - **Agent API** 将管理入口放在 `/api/agent`，聊天页通过 `/api/v1/agents/sessions` 管理会话，在会话内读取轮次、提交输入并订阅事件。详见 [Agent 会话 API](docs/develop-guides/decisions/implemented/2026-12-22-agent-session-api.md)。
 - **Agent 协作**使用统一的工具、Skill 和 MCP 扩展。每个 Agent 都能发起协作。会话关系记录分支，调用方只能操作自己直接委派的轮次。详见 [Agent 扩展与跨会话协作](docs/develop-guides/decisions/implemented/2026-12-15-agent-extensions.md)。
 - **Turn** 在派发首个输入时创建，每个会话最多有一个开放轮次。[TurnService](backend/agents/services/turn_service.py) 负责轮次查询、恢复与取消。[创建服务](backend/agents/services/run_creation.py)绑定当前执行，[结算服务](backend/agents/services/run_lifecycle.py)在同一事务内保存回答、执行状态和结果归属。详见[轮次与输入回执](docs/develop-guides/decisions/implemented/2026-12-22-turn-resources.md)。转向与人工恢复在同一轮创建新 Run。[协作等待](docs/develop-guides/decisions/implemented/2026-12-22-cooperation-sessions.md)将检查点和等待条件写入原轮次，结束执行并释放 Worker 租约。子任务就绪或超时后在同一轮次创建恢复 Run。

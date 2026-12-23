@@ -18,7 +18,7 @@ from backend.agents.repositories.agent_run_repository import (
 from backend.agents.services import checkpoint_messages as thread_service
 from backend.agents.services.public_items import _message_process_response
 from backend.agents.services.run_lifecycle import RunLifecycle
-from backend.api.entities.thread import ThreadMessageResponse
+from backend.api.router.public_v1.agents.schemas import ThreadMessageResponse
 from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall, User
 
 

@@ -1,15 +1,11 @@
+"""模型目录和供应商设置的 HTTP 接口。"""
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.api.entities.model import (
-    ModelApiResponse,
-    ModelProvider,
-    ModelProviderResponse,
-    ProviderModelCatalog,
-)
 from backend.database import get_db
 from backend.model.service import (
     ModelConnectionError,
@@ -23,6 +19,8 @@ from backend.model.service import (
     test_provider_connection,
     update_model_provider,
 )
+
+from .schemas import ModelApiResponse, ModelProvider, ModelProviderResponse, ProviderModelCatalog
 
 
 class ModelSettingsRoute(APIRoute):

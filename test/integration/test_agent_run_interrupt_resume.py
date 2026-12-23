@@ -18,8 +18,7 @@ from backend.agents.base_agent import AgentStreamEnd
 from backend.agents.base_context import BaseContext
 from backend.agents.services import run_service as agent_run_service
 from backend.agents.services.waitpoints import build_agent_interrupt_message
-from backend.api.entities.thread import InteractionRequired
-from backend.api.router.public_v1.agents.schemas import ResumeEvent
+from backend.api.router.public_v1.agents.schemas import InteractionRequired, ResumeEvent
 from test.support.ask_user import ask_user
 
 QUESTIONS = [

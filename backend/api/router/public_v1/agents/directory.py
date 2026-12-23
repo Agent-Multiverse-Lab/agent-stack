@@ -3,9 +3,9 @@
 from fastapi import APIRouter
 
 from backend.agents.repositories import AgentRepository
-from backend.api.entities.agent import AgentResponse
 
 from .controllers import Context
+from .schemas import AgentResponse
 
 router = APIRouter()
 

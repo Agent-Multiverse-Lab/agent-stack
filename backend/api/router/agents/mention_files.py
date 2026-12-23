@@ -3,7 +3,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.database import get_db
-from backend.service.mention_file_service import MentionFile, search_files
+from backend.service.mention_file_service import search_files
+
+from .schemas import MentionFile
 
 router = APIRouter(prefix="/mention", tags=["mention"])
 

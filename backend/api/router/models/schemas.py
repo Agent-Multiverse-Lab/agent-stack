@@ -1,4 +1,4 @@
-"""模型管理 HTTP 请求与响应 Schema。"""
+"""模型目录和供应商设置的 HTTP 请求与响应。"""
 
 from typing import Any, Literal
 
@@ -69,12 +69,3 @@ class ProviderModelCatalog(BaseModel):
 class ModelApiResponse[T](BaseModel):
     status: Literal["success"] = "success"
     data: T
-
-
-__all__ = [
-    "ModelApiResponse",
-    "ModelCatalogItem",
-    "ModelProvider",
-    "ModelProviderResponse",
-    "ProviderModelCatalog",
-]

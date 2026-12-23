@@ -1,9 +1,6 @@
 """聊天提及候选。返回名称和标识，不加载消息或连接 MCP。"""
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository, AgentSessionRepository
@@ -13,13 +10,9 @@ from backend.api.errors import agent_response
 from backend.database import get_db
 from backend.extensions.mcp.service import list_mcp_servers
 
+from .schemas import MentionSessionItem
+
 router = APIRouter(prefix="/mention", tags=["mention"])
-
-
-class MentionSessionItem(BaseModel):
-    thread_id: str
-    title: str | None
-    updated_at: datetime | None
 
 
 @router.get("/sessions")

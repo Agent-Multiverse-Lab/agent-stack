@@ -11,9 +11,9 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.agents.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.agents.services import request_service as agent_run_request_service
 from backend.agents.services import scheduler
-from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.database.base import Base
 from backend.database.models import (
     Agent,

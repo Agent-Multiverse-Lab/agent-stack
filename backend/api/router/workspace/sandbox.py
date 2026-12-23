@@ -2,7 +2,12 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.api.entities.sandbox import (
+from backend.api.responses.files import download_response
+from backend.database import get_db
+from backend.service import sandbox_service
+from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
+
+from .schemas import (
     SandboxFileContentResponse,
     SandboxFileOperationResponse,
     SandboxFileRenameRequest,
@@ -11,10 +16,6 @@ from backend.api.entities.sandbox import (
     SandboxWorkspaceEntry,
     SandboxWorkspaceResponse,
 )
-from backend.api.responses.files import download_response
-from backend.database import get_db
-from backend.service import sandbox_service
-from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
 

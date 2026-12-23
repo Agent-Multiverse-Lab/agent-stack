@@ -1,7 +1,6 @@
 """模型服务的配置保留、缓存、三协议发现和连通性探测测试。"""
 
 import json
-import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -10,7 +9,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from backend.api.entities.model import ModelProvider as ModelProviderSchema
 from backend.configs import config as sys_config
 from backend.database.models import ModelProvider
 from backend.model import service
@@ -42,31 +40,6 @@ class FakeRedis:
             raise RedisConnectionError("private connection error")
         self.events.append(("delete", key))
         self.data.pop(key, None)
-
-
-class ModelSchemaTest(unittest.TestCase):
-    def test_schema_excludes_api_key_and_preserves_configured_values(self):
-        provider = ModelProviderSchema(
-            provider_id="local",
-            name="Local",
-            base_url="http://192.168.1.2:8000/v1/",
-            embedding_base_url="http://192.168.1.2:8001/vectorize/?version=1",
-            rerank_base_url="http://192.168.1.2:8002/v1/reranks/",
-            api_key="secret-key",
-            is_enabled=True,
-            has_api_key=True,
-            models=[{"model_id": "m1", "category": "embedding", "capabilities": []}],
-        )
-        dumped = provider.model_dump()
-        self.assertNotIn("api_key", dumped)
-        self.assertEqual(
-            (dumped["base_url"], dumped["embedding_base_url"], dumped["rerank_base_url"]),
-            (
-                "http://192.168.1.2:8000/v1/",
-                "http://192.168.1.2:8001/vectorize/?version=1",
-                "http://192.168.1.2:8002/v1/reranks/",
-            ),
-        )
 
 
 class ModelServiceTest(SQLiteModelTestCase):

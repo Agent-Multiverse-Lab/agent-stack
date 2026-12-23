@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository
-from backend.api.entities.agent import QueueStateResponse
+from backend.agents.schemas import QueueStateResponse
 from backend.database.models import AgentRun, AgentRunRequest
 
 

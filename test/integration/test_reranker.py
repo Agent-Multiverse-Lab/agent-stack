@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from backend.api.entities.knowledge_workspace import KnowledgeSettings
 from backend.configs import config as sys_config
+from backend.knowledge.schemas import KnowledgeSettings
 from backend.model import (
     BaseReranker,
     HttpReranker,

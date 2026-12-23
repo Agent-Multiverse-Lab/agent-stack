@@ -3,14 +3,14 @@ from fastapi import APIRouter
 from .agents.management import agent_router
 from .agents.mention_files import router as mention_files_router
 from .agents.mention_sessions import router as mention_resources_router
-from .background_jobs import router as task_router
 from .extensions.skills import router as skill_router
 from .extensions.tools import router as tool_router
 from .identity.auth import router as auth_router
 from .knowledge import knowledge_router
-from .models import router as model_provider_router
+from .models.providers import router as model_provider_router
 from .public_v1 import public_agents_router
-from .schedules import router as schedule_router
+from .tasks.background_jobs import router as task_router
+from .tasks.schedules import router as schedule_router
 from .workspace.projects import router as project_router
 from .workspace.sandbox import router as sandbox_router
 

@@ -96,7 +96,7 @@ def test_rapidocr_onnx():
 
 
 def test_chunk_config_rejects_unsafe_numeric_values_and_keeps_parser_options():
-    from backend.api.entities.knowledge_workspace import Processing
+    from backend.knowledge.schemas import Processing
 
     params = {"delimiter": "--", "chunk_token_num": 500, "overlapped_percent": 20}
     assert Processing(chunk_parser_config=params).model_dump()["chunk_parser_config"] == params

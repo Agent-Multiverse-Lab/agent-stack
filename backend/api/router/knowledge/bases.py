@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import check_personal_route, require_personal_access
-from backend.api.entities.knowledge import (
+from backend.api.errors import knowledge_response as respond
+from backend.api.router.knowledge import graph, management
+from backend.api.router.knowledge.schemas import (
     KnowledgeBaseCreateRequest,
     KnowledgeBaseDeleteResponse,
     KnowledgeBaseResponse,
@@ -34,11 +36,8 @@ from backend.api.entities.knowledge import (
     KnowledgeRevision,
     KnowledgeSearchRequest,
     KnowledgeUploadResponse,
+    TaskDetail,
 )
-from backend.api.entities.tasks import TaskDetail
-from backend.api.errors import knowledge_response as respond
-from backend.api.responses.knowledge import serialize_knowledge_file
-from backend.api.router.knowledge import graph, management
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
 
@@ -46,6 +45,24 @@ router = APIRouter(dependencies=[Depends(check_personal_route)], prefix="/knowle
 router.include_router(management.member_router)
 router.include_router(management.router)
 router.include_router(graph.router)
+
+
+def serialize_knowledge_file(knowledge_file) -> KnowledgeFileResponse:
+    """将知识文件模型转换为 API 响应。"""
+    return KnowledgeFileResponse(
+        file_id=knowledge_file.file_id,
+        kb_id=knowledge_file.kb_id,
+        folder_id=knowledge_file.folder_id,
+        original_file_name=knowledge_file.original_file_name,
+        original_object_name=knowledge_file.original_object_name,
+        markdown_object_name=knowledge_file.markdown_object_name,
+        content_type=knowledge_file.content_type,
+        file_size=knowledge_file.file_size,
+        status=knowledge_file.status,
+        error_message=knowledge_file.error_message,
+        created_at=knowledge_file.created_at,
+        updated_at=knowledge_file.updated_at,
+    )
 
 
 @router.post("/bases", response_model=KnowledgeBaseResponse)

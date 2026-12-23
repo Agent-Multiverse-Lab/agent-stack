@@ -18,11 +18,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.schemas import RejectedAgentRunResponse
 from backend.agents.services import request_queue_service as agent_run_request_queue_service
 from backend.agents.services import request_service as agent_run_request_service
 from backend.agents.services import scheduler
 from backend.api.dependencies.auth import get_current_user
-from backend.api.entities.agent import RejectedAgentRunResponse
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.configs import config
 from backend.database import get_db

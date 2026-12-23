@@ -3,18 +3,13 @@
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 
 from backend.agents.services.cooperation_sessions import session_tree
-from backend.api.entities.attachment import (
-    AttachmentItem,
-    AttachmentListResponse,
-    AttachmentRenameRequest,
-    UploadedAttachmentResponse,
-)
 from backend.api.errors import agent_response as respond
 from backend.api.responses.files import download_response
 from backend.api.uploads import prepare_attachment_uploads
 from backend.service import attachment_service
 
 from .controllers import Context
+from .schemas import AttachmentItem, AttachmentListResponse, AttachmentRenameRequest, UploadedAttachmentResponse
 
 router = APIRouter()
 

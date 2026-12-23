@@ -13,9 +13,9 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.agents.services import request_service
 from backend.api.dependencies.auth import get_current_user
-from backend.api.router.background_jobs import router as task_router
 from backend.api.router.knowledge import knowledge_router
-from backend.api.router.schedules import router as schedule_router
+from backend.api.router.tasks.background_jobs import router as task_router
+from backend.api.router.tasks.schedules import router as schedule_router
 from backend.configs import config
 from backend.database import Base, get_db
 from backend.database.models import (

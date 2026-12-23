@@ -1,17 +1,11 @@
-"""Agent 接口的请求与响应 Schema。"""
+"""Agent 目录、配置与请求队列共用的数据模型。"""
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    StringConstraints,
-)
+from pydantic import BaseModel, Field
 
-from backend.api.session_urls import input_events_url
+from backend.agents.session_urls import input_events_url
 
 
 class AgentContext(BaseModel):
@@ -139,13 +133,3 @@ class ThreadQueueSnapshotResponse(BaseModel):
 
     requests: list[AgentRunRequestViewResponse] = Field(default_factory=list)
     queue: QueueStateResponse = Field(default_factory=QueueStateResponse)
-
-
-class AgentUpdateRequest(BaseModel):
-    """只更新数据库 Agent 的基础展示字段和启用状态。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)] | None = None
-    description: str | None = None
-    enabled: StrictBool | None = None

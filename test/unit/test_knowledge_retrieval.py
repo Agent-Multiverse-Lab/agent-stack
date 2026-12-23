@@ -7,11 +7,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import ValidationError
 
-from backend.api.entities.knowledge import KnowledgeSearchOptions
-from backend.api.entities.knowledge_workspace import KnowledgeSettings
 from backend.knowledge.flow import Pipeline
 from backend.knowledge.flow.index_markdown import index_document
 from backend.knowledge.retrieval import highlights, text_filter, validate_retrieval
+from backend.knowledge.schemas import KnowledgeSearchOptions, KnowledgeSettings
 from backend.knowledge.store.milvus.milvus import MilvusKnowledge
 from backend.service import knowledge_service as service
 

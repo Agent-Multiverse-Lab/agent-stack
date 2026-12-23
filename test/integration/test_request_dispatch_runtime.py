@@ -14,8 +14,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from backend.agents.middlewares import steer_stop_middleware as steer
 from backend.agents.repositories.agent_run_repository import RunTerminalResult
+from backend.agents.schemas import QueuedAgentRunResponse, QueueStateResponse, RejectedAgentRunResponse, ThreadQueueSnapshotResponse
 from backend.agents.services import checkpoint_messages as thread_service
-from backend.api.entities.agent import QueueStateResponse
 
 
 @asynccontextmanager
@@ -217,8 +217,6 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         return await self.client.post("events", headers={"Idempotency-Key": key}, json={"events": [event]})
 
     async def test_idempotency_header_reaches_input_service(self):
-        from backend.api.entities.agent import QueuedAgentRunResponse
-
         self.submit.return_value = QueuedAgentRunResponse(thread_id="t", dispatch_policy="enqueue", request_id="q1")
         for key, expected in [("key", 202), (" ", 422), ("x" * 129, 422)]:
             response = await self.post(self.message, key)
@@ -233,8 +231,6 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(request.model_spec)
 
     async def test_dispatch_policy_defaults_queued_and_rejected_responses(self):
-        from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
-
         self.assertEqual(422, (await self.post({**self.message, "options": {"mode": "queue"}})).status_code)
         self.assertEqual(422, (await self.post({**self.message, "agent_id": "untrusted"})).status_code)
         self.submit.return_value = SimpleNamespace(
@@ -251,7 +247,6 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((rejected["status"], rejected["request_id"], rejected["run_id"]), ("rejected", "q2", None))
 
     async def test_queue_snapshot_continue_request_sse_cancel_and_steer_routes(self):
-        from backend.api.entities.agent import QueuedAgentRunResponse, ThreadQueueSnapshotResponse
         from backend.exception import AgentRunConflictError
 
         self.queue.get_thread_queue_snapshot.return_value = ThreadQueueSnapshotResponse(

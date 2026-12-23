@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.api.entities.knowledge_workspace import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
 from backend.database.models import KnowledgeBase, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeIdentity, KnowledgeTask, User
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.knowledge.schemas import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
 from backend.service import knowledge_workspace_service as service
 from backend.service import task_service
 from backend.worker import task_worker

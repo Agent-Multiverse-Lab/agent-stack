@@ -1,7 +1,8 @@
 """将已接收和直接执行的会话请求转换为派发响应。"""
 
-from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
-from backend.api.session_urls import run_events_url
+from backend.agents.session_urls import run_events_url
+
+from .schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 
 
 def dispatch_response(run) -> dict:

@@ -4,15 +4,25 @@ import asyncio
 from typing import Literal, get_args
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
-from backend.api.entities.knowledge import KnowledgeMarkdownUpdate, KnowledgeRevision
-from backend.api.entities.knowledge_workspace import KnowledgeFileUpdate, KnowledgeFolderCreate, Processing
 from backend.api.responses.files import download_response
 from backend.api.responses.knowledge import KnowledgeRoute
+from backend.api.router.knowledge.schemas import (
+    Action,
+    BaseInput,
+    CreatableKnowledgeType,
+    CreateBase,
+    Edit,
+    KnowledgeFileUpdate,
+    KnowledgeFolderCreate,
+    KnowledgeMarkdownUpdate,
+    Manifest,
+    MoveDocument,
+    Reset,
+)
 from backend.database.models import KnowledgeFile, KnowledgeFolder
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.knowledge import documents, imports
@@ -34,7 +44,7 @@ DOCS = KB + "/documents"
 @router.get("/types")
 async def types(user: AuthenticatedUser):
     kb_types = {}
-    for kind in get_args(catalog.CreatableKnowledgeType):
+    for kind in get_args(CreatableKnowledgeType):
         if kind == "milvus":
             kb_types[kind] = {"supports_documents": True, "supports_document_read": True}
             continue
@@ -82,7 +92,7 @@ async def available(user: AuthenticatedUser, db: Database):
 
 
 @router.post("/knowledge-bases")
-async def create(payload: catalog.CreateBase, user: AuthenticatedUser, db: Database):
+async def create(payload: CreateBase, user: AuthenticatedUser, db: Database):
     return await catalog.create(db, user.uid, payload)
 
 
@@ -98,7 +108,7 @@ async def detail(scope: Read, db: Database, include_files: bool = False):
 
 
 @router.put(KB)
-async def update(scope: Manage, payload: catalog.BaseInput, db: Database):
+async def update(scope: Manage, payload: BaseInput, db: Database):
     return {"knowledge_base": await catalog.update(db, scope, payload)}
 
 
@@ -143,12 +153,12 @@ async def import_workspace(db: Database, user: AuthenticatedUser, kb_id: str = B
 
 
 @router.post(DOCS)
-async def process(kb_id: str, user: AuthenticatedUser, db: Database, payload: imports.Manifest):
+async def process(kb_id: str, user: AuthenticatedUser, db: Database, payload: Manifest):
     return await imports.register(db, user.uid, kb_id, payload, True)
 
 
 @router.post(DOCS + "/add")
-async def add(kb_id: str, user: AuthenticatedUser, db: Database, payload: imports.Manifest):
+async def add(kb_id: str, user: AuthenticatedUser, db: Database, payload: Manifest):
     return await imports.register(db, user.uid, kb_id, payload, False)
 
 
@@ -269,10 +279,6 @@ async def remove_folder(scope: Manage, db: Database, folder_id: str):
     return await service.delete_node(db, base, folder_id)
 
 
-class MoveDocument(BaseModel):
-    new_parent_id: str | None
-
-
 @router.put(DOCS + "/{doc_id}/move")
 async def move(scope: Manage, db: Database, doc_id: str, payload: MoveDocument):
     new_parent_id = payload.new_parent_id
@@ -282,11 +288,6 @@ async def move(scope: Manage, db: Database, doc_id: str, payload: MoveDocument):
         return await workspace.save_folder(db, base.uid, base.kb_id, KnowledgeFolderCreate(name=folder.name, parent_id=new_parent_id), doc_id)
     row = (await KnowledgeWorkspaceRepository(db).files(base.kb_id, [doc_id]))[0]
     return await workspace.update_file(db, base.uid, base.kb_id, doc_id, KnowledgeFileUpdate(name=row.original_file_name, folder_id=new_parent_id))
-
-
-class Action(BaseModel):
-    file_ids: list[str] = Field(default_factory=list, max_length=1000)
-    params: Processing | None = None
 
 
 @router.delete(DOCS + "/batch")
@@ -376,15 +377,6 @@ async def retry_job(scope: Manage, db: Database, job_id: str):
     row = await base_job(db, scope[0], job_id, lock=True)
     result = await task_service.retry_authorized_parse(db, row)
     return {**result, "job_id": result["task_id"]}
-
-
-class Reset(BaseModel):
-    expected_revision: int | None = Field(None, ge=0)
-    params: Processing = Field(default_factory=Processing)
-
-
-class Edit(KnowledgeRevision):
-    content: str = Field(min_length=1, max_length=10_000_000)
 
 
 async def reset_job(db, base, doc_id, payload):

@@ -1,32 +1,33 @@
-"""Sandbox workspace API schemas."""
+"""项目与用户工作区的 HTTP 请求和响应。"""
 
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from backend.service.sandbox_service import SandboxFileContentResponse as SandboxFileContentResponse
+from backend.service.sandbox_service import SandboxWorkspaceEntry as SandboxWorkspaceEntry
+from backend.service.sandbox_service import SandboxWorkspaceResponse as SandboxWorkspaceResponse
+
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
-class SandboxWorkspaceEntry(BaseModel):
+class ProjectRequest(BaseModel):
+    name: ProjectName
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: ProjectName | None = None
+    pinned: bool | None = None
+
+
+class ProjectResponse(BaseModel):
+    project_id: str
     name: str
-    path: str
-    kind: str
-    size: int | None = None
-    modified_at: str = ""
-    file_type: str | None = None
-
-
-class SandboxWorkspaceResponse(BaseModel):
-    thread_id: str
-    sandbox_id: str
-    status: str = "running"
-    path: str
-    entries: list[SandboxWorkspaceEntry] = Field(default_factory=list)
-
-
-class SandboxFileContentResponse(BaseModel):
-    thread_id: str
-    sandbox_id: str
-    path: str
-    content: str
-    encoding: str = "utf-8"
-    truncated: bool = False
+    pinned: bool
+    pinned_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class SandboxFileRenameRequest(BaseModel):

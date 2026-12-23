@@ -5,7 +5,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.entities.knowledge_workspace import RetrievalSettings
+from backend.api.router.tasks.schemas import TaskDetail as TaskDetail
+from backend.knowledge.evaluation.jobs import Question as Question
+from backend.knowledge.imports import Manifest as Manifest
+from backend.knowledge.schemas import KnowledgeBaseUpdate as KnowledgeBaseUpdate
+from backend.knowledge.schemas import KnowledgeFileUpdate as KnowledgeFileUpdate
+from backend.knowledge.schemas import KnowledgeFolderCreate as KnowledgeFolderCreate
+from backend.knowledge.schemas import KnowledgeSearchOptions, Processing
+from backend.service.knowledge_catalog import BaseInput as BaseInput
+from backend.service.knowledge_catalog import CreatableKnowledgeType as CreatableKnowledgeType
+from backend.service.knowledge_catalog import CreateBase as CreateBase
 
 
 class KnowledgeBaseCreateRequest(BaseModel):
@@ -94,6 +103,24 @@ class KnowledgeMarkdownUpdate(KnowledgeRevision):
     markdown: str = Field(min_length=1)
 
 
+class MoveDocument(BaseModel):
+    new_parent_id: str | None
+
+
+class Action(BaseModel):
+    file_ids: list[str] = Field(default_factory=list, max_length=1000)
+    params: Processing | None = None
+
+
+class Reset(BaseModel):
+    expected_revision: int | None = Field(None, ge=0)
+    params: Processing = Field(default_factory=Processing)
+
+
+class Edit(KnowledgeRevision):
+    content: str = Field(min_length=1, max_length=10_000_000)
+
+
 class KnowledgeSource(BaseModel):
     start_char_pos: int | None = None
     end_char_pos: int | None = None
@@ -102,6 +129,15 @@ class KnowledgeSource(BaseModel):
     generation: str
     start_line: int | None = None
     end_line: int | None = None
+
+
+class ExtractorOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_spec: str = Field(min_length=1)
+    schema_text: str = Field("", alias="schema", max_length=16000)
+    concurrency_count: int = Field(1, ge=1, le=1000)
+    timeout_seconds: float = Field(60, gt=0, le=600, strict=True)
+    model_params: dict = Field(default_factory=dict)
 
 
 class KnowledgeGraphNode(BaseModel):
@@ -209,13 +245,6 @@ class KnowledgeFileChunksResponse(BaseModel):
     has_more: bool
 
 
-class KnowledgeSearchOptions(RetrievalSettings):
-    """仅显式提交的字段覆盖库设置。空数组与未指定文件范围有不同语义。"""
-
-    model_config = ConfigDict(extra="forbid")
-    file_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
-
-
 class KnowledgeChunkSearchRequest(BaseModel):
     """知识库分块检索请求。"""
 
@@ -254,3 +283,42 @@ class KnowledgeChunkSearchResponse(BaseModel):
     rerank: dict[str, Any] | None = None
     embedding_model_spec: str
     embedding_dimension: int
+
+
+class KnowledgeTaskCreate(BaseModel):
+    params: Processing = Field(default_factory=Processing)
+    operation: Literal["parse", "index", "extract", "delete"]
+    file_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class Generate(BaseModel):
+    name: str = Field(default="自动生成评估数据集", min_length=1, max_length=100)
+    description: str = ""
+    count: int = Field(10, ge=1, le=100)
+    neighbors_count: int = Field(1, ge=0, le=10)
+    concurrency_count: int = Field(10, ge=1, le=20)
+    llm_model_spec: str = Field(min_length=1)
+    generation_mode: Literal["vector", "graph_enhanced"] = "vector"
+    graph_expand_top_k: int = Field(1, ge=1, le=3)
+
+
+class Run(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    dataset_id: str = Field(min_length=1)
+    name: str | None = Field(None, min_length=1, max_length=100)
+    retrieval_config: dict = Field(default_factory=dict, alias="model_config")
+
+
+class KnowledgeEvaluationSample(BaseModel):
+    query_id: str = Field(min_length=1)
+    query: str = Field(min_length=1, max_length=2000)
+    split: Literal["validation", "test"] = "validation"
+    relevant_chunk_ids: list[str] = Field(min_length=1)
+
+
+class KnowledgeEvaluationCreate(BaseModel):
+    dataset_id: str = Field(min_length=1, max_length=255)
+    dataset_version: str = Field(default="1", min_length=1)
+    corpus_version: str = Field(default="1", min_length=1)
+    ks: list[int] = Field(default_factory=lambda: [3, 5, 8], min_length=1, max_length=10)
+    samples: list[KnowledgeEvaluationSample] = Field(min_length=1, max_length=200)

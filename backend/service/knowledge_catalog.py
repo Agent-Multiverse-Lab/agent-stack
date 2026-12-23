@@ -5,14 +5,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from backend.api.entities.knowledge import KnowledgeSearchOptions
-from backend.api.entities.knowledge_workspace import EntryName, KnowledgeSettings
 from backend.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile, KnowledgeFolder
 from backend.database.repositories.knowledge_workspace_repository import translate_name_conflict
 from backend.knowledge.access import normalize_share_config, permission, principal
 from backend.knowledge.connectors import CONNECTORS, seal
 from backend.knowledge.query_options import retrieval_config_options
 from backend.knowledge.retrieval import validate_retrieval
+from backend.knowledge.schemas import EntryName, KnowledgeSearchOptions, KnowledgeSettings
 from backend.service import knowledge_service as service
 
 

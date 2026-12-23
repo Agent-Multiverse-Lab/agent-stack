@@ -3,15 +3,24 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4, uuid5
 
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository, AgentSessionRepository
 from backend.agents.services.request_service import SubmitAgentRunRequestInput, submit_agent_run_request
-from backend.api.entities.schedules import ScheduleCreate
 from backend.database.models import AgentSchedule, User
 from backend.exception import AgentRunConflictError
 from backend.model import get_enabled_model
+
+
+class ScheduleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    thread_id: str = Field(min_length=1, max_length=64)
+    query: str = Field(min_length=1, max_length=32000)
+    model_spec: str | None = Field(default=None, min_length=1, max_length=512)
+    start_at: AwareDatetime
+    interval_minutes: int | None = Field(default=None, ge=1, le=525600, description="省略时仅执行一次")
 
 
 def _utc(value: datetime) -> datetime:

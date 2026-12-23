@@ -5,17 +5,17 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
 from backend.api.responses.knowledge import KnowledgeRoute
+from backend.api.router.knowledge.schemas import Generate, Question, Run
 from backend.database.models import KnowledgeDataset, KnowledgeTask
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.access import authorize
-from backend.knowledge.evaluation.jobs import Question, require_dataset
+from backend.knowledge.evaluation.jobs import require_dataset
 from backend.knowledge.imports import require_documents
 from backend.service.task_service import stage_task, task_data
 
@@ -23,24 +23,6 @@ router = APIRouter(dependencies=[Depends(require_admin)], prefix="/evaluation", 
 KB = "/knowledge-bases/{kb_id}"
 DATA = KB + "/datasets"
 RUNS = KB + "/runs"
-
-
-class Generate(BaseModel):
-    name: str = Field(default="自动生成评估数据集", min_length=1, max_length=100)
-    description: str = ""
-    count: int = Field(10, ge=1, le=100)
-    neighbors_count: int = Field(1, ge=0, le=10)
-    concurrency_count: int = Field(10, ge=1, le=20)
-    llm_model_spec: str = Field(min_length=1)
-    generation_mode: Literal["vector", "graph_enhanced"] = "vector"
-    graph_expand_top_k: int = Field(1, ge=1, le=3)
-
-
-class Run(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-    dataset_id: str = Field(min_length=1)
-    name: str | None = Field(None, min_length=1, max_length=100)
-    retrieval_config: dict = Field(default_factory=dict, alias="model_config")
 
 
 def summary(row):

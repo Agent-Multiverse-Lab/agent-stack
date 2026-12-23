@@ -7,16 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import check_personal_route
-from backend.api.entities.knowledge_workspace import (
+from backend.api.errors import knowledge_response as respond
+from backend.api.responses.files import download_response
+from backend.api.router.knowledge.schemas import (
     KnowledgeBaseUpdate,
     KnowledgeEvaluationCreate,
     KnowledgeFileUpdate,
     KnowledgeFolderCreate,
     KnowledgeTaskCreate,
+    TaskDetail,
 )
-from backend.api.entities.tasks import TaskDetail
-from backend.api.errors import knowledge_response as respond
-from backend.api.responses.files import download_response
 from backend.database import get_db
 from backend.service import knowledge_service, task_service
 from backend.service import knowledge_workspace_service as workspace

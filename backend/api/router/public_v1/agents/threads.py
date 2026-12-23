@@ -4,10 +4,14 @@ from fastapi import APIRouter, Response
 
 from backend.agents.services import request_queue_service, session_service, titles
 from backend.agents.services.public_resources import thread_summary
-from backend.api.entities.agent import ThreadQueueSnapshotResponse
-from backend.api.entities.thread import (
+from backend.api.errors import agent_response as respond
+
+from .controllers import Context
+from .schemas import (
+    CommandKey,
     ThreadDetailResponse,
     ThreadListResponse,
+    ThreadQueueSnapshotResponse,
     ThreadRequest,
     ThreadResponse,
     ThreadSummaryResponse,
@@ -15,10 +19,6 @@ from backend.api.entities.thread import (
     ThreadTitleResponse,
     ThreadUpdateRequest,
 )
-from backend.api.errors import agent_response as respond
-
-from .controllers import Context
-from .schemas import CommandKey
 
 router = APIRouter(prefix="/sessions")
 

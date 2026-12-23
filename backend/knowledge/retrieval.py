@@ -3,7 +3,7 @@
 import json
 import re
 
-from backend.api.entities.knowledge_workspace import RetrievalSettings
+from backend.knowledge.schemas import RetrievalSettings
 
 
 def validate_retrieval(settings: RetrievalSettings) -> None:
