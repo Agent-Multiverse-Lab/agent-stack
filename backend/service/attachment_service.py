@@ -6,12 +6,16 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from minio.error import S3Error
 from sqlalchemy.ext.asyncio import AsyncSession
+from urllib3.exceptions import HTTPError
 
 from backend.database.models import Attachment
 from backend.database.repositories import AttachmentRepository
 from backend.storage.minio import ATTACHMENT_BUCKET_NAME, get_storage
 from backend.utils import logger
+
+MAX_DOCUMENT_SIZE = 25 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +251,30 @@ async def get_attachment(
         attachment_id,
     )
     return await _attachment_payload(attachment)
+
+
+async def download_attachment(
+    db: AsyncSession,
+    *,
+    user_id: int | str,
+    attachment_id: str,
+) -> tuple[bytes, str]:
+    """根据归属和最新对象位置读取附件，发送前后的 file_id 保持一致。"""
+    attachment = await _require_attachment(AttachmentRepository(db), user_id, attachment_id)
+    size = int(attachment.file_size)
+    if not 0 < size <= MAX_DOCUMENT_SIZE:
+        raise ValueError("附件大小无效")
+    try:
+        content = await get_storage().adownload_file(
+            ATTACHMENT_BUCKET_NAME, str(attachment.object_name), max_bytes=size,
+        )
+    except (S3Error, HTTPError, OSError) as exc:
+        if isinstance(exc, S3Error) and exc.code in {"NoSuchKey", "NoSuchObject"}:
+            raise LookupError("附件不存在或已删除") from exc
+        raise RuntimeError("附件读取失败") from exc
+    if len(content) != size:
+        raise ValueError("附件大小不匹配")
+    return content, str(attachment.file_name)
 
 
 async def rename_attachment(

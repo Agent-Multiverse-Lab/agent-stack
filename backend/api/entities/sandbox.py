@@ -1,6 +1,6 @@
 """Sandbox workspace API schemas."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SandboxWorkspaceEntry(BaseModel):
@@ -33,6 +33,25 @@ class SandboxFileRenameRequest(BaseModel):
     thread_id: str = Field(min_length=1)
     path: str = Field(min_length=1, max_length=4096)
     name: str = Field(min_length=1, max_length=255)
+
+
+class WorkspaceCopyTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: str = Field(min_length=1)
+    destination: str = Field(min_length=1, max_length=4096)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class WorkspaceFileCopy(WorkspaceCopyTarget):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class WorkspaceAttachmentCopy(WorkspaceCopyTarget):
+    file_id: str = Field(min_length=1, max_length=36)
+
+
+SandboxFileSaveAsRequest = WorkspaceFileCopy | WorkspaceAttachmentCopy
 
 
 class SandboxFileUpdateRequest(BaseModel):

@@ -17,6 +17,7 @@ from backend.api.entities.sandbox import (
     SandboxWorkspaceEntry,
     SandboxWorkspaceResponse,
 )
+from backend.service.attachment_service import download_attachment
 from backend.workspace.filesystem import (
     MAX_FILE_PREVIEW_CHARS,
     MAX_FILE_PREVIEW_LINES,
@@ -154,6 +155,31 @@ async def download_workspace_file(
     files = await _owned_workspace(db, uid, thread_id.strip())
     content = await asyncio.to_thread(files.download, workspace_path)
     return content, posixpath.basename(workspace_path)
+
+
+async def save_workspace_copy(
+    db: AsyncSession,
+    *,
+    uid: str,
+    user_id: int,
+    thread_id: str,
+    destination: str,
+    name: str,
+    path: str | None = None,
+    file_id: str | None = None,
+) -> str:
+    """仅向当前用户的已存在目录写入新副本，保留原件与同名文件。"""
+    if (path is None) == (file_id is None):
+        raise ValueError("请选择一个工作区文件或附件")
+    directory = normalize_workspace_path(destination)
+    files = await _owned_workspace(db, uid, thread_id.strip())
+    if file_id is not None:
+        content, _ = await download_attachment(db, user_id=user_id, attachment_id=file_id)
+    else:
+        content = await asyncio.to_thread(files.download, normalize_workspace_path(path or ""))
+    filename = name.strip()
+    await asyncio.to_thread(files.upload, directory, filename, content, create_only=True)
+    return posixpath.join(directory, filename)
 
 
 async def mutate_workspace_file(

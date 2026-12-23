@@ -265,24 +265,23 @@ class MinioStorage:
                 detail="创建文件访问 URL 失败。",
             ) from exc
 
-    def download_file(self, bucket_name: str, object_name: str) -> bytes:
-        """下载文档"""
+    def download_file(self, bucket_name: str, object_name: str, *, max_bytes: int | None = None) -> bytes:
+        """下载文档。限制实际读取量，避免依赖附件元数据判定大小。"""
         client = self.get_client()
-        result = client.get_object(
-            bucket_name=bucket_name, object_name=object_name
-        )
-        data = result.read()
-        result.close()
+        result = client.get_object(bucket_name=bucket_name, object_name=object_name)
+        try:
+            data = result.read() if max_bytes is None else result.read(max_bytes + 1)
+            if max_bytes is not None and len(data) > max_bytes:
+                raise ValueError("文件大小超过限制")
+        finally:
+            result.close()
+            result.release_conn()
         logger.info(f"{bucket_name} 下的：{object_name}，已下载")
         return data
 
-    async def adownload_file(self, bucket_name: str, object_name: str) -> bytes:
+    async def adownload_file(self, bucket_name: str, object_name: str, *, max_bytes: int | None = None) -> bytes:
         """从存储下载文件内容。"""
-
-        data = await asyncio.to_thread(
-            self.download_file, bucket_name=bucket_name, object_name=object_name
-        )
-        return data
+        return await asyncio.to_thread(self.download_file, bucket_name, object_name, max_bytes=max_bytes)
 
     async def delete_file_by_prefix(
         self,

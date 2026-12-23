@@ -1,6 +1,6 @@
 """会话协作树、文件上传与当前用户的文件管理。"""
 
-from fastapi import APIRouter, File, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 
 from backend.agents.services.cooperation_sessions import session_tree
 from backend.api.entities.attachment import (
@@ -10,6 +10,7 @@ from backend.api.entities.attachment import (
     UploadedAttachmentResponse,
 )
 from backend.api.errors import agent_response as respond
+from backend.api.responses.files import download_response
 from backend.api.uploads import prepare_attachment_uploads
 from backend.service import attachment_service
 
@@ -41,6 +42,20 @@ async def list_files(context: Context, limit: int = 50, before_id: int | None = 
 @router.get("/files/{file_id}", response_model=AttachmentItem)
 async def get_file(file_id: str, context: Context):
     return await respond(attachment_service.get_attachment(context.db, user_id=str(context.user.id), attachment_id=file_id))
+
+
+@router.get("/files/{file_id}/download", response_class=Response)
+async def download_file(file_id: str, context: Context) -> Response:
+    try:
+        content, name = await respond(attachment_service.download_attachment(
+            context.db, user_id=context.user.id, attachment_id=file_id,
+        ))
+    except RuntimeError as exc:
+        raise HTTPException(502, "附件读取失败") from exc
+    response = download_response(content, name)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @router.patch("/files/{file_id}", response_model=AttachmentItem)

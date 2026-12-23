@@ -6,6 +6,7 @@ from backend.api.entities.sandbox import (
     SandboxFileContentResponse,
     SandboxFileOperationResponse,
     SandboxFileRenameRequest,
+    SandboxFileSaveAsRequest,
     SandboxFileUpdateRequest,
     SandboxWorkspaceEntry,
     SandboxWorkspaceResponse,
@@ -30,7 +31,7 @@ def _raise_sandbox_http_error(exc: Exception) -> None:
         ) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=detail,
         ) from exc
     raise HTTPException(
@@ -96,6 +97,21 @@ async def download_workspace_file(
     response = download_response(content, filename)
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@router.post("/workspace/save-as", status_code=status.HTTP_201_CREATED, response_model=SandboxFileOperationResponse)
+async def save_workspace_copy(
+    request: SandboxFileSaveAsRequest,
+    current_user: AuthenticatedUser,
+    db: AsyncSession = Depends(get_db),
+) -> SandboxFileOperationResponse:
+    try:
+        path = await sandbox_service.save_workspace_copy(
+            db, uid=current_user.uid, user_id=current_user.id, **request.model_dump(),
+        )
+        return SandboxFileOperationResponse(path=path)
+    except (LookupError, ValueError, RuntimeError, OSError) as exc:
+        _raise_sandbox_http_error(exc)
 
 
 @router.post("/workspace/rename", response_model=SandboxFileOperationResponse)

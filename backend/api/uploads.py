@@ -4,11 +4,10 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
 
-from backend.service.attachment_service import AttachmentUpload
+from backend.service.attachment_service import MAX_DOCUMENT_SIZE, AttachmentUpload
 
 MAX_FILES_PER_REQUEST = 10
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
-MAX_DOCUMENT_SIZE = 25 * 1024 * 1024
 
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg",
