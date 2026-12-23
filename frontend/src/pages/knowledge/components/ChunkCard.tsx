@@ -2,7 +2,7 @@ import { useState } from "react"
 import { FileText, Sparkles } from "lucide-react"
 
 import type { KnowledgeChunkHit } from "@/api/knowledge"
-import { SourceButton } from "./DocumentReader"
+import { SourceButton } from "@/components/common/DocumentReader"
 import { Button } from "@/components/ui/button"
 import { useTranslation } from "@/i18n"
 import { formatScore } from "@/pages/knowledge/lib/format"

@@ -5,7 +5,7 @@ import { ArrowUpRight, Check, Download, FileText, Filter, FolderUp, MoreHorizont
 import { toast } from "sonner"
 
 import { deleteKnowledgeFile, downloadKnowledgeFile, getKnowledgeSettings, processPendingFiles, listKnowledgeFiles, listKnowledgeTasks, saveKnowledgeFolder, startKnowledgeTask, updateKnowledgeFile, uploadKnowledgeFile } from "@/api/knowledge"
-import { DocumentReader } from "./DocumentReader"
+import { DocumentReader } from "@/components/common/DocumentReader"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ALL_KNOWLEDGE_FILES, FolderSelect, KnowledgeFolderSidebar } from "./KnowledgeFolderSidebar"
 import { Badge } from "@/components/ui/badge"

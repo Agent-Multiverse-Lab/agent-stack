@@ -115,6 +115,8 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
 
       {item.answerBlock && (
         <AgentMarkdownSection
+          key={item.answerBlock.messageId}
+          sources={item.answerBlock.sources}
           content={item.answerBlock.content}
           attachments={item.answerBlock.attachments}
         />

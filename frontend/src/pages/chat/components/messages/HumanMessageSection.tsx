@@ -1,4 +1,4 @@
-import { BookOpen, Bot, FileText, Folder, Plug, WandSparkles } from "lucide-react"
+import { BookOpen, Bot, FileText, Folder, MessageSquare, Plug, WandSparkles } from "lucide-react"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
 import {
   getMentionDisplayLabel,
@@ -21,6 +21,7 @@ function MentionTokenIcon({
       <FileText className="size-3.5 shrink-0" />
     )
   }
+  if (type === "session") return <MessageSquare className="size-3.5 shrink-0" />
   if (type === "knowledge") return <BookOpen className="size-3.5 shrink-0" />
   if (type === "agent") return <Bot className="size-3.5 shrink-0" />
   if (type === "skill") return <WandSparkles className="size-3.5 shrink-0" />

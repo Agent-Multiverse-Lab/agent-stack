@@ -10,6 +10,15 @@ export interface UploadedAttachmentResponse {
   access_url: string
 }
 
+/** Resolve the current object after a draft is moved into a session. */
+export async function downloadChatAttachment(fileId: string, signal?: AbortSignal) {
+  const response = await apiClient.apiFetch(
+    `/api/v1/agents/files/${encodeURIComponent(fileId)}/download`,
+    { method: "GET", requiresAuth: true, cache: "no-store", signal },
+  )
+  return response.blob()
+}
+
 export interface ThreadMessageAttachmentResponse {
   file_id: string
   file_name: string

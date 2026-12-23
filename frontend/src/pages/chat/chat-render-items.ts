@@ -9,6 +9,7 @@ import type {
   ToolCallBlock,
   ToolExecutionStatus,
 } from "@/pages/chat/types"
+import { collectAnswerSources, type AnswerSource } from "./answer-sources"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
 
@@ -202,6 +203,7 @@ export function buildChatRenderItems(
     runOrder.push(options.currentRunId)
   }
 
+  const sourcesByTurn = new Map<string, AnswerSource[]>()
   for (const rId of runOrder) {
     const group = runGroups.get(rId)
     if (!group) continue
@@ -228,10 +230,18 @@ export function buildChatRenderItems(
     const processMessages = hasAnswer ? group.messages.slice(0, -1) : group.messages
     const processBlocks = processMessages.map((m, idx) => toContentBlock(m, idx))
 
+    // A waiting turn may resume in another run. Only explicit turn IDs join runs.
+    const turnId = typeof metadata.turn_id === "string" ? metadata.turn_id : null
+    const sources = collectAnswerSources(
+      processMessages, options.threadId, turnId ? sourcesByTurn.get(turnId) : undefined,
+    )
+    if (turnId) sourcesByTurn.set(turnId, sources)
+
     const answerBlock: MarkdownBlock | null = hasAnswer && last
       ? {
           kind: "markdown",
           messageId: extractMessageId(lastEvent, `ans-${rId}`),
+          sources: status === "completed" && !active && !waiting && extractRunId(last) ? sources : undefined,
           content: typeof lastEvent.content === "string" ? lastEvent.content : "",
           attachments: Array.isArray(lastEvent.attachments)
             ? (lastEvent.attachments.filter(
