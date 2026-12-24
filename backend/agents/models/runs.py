@@ -1,7 +1,9 @@
 """执行段与每次租约的执行记录。"""
 
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, func, text
-from sqlalchemy.orm import relationship
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, func, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.base import Base
 
@@ -15,6 +17,16 @@ class AgentRun(Base):
             name="fk_agent_run_turn",
         ),
         UniqueConstraint("turn_id", "id", name="uq_agent_run_turn_id"),
+        Index(
+            "ix_agent_run_cleanup_pending_thread", "thread_id",
+            postgresql_where=text("runtime_cleanup_pending IS TRUE"),
+            sqlite_where=text("runtime_cleanup_pending IS TRUE"),
+        ),
+        Index(
+            "ix_agent_run_checkpoint_pending_thread", "thread_id",
+            postgresql_where=text("checkpoint_cleanup_pending IS TRUE"),
+            sqlite_where=text("checkpoint_cleanup_pending IS TRUE"),
+        ),
         Index("ix_agent_run_turn_status", "turn_id", "agent_status"),
         Index(
             "ix_agent_run_agent_session_status",
@@ -48,9 +60,15 @@ class AgentRun(Base):
         index=True,
         comment="运行类型 chat, subagent, resume",
     )
-    agent_status = Column(String(32), nullable=False, default="pending", comment="运行状态 pending, running, cancel_requested, interrupted, yielded, completed, failed, cancelled")
+    agent_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", comment="运行状态 pending, running, cancel_requested, interrupted, yielded, completed, failed, cancelled")
 
-    worker_id = Column(String(128), nullable=True, comment="当前执行Worker标识")
+    runtime_cleanup_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"), comment="等待沙箱服务确认本次执行资源已释放",
+    )
+    checkpoint_cleanup_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"), comment="等待 Worker 修复未完成的工具调用",
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="当前执行Worker标识")
     heartbeat_at = Column(DateTime(timezone=True), nullable=True, comment="最近一次租约续期时间")
     lease_expires_at = Column(DateTime(timezone=True), nullable=True, comment="租约到期时间，过期后由 Worker 收敛为终态")
 
@@ -63,7 +81,7 @@ class AgentRun(Base):
     )
     request_id = Column(String(128), unique=True, index=True, nullable=True, comment="请求ID")
     created_by_run_id = Column(String(64), nullable=True, index=True, comment="创建当前 Run 的来源 Run ID")
-    run_metadata = Column(
+    run_metadata: Mapped[dict] = mapped_column(
         JSON,
         nullable=False,
         default=dict,
@@ -71,10 +89,10 @@ class AgentRun(Base):
         comment="单次运行元数据",
     )
 
-    error = Column(Text, nullable=True, comment="错误信息")
-    error_type = Column(String(64), nullable=True, comment="错误信息类型")
-    started_at = Column(DateTime(timezone=True), nullable=True, comment="开始时间")
-    finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True, comment="错误信息")
+    error_type: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="错误信息类型")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, comment="开始时间")
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, comment="结束时间")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
 

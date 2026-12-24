@@ -245,14 +245,22 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(terminal.changed)
 
-    async def test_cancel_before_claim_and_retry_preserve_cancel_intent(self):
+    async def test_cancel_before_claim_is_terminal_and_never_creates_an_attempt(self):
         await self.repository.request_cancel("run-1")
+        self.assertEqual(self.run.agent_status, "cancelled")
         await self.repository.set_running("run-1", worker_id="worker-a:1")
+        self.assertFalse(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
+        self.assertEqual(self.run.agent_status, "cancelled")
+        self.assertIsNone(self.run.worker_id)
+        self.assertEqual(0, self.db.query(AgentRunExecution).count())
+
+    async def test_cancel_during_execution_cannot_be_released_for_retry(self):
+        await self.repository.set_running("run-1", worker_id="worker-a:1")
+        await self.repository.request_cancel("run-1")
+        self.assertFalse(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
+        self.assertIsNone(await self.repository.set_running("run-1", worker_id="worker-b:1"))
         self.assertEqual(self.run.agent_status, "cancel_requested")
-        self.assertTrue(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
-        await self.repository.set_running("run-1", worker_id="worker-b:1")
-        self.assertEqual(self.run.agent_status, "cancel_requested")
-        self.assertEqual(self.run.worker_id, "worker-b:1")
+        self.assertEqual(self.run.worker_id, "worker-a:1")
 
     async def test_queue_failure_without_token_cannot_modify_claimed_run(self):
         await self.repository.set_running("run-1", worker_id="worker-a:1")

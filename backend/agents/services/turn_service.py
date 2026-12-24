@@ -6,6 +6,7 @@ from backend.agents.repositories import AgentMessageRepository, AgentRunReposito
 from backend.agents.services.public_items import list_session_items, serialize_messages
 from backend.agents.services.public_resources import public_run, turn_core
 from backend.agents.services.run_creation import create_resume_run
+from backend.agents.services.runtime_cleanup import has_pending_cleanup
 from backend.agents.services.thread_access import require_thread
 from backend.database.models import AgentRun, AgentSession, AgentTurn, Message
 from backend.exception import AgentRunConflictError
@@ -240,6 +241,8 @@ class TurnService:
         ):
             raise AgentRunConflictError("当前会话有正在执行的任务")
 
+        if await has_pending_cleanup(self.db, thread_id):
+            raise AgentRunConflictError("仍在清理上一执行段，请稍后重试")
         if getattr(parent, "turn_id", None):
             turn = await self.turns.lock_turn(str(parent.turn_id))
             if turn is None or turn.agent_session_id != parent.agent_session_id or turn.status != "waiting":

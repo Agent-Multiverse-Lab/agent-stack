@@ -7,7 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentSessionRepository, AgentTurnRepository
 from backend.agents.repositories.cooperation_events import CooperationEventRepository
+from backend.agents.repositories.cooperation_runtime import is_tree_stopped
 from backend.agents.services.run_creation import create_resume_run
+from backend.agents.services.runtime_cleanup import has_pending_cleanup
 from backend.database.models import AgentRun, AgentSession, AgentTurn
 
 
@@ -22,7 +24,7 @@ async def recover_wait(db: AsyncSession, turn_id: str, *, now: datetime | None =
     session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(
         member.thread_id, member.uid, for_update=True,
     )
-    if not session:
+    if not session or await is_tree_stopped(db, session) or await has_pending_cleanup(db, str(session.thread_id)):
         return None
     runs, turns = AgentRunRepository(db), AgentTurnRepository(db)
     previous = await runs.lock_user_run(run_id=turn.current_run_id, uid=session.uid, thread_id=session.thread_id)

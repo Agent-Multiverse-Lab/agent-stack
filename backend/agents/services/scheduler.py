@@ -11,6 +11,7 @@ from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueue
 from backend.agents.repositories.cooperation_runtime import is_tree_stopped
 from backend.agents.services.queue_control import get_thread_queue_state
 from backend.agents.services.run_creation import RunCreation
+from backend.agents.services.runtime_cleanup import has_pending_cleanup
 from backend.database.models import AgentRun, AgentRunRequest, AgentSession
 from backend.database.session import session_context
 from backend.model import get_enabled_model
@@ -24,20 +25,13 @@ async def enqueue_committed_run(
     *,
     enqueue_fn: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentRun:
-    """在事务提交后投递 AgentRun 到 ARQ，入队失败时标记未认领 Run 为 failed。"""
+    """提交后通知 ARQ。通知丢失由巡检按原 ID 补投，响应丢失时保留 Worker 的认领。"""
     enqueue = enqueue_fn or enqueue_agent_run
     try:
         await enqueue(str(run.id))
-    except Exception as exc:
-        logger.exception("Agent Run 入队失败：run_id=%s", run.id)
-        terminal = await AgentRunRepository(db).set_agent_terminal(
-            str(run.id),
-            status="failed",
-            error=f"Agent Run 入队失败：{exc}",
-            error_type=type(exc).__name__,
-        )
-        await db.commit()
-        return terminal.run or run
+    except Exception:
+        logger.exception("投递未确认，将按数据库状态补投：run_id=%s", run.id)
+        return await AgentRunRepository(db).get_run(str(run.id)) or run
     return run
 
 
@@ -93,7 +87,7 @@ async def dispatch_head_in_transaction(
     uid = str(agent_session.uid)
     thread_id = str(agent_session.thread_id)
     last_poison_error: str | None = None
-    if await is_tree_stopped(db, agent_session):
+    if await is_tree_stopped(db, agent_session) or await has_pending_cleanup(db, thread_id):
         return None, None
 
     while True:
@@ -192,11 +186,15 @@ async def recover_ready_queued_requests() -> list[str]:
         ).list_threads_with_queued_requests()
 
     dispatched_run_ids: list[str] = []
+    failures = 0
     for thread_id in thread_ids:
         try:
             run = await dispatch_next_queued_request(thread_id)
             if run is not None:
                 dispatched_run_ids.append(str(run.id))
         except Exception:
+            failures += 1
             logger.exception("恢复派发等待区请求失败：thread_id=%s", thread_id)
+    if failures:
+        raise RuntimeError(f"{failures} 个会话未能恢复排队输入")
     return dispatched_run_ids

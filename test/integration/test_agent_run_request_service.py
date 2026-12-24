@@ -635,19 +635,19 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.enqueue_mock.assert_not_awaited()
 
-    async def test_enqueue_failure_after_commit_marks_unclaimed_run_failed(self):
+    async def test_enqueue_failure_after_commit_preserves_pending_run(self):
         self.enqueue_mock.side_effect = RuntimeError("redis unavailable")
         run = await self._submit(
             request_metadata={"type": "chat", "request_id": "req-enqueue-fail"}
         )
-        self.assertEqual(run.agent_status, "failed")
-        self.assertEqual(run.error_type, "RuntimeError")
-        self.assertIn("redis unavailable", run.error)
+        self.assertEqual(run.agent_status, "pending")
+        self.assertIsNone(run.error_type)
+        self.assertIsNone(run.error)
 
         self.db.expire_all()
         persisted = self.db.get(AgentRun, run.id)
-        self.assertEqual(persisted.agent_status, "failed")
-        self.assertEqual(persisted.error_type, "RuntimeError")
+        self.assertEqual(persisted.agent_status, "pending")
+        self.assertIsNone(persisted.error_type)
         self.enqueue_mock.assert_awaited_once_with(str(run.id))
 
 

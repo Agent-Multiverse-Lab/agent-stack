@@ -2,6 +2,7 @@ from abc import abstractmethod
 from collections.abc import AsyncIterator
 from typing import Any, Literal, NamedTuple
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
@@ -69,6 +70,13 @@ class BaseAgent:
     @abstractmethod
     async def get_agent(self, context: BaseContext) -> CompiledStateGraph:
         pass
+
+    @abstractmethod
+    async def _build_agent(
+        self, context: Any, /, *, tools: list[BaseTool], chat_model: BaseChatModel,
+    ) -> CompiledStateGraph:
+        """允许清理等待点时复用原图结构并注入禁用推理的模型。"""
+        raise NotImplementedError
 
     def _resolve_context(self, runtime_context: BaseContext | dict | None) -> BaseContext:
         if isinstance(runtime_context, self.agent_context):

@@ -229,7 +229,8 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(404, (await self.command("cancel", **payload, **extra)).status_code)
         result = await self.command("cancel", root_thread_id="other", **payload)
         self.assertEqual(202, result.status_code, result.text)
-        self.assertEqual("cancelled", self.second.status)
+        self.assertEqual("cancel_requested", self.second.status)
+        self.assertEqual("cancel_requested", result.json()["status"])
 
     async def test_stop_continue_commands_are_scoped_and_replay_safe(self):
         self.make_member()
@@ -351,9 +352,9 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             result = await self.command("cancel", **payload)
             self.assertEqual(202, result.status_code, result.text)
-            self.assertEqual("cancelled", result.json()["status"])
-        self.assertEqual("cancelled", self.second.status)
-        self.assertIsNone(self.second.waitpoint)
+            self.assertEqual("cancel_requested", result.json()["status"])
+        self.assertEqual("cancel_requested", self.second.status)
+        self.assertEqual("last", self.second.waitpoint["run_id"])
 
     async def test_thread_recovers_current_turn_outside_message_page(self):
         self.wait_for_answer()

@@ -59,6 +59,52 @@ async def lock_tree(db: AsyncSession, uid: str, thread_id: str) -> tuple[AgentSe
     return root, list(locked.values())
 
 
+def _active_run():
+    return or_(
+        AgentRun.agent_status.in_(("pending", "queued", "running", "cancel_requested")),
+        and_(
+            AgentRun.agent_status == "interrupted",
+            or_(AgentTurn.status == "waiting", and_(
+                AgentRun.turn_id.is_(None), AgentRun.run_metadata["next_run_id"].as_string().is_(None),
+            )),
+        ),
+    )
+
+
+async def stopped_roots(db: AsyncSession) -> list[tuple[str, str]]:
+    """只锁定仍有活跃执行的停止树，跳过已收尾的历史会话。"""
+    member = aliased(AgentSession)
+    active = (
+        select(AgentRun.id).select_from(member)
+        .join(AgentRun, AgentRun.agent_session_id == member.id)
+        .outerjoin(AgentTurn, AgentTurn.current_run_id == AgentRun.id)
+        .where(
+            member.uid == AgentSession.uid, member.deleted_at.is_(None),
+            func.coalesce(member.tree_root_thread_id, member.thread_id) == AgentSession.thread_id,
+            AgentRun.uid == member.uid, _active_run(),
+        ).exists()
+    )
+    roots = await db.execute(
+        select(AgentSession.uid, AgentSession.thread_id).where(
+            AgentSession.cooperation_stopped.is_(True), AgentSession.deleted_at.is_(None), active,
+        )
+    )
+    return [(uid, thread_id) for uid, thread_id in roots]
+
+
+async def tree_cleanup_pending(db: AsyncSession, members: list[AgentSession]) -> bool:
+    return bool(await db.scalar(
+        select(AgentRun.id).outerjoin(AgentTurn, AgentTurn.current_run_id == AgentRun.id)
+        .where(
+            AgentRun.agent_session_id.in_([item.id for item in members]),
+            or_(
+                AgentRun.runtime_cleanup_pending.is_(True), AgentRun.checkpoint_cleanup_pending.is_(True),
+                AgentTurn.status == "cancel_requested",
+            ),
+        ).limit(1)
+    ))
+
+
 async def active_run_ids(db: AsyncSession, uid: str, members: list[AgentSession]) -> list[str]:
     """当前等待点也需要停止。不能取消已恢复轮次留下的历史中断段。"""
     rows = await db.execute(
@@ -67,15 +113,7 @@ async def active_run_ids(db: AsyncSession, uid: str, members: list[AgentSession]
         .where(
             AgentRun.uid == uid,
             AgentRun.agent_session_id.in_([member.id for member in members]),
-            or_(
-                AgentRun.agent_status.in_(("pending", "queued", "running", "cancel_requested")),
-                and_(
-                    AgentRun.agent_status == "interrupted",
-                    or_(AgentTurn.status == "waiting", and_(
-                        AgentRun.turn_id.is_(None), AgentRun.run_metadata["next_run_id"].as_string().is_(None),
-                    )),
-                ),
-            ),
+            _active_run(),
         ).order_by(AgentRun.id)
     )
     return list(rows.scalars())

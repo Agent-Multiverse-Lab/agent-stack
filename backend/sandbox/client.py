@@ -25,9 +25,9 @@ from backend.workspace.paths import is_skill_view, workspace_paths
 logger = logging.getLogger(__name__)
 
 
-async def enqueue_sandbox_release(run_id: str) -> None:
+async def enqueue_sandbox_release(run_id: str) -> bool:
     if config.sandbox_provider != "docker":
-        return
+        return True
     try:
         async with asyncio.timeout(2):
             redis = await create_pool(RedisSettings.from_dsn(config.redis_url), job_serializer=serialize, job_deserializer=deserialize)
@@ -42,6 +42,8 @@ async def enqueue_sandbox_release(run_id: str) -> None:
     except Exception:
         # 终态已提交，未投递的回收请求由沙箱服务巡检补偿。
         logger.warning("Could not enqueue sandbox release for Run %s", run_id, exc_info=True)
+        return False
+    return True
 
 
 async def execute(context, command: str, timeout: int | None) -> dict:

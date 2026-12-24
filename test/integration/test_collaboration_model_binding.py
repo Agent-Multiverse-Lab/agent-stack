@@ -299,7 +299,9 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_child(deadline=deadline)
         await AgentRunRepository(self.session).request_cancel("run-a")
         self.assertIsNone(await recover_wait(self.session, "turn-a", now=deadline))
-        self.assertEqual(self.db.get(AgentTurn, "turn-a").status, "cancelled")
+        turn = self.db.get(AgentTurn, "turn-a")
+        self.assertEqual(turn.status, "cancel_requested")
+        self.assertEqual(turn.waitpoint["kind"], "cooperation")
 
     async def test_cancelled_parent_preserves_accepted_input_in_busy_child(self):
         first = await self.create()
@@ -314,8 +316,9 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get(Message, request.trigger_message_id).status, "queued")
         self.enqueue.assert_awaited_once()
 
-    async def test_enqueue_failure_closes_both_run_and_turn(self):
+    async def test_enqueue_outage_preserves_the_delegation_and_its_turn(self):
         self.enqueue.side_effect = ConnectionError("queue unavailable")
         receipt = await self.create()
-        self.assertEqual(receipt["status"], "failed")
-        self.assertEqual(self.db.get(AgentTurn, receipt["turn_id"]).status, "failed")
+        self.assertEqual(receipt, await self.create())
+        self.assertEqual(self.db.get(AgentRun, receipt["run_id"]).agent_status, "pending")
+        self.assertEqual(self.db.get(AgentTurn, receipt["turn_id"]).current_run_id, receipt["run_id"])

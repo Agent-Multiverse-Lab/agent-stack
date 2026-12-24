@@ -27,7 +27,7 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
         worker_dir = PROJECT_ROOT / "backend" / "worker"
         sources = (
             (worker_dir / "stream.py", {"map_stream_event"}),
-            (worker_dir / "jobs" / "agent_run.py", {"finalize_run"}),
+            (worker_dir / "jobs" / "agent_run.py", {"_discard_cancel_signal", "finalize_run"}),
         )
         for path, names in sources:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -43,6 +43,15 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
             "question_id": "continue", "question": "Continue?",
             "options": [{"label": "Yes", "value": "yes"}],
         }]
+
+    async def test_committed_cancel_survives_signal_and_event_publication_failure(self):
+        self.namespace["set_run_terminal"].return_value = ("cancelled", True)
+        self.namespace["clear_agent_run_cancel_signal"].side_effect = ConnectionError("Redis unavailable")
+        self.namespace["write_end_stream_event"].side_effect = ConnectionError("Redis unavailable")
+        result = await self.finalize("r", thread_id="t", worker_id="worker", status="cancelled")
+        self.assertEqual(result, ("cancelled", True))
+        self.namespace["set_run_terminal"].assert_awaited_once()
+        self.namespace["clear_agent_run_cancel_signal"].assert_awaited_once_with("r")
 
     async def test_committed_yield_does_not_write_a_second_terminal_or_publish_completion(self):
         receipt = TurnSettlement("r", "yielded", "turn", "next")

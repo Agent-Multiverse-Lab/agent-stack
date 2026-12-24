@@ -59,11 +59,14 @@ class SubAgentGraph(BaseAgent):
             provider_id=context.provider_id,
             model_id=context.model,
         )
+        return await self._build_agent(context, tools=tools, chat_model=chat_model, mcp_tool_names=mcp_tool_names)
+
+    async def _build_agent(self, context, *, tools, chat_model, mcp_tool_names=None):
         return create_agent(
             model=chat_model,
             system_prompt=f"{context.system_prompt or ''}\n\n{COLLABORATION_PROMPT}",
             tools=tools,
-            middleware=_create_middlewares(context, mcp_tool_names=mcp_tool_names),
+            middleware=_create_middlewares(context, mcp_tool_names=mcp_tool_names or set()),
             context_schema=SubAgentContext,
             checkpointer=self.get_checkpointer(),
             store=self.get_store(),

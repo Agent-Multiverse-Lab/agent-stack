@@ -35,6 +35,20 @@ def test_cooperation_session_backfill_and_downgrade():
     engine.dispose()
 
 
+def test_runtime_cleanup_migration_preserves_existing_runs():
+    migration = import_module("migrate.versions.0051_runtime_cleanup")
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        conn.exec_driver_sql("CREATE TABLE agent_run (id TEXT PRIMARY KEY, thread_id TEXT)")
+        conn.exec_driver_sql("INSERT INTO agent_run VALUES ('r1', 't1')")
+        migration.upgrade()
+        assert conn.exec_driver_sql("SELECT runtime_cleanup_pending, checkpoint_cleanup_pending FROM agent_run").one() == (0, 0)
+        migration.downgrade()
+        assert [column["name"] for column in inspect(conn).get_columns("agent_run")] == ["id", "thread_id"]
+        assert conn.exec_driver_sql("SELECT id FROM agent_run").scalar() == "r1"
+    engine.dispose()
+
+
 def test_cooperation_stop_defaults_to_running_for_existing_trees():
     migration = import_module("migrate.versions.0050_cooperation_runtime")
     engine = create_engine("sqlite://")

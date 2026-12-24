@@ -466,8 +466,15 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         )
         async with self.session() as db:
             await run_service.request_cancel_agent_run(run_id="a", current_uid="u", db=db)
+        from backend.agents.services import cancellation_cleanup
+
+        async with self.session() as db:
+            self.assertEqual((await db.get(AgentTurn, self.root_turn)).status, "cancel_requested")
         await lease.wake_turn_waiters(task["turn_id"])
         await lease.recover_unclaimed_pending_runs()
+        with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as cleanup:
+            self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
+            cleanup.assert_awaited_once()
         self.wake.assert_awaited_once_with(task["run_id"])
         async with self.session() as db:
             self.assertEqual((await db.get(AgentTurn, self.root_turn)).status, "cancelled")

@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.agents.models.inputs import AgentInputReceipt
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
 from backend.agents.repositories.cooperation_runtime import deferred_member
-from backend.agents.services import cooperation_runtime, scheduler
+from backend.agents.services import cancellation_cleanup, cooperation_runtime, scheduler
+from backend.agents.services.cooperation_recovery import recover_wait
 from backend.agents.services.run_creation import RunCreation
 from backend.configs import config
 from backend.database.models import (
@@ -48,6 +49,8 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 AgentTurn, AgentRunRequest, Message, AgentInputReceipt,
             )
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        self.enterContext(patch.object(cancellation_cleanup, "session_context", self.sessions.begin))
+        self.enterContext(patch.object(cooperation_runtime, "session_context", self.sessions.begin))
         self.signal = self.enterContext(patch.object(cooperation_runtime, "publish_agent_run_cancel_signal", AsyncMock()))
         self.enqueue = self.enterContext(patch.object(scheduler, "enqueue_agent_run", AsyncMock()))
         self.enterContext(patch.object(scheduler, "get_enabled_model", AsyncMock()))
@@ -123,7 +126,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AgentRunConflictError):
             await self.control("continue", False)
         async with self.sessions.begin() as db:
-            self.assertEqual((await db.get(AgentTurn, self.root.turn_id)).status, "cancelled")
+            self.assertEqual((await db.get(AgentTurn, self.root.turn_id)).status, "cancel_requested")
             self.assertEqual((await db.get(AgentTurn, self.left.turn_id)).status, "cancel_requested")
             self.assertEqual((await db.get(AgentTurn, self.right.turn_id)).status, "cancelled")
             self.assertEqual((await db.get(AgentRun, "other")).agent_status, "pending")
@@ -136,6 +139,19 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual((await db.get(AgentRunRequest, "later")).status, "queued")
             await AgentRunRepository(db).set_agent_terminal("left", worker_id="worker-left", status="cancelled")
+        with patch.object(cancellation_cleanup, "_cleanup_graph", side_effect=OSError("checkpoint offline")):
+            with self.assertRaises(RuntimeError):
+                await cancellation_cleanup.reconcile_checkpoints()
+        with self.assertRaises(AgentRunConflictError):
+            await self.control("continue", False)
+        with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as cleanup:
+            winners = await asyncio.gather(*(cancellation_cleanup.reconcile_checkpoints() for _ in range(2)))
+            self.assertEqual(sum(winners), 2)
+            self.assertCountEqual([call.args[2].id for call in cleanup.await_args_list], ["main", "left"])
+        async with self.sessions.begin() as db:
+            root_turn = await db.get(AgentTurn, self.root.turn_id)
+            self.assertEqual(root_turn.status, "cancelled")
+            self.assertIsNone(root_turn.waitpoint)
         self.assertFalse((await self.control("continue", False))["stopped"])
         self.assertEqual(await self.control("stop", True, target="left"), original)
         async with self.sessions() as db:
@@ -150,6 +166,71 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await self.control("continue", False)
         async with self.sessions() as db:
             self.assertTrue((await db.get(AgentSession, self.root.agent_session_id)).cooperation_stopped)
+
+    async def test_cancel_before_resume_claim_cleans_consumed_waitpoint(self):
+        await self.claim("main")
+        async with self.sessions.begin() as db:
+            runs = AgentRunRepository(db)
+            await runs.suspend_for_turns(
+                "main", "worker-main", [{"id": "wait", "mode": "all", "turn_ids": [self.left.turn_id]}],
+            )
+            await runs.request_cancel("left")
+            successor = await recover_wait(db, self.root.turn_id)
+            self.assertEqual(successor.agent_status, "pending")
+            turn = await db.get(AgentTurn, self.root.turn_id)
+            self.assertIsNone(turn.waitpoint)
+            await runs.request_cancel(successor.id)
+            self.assertTrue(await runs.has_pending_cleanup("main"))
+            self.assertEqual(turn.status, "cancel_requested")
+        with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as cleanup:
+            self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
+            self.assertEqual(cleanup.await_args.args[2].id, successor.id)
+            self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 0)
+        async with self.sessions() as db:
+            self.assertFalse(await AgentRunRepository(db).has_pending_cleanup("main"))
+            self.assertEqual((await db.get(AgentTurn, self.root.turn_id)).status, "cancelled")
+
+    async def test_checkpoint_failure_does_not_change_the_original_error(self):
+        await self.claim("main")
+        async with self.sessions.begin() as db:
+            await AgentRunRepository(db).set_agent_terminal(
+                "main", worker_id="worker-main", status="failed", error_type="ExecutionTimeout", error="timeout",
+            )
+        with patch.object(cancellation_cleanup, "_cleanup_graph", side_effect=OSError("checkpoint offline")):
+            with self.assertRaises(RuntimeError):
+                await cancellation_cleanup.reconcile_checkpoints()
+        async with self.sessions() as db:
+            self.assertTrue(await AgentRunRepository(db).has_pending_cleanup("main"))
+            self.assertEqual((await db.get(AgentTurn, self.root.turn_id)).status, "failed")
+        with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()):
+            self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
+        async with self.sessions() as db:
+            run = await db.get(AgentRun, "main")
+            self.assertEqual((run.agent_status, run.error_type, run.error), ("failed", "ExecutionTimeout", "timeout"))
+            self.assertFalse(await AgentRunRepository(db).has_pending_cleanup("main"))
+
+    async def test_reboot_finishes_a_stopped_tree_and_does_not_apply_a_stale_stop(self):
+        async with self.sessions.begin() as db:
+            root = await db.get(AgentSession, self.root.agent_session_id)
+            root.cooperation_stopped = True
+        self.assertEqual(await cooperation_runtime.reconcile_stopped_trees(), 1)
+        self.assertEqual(await cooperation_runtime.reconcile_stopped_trees(), 0)
+        async with self.sessions.begin() as db:
+            self.assertEqual((await db.get(AgentRun, "left")).agent_status, "cancelled")
+            self.assertEqual((await db.get(AgentRun, "other")).agent_status, "pending")
+            # 模拟沙箱尚未确认清理。
+            (await db.get(AgentRun, "left")).runtime_cleanup_pending = True
+        with self.assertRaises(AgentRunConflictError):
+            await self.control("continue", False)
+        async with self.sessions.begin() as db:
+            (await db.get(AgentRun, "left")).runtime_cleanup_pending = False
+        await self.control("continue", False)
+        async with self.sessions.begin() as db:
+            await self.create_member(db, "new", "main")
+        with patch.object(cooperation_runtime, "stopped_roots", AsyncMock(return_value=[("u", "main")])):
+            await cooperation_runtime.reconcile_stopped_trees()
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(AgentRun, "new")).agent_status, "pending")
 
     async def test_stop_covers_child_committed_while_waiting_for_parent_lock(self):
         async with self.sessions.begin() as db:

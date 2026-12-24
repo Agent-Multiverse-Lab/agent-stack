@@ -140,7 +140,7 @@ class AgentTurnRepository:
         )
         return result.scalar_one_or_none()
 
-    async def sync_run(self, run: AgentRun) -> None:
+    async def sync_run(self, run: AgentRun, *, cancellation_cleaned: bool = False) -> None:
         """调用方已锁定当前 Run。终态保持单向，旧版无轮次的 Run 沿用原逻辑。"""
         if not getattr(run, "turn_id", None):
             return
@@ -151,6 +151,14 @@ class AgentTurnRepository:
             raise ValueError("非当前 Run 不能修改 Turn")
         turn.current_run_id = run.id
         status = str(run.agent_status)
+        if status in {"cancelled", "failed"} and not cancellation_cleaned:
+            # 恢复段在认领前就已消费数据库等待点，图中仍可能有上段未执行的工具。
+            if turn.waitpoint or run.started_at is not None or run.run_type == "resume":
+                run.checkpoint_cleanup_pending = True
+        if status == "cancelled" and (run.checkpoint_cleanup_pending or run.runtime_cleanup_pending):
+            # 保留开放轮次和等待点，完成外部清理后再终结并发布一次通知。
+            turn.status = "cancel_requested"
+            return
         if status == "interrupted":
             interrupt = (run.run_metadata or {}).get("interrupt") or {}
             turn.status = "waiting"

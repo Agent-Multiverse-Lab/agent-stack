@@ -138,7 +138,7 @@ class SessionController:
             )
             return resume_response(successor)
         if replay:
-            return {"run_id": run.id, "thread_id": session_id, "agent_id": run.agent_id, "status": run.agent_status}
+            return {"run_id": run.id, "thread_id": session_id, "agent_id": run.agent_id, "status": await run_service.cancel_status(self.db, run)}
         receipt.run_id, receipt.turn_id = run.id, event.turn_id
         self.db.add(receipt)
         return await run_service.cancel_agent_run(

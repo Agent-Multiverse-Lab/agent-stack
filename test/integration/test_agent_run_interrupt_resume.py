@@ -102,6 +102,7 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
             waitpoint={"kind": "human", "id": "point-1", "run_id": "parent-run"},
         )
         self.enterContext(patch("backend.agents.services.turn_service.AgentRunRepository", return_value=self.repo))
+        self.cleanup = self.enterContext(patch("backend.agents.services.turn_service.has_pending_cleanup", AsyncMock(return_value=False)))
         self.enterContext(patch("backend.agents.services.turn_service.AgentTurnRepository.lock_turn", AsyncMock(return_value=self.turn)))
         self.agent_session_repo = SimpleNamespace(
             get_agent_session_by_thread_id_for_user=AsyncMock(
@@ -126,6 +127,12 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
             request_metadata={"type": "resume", "request_id": request_id,
                               "resume": {"answers": ANSWERS if answers is None else answers}},
         )
+
+    async def test_resume_rejects_a_pending_resource_cleanup(self):
+        self.cleanup.return_value = True
+        with self.assertRaisesRegex(agent_run_service.AgentRunConflictError, "清理上一执行段"):
+            await self.submit()
+        self.enqueue.assert_not_awaited()
 
     async def test_new_run_preserves_parent_identity_and_model(self):
         run = await self.submit()

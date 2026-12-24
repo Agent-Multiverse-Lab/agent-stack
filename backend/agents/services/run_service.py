@@ -14,7 +14,7 @@ from backend.agents.repositories import AgentMessageRepository, AgentRunReposito
 from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
 from backend.agents.services.scheduler import enqueue_committed_run
 from backend.agents.services.turn_service import TurnService
-from backend.database.models import AgentRun, User
+from backend.database.models import AgentRun, AgentTurn, User
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError, AgentRunTimeOut
 from backend.service.arq_queue_servcie import (
@@ -24,6 +24,7 @@ from backend.service.arq_queue_servcie import (
     read_agent_run_stream_events,
     read_recent_agent_run_stream_events,
 )
+from backend.utils import logger
 from backend.utils.agent_run_utils import format_agent_run_sse
 
 SUBAGENT_PROGRESS_EVENT_COUNT = 5
@@ -346,8 +347,17 @@ async def cancel_agent_run(
         "run_id": str(run.id),
         "thread_id": str(run.thread_id),
         "agent_id": str(run.agent_id),
-        "status": str(run.agent_status),
+        "status": await cancel_status(db, run),
     }
+
+
+async def cancel_status(db: AsyncSession, run: AgentRun) -> str:
+    if run.agent_status == "cancelled" and getattr(run, "turn_id", None):
+        turn = await db.get(AgentTurn, run.turn_id)
+        if turn and turn.current_run_id == run.id and turn.status == "cancel_requested":
+            return "cancel_requested"
+    return str(run.agent_status)
+
 
 async def request_cancel_agent_run(
     *,
@@ -364,12 +374,11 @@ async def request_cancel_agent_run(
     # Redis 信号只能在取消状态持久化成功后发布，避免 Worker 先收到信号。
     await db.commit()
 
-    await asyncio.gather(
-        *(
-            publish_agent_run_cancel_signal(signal_run_id)
-            for signal_run_id in signal_run_ids
-        )
-    )
+    for signal_run_id in signal_run_ids:
+        try:
+            await publish_agent_run_cancel_signal(signal_run_id)
+        except Exception:
+            logger.exception("取消已持久化，Worker 将从数据库确认：run_id=%s", signal_run_id)
     return run
 
 def _decode_event_fields(fields: dict[Any, Any]) -> dict[str, Any]:

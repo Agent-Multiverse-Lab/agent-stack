@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
+from typing import cast
 from uuid import uuid4
 
 from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
@@ -174,18 +175,34 @@ async def _renew_run_lease(run_id: str, worker_id: str) -> bool:
 
 
 async def reconcile_expired_run_leases() -> int:
-    """把租约过期或未认领取消的 Run 收敛为失败/取消终态。"""
-
+    """逐个事务复核失联候选，某个 Run 结算失败不影响后续任务。"""
     async with postgres_manager.get_async_session_context() as db:
-        agent_run_repo = AgentRunRepository(db)
-        runs = await agent_run_repo.reconcile_expired_leases()
-    for run in runs:
-        logger.warning(
-            "Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s",
-            run.id,
-            run.agent_status,
-        )
-    return len(runs)
+        candidates = await AgentRunRepository(db).expired_lease_candidates()
+    failures = 0
+    settled = 0
+    for run_id in candidates:
+        try:
+            async with postgres_manager.get_async_session_context() as db:
+                run = await AgentRunRepository(db).reconcile_expired_lease(run_id)
+                if run is None:
+                    continue
+                status = str(run.agent_status)
+                turn_id = str(run.turn_id) if run.turn_id is not None else None
+        except Exception:
+            failures += 1
+            logger.exception("失联执行收尾失败：run_id=%s", run_id)
+            continue
+
+        settled += 1
+        logger.warning("Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s", run_id, status)
+        try:
+            await notify_run_terminal(run_id, status, turn_id)
+        except Exception:
+            failures += 1
+            logger.exception("失联执行已结算，后续通知失败：run_id=%s", run_id)
+    if failures:
+        raise RuntimeError(f"失联执行收尾或通知失败 {failures} 条")
+    return settled
 
 
 async def _enqueue_pending(run: AgentRun) -> None:
@@ -215,6 +232,7 @@ async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, child
     else:
         async with postgres_manager.get_async_session_context() as db:
             candidates = await AgentTurnRepository(db).cooperation_waiters(child_turn_id)
+    failures = 0
     for turn_id in candidates:
         try:
             async with postgres_manager.get_async_session_context() as db:
@@ -223,7 +241,10 @@ async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, child
             if run_id:
                 await enqueue_agent_run(run_id)
         except Exception:
+            failures += 1
             logger.exception("协作等待恢复失败，交给巡检 turn_id=%s", turn_id)
+    if failures and waiting_turn_id is None and child_turn_id is None:
+        raise RuntimeError(f"协作等待恢复失败 {failures} 条")
 
 
 async def wake_turn_waiters(turn_id: str) -> None:
@@ -247,30 +268,39 @@ async def wake_turn_waiters(turn_id: str) -> None:
 
 
 async def recover_unclaimed_pending_runs() -> int:
-    """补投未认领的 pending Run，并将派发超时的 Run 收敛为 failed。"""
-
+    """补投仍未认领的 Run。一个队列故障不能阻止本批其他 Run。"""
     async with postgres_manager.get_async_session_context() as db:
-        agent_run_repo = AgentRunRepository(db)
-        requeue_runs, timed_out_runs = await agent_run_repo.recover_unclaimed_pending_runs()
-    for run in timed_out_runs:
-        logger.warning(
-            "Agent Run 派发超时，已收敛为失败：run_id=%s",
-            run.id,
-        )
-    for run in requeue_runs:
+        runs = await AgentRunRepository(db).recover_unclaimed_pending_runs()
+    failures = 0
+    for run in runs:
         try:
             await _enqueue_pending(run)
         except Exception:
+            failures += 1
             logger.exception("未认领的 pending Agent Run 重新入队失败：run_id=%s", run.id)
-    await recover_cooperation_waits()
-    return len(timed_out_runs)
+    if failures:
+        raise RuntimeError(f"未认领 Run 补投失败 {failures} 条")
+    return len(runs)
+
+
+async def _request_cleanup(run_id: str) -> None:
+    try:
+        await enqueue_sandbox_release(run_id)
+    except Exception:
+        logger.exception("沙箱释放通知失败，交给巡检 run_id=%s", run_id)
 
 
 async def release_run_for_retry(run_id: str, *, worker_id: str) -> bool:
+    """数据库中的执行次数跨 Redis 重投保留。只有当前有效执行者可让出任务。"""
     async with postgres_manager.get_async_session_context() as db:
-        return await AgentRunRepository(db).release_for_retry(
-            run_id, worker_id=worker_id
-        )
+        runs = AgentRunRepository(db)
+        execution = await runs.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id)
+        if execution is None or cast(int, execution.execution_no) >= WORKER_MAX_TRIES:
+            return False
+        if not await runs.release_for_retry(run_id, worker_id=worker_id):
+            return False
+    await _request_cleanup(run_id)
+    return True
 
 
 async def set_run_terminal(
@@ -294,7 +324,8 @@ async def set_run_terminal(
 
         current_agent_status = str(terminal.run.agent_status) if terminal.run else None
         turn_id = getattr(terminal.run, "turn_id", None)
-    await notify_run_terminal(run_id, current_agent_status, turn_id)
+    if terminal.changed:
+        await notify_run_terminal(run_id, current_agent_status, turn_id)
     return current_agent_status, terminal.changed
 
 
@@ -306,10 +337,7 @@ async def notify_run_terminal(
     if status in {"completed", "failed", "cancelled"} and turn_id:
         await wake_turn_waiters(str(turn_id))
     if status in AGENT_RUN_TERMINAL_STATUSES:
-        try:
-            await enqueue_sandbox_release(run_id)
-        except Exception:
-            logger.exception("沙箱释放通知失败，交给巡检 run_id=%s", run_id)
+        await _request_cleanup(run_id)
         try:
             async with postgres_manager.get_async_session_context() as db:
                 deferred = await deferred_member(db, run_id)
