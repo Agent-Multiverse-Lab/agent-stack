@@ -122,7 +122,7 @@ const toChatMessage = (message: ThreadMessageResponse): ChatMessage => ({
   payload: { type: "text", event: message },
 });
 
-const toChatMessages = (message: ThreadMessageResponse): ChatMessage[] => {
+export const toChatMessages = (message: ThreadMessageResponse): ChatMessage[] => {
   if (message.role === "user") return [toChatMessage(message)];
   const messages: ChatMessage[] = [];
   const process = (event: Record<string, unknown>) => messages.push({

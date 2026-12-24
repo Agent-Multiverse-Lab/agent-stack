@@ -6,9 +6,10 @@ export interface TurnTarget {
   turnId: string;
 }
 
-export const cancelTurn = (target: TurnTarget, runId: string, key?: string) =>
+export const cancelTurn = (target: TurnTarget & { rootThreadId?: string }, runId: string, key?: string) =>
   sendSessionEvent<AgentRunCancelResponse>(target.threadId, {
     type: "agent.session.input.cancel", turn_id: target.turnId, expected_run_id: runId,
+    ...(target.rootThreadId ? { root_thread_id: target.rootThreadId } : {}),
   }, key);
 
 export interface TurnAnswer {

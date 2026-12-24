@@ -207,8 +207,8 @@ export const createThread = (agentId: string, modelSpec?: string, projectId?: st
  * @param threadId 会话 ID。
  * @returns 会话详情响应数据。
  */
-export const getThreadDetail = (threadId: string) =>
+export const getThreadDetail = (threadId: string, signal?: AbortSignal) =>
   apiClient.apiGet<ThreadDetailResponse>(
     sessionPath(threadId),
-    { requiresAuth: true },
+    { requiresAuth: true, signal },
   );

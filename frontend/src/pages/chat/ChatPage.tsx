@@ -21,6 +21,8 @@ import {
   type AgentRunEndEvent,
 } from "@/api/agent-run";
 import { ChildQuestions } from "@/pages/chat/components/ChildQuestions";
+import { CooperationSidebar } from "@/pages/chat/components/CooperationSidebar";
+import { useCooperation } from "@/pages/chat/hooks/useCooperation";
 import { AskUser } from "@/pages/chat/components/AskUser";
 import { AgentMessageComposer } from "@/pages/chat/components/AgentMessageComposer";
 import { QueuedRequestList } from "@/pages/chat/components/QueuedRequestList";
@@ -895,6 +897,9 @@ export default function ChatPage() {
   const attachmentState = attachments.state;
   const runState = run.state;
   const active = run.isActive();
+  const cooperation = useCooperation(
+    !loading && threadState.thread?.thread_id === threadId ? threadId ?? "" : "", active,
+  );
   const canSteerActiveRun = run.isSteerable();
   const hasPendingSteer = runState.queuedRequests.some(
     (item) => item.dispatch_policy === "steer",
@@ -977,7 +982,10 @@ export default function ChatPage() {
               aria-label={t("Open workspace")}
               title={t("Open workspace")}
               aria-expanded={sidebarOpen}
-              onClick={() => setSidebarOpen((current) => !current)}
+              onClick={() => {
+                cooperation.close();
+                setSidebarOpen((current) => !current);
+              }}
             >
               <PanelRight />
             </Button>
@@ -1015,7 +1023,7 @@ export default function ChatPage() {
           className={`inset-x-0 ${docked
               ? "shrink-0 bg-card px-3.5 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]"
               : "absolute top-[45%] mx-auto w-[90%] max-w-[800px] -translate-y-1/2 px-0"
-            } ${pending ? "max-h-full overflow-y-auto overscroll-contain" : ""}`}
+            } ${pending || cooperation.questions.length ? "max-h-full overflow-y-auto overscroll-contain" : ""}`}
         >
           <div className="relative mx-auto grid w-full max-w-[800px] gap-2">
             {!docked && !loading && (
@@ -1051,8 +1059,12 @@ export default function ChatPage() {
                 <ArrowDown size={17} />
               </Button>
             )}
-            {!loading && !pending && threadState.thread?.thread_id === threadId && threadId && (
-              <ChildQuestions key={threadId} root={threadId} active={active} />
+            {cooperation.root && (
+              <ChildQuestions key={cooperation.root} tree={cooperation} showQuestion={!pending}
+                onOpen={(id) => {
+                  setSidebarOpen(false);
+                  cooperation.open(id);
+                }} />
             )}
             {!loading && pending && (
               <AskUser
@@ -1101,6 +1113,7 @@ export default function ChatPage() {
         </footer>
       </div>
 
+      <CooperationSidebar key={cooperation.root} tree={cooperation} />
       <ChatWorkspaceSidebar
         open={sidebarOpen}
         tab={sidebarTab}
