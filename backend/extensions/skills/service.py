@@ -4,18 +4,74 @@ import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated, Literal
 from uuid import uuid4
 
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.entities.skill import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
 from backend.configs import config
 from backend.database.models import Skill, SkillInstallDraft, User
 from backend.extensions.skills import projection as skill_projection
 from backend.extensions.skills.package import MAX_BYTES, SkillPackage
 from backend.extensions.skills.repository import SkillRepository
 from backend.utils.auth import is_admin_user
+
+Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+AgentSlugs = Annotated[list[Identifier], Field(max_length=128)]
+UserIds = Annotated[list[Identifier], Field(max_length=512)]
+
+
+class SkillInstall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_slugs: AgentSlugs
+    allowed_uids: UserIds | None = None
+    enabled: StrictBool = True
+
+
+class SkillPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: str = Field(min_length=1, max_length=32)
+    enabled: StrictBool | None = None
+    agent_slugs: AgentSlugs | None = None
+    allowed_uids: UserIds | None = None
+    content: str | None = Field(default=None, max_length=262144)
+    files: dict[str, str | None] | None = Field(default=None, max_length=128)
+
+
+class SkillSummary(BaseModel):
+    slug: str
+    name: str
+    description: str
+    visibility: Literal["private", "shared"]
+    source_type: str
+    enabled: bool
+    version: str | None
+    content_hash: str | None
+    revision: str
+    agent_slugs: list[str]
+    can_manage: bool
+    updated_at: datetime
+
+
+class SkillDetail(SkillSummary):
+    content: str
+    files: list[str]
+    allowed_uids: list[str] | None = None
+
+
+class SkillDraft(BaseModel):
+    id: str
+    slug: str
+    description: str
+    version: str | None
+    content_hash: str
+    content: str
+    files: list[str]
+    expires_at: datetime
 
 
 class SkillConflict(Exception):

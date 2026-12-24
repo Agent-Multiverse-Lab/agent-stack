@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -56,7 +56,14 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
     async with asyncio.timeout(SETUP_SECONDS) as setup, lock:
         if not await _authorized(request):
             raise PermissionError("Inactive Run")
-        async with provider.prepare(request.uid, request.thread_id, run_id=request.run_id, skill_root=skills, command=request.command, timeout=timeout) as start:
+        async with AsyncExitStack() as stack:
+            preparation = provider.prepare(request.uid, request.thread_id, run_id=request.run_id, skill_root=skills, command=request.command, timeout=timeout)
+            if config.sandbox_provider == "docker":
+                # 创建容器也需与结束和回收串行，避免回收确认后迟到的准备请求创建旧容器。
+                async with _guard_start(request):
+                    start = await stack.enter_async_context(preparation)
+            else:
+                start = await stack.enter_async_context(preparation)
             if not await _authorized(request):
                 raise PermissionError("Run expired during sandbox preparation")
             # 两种后端都必须等到原子领取成功才可以启动命令。
@@ -73,14 +80,25 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
 
 
 async def release_finished_sandboxes(provider: "DockerProvider", run_id: str | None = None) -> None:
-    containers = await provider.run_containers(run_id)
-    if not containers:
-        return
-    async with get_session_maker()() as db:
-        finished = await AgentRunRepository(db).terminal_run_ids(list(containers))
-    for rid in finished:
-        cid = containers[rid]
+    if run_id is None:
+        containers = await provider.run_containers()
+        async with get_session_maker()() as db:
+            candidates = await AgentRunRepository(db).runtime_cleanup_ids(list(containers))
+    else:
+        candidates = [run_id]
+
+    for rid in candidates:
         try:
-            await provider.client.remove(cid)
+            async with get_session_maker().begin() as db:
+                run = await AgentRunRepository(db).lock_runtime_cleanup(rid)
+                if run is None:
+                    continue
+                # 列表仅用于发现候选；持有 Run 锁后重读容器，阻止旧通知影响新执行。
+                cid = (await provider.run_containers(rid)).get(rid)
+                if cid:
+                    await provider.client.remove(cid)
+                    if await provider.run_containers(rid):
+                        raise RuntimeError("Docker sandbox still present after release")
+                run.runtime_cleanup_pending = False
         except Exception:
-            logger.exception("Failed to remove Docker sandbox for Run %s (container %s)", rid, cid)
+            logger.exception("Docker sandbox release failed for Run %s", rid)

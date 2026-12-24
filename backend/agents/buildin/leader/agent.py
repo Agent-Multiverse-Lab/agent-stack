@@ -18,6 +18,7 @@ from backend.agents.base_agent import BaseAgent
 from backend.agents.base_state import BaseState
 from backend.agents.buildin.leader.context import LeaderAgentContext
 from backend.agents.buildin.leader.prompt import TODO_MIDDLEWARE_SYSTEM_PROMPT, build_prompt
+from backend.agents.middlewares.cooperation_middleware import CooperationMiddleware
 from backend.agents.middlewares.memory_middleware import create_memory_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
@@ -47,6 +48,7 @@ class LeaderAgent(BaseAgent):
         backend = create_composite_backend(context)
         return [
             SteerStopMiddleware(),
+            CooperationMiddleware(),
             create_sandbox_middleware(),
             create_custom_filesystem_middleware(
                 context=context,

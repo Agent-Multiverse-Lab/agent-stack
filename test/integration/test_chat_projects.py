@@ -17,13 +17,13 @@ from sqlalchemy.orm import Session
 
 from backend.agents.repositories import AgentSessionRepository
 from backend.agents.services import session_service as thread_service
+from backend.api.dependencies.auth import get_current_user
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.api.router.workspace.projects import router as project_router
 from backend.database import get_db
 from backend.database.models import AgentRun, AgentSession, AgentSessionRelation, AgentTurn, Message, Project
 from backend.database.repositories import ProjectRepository
 from backend.service import project_service
-from backend.utils.auth import get_current_user
 from test import PROJECT_ROOT
 from test.support.sqlite import AsyncSessionAdapter
 

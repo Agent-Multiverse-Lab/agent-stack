@@ -6,6 +6,7 @@ from backend.agents.repositories import AgentMessageRepository, AgentRunReposito
 from backend.agents.services.public_items import list_session_items, serialize_messages
 from backend.agents.services.public_resources import public_run, turn_core
 from backend.agents.services.run_creation import create_resume_run
+from backend.agents.services.runtime_cleanup import has_pending_cleanup
 from backend.agents.services.thread_access import require_thread
 from backend.database.models import AgentRun, AgentSession, AgentTurn, Message
 from backend.exception import AgentRunConflictError
@@ -103,7 +104,7 @@ class TurnService:
             root = await require_thread(self.sessions, uid, root_thread_id)
             members = await self.sessions.list_tree_for_user(root_agent_session_id=root.id, uid=uid)
             session = next((item for item in members if item.thread_id == thread_id and item.id != root.id), None)
-            if session is None or waitpoint_id is None:
+            if session is None:
                 raise LookupError("协作会话不存在")
         locked = await self.sessions.get_agent_session_by_thread_id_for_user(
             thread_id=thread_id, user_id=uid, for_update=True,
@@ -132,7 +133,7 @@ class TurnService:
     async def cancel_run(
         self, *, run_id: str, current_uid: str, allow_subagent: bool = False,
     ) -> tuple[AgentRun, list[str]]:
-        """在同一事务内处理取消及委派链，信号留待提交后发布。"""
+        """仅取消目标轮次，信号留待提交后发布。"""
         signal_run_ids: list[str] = []
         run = await self.runs.get_user_run(
             run_id=run_id,
@@ -146,8 +147,6 @@ class TurnService:
         run = await self.runs.request_cancel(run_id)
         if run is None:
             raise ValueError(f"Agent Run 不存在：{run_id}")
-        if str(run.agent_status) in {"cancel_requested", "cancelled"}:
-            _, signal_run_ids = await self.runs.cascade_cancel_descendants([run_id])
         if str(run.agent_status) == "cancel_requested":
             signal_run_ids.append(run_id)
 
@@ -242,6 +241,8 @@ class TurnService:
         ):
             raise AgentRunConflictError("当前会话有正在执行的任务")
 
+        if await has_pending_cleanup(self.db, thread_id):
+            raise AgentRunConflictError("仍在清理上一执行段，请稍后重试")
         if getattr(parent, "turn_id", None):
             turn = await self.turns.lock_turn(str(parent.turn_id))
             if turn is None or turn.agent_session_id != parent.agent_session_id or turn.status != "waiting":

@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api.entities.project import ProjectRequest, ProjectResponse, ProjectUpdateRequest
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.database import get_db
 from backend.service import project_service
-from backend.utils.auth import AuthenticatedUser
+
+from .schemas import ProjectRequest, ProjectResponse, ProjectUpdateRequest
 
 router = APIRouter(prefix="/projects", tags=["会话项目"])
 

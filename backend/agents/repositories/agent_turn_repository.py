@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from backend.agents.repositories.cooperation_events import CooperationEventRepository
 from backend.database.models import MODEL_AUDIT_MESSAGE_TYPE, AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message
 
 TURN_TERMINAL = frozenset({"completed", "cancelled", "failed"})
@@ -139,7 +140,7 @@ class AgentTurnRepository:
         )
         return result.scalar_one_or_none()
 
-    async def sync_run(self, run: AgentRun) -> None:
+    async def sync_run(self, run: AgentRun, *, cancellation_cleaned: bool = False) -> None:
         """调用方已锁定当前 Run。终态保持单向，旧版无轮次的 Run 沿用原逻辑。"""
         if not getattr(run, "turn_id", None):
             return
@@ -150,6 +151,14 @@ class AgentTurnRepository:
             raise ValueError("非当前 Run 不能修改 Turn")
         turn.current_run_id = run.id
         status = str(run.agent_status)
+        if status in {"cancelled", "failed"} and not cancellation_cleaned:
+            # 恢复段在认领前就已消费数据库等待点，图中仍可能有上段未执行的工具。
+            if turn.waitpoint or run.started_at is not None or run.run_type == "resume":
+                run.checkpoint_cleanup_pending = True
+        if status == "cancelled" and (run.checkpoint_cleanup_pending or run.runtime_cleanup_pending):
+            # 保留开放轮次和等待点，完成外部清理后再终结并发布一次通知。
+            turn.status = "cancel_requested"
+            return
         if status == "interrupted":
             interrupt = (run.run_metadata or {}).get("interrupt") or {}
             turn.status = "waiting"
@@ -168,6 +177,10 @@ class AgentTurnRepository:
             turn.waitpoint = None
             turn.result_run_id = run.id if status == "completed" else None
             turn.finished_at = run.finished_at or datetime.now(UTC)
+        if status in TURN_TERMINAL or (status == "interrupted" and run.error_type != "cooperation_wait"):
+            await CooperationEventRepository(self.session).append(
+                run, status="waiting_for_user" if status == "interrupted" else status,
+            )
 
     async def get_child(self, caller: AgentRun, target: str, *, by_path: bool = False) -> AgentSession | None:
         key = AgentSession.cooperation_path if by_path else AgentSession.thread_id
@@ -187,33 +200,22 @@ class AgentTurnRepository:
         return result.scalar_one_or_none()
 
     async def delegated_turn(self, caller: AgentRun, turn_id: str) -> tuple[AgentTurn, AgentRun] | None:
-        """仅允许当前会话通过有效的直接分支访问自己投递的轮次。"""
-        origin = aliased(AgentRun)
-        creator = aliased(AgentRun)
-        edge = AgentSessionRelation
+        """按用户可访问的会话和精确轮次返回执行，禁止自等待与自取消。"""
+        from backend.agents.repositories.agent_session_repository import AgentSessionRepository
+
+        available = AgentSessionRepository.accessible_sessions(caller.uid).with_only_columns(AgentSession.id)
         result = await self.session.execute(
             select(AgentTurn, AgentRun)
             .select_from(AgentTurn)
-            .join(AgentSession, AgentSession.id == AgentTurn.agent_session_id)
-            .join(edge, edge.child_agent_session_id == AgentSession.id)
-            .join(origin, origin.turn_id == AgentTurn.id)
-            .join(creator, creator.id == origin.created_by_run_id)
             .join(AgentRun, AgentRun.turn_id == AgentTurn.id)
             .where(
                 AgentTurn.id == turn_id,
-                AgentSession.uid == caller.uid,
-                AgentSession.deleted_at.is_(None),
-                edge.uid == caller.uid,
-                edge.deleted_at.is_(None),
-                edge.parent_agent_session_id == caller.agent_session_id,
-                creator.agent_session_id == caller.agent_session_id,
-                creator.uid == caller.uid,
-                origin.uid == caller.uid,
-                origin.run_type == "subagent",
+                AgentTurn.agent_session_id.in_(available),
+                AgentTurn.agent_session_id != caller.agent_session_id,
+                AgentRun.agent_session_id == AgentTurn.agent_session_id,
                 AgentRun.uid == caller.uid,
                 AgentRun.id == func.coalesce(AgentTurn.result_run_id, AgentTurn.current_run_id),
             )
-            .limit(1)
             .execution_options(populate_existing=True)
         )
         row = result.one_or_none()

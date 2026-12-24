@@ -10,14 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
 from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
-from backend.agents.services.queue_control import get_thread_queue_state, is_steerable_run
-from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
-from backend.api.entities.agent import (
+from backend.agents.schemas import (
     AgentRunRequestViewResponse,
     QueuedAgentRunResponse,
     ThreadQueueSnapshotResponse,
 )
-from backend.api.session_urls import input_events_url, run_events_url
+from backend.agents.services.queue_control import get_thread_queue_state, is_steerable_run
+from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
+from backend.agents.session_urls import input_events_url, run_events_url
 from backend.database.models import AgentRun, AgentRunRequest, AgentSession, Message, User
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError

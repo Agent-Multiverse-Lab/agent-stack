@@ -9,10 +9,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories.agent_repository import AgentRepository
+from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent
-from backend.utils.auth import get_current_user
 
 
 class SessionAdapter:
@@ -141,7 +141,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["summary_tool_result_token_limit"], 300)
         self.assertEqual(context["mcps"], ["documents"])
         self.assertEqual(set(context["tools"]), {
-            "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs",
+            "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs", "send_message", "wait_sessions",
             "list_agents", "spawn_agent", "send_task", "get_turn", "wait_for_turns", "cancel_turn",
             "knowledge_search", "web_search",
         })

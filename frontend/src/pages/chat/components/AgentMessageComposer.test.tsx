@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "@/test/browserStubs";
+import { apiClient } from "@/api/client";
+import { HumanMessageSection } from "@/pages/chat/components/messages/HumanMessageSection";
 import { AgentMessageComposer } from "@/pages/chat/components/AgentMessageComposer";
 
 const baseProps = {
@@ -25,6 +27,8 @@ const baseProps = {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   Reflect.deleteProperty(window, "SpeechRecognition");
   Reflect.deleteProperty(window, "webkitSpeechRecognition");
 });
@@ -317,6 +321,101 @@ describe("AgentMessageComposer", () => {
     rerender(<AgentMessageComposer {...props} draft="@data" />);
     fireEvent.click(screen.getByRole("option", { name: /data-check/ }));
     expect(setDraft).toHaveBeenLastCalledWith("@skill:data-check ");
+  });
+
+  it("suggests recent sessions, excludes the active thread and shows only the title in history", async () => {
+    const get = vi.spyOn(apiClient, "apiGet").mockResolvedValue([
+      { thread_id: "active", title: "Current conversation" },
+      { thread_id: "other", title: 'Research "report" 2026' },
+    ]);
+    const mention = { files: [], knowledgeBases: [], skills: [], agents: [], mcps: [] };
+    const { unmount } = render(
+      <AgentMessageComposer {...baseProps} draft="Review @" threadId="active" mention={mention} />,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(baseProps.submit).not.toHaveBeenCalled();
+    const session = await screen.findByRole("option", { name: /Research/ });
+    expect(screen.queryByText("Current conversation")).toBeNull();
+    expect(get).toHaveBeenCalledWith("/api/mention/sessions?query=", expect.objectContaining({ requiresAuth: true }));
+    fireEvent.click(session);
+    const message = baseProps.setDraft.mock.lastCall?.[0];
+    expect(message).toBe('Review @session:"other Research \\"report\\" 2026" ');
+    unmount();
+    render(<HumanMessageSection content={message} attachments={[]} />);
+    expect(screen.getByText('Research "report" 2026')).toBeTruthy();
+    expect(screen.queryByText(/other/)).toBeNull();
+  });
+
+  it("uses the active agent and session for MCP suggestions and preserves quoted names", async () => {
+    const get = vi.spyOn(apiClient, "apiGet").mockResolvedValue(["Maps Server"]);
+    const mention = { files: [], knowledgeBases: [], skills: [], agents: [], sessions: [] };
+    render(<AgentMessageComposer {...baseProps} agentId="chat" threadId="t" draft="@map" mention={mention} />);
+    fireEvent.click(await screen.findByRole("option", { name: /Maps Server/i }));
+    expect(get).toHaveBeenCalledWith(
+      "/api/mention/mcps?agent_id=chat&thread_id=t",
+      expect.objectContaining({ requiresAuth: true }),
+    );
+    expect(baseProps.setDraft).toHaveBeenCalledWith('@mcp:"Maps Server" ');
+  });
+
+  it("debounces file search, aborts old requests and ignores late results even if fetch does not abort", async () => {
+    vi.useFakeTimers();
+    let resolveOld!: (items: unknown[]) => void;
+    const oldFiles = new Promise<unknown[]>((resolve) => { resolveOld = resolve; });
+    const get = vi.spyOn(apiClient, "apiGet")
+      .mockReturnValueOnce(oldFiles)
+      .mockResolvedValueOnce([{ path: "/workspace/Deep Reports", name: "Deep Reports", is_dir: true }]);
+    const mention = { knowledgeBases: [], agents: [], sessions: [] };
+    const props = { ...baseProps, mention };
+    const { rerender } = render(<AgentMessageComposer {...props} draft="@o" />);
+    rerender(<AgentMessageComposer {...props} draft="@old" />);
+    await act(() => vi.advanceTimersByTimeAsync(249));
+    expect(get).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(get.mock.calls[0][0]).toBe("/api/mention/search?query=old");
+    const signal = get.mock.calls[0][1].signal;
+    rerender(<AgentMessageComposer {...props} draft="@deep" threadId="new" />);
+    expect(signal?.aborted).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(get.mock.calls[1][0]).toBe("/api/mention/search?query=deep&thread_id=new");
+    await act(async () => resolveOld([{ path: "/old/deep", name: "deep", is_dir: false }]));
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Tab" });
+    expect(baseProps.setDraft).toHaveBeenCalledWith('@file:"/workspace/Deep Reports/" ');
+    expect(get.mock.calls[1][1].signal?.aborted).toBe(true);
+  });
+
+  it("deduplicates file paths and keeps the highlighted item when session results arrive", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(apiClient, "apiGet").mockResolvedValue([{ thread_id: "s", title: "New result" }]);
+    const mention = {
+      files: [{ type: "file" as const, value: "report.md", label: "report.md" }],
+      agents: [{ type: "agent" as const, value: "chat", label: "Chat" }],
+      knowledgeBases: [],
+    };
+    const file = {
+      file_id: "1", file_name: "report.md", content_type: "text/markdown", file_size: 3,
+      bucket_name: "", object_name: "", access_url: "",
+    };
+    render(<AgentMessageComposer {...baseProps} attachments={[file]} draft="@" mention={mention} />);
+    expect(screen.getAllByRole("option", { name: /report.md/ })).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "ArrowDown" });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("option", { name: "Chat" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(baseProps.setDraft).toHaveBeenCalledWith("@agent:chat ");
+  });
+
+  it("keeps matching local items available if a remote search fails", async () => {
+    vi.spyOn(apiClient, "apiGet").mockRejectedValue(new Error("offline"));
+    const mention = {
+      skills: [{ type: "skill" as const, value: "audit", label: "Audit" }],
+      sessions: [], knowledgeBases: [], agents: [],
+    };
+    render(<AgentMessageComposer {...baseProps} draft="@audit" mention={mention} />);
+    expect(await screen.findByText("Search failed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Audit" }));
+    expect(baseProps.setDraft).toHaveBeenCalledWith("@skill:audit ");
   });
 
   it("deletes an entire @mention token atomically on Backspace", () => {

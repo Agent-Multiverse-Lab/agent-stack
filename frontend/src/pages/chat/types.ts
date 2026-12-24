@@ -6,6 +6,7 @@ import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
 } from "@/api/agent-run"
+import type { AnswerSource } from "./answer-sources"
 import type { PresentedArtifact } from "@/pages/chat/artifacts"
 
 export type JsonPrimitive = string | number | boolean | null
@@ -74,6 +75,7 @@ export interface BaseContentBlock {
 
 export interface MarkdownBlock extends BaseContentBlock {
   kind: "markdown"
+  sources?: AnswerSource[]
   content: string
   attachments: ThreadMessageAttachmentResponse[]
 }

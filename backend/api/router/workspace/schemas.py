@@ -1,0 +1,66 @@
+"""项目与用户工作区的 HTTP 请求和响应。"""
+
+from datetime import datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from backend.service.sandbox_service import SandboxFileContentResponse as SandboxFileContentResponse
+from backend.service.sandbox_service import SandboxWorkspaceEntry as SandboxWorkspaceEntry
+from backend.service.sandbox_service import SandboxWorkspaceResponse as SandboxWorkspaceResponse
+
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
+class ProjectRequest(BaseModel):
+    name: ProjectName
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: ProjectName | None = None
+    pinned: bool | None = None
+
+
+class ProjectResponse(BaseModel):
+    project_id: str
+    name: str
+    pinned: bool
+    pinned_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SandboxFileRenameRequest(BaseModel):
+    thread_id: str = Field(min_length=1)
+    path: str = Field(min_length=1, max_length=4096)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class WorkspaceCopyTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: str = Field(min_length=1)
+    destination: str = Field(min_length=1, max_length=4096)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class WorkspaceFileCopy(WorkspaceCopyTarget):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class WorkspaceAttachmentCopy(WorkspaceCopyTarget):
+    file_id: str = Field(min_length=1, max_length=36)
+
+
+SandboxFileSaveAsRequest = WorkspaceFileCopy | WorkspaceAttachmentCopy
+
+
+class SandboxFileUpdateRequest(BaseModel):
+    thread_id: str = Field(min_length=1)
+    path: str = Field(min_length=1, max_length=4096)
+    content: str = Field(max_length=200_000)
+    previous_content: str = Field(max_length=200_000)
+
+
+class SandboxFileOperationResponse(BaseModel):
+    path: str

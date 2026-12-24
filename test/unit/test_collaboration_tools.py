@@ -11,7 +11,9 @@ class CollaborationToolsTest(unittest.TestCase):
         args = {
             "list_agents": set(),
             "create_session": {"name", "description", "agent_id", "mode"},
-            "list_sessions": set(),
+            "list_sessions": {"scope", "offset"},
+            "send_message": {"target", "content"},
+            "wait_sessions": {"targets", "after_cursor", "timeout_seconds"},
             "submit_input": {"target", "description"},
             "get_result": {"input_id", "turn_id"},
             "wait_inputs": {"input_ids", "timeout_seconds"},

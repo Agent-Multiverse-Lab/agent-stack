@@ -11,7 +11,9 @@ import {
   LoaderCircle,
 } from "lucide-react"
 
+import { createImageObjectUrl } from "@/components/common/file-content-viewer"
 import { Badge } from "@/components/ui/badge"
+import { SaveWorkspaceCopy } from "@/pages/chat/components/SaveWorkspaceCopy"
 import { Button } from "@/components/ui/button"
 import {
   downloadSandboxFile,
@@ -23,6 +25,7 @@ import { cn } from "@/lib/utils"
 import {
   artifactMetaLabel,
   buildArtifactItems,
+  downloadFileBlob,
   formatArtifactSize,
   isImageArtifact,
   isMarkdownArtifact,
@@ -40,7 +43,9 @@ function listDirectory(threadId: string, path: string) {
   const key = `${threadId}\u0000${path}`
   const cached = directoryListings.get(key)
   if (cached) return cached
-  const request = listSandboxWorkspace(threadId, path).catch(() => null)
+  const request = listSandboxWorkspace(threadId, path)
+    .catch(() => null)
+    .finally(() => directoryListings.delete(key))
   directoryListings.set(key, request)
   return request
 }
@@ -126,7 +131,7 @@ export function ArtifactCard({
         .then((blob) => {
           if (cancelled) return
           if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
-          const url = URL.createObjectURL(blob)
+          const url = createImageObjectUrl(blob, artifact.path)
           objectUrl.current = url
           setPreview({ kind: "image", url })
         })
@@ -170,14 +175,7 @@ export function ArtifactCard({
     setActionError(null)
     try {
       const blob = await downloadSandboxFile(threadId, artifact.path)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement("a")
-      link.href = url
-      link.download = artifact.name
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
+      downloadFileBlob(blob, artifact.name)
     } catch (error) {
       setActionError(errorMessage(error, "下载失败"))
     } finally {
@@ -217,6 +215,9 @@ export function ArtifactCard({
           </span>
         </Button>
         <StatusBadge status={artifact.status} />
+        {canAct && threadId && (
+          <SaveWorkspaceCopy threadId={threadId} source={{ path: artifact.path }} name={artifact.name} />
+        )}
         <Button
           type="button"
           variant="ghost"

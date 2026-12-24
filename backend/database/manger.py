@@ -181,6 +181,12 @@ class PostgreManger:
                 raise RuntimeError("缺少 Agent Turn 结构，请先执行 alembic upgrade head 完成 0040_agent_turn 迁移")
             if await connection.scalar(text("SELECT to_regclass('subagent_session_relation') IS NOT NULL")):
                 raise RuntimeError("检测到旧会话关系表，请先执行 alembic upgrade head 完成 0043_peer_agents 迁移")
+            # 旧库若先 create_all，会建出触发表却漏掉 Run 列，随后 0052 也将无法升级。
+            if await connection.scalar(text(
+                "SELECT to_regclass('agent_run') IS NOT NULL "
+                "AND to_regclass('agent_turn') IS NOT NULL AND to_regclass('agent_schedule_occurrence') IS NULL"
+            )):
+                raise RuntimeError("缺少执行恢复结构，请先执行 alembic upgrade head 完成 0051 和 0052 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,

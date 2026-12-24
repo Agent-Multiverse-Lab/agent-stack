@@ -6,11 +6,10 @@ from fastapi import APIRouter, Query
 
 from backend.agents.services.public_items import list_session_items
 from backend.agents.services.public_resources import public_run
-from backend.api.entities.agent import AgentRunRequestViewResponse
-from backend.api.entities.thread import TurnItemsResponse, TurnListResponse, TurnResponse
+from backend.api.errors import agent_response as respond
 
 from .controllers import Context
-from .responses import respond
+from .schemas import AgentRunRequestViewResponse, TurnItemsResponse, TurnListResponse, TurnResponse
 
 router = APIRouter(prefix="/sessions/{session_id}")
 

@@ -1,17 +1,44 @@
 """Settings 管理入口：内置供应商模板、保存和凭据脱敏。"""
 
+import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
 
-from backend.api.entities.model import ModelProviderResponse
-from backend.api.router.model_provider_router import router
+from backend.api.dependencies.auth import get_current_user
+from backend.api.router.models.providers import router
+from backend.api.router.models.schemas import ModelProvider, ModelProviderResponse
 from backend.configs import config
 from backend.database import User, get_db
 from backend.model import service
-from backend.utils.auth import get_current_user, is_admin_user
+from backend.utils.auth import is_admin_user
 from test.support.sqlite import SQLiteModelTestCase
+
+
+class ModelSchemaTest(unittest.TestCase):
+    def test_schema_excludes_api_key_and_preserves_configured_values(self):
+        provider = ModelProvider(
+            provider_id="local",
+            name="Local",
+            base_url="http://192.168.1.2:8000/v1/",
+            embedding_base_url="http://192.168.1.2:8001/vectorize/?version=1",
+            rerank_base_url="http://192.168.1.2:8002/v1/reranks/",
+            api_key="secret-key",
+            is_enabled=True,
+            has_api_key=True,
+            models=[{"model_id": "m1", "category": "embedding", "capabilities": []}],
+        )
+        dumped = provider.model_dump()
+        self.assertNotIn("api_key", dumped)
+        self.assertEqual(
+            (dumped["base_url"], dumped["embedding_base_url"], dumped["rerank_base_url"]),
+            (
+                "http://192.168.1.2:8000/v1/",
+                "http://192.168.1.2:8001/vectorize/?version=1",
+                "http://192.168.1.2:8002/v1/reranks/",
+            ),
+        )
 
 
 class ModelSettingsTest(SQLiteModelTestCase):

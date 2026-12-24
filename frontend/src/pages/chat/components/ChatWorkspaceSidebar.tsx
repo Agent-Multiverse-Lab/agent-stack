@@ -18,7 +18,11 @@ import {
   X,
 } from "lucide-react";
 
+import { toast } from "sonner";
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment";
+import { searchMentionFiles } from "@/api/mention-search";
+import { Attachment } from "@/pages/chat/components/Attachment";
+import { SaveWorkspaceCopy } from "@/pages/chat/components/SaveWorkspaceCopy";
 import { AgentAvatar } from "@/components/common/AgentAvatar";
 import {
   downloadSandboxFile,
@@ -46,6 +50,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslation } from "@/i18n";
 import {
   buildArtifactItems,
+  downloadFileBlob,
   extractArtifactsFromMessages,
   formatArtifactSize,
   type PresentedArtifact,
@@ -64,7 +69,6 @@ interface WorkspaceEntryItem {
   path: string;
   kind: "directory" | "file";
   size: number | null;
-  modifiedAt: string;
 }
 
 interface ChatWorkspaceSidebarProps {
@@ -152,6 +156,7 @@ export function ChatWorkspaceSidebar({
   const [revision, setRevision] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const search = searchOpen ? query.trim() : "";
   const [previewFile, setPreviewFile] = useState<{
     name: string;
     path: string;
@@ -172,46 +177,51 @@ export function ChatWorkspaceSidebar({
   }, [threadId]);
 
   useEffect(() => {
+    const refresh = () => setRevision((previous) => previous + 1);
+    window.addEventListener("workspace-files-updated", refresh);
+    return () => window.removeEventListener("workspace-files-updated", refresh);
+  }, []);
+
+  useEffect(() => {
     if (!open || tab !== "files" || !threadId) return;
-    let mounted = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoadingFiles(true);
     setFilesError("");
-    void Promise.resolve(listSandboxWorkspace(threadId, currentPath))
-      .then((response) => {
-        if (!mounted) return;
-        const mapped: WorkspaceEntryItem[] = Array.isArray(response?.entries)
-          ? response.entries.map((entry) => ({
-              name: entry.name,
-              path: entry.path,
-              kind: entry.kind,
-              size: entry.size,
-              modifiedAt: entry.modified_at,
-            }))
-          : [];
-        setEntries(mapped);
-      })
-      .catch((caught: unknown) => {
-        if (mounted) {
-          setFilesError(
-            caught instanceof Error ? caught.message : t("Request failed"),
-          );
-        }
-      })
-      .finally(() => {
-        if (mounted) setLoadingFiles(false);
-      });
 
+    async function load(id: string) {
+      try {
+        const items: WorkspaceEntryItem[] = search
+          ? (await searchMentionFiles(search, id, signal)).map((entry) => ({
+              name: entry.name,
+              path: entry.path.replace(/\/$/, ""),
+              kind: entry.is_dir ? "directory" : "file",
+              size: null,
+            }))
+          : (await listSandboxWorkspace(id, currentPath)).entries;
+        if (!signal.aborted) setEntries(items);
+      } catch (err) {
+        if (!signal.aborted) {
+          setFilesError(err instanceof Error ? err.message : t("Request failed"));
+        }
+      } finally {
+        if (!signal.aborted) setLoadingFiles(false);
+      }
+    }
+
+    const timer = window.setTimeout(() => void load(threadId), search ? 250 : 0);
     return () => {
-      mounted = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [currentPath, open, revision, tab, threadId, t]);
+  }, [currentPath, open, revision, search, tab, threadId, t]);
 
   useEffect(() => {
     if (!open || !previewFile?.path || !threadId) return;
     let mounted = true;
     let objectUrl = "";
     const targetPath = previewFile.path;
-    if (isImagePath(targetPath)) {
+    if (isImagePath(targetPath) && !/\.svg$/i.test(targetPath)) {
       void Promise.resolve(downloadSandboxFile(threadId, targetPath))
         .then((blob) => {
           if (!mounted) return;
@@ -308,14 +318,6 @@ export function ChatWorkspaceSidebar({
     [messages],
   );
 
-  const filteredEntries = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    if (!trimmed) return entries;
-    return entries.filter((entry) =>
-      entry.name.toLowerCase().includes(trimmed),
-    );
-  }, [entries, query]);
-
   if (!open) return null;
 
   const openFilePreview = (name: string, path: string) => {
@@ -334,14 +336,9 @@ export function ChatWorkspaceSidebar({
     if (!threadId) return;
     try {
       const blob = await downloadSandboxFile(threadId, path);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = name;
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      // Ignore download errors in quick action
+      downloadFileBlob(blob, name);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("Request failed"));
     }
   };
 
@@ -577,27 +574,11 @@ export function ChatWorkspaceSidebar({
                 </CardAction>
               </CardHeader>
               <CardContent className="flex flex-col gap-2">
-                {agentSessionAttachments.map((file) => (
-                  <Card
-                    key={file.file_id}
-                    size="sm"
-                    className="bg-muted/20 py-2 [--card-spacing:--spacing(2.5)]"
-                  >
-                    <CardContent className="flex items-center justify-between gap-2 text-xs">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-card text-muted-foreground">
-                          <FileText className="size-3.5" />
-                        </span>
-                        <span className="truncate font-medium text-foreground">
-                          {file.file_name}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">
-                        {formatArtifactSize(file.file_size)}
-                      </span>
-                    </CardContent>
-                  </Card>
-                ))}
+                <ul className="grid gap-2">
+                  {agentSessionAttachments.map((file) => (
+                    <Attachment key={file.file_id} attachment={file} fullWidth />
+                  ))}
+                </ul>
               </CardContent>
             </Card>
           )}
@@ -632,7 +613,14 @@ export function ChatWorkspaceSidebar({
                     </CardDescription>
                   </div>
                 </div>
-                <CardAction>
+                <CardAction className="flex items-center">
+                  {threadId && (
+                    <SaveWorkspaceCopy
+                      threadId={threadId}
+                      source={{ path: previewFile.path }}
+                      name={previewFile.name}
+                    />
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
@@ -670,7 +658,7 @@ export function ChatWorkspaceSidebar({
                 <CardContent className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      {currentPath !== "/workspace" && (
+                      {!search && currentPath !== "/workspace" && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -689,7 +677,7 @@ export function ChatWorkspaceSidebar({
                         </Button>
                       )}
                       <span className="truncate font-mono text-xs font-medium text-foreground">
-                        {currentPath}
+                        {search ? "/workspace" : currentPath}
                       </span>
                     </div>
 
@@ -700,7 +688,7 @@ export function ChatWorkspaceSidebar({
                         size="icon-sm"
                         disabled={!threadId}
                         aria-label={t(
-                          searchOpen ? "Close search" : "Filter this folder",
+                          searchOpen ? "Close search" : "Search workspace files",
                         )}
                         onClick={() => {
                           setSearchOpen((current) => !current);
@@ -737,8 +725,15 @@ export function ChatWorkspaceSidebar({
                       autoFocus
                       value={query}
                       onChange={(event) => setQuery(event.target.value)}
-                      placeholder={t("Search files")}
-                      aria-label={t("Filter this folder")}
+                      placeholder={t("Search workspace files")}
+                      aria-label={t("Search workspace files")}
+                      maxLength={256}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                          setQuery("");
+                          setSearchOpen(false);
+                        }
+                      }}
                       className="h-7 text-xs"
                     />
                   )}
@@ -771,7 +766,7 @@ export function ChatWorkspaceSidebar({
                       {filesError}
                     </CardContent>
                   </Card>
-                ) : filteredEntries.length === 0 ? (
+                ) : entries.length === 0 ? (
                   <Card size="sm" className="[--card-spacing:--spacing(4)]">
                     <CardContent className="py-6 text-center text-xs text-muted-foreground">
                       {query.trim()
@@ -781,7 +776,7 @@ export function ChatWorkspaceSidebar({
                   </Card>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    {filteredEntries.map((entry) => (
+                    {entries.map((entry) => (
                       <Card
                         key={entry.path}
                         size="sm"
@@ -812,8 +807,8 @@ export function ChatWorkspaceSidebar({
                               <span className="block truncate font-medium text-foreground">
                                 {entry.name}
                               </span>
-                              <span className="block truncate text-[11px] text-muted-foreground">
-                                {entry.kind === "directory"
+                              <span className="block truncate text-[11px] text-muted-foreground" title={entry.path}>
+                                {search ? entry.path : entry.kind === "directory"
                                   ? t("Directory")
                                   : formatArtifactSize(entry.size) || t("Files")}
                               </span>

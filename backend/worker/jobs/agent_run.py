@@ -4,7 +4,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from arq.worker import RetryJob
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
+from sqlalchemy.exc import DisconnectionError, OperationalError
 
 from backend.agents.repositories import AgentRunRepository
 from backend.agents.repositories.agent_run_repository import (
@@ -17,6 +20,7 @@ from backend.agents.services.run_lifecycle import TurnSettlement
 from backend.agents.services.scheduler import (
     dispatch_next_queued_request,
 )
+from backend.configs import config
 from backend.database import postgres_manager
 from backend.database.models import AgentRun, Message, User
 from backend.sandbox.transport import run_owner
@@ -48,6 +52,12 @@ class RetryableWorkerError(RetryJob):
     """显式标记需要交给 ARQ 重试的 Worker 错误。"""
 
 
+_PREPARATION_RETRY_ERRORS = (
+    asyncio.CancelledError, RetryJob, ConnectionError, TimeoutError, DisconnectionError,
+    OperationalError, RedisConnectionError, RedisTimeoutError,
+)
+
+
 async def _get_user(uid: str) -> User | None:
     """获取到当前前的user"""
     async with postgres_manager.get_async_session_context() as db:
@@ -65,6 +75,14 @@ async def _get_agent_run(run_id: str):
     async with postgres_manager.get_async_session_context() as db:
         agent_run_repo = AgentRunRepository(db)
         return await agent_run_repo.get_run(run_id)
+
+
+async def _discard_cancel_signal(run_id: str) -> None:
+    try:
+        await clear_agent_run_cancel_signal(run_id)
+    except Exception:
+        # Redis 的信号有 TTL，删除异常不能把已提交的取消改写成失败。
+        logger.exception("已取消 Run 的 Redis 信号删除失败：run_id=%s", run_id)
 
 
 async def finalize_run(
@@ -93,7 +111,7 @@ async def finalize_run(
             raise ValueError("结算回执不属于当前 Run")
         agent_status, changed = settlement.status, True
         await notify_run_terminal(
-            run_id, agent_status, settlement.turn_id, settlement.signal_run_ids, next_run_id=settlement.next_run_id,
+            run_id, agent_status, settlement.turn_id, next_run_id=settlement.next_run_id,
         )
 
     end_payload = dict(payload or {}) if status == agent_status else {}
@@ -124,21 +142,28 @@ async def finalize_run(
                 )
             await write_end_stream_event(run_id, end_payload, thread_id)
     except Exception:
-        if status != "failed":
-            raise
-        logger.exception(f"Agent run 错误事件发布失败：{run_id}")
+        logger.exception("已提交的 Agent Run 终态事件发布失败：run_id=%s", run_id)
     finally:
         if (changed or status == "interrupted") and agent_status == "cancelled":
-            await clear_agent_run_cancel_signal(run_id)
+            await _discard_cancel_signal(run_id)
 
     return agent_status, changed
 
 
 async def process_agent_run(ctx, run_id: str):
-    """领取并执行 Run，仅重试 Agent Stream 启动前的 RetryJob。"""
+    """执行时限早于 ARQ 的保护超时，给数据库结算留出时间。"""
+    async with asyncio.timeout(config.arq_job_timeout_seconds) as deadline:
+        return await _process_agent_run(ctx, run_id, deadline)
+
+
+async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
     worker_id = create_run_owner(ctx)
     run_claimed = False
     agent_stream_started = False
+    terminal_flag = False
+    settlement: TurnSettlement | None = None
+    run_controller = None
+    stream_event_smoother = None
     try:
         agent_run_event: AgentRun | None = await _get_agent_run(run_id)
         if agent_run_event is None:
@@ -169,7 +194,7 @@ async def process_agent_run(ctx, run_id: str):
         run_claimed = True
         if running_status == "cancel_requested":
             await set_run_terminal(run_id, worker_id=worker_id, status="cancelled")
-            await clear_agent_run_cancel_signal(run_id)
+            await _discard_cancel_signal(run_id)
             return
 
         # 认领时重新读取等待标记，不能使用领取前的旧快照。
@@ -251,14 +276,12 @@ async def process_agent_run(ctx, run_id: str):
                 {"status": "running"},
                 str(thread_id),
             )
-            terminal_flag = False
             dispatch_on_exit = False
             stream_event_smoother = StreamEventSmoother(
                 run_id=run_id,
                 character_limit=512,
                 interval_ms=100,
             )
-            settlement: TurnSettlement | None = None
 
             def record_settlement(receipt: TurnSettlement) -> None:
                 nonlocal settlement
@@ -337,7 +360,7 @@ async def process_agent_run(ctx, run_id: str):
                                 )
                                 return {"run_id": run_id, "status": settlement.status}
                             else:
-                                await notify_run_terminal(run_id, settlement.status, settlement.turn_id, settlement.signal_run_ids)
+                                await notify_run_terminal(run_id, settlement.status, settlement.turn_id)
                                 await recover_cooperation_waits(waiting_turn_id=settlement.turn_id)
                             return {"run_id": run_id, "status": "waiting_for_turns"}
                         elif status == "ask_human":
@@ -422,76 +445,76 @@ async def process_agent_run(ctx, run_id: str):
                 error=protocol_error,
                 error_type="RuntimeError",
             )
-        except asyncio.CancelledError:
-            await stream_event_smoother.release()
-            if getattr(run_controller, "lease_lost", False):
-                logger.warning("Agent run 租约丢失，退出执行：run_id=%s", run_id)
-                return
-            if await run_controller.is_cancelled():
-                logger.info(f"Agent run 收到取消请求：{run_id}")
-                agent_status, changed = await finalize_run(
-                    run_id,
-                    worker_id=worker_id,
-                    status="cancelled",
-                    thread_id=str(thread_id),
-                )
-                return agent_status, changed
-            logger.warning("Agent run 基础设施取消（超时或 Worker 退出）：run_id=%s", run_id)
-            return await finalize_run(
-                run_id,
-                worker_id=worker_id,
-                status="failed",
-                thread_id=str(thread_id),
-                error="任务执行超时或 Worker 退出",
-                error_type="TimeoutOrShutdownError",
-            )
-        except Exception as exc:
-            if not agent_stream_started:
-                raise
-            await finalize_run(
-                run_id,
-                worker_id=worker_id,
-                status="failed",
-                thread_id=str(thread_id),
-                error=str(exc),
-                error_type=type(exc).__name__,
-            )
-
-            logger.exception(f"Agent run 执行失败：{run_id}")
-            raise
         finally:
             run_owner.reset(owner_token)
             await run_controller.close()
-    except RetryJob as exc:
-        if agent_stream_started:
-            raise RuntimeError(str(exc)) from exc
-        job_try = ctx.get("job_try", 1)
-        if job_try < WORKER_MAX_TRIES:
-            if run_claimed and not await release_run_for_retry(
-                run_id, worker_id=worker_id
-            ):
-                return
-            logger.warning(
-                "Agent Run 执行准备失败，交由 ARQ 重试：run_id=%s attempt=%s/%s error_type=%s",
-                run_id, job_try, WORKER_MAX_TRIES, type(exc).__name__,
+    except (Exception, asyncio.CancelledError) as exc:
+        # checkpoint 事务可能已提交，而最后一个 chunk 尚未到达或发布失败。
+        # 此时绝不把已提交的成功、挂起或转向改写成失败，也不重复执行。
+        if terminal_flag:
+            logger.exception("终态后的流清理中止：run_id=%s", run_id)
+            return
+        if settlement is not None:
+            await notify_run_terminal(
+                run_id, settlement.status, settlement.turn_id, next_run_id=settlement.next_run_id,
             )
+            return {"run_id": run_id, "status": settlement.status}
+
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        if not run_claimed and cancelled:
             raise
-        await set_run_terminal(
-            run_id,
-            worker_id=worker_id,
-            status="failed",
-            error=str(exc),
-            error_type=type(exc).__name__,
-        )
-        # 已写入失败终态，使用普通异常让 ARQ 结束 Job。
-        raise RuntimeError(str(exc)) from exc
-    except Exception as exc:
-        if not agent_stream_started:
-            await set_run_terminal(
-                run_id,
-                worker_id=worker_id,
-                status="failed",
-                error=str(exc),
-                error_type=type(exc).__name__,
+
+        if agent_stream_started:
+            assert run_controller is not None and stream_event_smoother is not None
+            if cancelled:
+                try:
+                    await stream_event_smoother.release()
+                except Exception:
+                    logger.exception("取消时发送剩余的流事件失败：run_id=%s", run_id)
+                stopped = await run_controller.is_cancelled()
+                if getattr(run_controller, "lease_lost", False):
+                    logger.warning("Agent Run 租约丢失，退出执行：run_id=%s", run_id)
+                    return
+                if stopped:
+                    return await finalize_run(
+                        run_id, worker_id=worker_id, status="cancelled", thread_id=str(thread_id),
+                    )
+        elif not deadline.expired() and isinstance(exc, _PREPARATION_RETRY_ERRORS):
+            # 只允许在调用模型和工具之前重试。ARQ 计数和数据库执行次数均有上限。
+            if ctx.get("job_try", 1) < WORKER_MAX_TRIES and (
+                not run_claimed or await release_run_for_retry(run_id, worker_id=worker_id)
+            ):
+                if cancelled or isinstance(exc, RetryJob):
+                    raise
+                raise RetryableWorkerError(str(exc)) from exc
+
+        if deadline.expired():
+            error_type = "ExecutionTimeout"
+            error = f"任务执行超过 {config.arq_job_timeout_seconds} 秒"
+        elif cancelled:
+            error_type = "WorkerShutdownError"
+            error = "执行流被中止，外部操作结果未知" if agent_stream_started else "执行准备被中止，无法继续重试"
+        else:
+            error_type, error = type(exc).__name__, str(exc)
+
+        if agent_stream_started:
+            result = await finalize_run(
+                run_id, worker_id=worker_id, status="failed", thread_id=str(thread_id),
+                error=error, error_type=error_type,
             )
+            if cancelled or result[0] == "cancelled":
+                return result
+        elif run_claimed:
+            # 仓储在同一 Run 锁内裁决并发取消和租约，旧 owner 不能结算新 attempt。
+            status, changed = await set_run_terminal(
+                run_id, worker_id=worker_id, status="failed", error=error, error_type=error_type,
+            )
+            if status == "cancelled" and changed:
+                await _discard_cancel_signal(run_id)
+            if cancelled or status == "cancelled":
+                return status, changed
+
+        if isinstance(exc, RetryJob):
+            # 流已启动或已用尽尝试次数，不能让 ARQ 再次执行业务。
+            raise RuntimeError(str(exc)) from exc
         raise

@@ -10,9 +10,9 @@ Owner：Agent 服务、Worker 与聊天页
 
 ## 决策
 
-- [协作会话](../../../../backend/agents/services/cooperation_sessions.py)将名称、根线程、路径、项目和配置快照保存在会话上。名称允许 1 到 64 个英文字母、数字、下划线或连字符，子会话最多八层。移动根会话的项目时同步移动有效分支。
-- `create_session` 默认继承当前角色的配置和模型。指定角色时使用目标角色配置。独立根会话需要可公开运行的角色，保留项目归属，使用独立的会话树。内部协作只允许访问有效直属分支。
-- [委派服务](../../../../backend/agents/services/collaboration_service.py)使用调用方轮次与工具调用标识去重。首条任务与追加输入共用队列。用 `submit_input` 按名称或完整路径追加任务，排队期间用 `input_id` 追踪。派发后才分配 Turn。相同调用标识携带不同意图会被拒绝。
+- [协作会话](../../../../backend/agents/services/cooperation_sessions.py)将名称、根线程、路径、项目和配置快照保存在会话上。名称允许 1 到 64 个英文字母、数字、下划线或连字符，子会话默认最多两层，可用 `MAX_COOPERATION_DEPTH` 调整。移动根会话的项目时同步移动有效分支。
+- `create_session` 默认继承当前角色的配置和模型。指定角色时使用目标角色配置。独立根会话需要可公开运行的角色，保留项目归属，使用独立的会话树。会话访问范围与整树控制见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。
+- [委派服务](../../../../backend/agents/services/collaboration_service.py)使用调用方轮次与工具调用标识去重。首条任务与追加输入共用队列。用 `submit_input` 按线程标识、直属名称或本树完整路径追加任务，排队期间用 `input_id` 追踪。派发后才分配 Turn。相同调用标识携带不同意图会被拒绝。
 - `wait_inputs` 默认等待 300 秒，允许 1 至 86400 秒。挂起时保存中断标识、输入或轮次、截止时间并释放租约。[恢复服务](../../../../backend/agents/services/cooperation_recovery.py)在会话、Run、Turn 行锁内复查等待点并创建同轮后继。超时只返回进度。并行等待只回答就绪或到期的组。定期扫描覆盖丢失的通知和未认领的后继。
 - 用户通过 `GET /api/v1/agents/sessions/{root}/cooperation` 获取整棵有效会话树与待回答问题。[聊天页](../../../../frontend/src/pages/chat/components/ChildQuestions.tsx)按子会话的当前 Turn、Run 和等待点提交回答，保留主会话的事件订阅。重复回答共用请求标识，过期回答不会写入新执行。
 

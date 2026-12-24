@@ -12,7 +12,7 @@
 
 [独立消费者](../../../../backend/worker/task_worker.py)在空闲时轮询数据库，每个进程串行处理一个任务。多个消费者通过行锁和 SKIP LOCKED 领取，执行期间定期续租。解析和入库失联后最多尝试三次。文件发布、接管和外部清理见[知识文档的任务、发布与读取边界](2026-12-14-knowledge-publication.md)。
 
-[调度器](../../../../backend/agents/services/schedule_service.py)随 Agent Worker 运行。它锁定一条到期计划，根据计划标识和原定时刻生成稳定的请求 ID。计划推进和普通请求使用同一个事务。以 thread_id 校验当前用户的 AgentSession，实际派发时才在该会话中创建 Turn 和 Run。提交后沿用既有的 Run 入队及恢复流程。请求进入等待区时可能暂时没有 Run，查询最近一次触发应使用 last_request_id。last_error 记录提交前的业务错误，实际执行结果归请求和 Run 管理。
+[调度器](../../../../backend/agents/services/schedule_service.py)随 Agent Worker 运行。它锁定一条到期计划，根据计划标识和原定时刻生成稳定的请求 ID。计划推进与触发记录一同提交，随后在另一个事务中提交派发状态和普通请求。补偿和重叠策略见[定时触发恢复](2026-12-24-run-recovery.md#定时计划)。以 thread_id 校验当前用户的 AgentSession，实际派发时才在该会话中创建 Turn 和 Run。提交后沿用既有的 Run 入队及恢复流程。请求进入等待区时可能暂时没有 Run，查询最近一次触发应使用 last_request_id。last_error 记录提交前的业务错误，实际执行结果归请求和 Run 管理。
 
 重复计划按固定分钟数推进，首次时刻必须带时区。停机时错过的多个周期合并为一次。恢复暂停的周期计划时跳过暂停期间的触发，删除或暂停计划保留已经提交的请求。账号失效、会话删除或资源不存在时停用计划。
 

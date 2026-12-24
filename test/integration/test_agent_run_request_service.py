@@ -11,10 +11,9 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.agents.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.agents.services import request_service as agent_run_request_service
 from backend.agents.services import scheduler
-from backend.api.entities.agent import QueuedAgentRunResponse, RejectedAgentRunResponse
-from backend.database.base import Base
 from backend.database.models import (
     Agent,
     AgentInputReceipt,
@@ -32,10 +31,14 @@ from backend.database.models import (
 )
 from backend.exception import AgentRunConflictError
 from backend.service import attachment_service
+from test.support.schema import create_test_tables
 
 
 def _sqlite_async_adapter(db: Session):
     class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
         def add(self, value):
             db.add(value)
 
@@ -74,26 +77,9 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.engine.dispose)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-            Base.metadata.create_all(
-                connection,
-                tables=[
-                    model.__table__
-                    for model in (
-                        User,
-                        Agent,
-                        Project,
-                        AgentSession,
-                        AgentTurn,
-                        Message,
-                        Attachment,
-                        MessageAttachment,
-                        ToolCall,
-                        AgentInputReceipt,
-                        AgentRun,
-                        AgentRunExecution,
-                        AgentRunRequest,
-                    )
-                ],
+            create_test_tables(
+                connection, User, Agent, Project, AgentSession, AgentTurn, Message, Attachment,
+                MessageAttachment, ToolCall, AgentInputReceipt, AgentRun, AgentRunExecution, AgentRunRequest,
             )
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
@@ -649,19 +635,19 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.enqueue_mock.assert_not_awaited()
 
-    async def test_enqueue_failure_after_commit_marks_unclaimed_run_failed(self):
+    async def test_enqueue_failure_after_commit_preserves_pending_run(self):
         self.enqueue_mock.side_effect = RuntimeError("redis unavailable")
         run = await self._submit(
             request_metadata={"type": "chat", "request_id": "req-enqueue-fail"}
         )
-        self.assertEqual(run.agent_status, "failed")
-        self.assertEqual(run.error_type, "RuntimeError")
-        self.assertIn("redis unavailable", run.error)
+        self.assertEqual(run.agent_status, "pending")
+        self.assertIsNone(run.error_type)
+        self.assertIsNone(run.error)
 
         self.db.expire_all()
         persisted = self.db.get(AgentRun, run.id)
-        self.assertEqual(persisted.agent_status, "failed")
-        self.assertEqual(persisted.error_type, "RuntimeError")
+        self.assertEqual(persisted.agent_status, "pending")
+        self.assertIsNone(persisted.error_type)
         self.enqueue_mock.assert_awaited_once_with(str(run.id))
 
 

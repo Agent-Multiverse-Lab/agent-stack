@@ -18,10 +18,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.schemas import RejectedAgentRunResponse
 from backend.agents.services import request_queue_service as agent_run_request_queue_service
 from backend.agents.services import request_service as agent_run_request_service
 from backend.agents.services import scheduler
-from backend.api.entities.agent import RejectedAgentRunResponse
+from backend.api.dependencies.auth import get_current_user
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.configs import config
 from backend.database import get_db
@@ -43,7 +44,6 @@ from backend.database.models import (
 )
 from backend.exception import AgentRunConflictError
 from backend.service import attachment_service
-from backend.utils.auth import get_current_user
 from test import PROJECT_ROOT
 from test.support.schema import create_test_tables
 
@@ -649,15 +649,62 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         await self.submit()
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
 
-    async def test_enqueue_failure_marks_only_unclaimed_run_failed(self):
+    async def test_enqueue_outage_republishes_same_pending_run_once_claimed(self):
         self.enqueue.side_effect = RuntimeError("redis unavailable")
         run = await self.submit()
-        self.assertEqual(run.agent_status, "failed")
-        self.assertEqual(run.error_type, "RuntimeError")
-        self.assertIn("redis unavailable", run.error)
+        self.assertEqual(run.agent_status, "pending")
+        self.assertIsNone(run.error_type)
+        self.assertIsNone(run.error)
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
         self.assertEqual((await self.submit()).id, run.id)
         self.enqueue.assert_awaited_once()
+
+        # 模拟提交成功后 Redis 短暂不可达。重启后多个调度器可能补发，但只允许一次认领。
+        async with self.sessions.begin() as db:
+            pending = await AgentRunRepository(db).recover_unclaimed_pending_runs()
+            self.assertEqual([item.id for item in pending], [run.id])
+
+        async def claim(owner):
+            async with self.sessions.begin() as db:
+                return await AgentRunRepository(db).set_running(run.id, worker_id=owner)
+
+        claimed = await asyncio.gather(claim("first"), claim("second"))
+        self.assertEqual(sum(item is not None for item in claimed), 1)
+        async with self.sessions.begin() as db:
+            self.assertEqual(await AgentRunRepository(db).recover_unclaimed_pending_runs(), [])
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentRunExecution)), 1)
+
+    @unittest.skipUnless(os.getenv("SANDBOX_TEST_REDIS_URL"), "需要独立 Redis")
+    async def test_outage_before_publish_recovers_one_arq_job_from_postgres(self):
+        from arq.connections import ArqRedis
+        from arq.constants import job_key_prefix
+
+        from backend.service import arq_queue_servcie as transport
+        from backend.storage import create_arq_pool
+        from backend.worker import lease
+
+        self.assertEqual(config.redis_url, os.environ["SANDBOX_TEST_REDIS_URL"])
+        queue = f"dispatch-recovery:{uuid4()}"
+        self.enterContext(patch.object(config, "arq_queue_name", queue))
+        self.enterContext(patch.object(lease.postgres_manager, "get_async_session_context", self.sessions.begin))
+        offline = ArqRedis(unix_socket_path=f"/tmp/missing-redis-{uuid4()}.sock")
+        self.addAsyncCleanup(offline.aclose)
+        self.enqueue.side_effect = transport.enqueue_agent_run
+        with patch.object(transport, "_arq_pool", offline):
+            run = await self.submit()
+            self.assertEqual(run.agent_status, "pending")
+            with self.assertRaises(RuntimeError):
+                await lease.recover_unclaimed_pending_runs()
+
+        pool = await create_arq_pool()
+        job_id = f"run:{run.id}"
+        self.addAsyncCleanup(pool.aclose)
+        self.addAsyncCleanup(pool.delete, queue, job_key_prefix + job_id)
+        with patch.object(transport, "_arq_pool", pool):
+            await asyncio.gather(*(lease.recover_unclaimed_pending_runs() for _ in range(2)))
+            self.assertEqual(await pool.zrange(queue, 0, -1), [job_id.encode()])
+            self.assertEqual((await self.submit()).id, run.id)
+            self.assertEqual(await self.counts(), (1, 1, 1, 0))
 
     async def test_enqueue_error_after_worker_claim_does_not_overwrite_running(self):
         async def enqueue(run_id):

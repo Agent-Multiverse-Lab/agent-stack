@@ -9,7 +9,6 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from backend.api.entities.knowledge_workspace import Processing
 from backend.database.models import KnowledgeFile, KnowledgeFolder, KnowledgeImport, KnowledgeStage, User
 from backend.database.repositories.knowledge_cleanup_repository import enqueue_cleanup
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
@@ -19,6 +18,7 @@ from backend.knowledge.chunking.presets import resolve_chunk_processing_params
 from backend.knowledge.flow.parser import Parser
 from backend.knowledge.names import name_key, normalize_name, source_segments, suffixed_name
 from backend.knowledge.parsing import is_supported_file_extension
+from backend.knowledge.schemas import Processing
 from backend.service import knowledge_service as service
 from backend.service.task_service import stage_task
 

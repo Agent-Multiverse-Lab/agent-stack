@@ -5,9 +5,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository
 from backend.agents.services import agent_service
-from backend.api.entities.agent import AgentContext, AgentResponse, AgentUpdateRequest
+from backend.api.dependencies.auth import AuthenticatedUser
 from backend.database import get_db
-from backend.utils.auth import AuthenticatedUser
+
+from .schemas import AgentContext, AgentResponse, AgentUpdateRequest
 
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
 

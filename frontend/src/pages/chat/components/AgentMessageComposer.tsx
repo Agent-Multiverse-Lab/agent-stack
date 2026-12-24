@@ -12,6 +12,7 @@ import {
   FileTextIcon,
   FolderIcon,
   LoaderCircleIcon,
+  MessageSquareIcon,
   MicIcon,
   PaperclipIcon,
   PlugIcon,
@@ -31,11 +32,8 @@ const RAINBOW = accentChain([
   ACCENTS.purple,
 ]);
 
-import { listAgents } from "@/api/agent";
 import type { UploadedAttachmentResponse } from "@/api/attachment";
-import { listKnowledgeBases } from "@/api/knowledge";
-import { listSandboxWorkspace } from "@/api/sandbox";
-import { listAccessibleSkills } from "@/api/skill";
+import { useMentionSources } from "@/pages/chat/hooks/useMentionSources";
 import { AgentAvatar } from "@/components/common/AgentAvatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,7 +55,7 @@ import ModelSelector from "@/pages/chat/components/ModelSelector";
 import {
   expandMentionDeletionRange,
   findActiveMentionQuery,
-  formatMentionToken,
+  formatMentionItem,
   replaceRawRange,
   splitTextByQuery,
   type MentionItem,
@@ -148,6 +146,9 @@ function MentionItemIcon({ item }: { item: MentionItem }) {
       <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
     );
   }
+  if (item.type === "session") {
+    return <MessageSquareIcon className="size-4 shrink-0 text-primary" />;
+  }
   if (item.type === "knowledge") {
     return <BookOpenIcon className="size-4 shrink-0 text-primary" />;
   }
@@ -201,14 +202,7 @@ export function AgentMessageComposer({
   const [dismissedMentionStart, setDismissedMentionStart] = useState<
     number | null
   >(null);
-  const [mentionSelectedIndex, setMentionSelectedIndex] = useState(0);
-  const [remoteKnowledge, setRemoteKnowledge] = useState<MentionItem[]>([]);
-  const [remoteAgents, setRemoteAgents] = useState<MentionItem[]>([]);
-  const [remoteSkills, setRemoteSkills] = useState<MentionItem[]>([]);
-  const [remoteFiles, setRemoteFiles] = useState<MentionItem[]>([]);
-  const loadedCatalogRef = useRef(false);
-  const loadedThreadFilesRef = useRef<string | null>(null);
-  const previousQueryRef = useRef<string | null>(null);
+  const [selectedMention, setSelectedMention] = useState<string | null>(null);
   const glimmRef = useRef<HTMLCanvasElement>(null);
   const shaderRef = useRef<ReturnType<typeof createShader> | null>(null);
   const sweepingRef = useRef(false);
@@ -320,13 +314,12 @@ export function AgentMessageComposer({
   const mentionOpen =
     Boolean(activeMention) && dismissedMentionStart !== activeMention?.start;
 
+  const mentionQuery = activeMention?.query ?? "";
+  const candidates = useMentionSources(mentionOpen ? mentionQuery : null, agentId, threadId, mention);
+
   useEffect(() => {
-    const nextQuery = activeMention?.query ?? null;
-    if (previousQueryRef.current !== nextQuery) {
-      previousQueryRef.current = nextQuery;
-      setMentionSelectedIndex(0);
-    }
-  }, [activeMention?.query]);
+    setSelectedMention(null);
+  }, [mentionQuery, mentionOpen, threadId, agentId]);
 
   useEffect(() => {
     if (!mentionOpen || !activeMention) return;
@@ -343,85 +336,6 @@ export function AgentMessageComposer({
     return () => document.removeEventListener("pointerdown", handlePointerDown);
   }, [activeMention, mentionOpen]);
 
-  useEffect(() => {
-    setRemoteSkills([]);
-    if (!mentionOpen || !agentId || mention?.skills) return;
-    const controller = new AbortController();
-    void listAccessibleSkills(agentId, controller.signal).then((skills) => {
-      if (controller.signal.aborted) return;
-      setRemoteSkills(skills.map((skill) => ({
-        type: "skill",
-        value: skill.slug,
-        label: skill.name,
-        description: skill.description,
-      })));
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [mentionOpen, agentId, mention?.skills]);
-
-  useEffect(() => {
-    if (!mentionOpen) return;
-    let cancelled = false;
-
-    if (!mention?.knowledgeBases && !mention?.agents && !loadedCatalogRef.current) {
-      loadedCatalogRef.current = true;
-      void Promise.resolve(listKnowledgeBases())
-        .then((bases) => {
-          if (cancelled || !Array.isArray(bases)) return;
-          setRemoteKnowledge(
-            bases.map((kb) => ({
-              type: "knowledge",
-              value: kb.name,
-              label: kb.name,
-              description: kb.description || "",
-            })),
-          );
-        })
-        .catch(() => {});
-
-      void Promise.resolve(listAgents())
-        .then((agents) => {
-          if (cancelled || !Array.isArray(agents)) return;
-          setRemoteAgents(
-            agents
-              .filter((agent) => agent.enabled)
-              .map((agent) => ({
-                type: "agent",
-                value: agent.id,
-                label: agent.name || agent.id,
-                description: agent.description || "",
-              })),
-          );
-        })
-        .catch(() => {});
-    }
-
-    if (
-      !mention?.files &&
-      threadId &&
-      loadedThreadFilesRef.current !== threadId
-    ) {
-      loadedThreadFilesRef.current = threadId;
-      void Promise.resolve(listSandboxWorkspace(threadId, "/workspace"))
-        .then((workspace) => {
-          if (cancelled || !Array.isArray(workspace?.entries)) return;
-          setRemoteFiles(
-            workspace.entries.map((entry) => ({
-              type: "file",
-              value: entry.path,
-              label: entry.name,
-              description: entry.path,
-              isDir: entry.kind === "directory",
-            })),
-          );
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [mention?.agents, mention?.files, mention?.knowledgeBases, mentionOpen, threadId]);
 
   useLayoutEffect(() => {
     const textarea = editor.current;
@@ -486,12 +400,11 @@ export function AgentMessageComposer({
     previousPositions.current = nextPositions;
   }, [expanded]);
 
-  const mentionQuery = activeMention?.query ?? "";
   const normalizedQuery = mentionQuery.trim().toLowerCase();
 
   const matchesQuery = (item: MentionItem) => {
     if (!normalizedQuery) return true;
-    return [item.label, item.value, item.description]
+    return [item.type, item.label, item.value, item.description]
       .filter(Boolean)
       .some((text) => String(text).toLowerCase().includes(normalizedQuery));
   };
@@ -512,28 +425,34 @@ export function AgentMessageComposer({
         description: attachment.content_type,
       });
     });
-    (mention?.files ?? (threadId ? remoteFiles : [])).forEach(push);
+    candidates.files.forEach(push);
     return list.filter(matchesQuery);
   })();
 
-  const filteredKnowledgeBases = (
-    mention?.knowledgeBases ?? remoteKnowledge
-  ).filter(matchesQuery);
-
-  const filteredAgents = (mention?.agents ?? remoteAgents).filter(matchesQuery);
-
-  const filteredSkills = (mention?.skills ?? remoteSkills).filter(matchesQuery);
   const groups = [
-    { label: t("Files"), items: mergedFileCandidates, start: 0 },
-    { label: t("Knowledge"), items: filteredKnowledgeBases, start: mergedFileCandidates.length },
-    { label: t("Agents"), items: filteredAgents, start: mergedFileCandidates.length + filteredKnowledgeBases.length },
-    { label: t("Skills"), items: filteredSkills, start: mergedFileCandidates.length + filteredKnowledgeBases.length + filteredAgents.length },
+    { label: t("Files"), items: mergedFileCandidates },
+    { label: t("Sessions"), items: candidates.sessions.filter(matchesQuery) },
+    { label: t("Knowledge"), items: candidates.knowledgeBases.filter(matchesQuery) },
+    { label: t("Agents"), items: candidates.agents.filter(matchesQuery) },
+    { label: t("Skills"), items: candidates.skills.filter(matchesQuery) },
+    { label: t("MCP"), items: candidates.mcps.filter(matchesQuery) },
   ];
   const flatMentionItems = groups.flatMap(({ items }) => items);
+  // 异步结果可能插入当前选项之前，键盘选择按资源身份保持。
+  const itemKey = (item: MentionItem) => `${item.type}:${item.value}`;
+  const selectedIndex = Math.max(0, flatMentionItems.findIndex((item) => itemKey(item) === selectedMention));
+  const selectedItem = flatMentionItems[selectedIndex];
+
+  useLayoutEffect(() => {
+    if (selectedMention) {
+      mentionPopupRef.current?.querySelector('[aria-selected="true"]')
+        ?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [selectedMention, selectedIndex]);
 
   const selectMentionItem = (item: MentionItem) => {
     if (disabled || !activeMention) return;
-    const tokenText = `${formatMentionToken(item.type, item.value)} `;
+    const tokenText = `${formatMentionItem(item)} `;
     const nextDraft = replaceRawRange(
       draft,
       activeMention.start,
@@ -616,21 +535,16 @@ export function AgentMessageComposer({
         setDismissedMentionStart(activeMention.start);
         return;
       }
-      if (flatMentionItems.length > 0) {
-        if (event.key === "ArrowDown") {
+      if (event.key === "Enter" && !event.shiftKey && !selectedItem && candidates.pending) {
+        event.preventDefault();
+        return;
+      }
+      if (selectedItem) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
-          setMentionSelectedIndex(
-            (current) => (current + 1) % flatMentionItems.length,
-          );
-          return;
-        }
-        if (event.key === "ArrowUp") {
-          event.preventDefault();
-          setMentionSelectedIndex(
-            (current) =>
-              (current - 1 + flatMentionItems.length) %
-              flatMentionItems.length,
-          );
+          const count = flatMentionItems.length;
+          const offset = event.key === "ArrowDown" ? 1 : -1;
+          setSelectedMention(itemKey(flatMentionItems[(selectedIndex + offset + count) % count]));
           return;
         }
         if (
@@ -640,9 +554,7 @@ export function AgentMessageComposer({
           !composing
         ) {
           event.preventDefault();
-          const chosen =
-            flatMentionItems[mentionSelectedIndex] ?? flatMentionItems[0];
-          if (chosen) selectMentionItem(chosen);
+          selectMentionItem(selectedItem);
           return;
         }
       }
@@ -738,27 +650,27 @@ export function AgentMessageComposer({
           ref={mentionPopupRef}
           role="listbox"
           aria-label={t("Mention suggestions")}
+          aria-busy={candidates.pending}
           onMouseDown={(event) => event.preventDefault()}
           className={` absolute inset-x-0 z-50 max-h-[280px] overflow-y-auto rounded-xl border border-border bg-popover py-2 text-popover-foreground shadow-lg ${
             placement === "top" ? "bottom-full mb-2" : "top-full mt-2"
           }`}
         >
-          {groups.map(({ label, items, start }) => items.length > 0 && (
+          {groups.map(({ label, items }) => items.length > 0 && (
             <div key={label} className="mb-1 last:mb-0">
               <div className="mb-0.5 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
                 {label}
               </div>
-              {items.map((item, index) => {
-                const flatIdx = start + index;
-                const selected = flatIdx === mentionSelectedIndex;
+              {items.map((item) => {
+                const selected = item === selectedItem;
                 return (
                   <Button
-                    key={`${item.type}-${item.value}`}
+                    key={itemKey(item)}
                     type="button"
                     variant="ghost"
                     role="option"
                     aria-selected={selected}
-                    onMouseEnter={() => setMentionSelectedIndex(flatIdx)}
+                    onMouseEnter={() => setSelectedMention(itemKey(item))}
                     onClick={() => selectMentionItem(item)}
                     className={`mx-1 flex h-auto w-[calc(100%-0.5rem)] items-center justify-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-normal ${
                       selected
@@ -784,9 +696,9 @@ export function AgentMessageComposer({
             </div>
           ))}
 
-          {flatMentionItems.length === 0 && (
-            <div className="px-3 py-3 text-center text-[13px] text-muted-foreground">
-              {t("No matching items to mention")}
+          {(candidates.pending || candidates.failed || !selectedItem) && (
+            <div role="status" className="px-3 py-2 text-center text-[13px] text-muted-foreground">
+              {candidates.pending ? t("Loading") : candidates.failed ? t("Search failed") : t("No matching items to mention")}
             </div>
           )}
         </div>

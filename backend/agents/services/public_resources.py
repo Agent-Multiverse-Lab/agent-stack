@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from backend.api.session_urls import run_events_url
+from backend.agents.session_urls import run_events_url
 from backend.database.models import AgentRun, AgentSession, AgentTurn
 
 

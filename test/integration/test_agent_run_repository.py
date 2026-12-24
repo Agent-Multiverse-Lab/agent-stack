@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
 from backend.agents.repositories.agent_run_repository import AgentRunRepository
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
 
 
 class _EmptyResult:
@@ -245,14 +245,22 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(terminal.changed)
 
-    async def test_cancel_before_claim_and_retry_preserve_cancel_intent(self):
+    async def test_cancel_before_claim_is_terminal_and_never_creates_an_attempt(self):
         await self.repository.request_cancel("run-1")
+        self.assertEqual(self.run.agent_status, "cancelled")
         await self.repository.set_running("run-1", worker_id="worker-a:1")
+        self.assertFalse(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
+        self.assertEqual(self.run.agent_status, "cancelled")
+        self.assertIsNone(self.run.worker_id)
+        self.assertEqual(0, self.db.query(AgentRunExecution).count())
+
+    async def test_cancel_during_execution_cannot_be_released_for_retry(self):
+        await self.repository.set_running("run-1", worker_id="worker-a:1")
+        await self.repository.request_cancel("run-1")
+        self.assertFalse(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
+        self.assertIsNone(await self.repository.set_running("run-1", worker_id="worker-b:1"))
         self.assertEqual(self.run.agent_status, "cancel_requested")
-        self.assertTrue(await self.repository.release_for_retry("run-1", worker_id="worker-a:1"))
-        await self.repository.set_running("run-1", worker_id="worker-b:1")
-        self.assertEqual(self.run.agent_status, "cancel_requested")
-        self.assertEqual(self.run.worker_id, "worker-b:1")
+        self.assertEqual(self.run.worker_id, "worker-a:1")
 
     async def test_queue_failure_without_token_cannot_modify_claimed_run(self):
         await self.repository.set_running("run-1", worker_id="worker-a:1")
@@ -265,7 +273,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(terminal.changed)
         self.assertEqual(self.run.agent_status, "failed")
 
-    async def test_subagent_claim_and_stop_check_respect_parent_terminal_status(self):
+    async def test_subagent_claim_and_stop_check_are_independent_of_parent_terminal_status(self):
         await self.repository.set_running("run-1", worker_id="worker-a:1")
         sub_run = AgentRun(
             id="sub-1",
@@ -286,8 +294,8 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
             "run-1", worker_id="worker-a:1", status="completed"
         )
         stop = await self.repository.check_run_stopped("sub-1", worker_id="worker-b:1")
-        self.assertTrue(stop.stopped)
-        self.assertEqual("cancel_requested", stop.reason)
+        self.assertFalse(stop.stopped)
+        self.assertIsNone(stop.reason)
 
         sub_late = AgentRun(
             id="sub-2",
@@ -303,7 +311,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
         claimed_late = await self.repository.set_running("sub-2", worker_id="worker-c:1")
         self.assertIs(claimed_late, sub_late)
-        self.assertEqual("cancel_requested", sub_late.agent_status)
+        self.assertEqual("running", sub_late.agent_status)
 
     async def test_get_child_for_parent_allows_resumed_run_in_same_agent_session(self):
         self.run.agent_status = "interrupted"

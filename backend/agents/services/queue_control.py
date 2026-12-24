@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository
-from backend.api.entities.agent import QueueStateResponse
+from backend.agents.schemas import QueueStateResponse
 from backend.database.models import AgentRun, AgentRunRequest
 
 
@@ -14,11 +14,11 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def is_steerable_run(run: AgentRun | None) -> bool:
-    """运行中的会话可在首段或人工恢复段转向，旧版无轮次的恢复段仍不可转向。"""
+    """主会话和成员运行中可以转向。旧版无轮次的委派或恢复段缺少接续依据。"""
     if run is None or run.agent_status != "running":
         return False
     kind = getattr(run, "run_type", "chat")
-    return kind == "chat" or (kind == "resume" and bool(getattr(run, "turn_id", None)))
+    return kind == "chat" or (kind in {"resume", "subagent"} and bool(getattr(run, "turn_id", None)))
 
 
 async def get_thread_queue_state(

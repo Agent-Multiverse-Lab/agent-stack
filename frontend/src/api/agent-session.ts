@@ -19,8 +19,9 @@ type InputEvent =
       options: { mode: "follow_up" | "steer" | "reject"; attachment_file_ids: string[]; model?: string } }
   | { type: "agent.session.input.resume"; turn_id?: string; expected_run_id: string; waitpoint_id?: string
       root_thread_id?: string; response: { type: "answer"; answers: Record<string, string> } }
-  | { type: "agent.session.input.cancel"; turn_id?: string; expected_run_id: string }
+  | { type: "agent.session.input.cancel"; turn_id?: string; expected_run_id: string; root_thread_id?: string }
   | { type: "agent.session.input.continue" }
+  | { type: "agent.session.tree.stop" | "agent.session.tree.continue" }
   | { type: "agent.session.input.promote" | "agent.session.input.cancel_input"; input_id: string }
 
 export function sendSessionEvent<T>(sessionId: string, event: InputEvent, key?: string) {

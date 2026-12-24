@@ -15,6 +15,20 @@ export interface SandboxWorkspaceResponse {
   }>
 }
 
+export type WorkspaceCopySource = { path: string } | { file_id: string }
+
+export function saveWorkspaceCopy(
+  threadId: string,
+  source: WorkspaceCopySource,
+  destination: string,
+  name: string,
+) {
+  const body = { ...source, thread_id: threadId, destination, name }
+  return apiClient.apiPost<{ path: string }, typeof body>(
+    "/api/sandbox/workspace/save-as", body, { requiresAuth: true },
+  )
+}
+
 export interface SandboxFileContentResponse {
   thread_id: string
   sandbox_id: string

@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.agents.repositories import AgentRunRepository
+from backend.agents.services import runtime_cleanup
 from backend.configs import config
 from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall
 from backend.sandbox import client, service, transport, worker
@@ -43,7 +44,9 @@ def finish_run_and_crash(url, schema, run_id, owner):
     async def finish():
         engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
         sessions = async_sessionmaker(engine, expire_on_commit=False)
-        with patch.object(lease.postgres_manager, "get_async_session_context", sessions.begin), patch.object(
+        with patch.object(config, "sandbox_provider", "docker"), patch.object(
+            lease.postgres_manager, "get_async_session_context", sessions.begin
+        ), patch.object(
             lease, "enqueue_sandbox_release", crash_before_enqueue
         ):
             await lease.set_run_terminal(run_id, status="completed", worker_id=owner)
@@ -279,20 +282,22 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.req.run_id = "r2"
         await self.execute()
         c1, c2 = self.engine.containers
-        getdb = self.enterContext(patch.object(service, "get_session_maker"))
+        self.enterContext(patch.object(service, "get_session_maker"))
         repo = self.enterContext(patch.object(service, "AgentRunRepository")).return_value
-        repo.terminal_run_ids = AsyncMock(side_effect=lambda ids: set(ids) & {"r1"})
+        ended = SimpleNamespace(runtime_cleanup_pending=True)
+        repo.runtime_cleanup_ids = AsyncMock(return_value=["r1"])
+        repo.lock_runtime_cleanup = AsyncMock(side_effect=lambda rid: ended if rid == "r1" else None)
         ctx = {"job_id": "sandbox-release:r2", "provider": self.provider}
         await worker.release_sandbox(ctx, "r2")
         self.assertEqual(set(self.engine.containers), {c1, c2})
         # r1 的回收通知丢失。巡检仅使用 Docker 标签和数据库终态。
         await service.release_finished_sandboxes(self.provider)
-        repo.terminal_run_ids.assert_awaited_with(["r1", "r2"])
+        repo.runtime_cleanup_ids.assert_awaited_with(["r1", "r2"])
+        self.assertFalse(ended.runtime_cleanup_pending)
         self.assertEqual(set(self.engine.containers), {c2})
         ctx["job_id"] = "sandbox-release:r1"
-        getdb.reset_mock()
         await worker.release_sandbox(ctx, "r1")
-        getdb.assert_not_called()
+        repo.lock_runtime_cleanup.assert_awaited_with("r1")
         self.assertEqual(set(self.engine.containers), {c2})
         self.req.run_id = "r1"
         self.auth.return_value = False
@@ -327,14 +332,22 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         foreign = self.engine.create("different-app", self.engine.containers[cid]["Config"])
         self.enterContext(patch.object(service, "get_session_maker"))
         repo = self.enterContext(patch.object(service, "AgentRunRepository")).return_value
-        repo.terminal_run_ids = AsyncMock(return_value={"r1"})
+        ended = SimpleNamespace(runtime_cleanup_pending=True)
+        repo.runtime_cleanup_ids = AsyncMock(return_value=["r1"])
+        repo.lock_runtime_cleanup = AsyncMock(return_value=ended)
         with patch.object(self.client, "remove", side_effect=httpx.ConnectError("unavailable")), self.assertLogs(
             service.logger, level="ERROR"
         ):
             await service.release_finished_sandboxes(self.provider)
         self.assertEqual(set(self.engine.containers), {cid, foreign})
+        self.assertTrue(ended.runtime_cleanup_pending)
+        # 即使删除接口返回成功，也要确认容器确实消失。
+        with patch.object(self.client, "remove", AsyncMock()), self.assertLogs(service.logger, level="ERROR"):
+            await service.release_finished_sandboxes(self.provider)
+        self.assertTrue(ended.runtime_cleanup_pending)
         await service.release_finished_sandboxes(self.provider)
         self.assertEqual(set(self.engine.containers), {foreign})
+        self.assertFalse(ended.runtime_cleanup_pending)
 
     async def postgres_run(self):
         url = os.environ["SANDBOX_TEST_POSTGRES_URL"]
@@ -429,6 +442,104 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertEqual(locked, [True])
 
     @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_cleanup_retry_keeps_execution_fenced_until_docker_confirms_removal(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        async with sessions.begin() as db:
+            self.assertTrue(await AgentRunRepository(db).release_for_retry(rid, worker_id=self.req.owner))
+
+        with patch.object(runtime_cleanup, "session_context", sessions.begin), patch.object(
+            runtime_cleanup, "enqueue_sandbox_release", AsyncMock()
+        ) as publish:
+            self.assertEqual(await runtime_cleanup.reconcile_pending_runtime_cleanups(), 1)
+            publish.assert_awaited_once_with(rid)
+
+        with patch.object(self.client, "remove", side_effect=httpx.ConnectError("offline")), self.assertLogs(
+            service.logger, level="ERROR"
+        ):
+            await service.release_finished_sandboxes(self.provider, rid)
+        async with sessions.begin() as db:
+            repo = AgentRunRepository(db)
+            self.assertTrue(await runtime_cleanup.has_pending_cleanup(db, self.req.thread_id))
+            self.assertIsNone(await repo.set_running(rid, worker_id="next"))
+            self.assertEqual([], await repo.recover_unclaimed_pending_runs())
+
+        # 确认删除前，同一 Run 的下一次认领必须等待清理事务提交。
+        deleting = asyncio.Event()
+        finish = asyncio.Event()
+        remove = self.client.remove
+
+        async def slow_remove(cid):
+            deleting.set()
+            await finish.wait()
+            await remove(cid)
+
+        with patch.object(self.client, "remove", side_effect=slow_remove):
+            task = asyncio.create_task(service.release_finished_sandboxes(self.provider))
+            try:
+                await asyncio.wait_for(deleting.wait(), timeout=5)
+                async with sessions.begin() as db:
+                    locked = select(AgentRun).where(AgentRun.id == rid).with_for_update(skip_locked=True)
+                    self.assertIsNone(await db.scalar(locked))
+            finally:
+                finish.set()
+                await task
+
+        self.assertEqual(await self.provider.run_containers(rid), {})
+        async with sessions.begin() as db:
+            self.assertFalse(await runtime_cleanup.has_pending_cleanup(db, self.req.thread_id))
+            self.assertIsNotNone(await AgentRunRepository(db).set_running(rid, worker_id="next"))
+
+        # 前一次执行迟到的命令和回收通知都不能影响新的 owner。
+        with self.assertRaises(PermissionError):
+            await self.execute()
+        self.req.owner = "next"
+        await self.execute()
+        current = await self.provider.run_containers(rid)
+        self.assertIn(rid, current)
+        await service.release_finished_sandboxes(self.provider, rid)
+        self.assertEqual(await self.provider.run_containers(rid), current)
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_cleanup_notifications_are_isolated_and_do_not_clear_debt(self):
+        sessions, _, _, rid = await self.postgres_run()
+        async with sessions.begin() as db:
+            await AgentRunRepository(db).set_agent_terminal(rid, status="failed", worker_id=self.req.owner)
+            for key in ("other-1", "other-2"):
+                db.add(AgentRun(
+                    id=key, uid=self.req.uid, thread_id=self.req.thread_id, agent_session_id=1,
+                    agent_id="test", agent_status="completed", runtime_cleanup_pending=True,
+                ))
+        with (
+            patch.object(runtime_cleanup, "session_context", sessions.begin),
+            patch.object(runtime_cleanup, "enqueue_sandbox_release", AsyncMock(
+                side_effect=[ConnectionError("offline"), False, True],
+            )) as publish,
+            self.assertLogs(runtime_cleanup.logger, level="ERROR"),
+            self.assertRaisesRegex(RuntimeError, "2 条"),
+        ):
+            await runtime_cleanup.reconcile_pending_runtime_cleanups()
+        self.assertEqual([item.args[0] for item in publish.await_args_list], sorted([rid, "other-1", "other-2"]))
+        async with sessions() as db:
+            self.assertEqual(len(await AgentRunRepository(db).runtime_cleanup_ids()), 3)
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_release_reconciles_crash_between_container_deletion_and_commit(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        async with sessions.begin() as db:
+            await AgentRunRepository(db).set_agent_terminal(rid, status="failed", worker_id=self.req.owner)
+        cid = (await self.provider.run_containers(rid))[rid]
+        await self.client.remove(cid)
+        async with sessions() as db:
+            self.assertTrue((await db.get(AgentRun, rid)).runtime_cleanup_pending)
+        await service.release_finished_sandboxes(self.provider)
+        async with sessions() as db:
+            run = await db.get(AgentRun, rid)
+            self.assertEqual(run.agent_status, "failed")
+            self.assertFalse(run.runtime_cleanup_pending)
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
     async def test_worker_crash_after_commit_before_release(self):
         sessions, url, schema, rid = await self.postgres_run()
         real_engine = os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1"
@@ -455,12 +566,17 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             child.close()
 
         async with sessions() as db:
-            self.assertEqual((await db.get(AgentRun, rid)).agent_status, "completed")
+            saved = await db.get(AgentRun, rid)
+            self.assertEqual(saved.agent_status, "completed")
+            self.assertTrue(saved.runtime_cleanup_pending)
         self.assertEqual(await self.provider.run_containers(rid), before)
         sweep = asyncio.create_task(worker._reap_sandboxes(self.provider))
         try:
             async with asyncio.timeout(15):
-                while await self.provider.run_containers(rid):
+                while True:
+                    async with sessions() as db:
+                        if not (await db.get(AgentRun, rid)).runtime_cleanup_pending:
+                            break
                     await asyncio.sleep(0.05)
         finally:
             sweep.cancel()

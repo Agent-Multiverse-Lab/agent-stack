@@ -10,22 +10,25 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from backend.api.dependencies.auth import get_current_user
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.database import get_db
 from backend.database.models import (
+    Agent,
     AgentInputReceipt,
     AgentRun,
+    AgentRunExecution,
     AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
     Attachment,
+    CooperationEvent,
     Message,
     MessageAttachment,
     Project,
     ToolCall,
 )
-from backend.utils.auth import get_current_user
 from test.support.sqlite import AsyncSessionAdapter
 
 
@@ -36,7 +39,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         AgentRun.metadata.create_all(engine, tables=[
             model.__table__ for model in (
                 Project, AgentSession, AgentSessionRelation, AgentTurn, AgentRun, AgentRunRequest, AgentInputReceipt,
-                Message, Attachment, MessageAttachment, ToolCall,
+                Message, Attachment, MessageAttachment, ToolCall, Agent, AgentRunExecution, CooperationEvent,
             )
         ])
         self.db = Session(engine, expire_on_commit=False)
@@ -44,7 +47,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("backend.agents.services.public_items.get_storage"))
         app = FastAPI()
         app.include_router(public_agents_router)
-        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="u")
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="u", id=1)
         app.dependency_overrides[get_db] = lambda: AsyncSessionAdapter(self.db)
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
@@ -157,6 +160,101 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         ]}}
         self.db.commit()
 
+    def make_member(self):
+        member = self.db.get(AgentSession, 1)
+        member.cooperation_path = "/root/editor"
+        member.tree_root_thread_id = "other"
+        member.agent_session_metadata = {"model_spec": "test:editor"}
+        self.db.add(Agent(slug="leader", backend_id="LeaderAgent", name="编辑", internal_only=True))
+        edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
+        self.db.add(edge)
+        self.db.commit()
+        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        return edge
+
+    async def test_member_history_and_input_require_an_active_owned_branch(self):
+        edge = self.make_member()
+        url = "/v1/agents/sessions/thread"
+        detail = await self.client.get(url)
+        self.assertEqual(200, detail.status_code, detail.text)
+        self.assertTrue(any(row["content"] == "last" for row in detail.json()["messages"]))
+        self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign")).status_code)
+        tree = (await self.client.get("/v1/agents/sessions/other/cooperation")).json()
+        child = next(row for row in tree["members"] if row["thread_id"] == "thread")
+        self.assertEqual((child["parent_thread_id"], child["agent_id"]), ("other", "leader"))
+        self.assertFalse(tree["stopped"])
+        self.assertFalse(child["has_pending_input"])
+        payload = {"input": [{"role": "user", "content": [{"type": "input_text", "text": "继续编辑"}]}]}
+        with patch("backend.agents.services.request_service.get_enabled_model", return_value=SimpleNamespace(
+            model_ref="test:editor",
+        )) as resolve, patch("backend.agents.services.request_service.enqueue_agent_run") as enqueue:
+            response = await self.command("message", **payload)
+            self.assertEqual(202, response.status_code, response.text)
+            self.assertEqual(resolve.await_args.args[1], "test:editor")
+            self.assertEqual(202, (await self.command("message", **payload)).status_code)
+            enqueue.assert_awaited_once()
+        edge.deleted_at = self.start
+        self.db.commit()
+        self.assertEqual(404, (await self.client.get(url)).status_code)
+        self.assertEqual(404, (await self.command("message", key="detached", **payload)).status_code)
+
+    async def test_steering_an_active_member_uses_its_bound_model(self):
+        self.make_member()
+        self.second.status = "running"
+        self.second.finished_at = self.second.result_run_id = None
+        run = self.db.get(AgentRun, "last")
+        run.agent_status, run.run_type = "running", "subagent"
+        run.finished_at = None
+        run.run_metadata = {"model_spec": "test:running"}
+        self.db.commit()
+        with patch("backend.agents.services.request_service.get_enabled_model", return_value=SimpleNamespace(
+            model_ref="test:running",
+        )) as resolve:
+            response = await self.command(
+                "message", input=[{"role": "user", "content": [{"type": "input_text", "text": "先核对来源"}]}],
+                options={"mode": "steer"},
+            )
+        self.assertEqual(202, response.status_code, response.text)
+        self.assertEqual(resolve.await_args.args[1], "test:running")
+        pending = self.db.query(AgentRunRequest).one()
+        self.assertEqual((pending.thread_id, pending.dispatch_policy, pending.status), ("thread", "steer", "queued"))
+
+    async def test_member_cancel_requires_the_matching_root(self):
+        self.make_member()
+        self.wait_for_answer()
+        self.db.get(AgentRun, "last").run_type = "subagent"
+        self.db.commit()
+        payload = {"turn_id": "b", "expected_run_id": "last"}
+        for extra in ({}, {"root_thread_id": "foreign"}, {"root_thread_id": "thread"}):
+            self.assertEqual(404, (await self.command("cancel", **payload, **extra)).status_code)
+        result = await self.command("cancel", root_thread_id="other", **payload)
+        self.assertEqual(202, result.status_code, result.text)
+        self.assertEqual("cancel_requested", self.second.status)
+        self.assertEqual("cancel_requested", result.json()["status"])
+
+    async def test_stop_continue_commands_are_scoped_and_replay_safe(self):
+        self.make_member()
+
+        async def control(session, op, key):
+            return await self.client.post(
+                f"/v1/agents/sessions/{session}/events",
+                json={"events": [{"type": f"agent.session.tree.{op}"}]},
+                headers={"Idempotency-Key": key},
+            )
+
+        for target in ("thread", "foreign"):
+            self.assertEqual(404, (await control(target, "stop", "stop")).status_code)
+        stopped = await control("other", "stop", "stop")
+        self.assertEqual(202, stopped.status_code, stopped.text)
+        self.assertTrue(stopped.json()["stopped"])
+        self.assertTrue((await self.client.get("/v1/agents/sessions/other/cooperation")).json()["stopped"])
+        self.assertEqual(409, (await control("other", "continue", "stop")).status_code)
+        resumed = await control("other", "continue", "restart")
+        self.assertEqual(202, resumed.status_code, resumed.text)
+        self.assertFalse(resumed.json()["stopped"])
+        self.assertEqual(stopped.json(), (await control("other", "stop", "stop")).json())
+        self.assertFalse((await self.client.get("/v1/agents/sessions/other/cooperation")).json()["stopped"])
+
     async def test_child_question_requires_its_own_root_and_live_waitpoint(self):
         self.wait_for_answer()
         self.db.get(AgentRun, "last").run_type = "subagent"
@@ -254,9 +352,9 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             result = await self.command("cancel", **payload)
             self.assertEqual(202, result.status_code, result.text)
-            self.assertEqual("cancelled", result.json()["status"])
-        self.assertEqual("cancelled", self.second.status)
-        self.assertIsNone(self.second.waitpoint)
+            self.assertEqual("cancel_requested", result.json()["status"])
+        self.assertEqual("cancel_requested", self.second.status)
+        self.assertEqual("last", self.second.waitpoint["run_id"])
 
     async def test_thread_recovers_current_turn_outside_message_page(self):
         self.wait_for_answer()

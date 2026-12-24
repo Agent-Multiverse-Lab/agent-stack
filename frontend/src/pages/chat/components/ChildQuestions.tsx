@@ -1,92 +1,95 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { ChevronRight, MessageCircleQuestion, Network } from "lucide-react";
 
-import { getCooperationTree, type SessionMember } from "@/api/cooperation";
+import type { SessionMember } from "@/api/cooperation";
 import { resumeTurn } from "@/api/turn";
+import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/i18n";
+import { hasActiveTurn, type Cooperation } from "../hooks/useCooperation";
 import { AskUser } from "./AskUser";
 
-interface Props {
+export function MemberQuestion({ root, member, refresh }: {
   root: string;
-  active: boolean;
-}
-
-// 子会话有自己的等待点和执行流。父会话只展示问题，不接管子会话的流。
-export function ChildQuestions({ root, active }: Props) {
-  const [children, setChildren] = useState<SessionMember[]>([]);
-  const [revision, refresh] = useState(0);
-  const [loadError, setLoadError] = useState("");
-  const [answerError, setAnswerError] = useState<{ runId: string; message: string } | null>(null);
+  member: SessionMember;
+  refresh: () => void;
+}) {
+  const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const last = useRef<{ key: string; id: string } | null>(null);
   const { t } = useTranslation();
+  const question = member.pending_interaction;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let failures = 0;
-    async function load() {
-      try {
-        const { members } = await getCooperationTree(root, controller.signal);
-        if (controller.signal.aborted) return;
-        const open = members.filter((item) => item.thread_id !== root &&
-          ["running", "waiting", "cancel_requested"].includes(item.status));
-        setLoadError("");
-        setChildren(open);
-        failures = 0;
-        if (!active && !open.length) return;
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        failures++;
-        if (failures >= 3 && cause instanceof Error) setLoadError(cause.message);
-      }
-      timer = setTimeout(load, Math.min(30000, 4000 * 2 ** failures));
-    }
-    void load();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [root, active, revision]);
-
-  const child = children.find((item) => item.pending_interaction && item.turn_id && item.run_id);
-  const question = child?.pending_interaction;
   async function answer(answers: Record<string, string>) {
-    if (!child?.turn_id || !child.run_id || !question || sending) return;
+    if (!member.turn_id || !member.run_id || !question || sending) return;
     setSending(true);
-    setAnswerError(null);
-    const key = JSON.stringify([child.run_id, question.waitpoint_id, answers]);
+    setError("");
+    const key = JSON.stringify([member.run_id, question.waitpoint_id, answers]);
     if (last.current?.key !== key) last.current = { key, id: crypto.randomUUID() };
     try {
-      await resumeTurn({ threadId: child.thread_id, turnId: child.turn_id }, {
+      await resumeTurn({ threadId: member.thread_id, turnId: member.turn_id }, {
         root_thread_id: root,
-        expected_run_id: child.run_id,
+        expected_run_id: member.run_id,
         waitpoint_id: question.waitpoint_id,
         request_id: last.current.id,
         answers,
       });
-      setChildren((items) => items.filter((item) => item.run_id !== child.run_id));
     } catch (cause) {
-      setAnswerError({ runId: child.run_id, message: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      refresh((value) => value + 1);
+      setError(cause instanceof Error ? cause.message : t("Request failed"));
       setSending(false);
+    } finally {
+      refresh();
     }
   }
 
-  const error = answerError && answerError.runId === child?.run_id ? answerError.message : loadError;
-  if (!question && !error) return null;
+  if (!question) return null;
   return (
-    <section className="grid gap-1.5" aria-label={t("Agent questions")}>
+    <section className="grid min-w-0 gap-1.5" aria-label={t("Agent questions")}>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {question && child && (
-        <>
-          <p className="truncate px-3 text-sm text-muted-foreground" title={child.path}>
-            {child.path}
-          </p>
-          <AskUser key={question.created_by_run_id} interaction={question} disabled={sending}
-            submit={(answers) => void answer(answers)} />
-        </>
-      )}
+      <AskUser interaction={question} disabled={sending} submit={(answers) => void answer(answers)} />
     </section>
+  );
+}
+
+export function ChildQuestions({ tree, showQuestion, onOpen }: {
+  tree: Cooperation;
+  showQuestion: boolean;
+  onOpen: (id?: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { children, questions, root, error, visible, stopped, refresh } = tree;
+  if (!children.length && !error && !stopped) return null;
+  const busy = children.filter(hasActiveTurn).length;
+  const first = questions[0];
+
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {(children.length > 0 || stopped) && (
+          <Button size="sm" variant="ghost" className="shrink-0 gap-1.5 text-xs max-lg:fixed max-lg:top-2 max-lg:right-2 max-lg:z-20 max-lg:h-8 max-lg:border max-lg:bg-card" aria-expanded={visible}
+            onClick={() => onOpen()}>
+            <Network className="size-4 text-primary" />
+            {t("Collaboration")} · {children.length}
+            {stopped ? <span>{t("Stopped")}</span> : busy > 0 &&
+              <span className="text-muted-foreground">{t("{{count}} in progress", { count: busy })}</span>}
+            <ChevronRight className="size-3.5" />
+          </Button>
+        )}
+        {questions.map((member) => (
+          <Button key={member.thread_id} size="sm" variant="outline" title={member.path}
+            className="max-w-48 shrink-0 text-xs text-primary" onClick={() => onOpen(member.thread_id)}>
+            <MessageCircleQuestion className="size-3.5" />
+            <span className="truncate">{member.path}</span>
+          </Button>
+        ))}
+      </div>
+      {error && !visible && (
+        <div role="alert" className="text-xs text-destructive">{t(error)}
+          <Button size="sm" variant="link" onClick={refresh}>{t("Retry")}</Button>
+        </div>
+      )}
+      {showQuestion && !visible && !stopped && first && (
+        <MemberQuestion key={first.pending_interaction?.waitpoint_id} member={first} root={root} refresh={refresh} />
+      )}
+    </div>
   );
 }

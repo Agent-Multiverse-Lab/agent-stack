@@ -3,7 +3,7 @@ import { ArrowUp, ArrowUpRight, BookOpen, FileText, MessagesSquare } from "lucid
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { SourceButton } from "./DocumentReader"
+import { SourceButton } from "@/components/common/DocumentReader"
 import { chatWithKnowledgeBase } from "@/api/knowledge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"

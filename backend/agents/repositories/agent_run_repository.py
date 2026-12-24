@@ -1,16 +1,18 @@
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from backend.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentSession, Message
+from backend.configs import config
+from backend.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message
 
 from .agent_run_execution_repository import AgentRunExecutionRepository
 from .agent_turn_repository import AgentTurnRepository, get_turn_wait
+from .cooperation_runtime import lock_run_root, occupied_slots
 
 AGENT_RUN_TERMINAL_STATUSES = frozenset(
     {"completed", "failed", "cancelled", "interrupted", "yielded"}
@@ -22,8 +24,6 @@ AGENT_RUN_LEASED_STATUSES = frozenset({"running", "cancel_requested"})
 AGENT_RUN_RENEWABLE_STATUSES = frozenset({"running"})
 # 默认租约 120 秒；Worker 每 30 秒续期一次，过期即视为执行者失联。
 DEFAULT_RUN_LEASE_SECONDS = 120.0
-# 未被 Worker 认领的 pending Run 超过 15 分钟视为派发超时。
-DEFAULT_RUN_DISPATCH_TIMEOUT_SECONDS = 900.0
 
 
 @dataclass(frozen=True)
@@ -41,11 +41,10 @@ class RunStopState:
 
 @dataclass(frozen=True)
 class RunTerminalResult:
-    """Agent Run 写入终态的结果，显式携带级联取消信号目标。"""
+    """Agent Run 写入终态的结果。"""
 
     run: AgentRun | None
     changed: bool
-    cascaded_signal_run_ids: list[str] = field(default_factory=list)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -60,6 +59,27 @@ def _audit_terminal_status(run_status: str) -> str:
     if run_status in {"cancelled", "interrupted"}:
         return "interrupted"
     return "abandoned"
+
+
+def _require_runtime_cleanup(run: AgentRun) -> None:
+    """Docker 容器属于单个 Run。Cube 共享环境由自己的会话生命周期管理。"""
+    if config.sandbox_provider == "docker":
+        run.runtime_cleanup_pending = True
+
+
+def _cleanup_pending(thread_id):
+    """分别使用未清理资源和开放轮次索引，避免巡检所有历史任务。"""
+    run = aliased(AgentRun)
+    turn = aliased(AgentTurn)
+    resource = exists(select(run.id).where(run.thread_id == thread_id, run.runtime_cleanup_pending.is_(True)))
+    checkpoint = exists(
+        select(turn.id).join(run, run.id == turn.current_run_id).where(
+            run.thread_id == thread_id, run.agent_status == "cancelled",
+            turn.status == "cancel_requested", turn.finished_at.is_(None),
+        )
+    )
+    unfinished = exists(select(run.id).where(run.thread_id == thread_id, run.checkpoint_cleanup_pending.is_(True)))
+    return or_(resource, unfinished, checkpoint)
 
 
 class AgentRunRepository:
@@ -85,11 +105,29 @@ class AgentRunRepository:
         )
         return set(result.scalars())
 
-    async def terminal_run_ids(self, run_ids: Sequence[str]) -> set[str]:
-        result = await self.session.scalars(
-            select(AgentRun.id).where(AgentRun.id.in_(run_ids), AgentRun.agent_status.in_(AGENT_RUN_TERMINAL_STATUSES))
-        )
-        return set(result)
+    async def has_pending_cleanup(self, thread_id: str) -> bool:
+        return bool(await self.session.scalar(select(_cleanup_pending(thread_id))))
+
+    async def runtime_cleanup_ids(self, discovered: Sequence[str] = ()) -> list[str]:
+        """补发持久待清理项。沙箱同时发现升级前已结束的旧容器。"""
+        condition = AgentRun.runtime_cleanup_pending.is_(True)
+        if discovered:
+            condition = or_(condition, and_(
+                AgentRun.id.in_(discovered), AgentRun.agent_status.in_(AGENT_RUN_TERMINAL_STATUSES),
+            ))
+        rows = await self.session.execute(select(AgentRun.id).where(condition).order_by(AgentRun.id))
+        return list(rows.scalars())
+
+    async def lock_runtime_cleanup(self, run_id: str) -> AgentRun | None:
+        """在清理握手内保留行锁。旧通知不能删除重试已领取的容器。"""
+        run = await self._lock_update(run_id)
+        if run is None:
+            return None
+        if run.agent_status in AGENT_RUN_TERMINAL_STATUSES:
+            return run
+        if run.agent_status == "pending" and run.worker_id is None and run.runtime_cleanup_pending:
+            return run
+        return None
 
     async def get_run_by_request_id(self, request_id: str) -> AgentRun | None:
         """按 request_id 查询已有 Agent Run，用于创建幂等校验。"""
@@ -261,14 +299,6 @@ class AgentRunRepository:
         )
         return result.scalar_one_or_none()
 
-    async def source_stopped(self, parent: AgentRun | None) -> bool:
-        if parent is None:
-            return True
-        if parent.agent_status in {"interrupted", "yielded"} and getattr(parent, "turn_id", None):
-            turn = await self.turns.open_for_session(parent.agent_session_id)
-            return turn is None or turn.id != parent.turn_id or turn.status == "cancel_requested"
-        return parent.agent_status in AGENT_RUN_TERMINAL_STATUSES | {"cancel_requested"}
-
     async def check_run_stopped(
         self,
         run_id: str,
@@ -300,15 +330,6 @@ class AgentRunRepository:
             return RunStopState(True, "lease_expired", execution.id)
         if str(run.agent_status) == "cancel_requested":
             return RunStopState(True, "cancel_requested", execution.id)
-        if str(getattr(run, "run_type", "chat")) == "subagent":
-            created_by_run_id = getattr(run, "created_by_run_id", None)
-            parent_run = (
-                await self.get_run(str(created_by_run_id))
-                if created_by_run_id
-                else None
-            )
-            if await self.source_stopped(parent_run):
-                return RunStopState(True, "cancel_requested", execution.id)
         return RunStopState(False, None, execution.id)
 
     async def _lock_owned_run(
@@ -573,6 +594,9 @@ class AgentRunRepository:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds 必须大于 0")
 
+        root = await lock_run_root(self.session, run_id)
+        if root is None or root.cooperation_stopped:
+            return None
         run = await self._lock_update(run_id)
         if run is None:
             return None
@@ -584,34 +608,31 @@ class AgentRunRepository:
         }:
             return None
 
-        if str(getattr(run, "run_type", "chat")) == "subagent":
-            created_by_run_id = getattr(run, "created_by_run_id", None)
-            parent_run = (
-                await self.get_run(str(created_by_run_id))
-                if created_by_run_id
-                else None
-            )
-            if await self.source_stopped(parent_run):
-                current_status = "cancel_requested"
-                run.agent_status = "cancel_requested"
-
+        if await self.has_pending_cleanup(str(run.thread_id)):
+            return None
+        if run.turn_id and not await self.session.scalar(select(AgentTurn.id).where(
+            AgentTurn.id == run.turn_id, AgentTurn.agent_session_id == run.agent_session_id,
+            AgentTurn.current_run_id == run.id, AgentTurn.finished_at.is_(None),
+        )):
+            return None
         wait = get_turn_wait(run)
         if wait and current_status == "pending" and not await self.turns.wait_ready(wait):
             return None
 
-        # 正常路径不应存在开放 execution；若存在，说明上次执行没有正常收口，
-        # 先以 lease_expired 结束它，再创建新 execution。
-        stale = await self.agent_run_execution_repo.get_active_execution(run_id, for_update=True)
-        current_time = now or datetime.now(UTC)
-        if stale is not None:
-            await self.agent_run_execution_repo.close_execution(
-                stale,
-                status="lease_expired",
-                error="Execution was still open when a new owner claimed the run",
-                error_type="LeaseExpired",
-                now=current_time,
-            )
+        # 名额按实际租约计算。等待和未认领状态不占名额，也不会消耗 execution 编号。
+        metadata = dict(run.run_metadata or {})
+        if current_status != "cancel_requested" and await occupied_slots(self.session, root) >= config.max_cooperation_concurrency:
+            metadata["cooperation_deferred_at"] = (now or datetime.now(UTC)).isoformat()
+            run.run_metadata = metadata
+            await self.session.flush()
+            return None
+        if metadata.pop("cooperation_deferred_at", None) is not None:
+            run.run_metadata = metadata
 
+        # 旧投递不能覆盖仍有效的执行。过期的开放执行由租约巡检判断有无外部副作用。
+        if await self.agent_run_execution_repo.get_active_execution(run_id, for_update=True) is not None:
+            return None
+        current_time = now or datetime.now(UTC)
         execution = await self.agent_run_execution_repo.create_execution(
             run_id,
             worker_id=worker_id,
@@ -676,22 +697,22 @@ class AgentRunRepository:
         await self.session.flush()
         return True
 
-    async def _cancel_or_signal_subagent(
+    async def stop_tree_run(
         self,
-        child_id: str,
+        run_id: str,
         *,
         current_time: datetime,
-    ) -> tuple[AgentRun | None, str | None]:
-        """在行锁内收敛单个活跃 subagent 子 Run。"""
+    ) -> str | None:
+        """整树停止时，在 Run 行锁内收敛无主执行；只通知仍持有租约的 Worker。"""
 
-        child_run = await self._lock_update(child_id)
-        if child_run is not None and child_run.agent_status == "interrupted":
-            if not child_run.turn_id or await self.get_resume_child(child_id) is not None:
-                return None, None
-        elif child_run is None or str(child_run.agent_status) in AGENT_RUN_TERMINAL_STATUSES:
-            return None, None
+        run = await self._lock_update(run_id)
+        if run is not None and run.agent_status == "interrupted":
+            if await self.get_resume_child(run_id) is not None:
+                return None
+        elif run is None or str(run.agent_status) in AGENT_RUN_TERMINAL_STATUSES:
+            return None
 
-        open_execution = await self.agent_run_execution_repo.get_active_execution(child_id, for_update=True)
+        open_execution = await self.agent_run_execution_repo.get_active_execution(run_id, for_update=True)
         has_live_owner = (
             open_execution is not None
             and open_execution.lease_expires_at is not None
@@ -699,83 +720,31 @@ class AgentRunRepository:
         )
 
         if has_live_owner:
-            child_run.agent_status = "cancel_requested"
-            await self.turns.sync_run(child_run)
-            return child_run, str(child_run.id)
+            run.agent_status = "cancel_requested"
+            await self.turns.sync_run(run)
+            return str(run.id)
 
         await self.agent_run_execution_repo.close_open_executions(
-            child_id,
+            run_id,
             status="cancelled",
             now=current_time,
         )
-        child_run.agent_status = "cancelled"
-        child_run.finished_at = current_time
-        child_run.worker_id = None
-        child_run.heartbeat_at = None
-        child_run.lease_expires_at = None
+        if open_execution is not None or run.agent_status in AGENT_RUN_LEASED_STATUSES:
+            _require_runtime_cleanup(run)
+        run.agent_status = "cancelled"
+        run.finished_at = current_time
+        run.worker_id = None
+        run.heartbeat_at = None
+        run.lease_expires_at = None
         await self.close_running_audit_messages(
-            child_id,
+            run_id,
             execution_status=_audit_terminal_status("cancelled"),
         )
-        await self.turns.sync_run(child_run)
-        return child_run, None
+        await self.turns.sync_run(run)
+        return None
 
-    async def cascade_cancel_descendants(
-        self,
-        created_by_run_ids: Sequence[str],
-        *,
-        now: datetime | None = None,
-    ) -> tuple[list[AgentRun], list[str]]:
-        """按委派关系级联取消，分别返回变更的 Run 和需要通知 Worker 的 Run ID。"""
-
-        current_time = now or datetime.now(UTC)
-        frontier = sorted(
-            {str(parent_id) for parent_id in created_by_run_ids if parent_id}
-        )
-        if not frontier:
-            return [], []
-
-        # 同一轮的人工恢复 Run 可继续委派。只跨越委派边，绝不沿会话树取消其他轮次。
-        signal_run_ids: list[str] = []
-        changed: list[AgentRun] = []
-        seen = set(frontier)
-        while frontier:
-            source = aliased(AgentRun)
-            origin = aliased(AgentRun)
-            roots = select(source.turn_id).where(source.id.in_(frontier), source.turn_id.is_not(None))
-            callers = select(source.id).where(source.id.in_(frontier) | source.turn_id.in_(roots))
-            branches = select(origin.turn_id).where(
-                origin.created_by_run_id.in_(callers), origin.run_type == "subagent", origin.turn_id.is_not(None)
-            )
-            result = await self.session.execute(
-                select(AgentRun.id).where(
-                    ((AgentRun.run_type == "subagent") & AgentRun.created_by_run_id.in_(callers))
-                    | AgentRun.turn_id.in_(branches),
-                    AgentRun.agent_status.not_in({"completed", "failed", "cancelled", "yielded"}),
-                )
-            )
-            frontier = sorted(set(result.scalars().all()) - seen)
-            seen.update(frontier)
-            for child_id in frontier:
-                child, signal_id = await self._cancel_or_signal_subagent(
-                    child_id, current_time=current_time,
-                )
-                if child is not None:
-                    changed.append(child)
-                if signal_id is not None:
-                    signal_run_ids.append(signal_id)
-            if frontier:
-                await self.session.flush()
-
-        return changed, signal_run_ids
-
-    async def reconcile_expired_leases(
-        self,
-        *,
-        now: datetime | None = None,
-    ) -> tuple[list[AgentRun], list[str]]:
-        """把租约过期或无有效租约的开放 execution / Run 收敛为失败或取消终态，并级联清理孤儿子 Run。"""
-
+    async def expired_lease_candidates(self, *, now: datetime | None = None) -> list[str]:
+        """候选快照不持锁。巡检按 Run 独立提交，失败重试不回滚其他任务。"""
         current_time = now or datetime.now(UTC)
         candidate_ids = set(
             await self.agent_run_execution_repo.list_expired_run_ids(now=current_time)
@@ -801,186 +770,115 @@ class AgentRunRepository:
             str(run_id) for run_id in unclaimed_cancelled.scalars().all()
         )
 
-        runs: list[AgentRun] = []
-        reconciled_ids: set[str] = set()
-        for run_id in sorted(candidate_ids):
-            run = await self._lock_update(run_id)
-            if run is None:
-                continue
-            current_status = str(run.agent_status)
-            if current_status in AGENT_RUN_TERMINAL_STATUSES:
-                await self.agent_run_execution_repo.close_open_executions(
-                    run_id,
-                    status="orphaned",
-                    error="Run was already terminal while its execution was open",
-                    error_type="OrphanedExecution",
-                    now=current_time,
-                )
-                continue
+        return sorted(candidate_ids)
 
-            open_execution = await self.agent_run_execution_repo.get_active_execution(run_id)
-            # 候选是锁外查询得到的；锁到 Run 后复查 execution/lease，避免把
-            # 刚续租成功的执行误判为过期。
-            if (
-                open_execution is not None
-                and open_execution.lease_expires_at is not None
-                and _as_utc(open_execution.lease_expires_at) > _as_utc(current_time)
-            ):
-                continue
-            if (
-                open_execution is None
-                and run.lease_expires_at is not None
-                and _as_utc(run.lease_expires_at) > _as_utc(current_time)
-            ):
-                continue
-            if (
-                open_execution is None
-                and current_status not in AGENT_RUN_LEASED_STATUSES
-            ):
-                continue
-
-            cancelled = current_status == "cancel_requested"
-            failure_reason = "Worker lease expired before the run finished"
-            await self.agent_run_execution_repo.close_open_executions(
+    async def reconcile_expired_lease(self, run_id: str, *, now: datetime | None = None) -> AgentRun | None:
+        """锁定后复查权属与租约，避免多个 Worker 重复结算同一次执行。"""
+        current_time = now or datetime.now(UTC)
+        run = await self._lock_update(run_id)
+        if run is None:
+            return None
+        current_status = str(run.agent_status)
+        if current_status in AGENT_RUN_TERMINAL_STATUSES:
+            orphaned = await self.agent_run_execution_repo.close_open_executions(
                 run_id,
-                status="cancelled" if cancelled else "lease_expired",
-                error=None if cancelled else failure_reason,
-                error_type=None if cancelled else "LeaseExpired",
+                status="orphaned",
+                error="Run was already terminal while its execution was open",
+                error_type="OrphanedExecution",
                 now=current_time,
             )
-            run.agent_status = "cancelled" if cancelled else "failed"
-            run.finished_at = current_time
-            run.worker_id = None
-            run.heartbeat_at = None
-            run.lease_expires_at = None
-            if not cancelled:
-                run.error = failure_reason
-                run.error_type = "LeaseExpired"
-            await self.close_running_audit_messages(
-                run_id,
-                execution_status=_audit_terminal_status(str(run.agent_status)),
-            )
-            await self.turns.sync_run(run)
-            runs.append(run)
-            reconciled_ids.add(str(run.id))
+            if orphaned:
+                _require_runtime_cleanup(run)
+                await self.session.flush()
+            return None
 
-        # 收敛失联 Run 的所有委派，包括已切换到 resume Run 的分支。
-        descendants, signal_run_ids = await self.cascade_cancel_descendants(
-            [str(item.id) for item in runs], now=current_time,
+        open_execution = await self.agent_run_execution_repo.get_active_execution(run_id)
+        # 候选是锁外查询得到的；锁到 Run 后复查 execution/lease，避免把
+        # 刚续租成功的执行误判为过期。
+        if (
+            open_execution is not None
+            and open_execution.lease_expires_at is not None
+            and _as_utc(open_execution.lease_expires_at) > _as_utc(current_time)
+        ):
+            return None
+        if (
+            open_execution is None
+            and run.lease_expires_at is not None
+            and _as_utc(run.lease_expires_at) > _as_utc(current_time)
+        ):
+            return None
+        if (
+            open_execution is None
+            and current_status not in AGENT_RUN_LEASED_STATUSES
+        ):
+            return None
+
+        cancelled = current_status == "cancel_requested"
+        failure_reason = "Worker lease expired before the run finished"
+        await self.agent_run_execution_repo.close_open_executions(
+            run_id,
+            status="cancelled" if cancelled else "lease_expired",
+            error=None if cancelled else failure_reason,
+            error_type=None if cancelled else "LeaseExpired",
+            now=current_time,
         )
-        runs.extend(descendants)
-        reconciled_ids.update(str(item.id) for item in descendants)
-        # 补偿旧数据中的孤儿 Run。
-        parent_run = aliased(AgentRun)
-        orphan_query = (
-            select(AgentRun.id)
-            .outerjoin(parent_run, parent_run.id == AgentRun.created_by_run_id)
+        _require_runtime_cleanup(run)
+        run.agent_status = "cancelled" if cancelled else "failed"
+        run.finished_at = current_time
+        run.worker_id = None
+        run.heartbeat_at = None
+        run.lease_expires_at = None
+        if not cancelled:
+            run.error = failure_reason
+            run.error_type = "LeaseExpired"
+        await self.close_running_audit_messages(
+            run_id,
+            execution_status=_audit_terminal_status(str(run.agent_status)),
+        )
+        await self.turns.sync_run(run)
+        await self.session.flush()
+        return run
+
+    async def reconcile_expired_leases(self, *, now: datetime | None = None) -> list[AgentRun]:
+        """供已有事务调用方批量结算。Worker 巡检使用逐条事务。"""
+        runs = []
+        for run_id in await self.expired_lease_candidates(now=now):
+            run = await self.reconcile_expired_lease(run_id, now=now)
+            if run is not None:
+                runs.append(run)
+        return runs
+
+    async def recover_unclaimed_pending_runs(self) -> list[AgentRun]:
+        """按原 Run ID 补投未认领的工作。长时间停机不会改变任务结论。"""
+        root = aliased(AgentSession)
+        result = await self.session.execute(
+            select(AgentRun)
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
+            .join(root, root.thread_id == func.coalesce(AgentSession.tree_root_thread_id, AgentSession.thread_id))
+            .outerjoin(AgentTurn, AgentTurn.id == AgentRun.turn_id)
             .where(
-                AgentRun.run_type == "subagent",
-                AgentRun.agent_status.not_in(AGENT_RUN_TERMINAL_STATUSES),
-                (
-                    parent_run.id.is_(None)
-                    | parent_run.agent_status.in_(
-                        ("completed", "failed", "cancelled", "cancel_requested")
-                    )
-                ),
+                AgentRun.agent_status == "pending", AgentRun.worker_id.is_(None),
+                AgentRun.uid == AgentSession.uid, AgentRun.thread_id == AgentSession.thread_id,
+                AgentRun.agent_id == AgentSession.agent_id, AgentSession.deleted_at.is_(None),
+                root.uid == AgentRun.uid, root.deleted_at.is_(None), root.cooperation_stopped.is_(False),
+                or_(AgentRun.turn_id.is_(None), and_(
+                    AgentTurn.agent_session_id == AgentRun.agent_session_id,
+                    AgentTurn.current_run_id == AgentRun.id, AgentTurn.finished_at.is_(None),
+                )),
+                ~exists(select(AgentRunExecution.id).where(
+                    AgentRunExecution.run_id == AgentRun.id, AgentRunExecution.finished_at.is_(None),
+                )),
+                ~_cleanup_pending(AgentRun.thread_id),
             )
+            .order_by(AgentRun.created_at, AgentRun.id)
+            .execution_options(populate_existing=True)
         )
-        orphan_ids = sorted(
-            str(rid)
-            for rid in (await self.session.execute(orphan_query)).scalars().all()
-        )
-        for child_id in orphan_ids:
-            if child_id in reconciled_ids:
-                continue
-            child_run, signal_id = await self._cancel_or_signal_subagent(
-                child_id,
-                current_time=current_time,
-            )
-            if child_run is not None and str(child_run.id) not in reconciled_ids:
-                runs.append(child_run)
-                reconciled_ids.add(str(child_run.id))
-            if signal_id is not None:
-                signal_run_ids.append(signal_id)
-
-        if runs:
-            await self.session.flush()
-        return runs, signal_run_ids
-
-    async def recover_unclaimed_pending_runs(
-        self,
-        *,
-        now: datetime | None = None,
-        dispatch_timeout_seconds: float = DEFAULT_RUN_DISPATCH_TIMEOUT_SECONDS,
-    ) -> tuple[list[AgentRun], list[AgentRun]]:
-        """扫描未认领的 pending Run：超时收敛为 failed，未超时返回供补投。"""
-
-        current_time = now or datetime.now(UTC)
-        unclaimed = await self.session.execute(
-            select(AgentRun.id).where(
-                AgentRun.agent_status == "pending",
-                AgentRun.worker_id.is_(None),
-            )
-        )
-        candidate_ids = sorted(str(run_id) for run_id in unclaimed.scalars().all())
-        requeue_runs: list[AgentRun] = []
-        timed_out_runs: list[AgentRun] = []
-        dirty = False
-
-        for run_id in candidate_ids:
-            run = await self._lock_update(run_id)
-            if (
-                run is None
-                or str(run.agent_status) != "pending"
-                or run.worker_id is not None
-            ):
-                continue
-            open_execution = await self.agent_run_execution_repo.get_active_execution(run_id)
-            if open_execution is not None:
-                continue
-
-            if str(getattr(run, "run_type", "chat")) == "subagent":
-                created_by_run_id = getattr(run, "created_by_run_id", None)
-                parent_run = (
-                    await self.get_run(str(created_by_run_id))
-                    if created_by_run_id
-                    else None
-                )
-                if await self.source_stopped(parent_run):
-                    run.agent_status = "cancelled"
-                    run.finished_at = current_time
-                    await self.close_running_audit_messages(
-                        run_id,
-                        execution_status=_audit_terminal_status("cancelled"),
-                    )
-                    await self.turns.sync_run(run)
-                    dirty = True
-                    continue
-
+        ready = []
+        for run in result.scalars():
             wait = get_turn_wait(run)
-            if wait:
-                if await self.turns.wait_ready(wait):
-                    requeue_runs.append(run)
-                continue
-            created_at = getattr(run, "created_at", None)
-            if (
-                created_at is not None
-                and (_as_utc(current_time) - _as_utc(created_at)).total_seconds()
-                >= dispatch_timeout_seconds
-            ):
-                run.agent_status = "failed"
-                run.finished_at = current_time
-                run.error = "Agent Run dispatch timed out before a worker claimed it"
-                run.error_type = "DispatchTimeout"
-                await self.turns.sync_run(run)
-                timed_out_runs.append(run)
-                dirty = True
-            else:
-                requeue_runs.append(run)
-
-        if dirty:
-            await self.session.flush()
-        return requeue_runs, timed_out_runs
+            if not wait or await self.turns.wait_ready(wait):
+                ready.append(run)
+        return ready
 
     async def release_for_retry(self, run_id: str, *, worker_id: str) -> bool:
         """仅当前 execution 可以释放归属，供 ARQ 下一次重试重新领取。"""
@@ -988,7 +886,7 @@ class AgentRunRepository:
         run = await self._lock_update(run_id)
         if run is None or run.worker_id != worker_id:
             return False
-        if str(run.agent_status) not in AGENT_RUN_LEASED_STATUSES or run.lease_expires_at is None:
+        if run.agent_status != "running" or run.lease_expires_at is None:
             return False
 
         execution = await self.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id, for_update=True)
@@ -1000,8 +898,9 @@ class AgentRunRepository:
         ):
             return False
         await self.agent_run_execution_repo.close_execution(execution, status="retry_released", now=current_time)
-        if run.agent_status == "running":
-            run.agent_status = "pending"
+        await self.close_running_audit_messages(run_id, execution_status="abandoned")
+        _require_runtime_cleanup(run)
+        run.agent_status = "pending"
         run.worker_id = None
         run.heartbeat_at = None
         run.lease_expires_at = None
@@ -1088,11 +987,14 @@ class AgentRunRepository:
             }
         if get_turn_wait(run):
             run.run_metadata = {k: v for k, v in run.run_metadata.items() if k != "turn_wait"}
-        run.agent_status = status  # ty: ignore[invalid-assignment]
-        run.finished_at = current_time  # ty: ignore[invalid-assignment]
-        run.error = error  # ty: ignore[invalid-assignment]
-        run.error_type = error_type  # ty: ignore[invalid-assignment]
-        # 终态即释放租约，避免过期收敛重复处理同一个 Run。
+        if worker_id is not None:
+            _require_runtime_cleanup(run)
+        run.agent_status = status
+        run.finished_at = current_time
+        run.error = error
+        run.error_type = error_type
+        # 历史归属保留在 execution 上，当前 Run 不再由原 Worker 持有。
+        run.worker_id = None
         run.heartbeat_at = None  # ty: ignore[invalid-assignment]
         run.lease_expires_at = None  # ty: ignore[invalid-assignment]
         if execution is not None:
@@ -1115,19 +1017,9 @@ class AgentRunRepository:
         await self.close_running_audit_messages(
             run_id, execution_status=_audit_terminal_status(status)
         )
-        cascaded_signal_run_ids: list[str] = []
         await self.turns.sync_run(run)
-        if status not in {"interrupted", "yielded"}:
-            _, cascaded_signal_run_ids = await self.cascade_cancel_descendants(
-                [run_id],
-                now=current_time,
-            )
         await self.session.flush()
-        return RunTerminalResult(
-            run=run,
-            changed=True,
-            cascaded_signal_run_ids=cascaded_signal_run_ids,
-        )
+        return RunTerminalResult(run=run, changed=True)
 
     async def request_cancel(self, run_id: str) -> AgentRun | None:
         run = await self._lock_update(run_id)
@@ -1144,7 +1036,7 @@ class AgentRunRepository:
         if current_status in AGENT_RUN_TERMINAL_STATUSES:
             return run
 
-        if run.worker_id is None and get_turn_wait(run):
+        if run.worker_id is None and current_status in {"pending", "queued"}:
             run.agent_status = "cancelled"
             run.finished_at = datetime.now(UTC)
             await self.close_running_audit_messages(run_id, execution_status="interrupted")

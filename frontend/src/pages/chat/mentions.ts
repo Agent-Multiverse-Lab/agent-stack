@@ -1,4 +1,4 @@
-export type MentionType = "file" | "knowledge" | "mcp" | "skill" | "agent";
+export type MentionType = "file" | "session" | "knowledge" | "mcp" | "skill" | "agent";
 
 export interface MentionItem {
   type: MentionType;
@@ -10,6 +10,8 @@ export interface MentionItem {
 
 export interface MentionSources {
   files?: MentionItem[];
+  sessions?: MentionItem[];
+  mcps?: MentionItem[];
   knowledgeBases?: MentionItem[];
   agents?: MentionItem[];
   skills?: MentionItem[];
@@ -33,6 +35,7 @@ export type MentionSegment =
 
 const MENTION_TYPES: MentionType[] = [
   "file",
+  "session",
   "knowledge",
   "mcp",
   "skill",
@@ -53,6 +56,15 @@ export function formatMentionToken(type: MentionType, value: string): string {
     return `@${type}:"${rawValue.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   }
   return `@${type}:${rawValue}`;
+}
+
+export function formatMentionItem(item: MentionItem) {
+  // 保留会话 ID 和选择时的标题，历史消息无需重新查标题。
+  if (item.type === "session") {
+    return formatMentionToken(item.type, `${item.value} ${item.label}`);
+  }
+  const directory = item.type === "file" && item.isDir && !item.value.endsWith("/");
+  return formatMentionToken(item.type, directory ? `${item.value}/` : item.value);
 }
 
 export function parseMentionText(text = ""): MentionSegment[] {
@@ -107,6 +119,9 @@ export function getMentionDisplayLabel(
   type: MentionType,
   value: string,
 ): string {
+  if (type === "session") {
+    return value.split(" ").slice(1).join(" ").trim() || value;
+  }
   if (type === "file") {
     const normalized = String(value ?? "").replace(/\/+$/, "");
     const parts = normalized.split("/").filter(Boolean);

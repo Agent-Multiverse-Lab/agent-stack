@@ -15,10 +15,9 @@ from alembic.operations import Operations
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.api.entities.skill import SkillInstall, SkillPatch
 from backend.configs import config
 from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
-from backend.extensions.skills.service import SkillConflict, SkillService
+from backend.extensions.skills.service import SkillConflict, SkillInstall, SkillPatch, SkillService
 from test.support.schema import create_test_tables
 
 

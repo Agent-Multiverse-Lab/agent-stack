@@ -1,0 +1,135 @@
+"""Agent 目录、配置与请求队列共用的数据模型。"""
+
+from datetime import datetime
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, Field
+
+from backend.agents.session_urls import input_events_url
+
+
+class AgentContext(BaseModel):
+    """Agent 运行上下文配置。"""
+
+    system_prompt: str
+    provider_id: str
+    model: str
+    summary_threshold: int
+    summary_keep_messages: int
+    summary_prompt: str
+    summary_tool_result_token_limit: int
+    tools: list[Any]
+    mcps: list[str]
+    skill_root: str | None
+    skills: list[str]
+
+
+class AgentResponse(BaseModel):
+    """Agent 领域实体响应。"""
+
+    id: str
+    name: str
+    description: str
+    internal_only: bool
+    enabled: bool
+    context: AgentContext | None = None
+
+
+class QueueStateResponse(BaseModel):
+    """会话等待区的派生状态投影。"""
+
+    status: Literal["idle", "running", "interrupted", "paused", "ready"] = "idle"
+    paused_reason: Literal["failed", "cancelled"] | None = None
+    blocking_run_id: str | None = None
+    can_continue: bool = False
+
+
+class QueuedAgentRunResponse(BaseModel):
+    """等待区 202 排队响应。"""
+
+    run_id: None = None
+    thread_id: str
+    status: Literal["queued"] = "queued"
+    dispatch_policy: Literal["enqueue", "reject", "steer"]
+    request_id: str
+    model_spec: str | None = None
+    queue_position: int = 1
+    steering_run_id: str | None = None
+    stream_url: None = None
+    request_events_url: str | None = None
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Any,
+        active_run: Any | None = None,
+        *,
+        queue_position: int = 1,
+    ) -> Self:
+        config = dict(request.agent_request_config or {})
+        request_id = str(request.request_id)
+        return cls(
+            thread_id=str(request.thread_id),
+            dispatch_policy=request.dispatch_policy,
+            request_id=request_id,
+            model_spec=config.get("model_spec"),
+            queue_position=queue_position,
+            steering_run_id=(
+                str(active_run.id)
+                if active_run is not None and request.dispatch_policy == "steer"
+                else None
+            ),
+            request_events_url=input_events_url(str(request.thread_id), request_id),
+        )
+
+
+class RejectedAgentRunResponse(BaseModel):
+    """`dispatch_policy = "reject"` 未能立即派发时的持久化响应。"""
+
+    run_id: None = None
+    thread_id: str
+    status: Literal["rejected"] = "rejected"
+    dispatch_policy: Literal["reject"] = "reject"
+    request_id: str
+    model_spec: None = None
+    queue_position: int = 0
+    steering_run_id: None = None
+    stream_url: None = None
+    request_events_url: None = None
+    error: str | None = None
+
+    @classmethod
+    def from_request(cls, request: Any) -> Self:
+        return cls(
+            thread_id=str(request.thread_id),
+            request_id=str(request.request_id),
+            error=str(request.error) if request.error is not None else None,
+        )
+
+
+class AgentRunRequestViewResponse(BaseModel):
+    """单条 AgentRunRequest 视图（用于请求查询与线程队列快照）。"""
+
+    request_id: str
+    thread_id: str
+    agent_id: str
+    dispatch_policy: str
+    status: str
+    queue_seq: int | None = None
+    queue_position: int | None = None
+    model_spec: str | None = None
+    content: str = ""
+    run_id: str | None = None
+    stream_url: str | None = None
+    request_events_url: str | None = None
+    error: str | None = None
+    created_at: datetime
+    dispatched_at: datetime | None = None
+    updated_at: datetime
+
+
+class ThreadQueueSnapshotResponse(BaseModel):
+    """线程等待区请求列表与派生状态快照。"""
+
+    requests: list[AgentRunRequestViewResponse] = Field(default_factory=list)
+    queue: QueueStateResponse = Field(default_factory=QueueStateResponse)

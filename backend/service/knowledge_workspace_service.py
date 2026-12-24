@@ -2,7 +2,6 @@
 
 from uuid import uuid4
 
-from backend.api.entities.knowledge_workspace import KnowledgeSettings
 from backend.database.models import KnowledgeFolder
 from backend.database.repositories.knowledge_repository import KnowledgeEmbeddingBindingRepository
 from backend.database.repositories.knowledge_workspace_repository import (
@@ -12,6 +11,7 @@ from backend.database.repositories.knowledge_workspace_repository import (
 from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.factory import KnowledgeFactory
 from backend.knowledge.retrieval import validate_retrieval
+from backend.knowledge.schemas import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate, KnowledgeSettings
 from backend.model import get_enabled_model
 from backend.service.task_service import guard_manual_operation
 from backend.utils import logger
@@ -53,7 +53,7 @@ async def get_settings(db, uid, kb_id):
     }
 
 
-async def update_settings(db, uid, kb_id, payload):
+async def update_settings(db, uid, kb_id, payload: KnowledgeBaseUpdate):
     base = await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id, lock=True)
     binding = await KnowledgeEmbeddingBindingRepository(db).get(uid=uid, kb_id=kb_id)
     revision = base.settings.get("_revision", 0)
@@ -83,7 +83,7 @@ async def list_folders(db, uid, kb_id):
     return [folder_data(row) for row in await repo.folders(kb_id)]
 
 
-async def save_folder(db, uid, kb_id, payload, folder_id=None):
+async def save_folder(db, uid, kb_id, payload: KnowledgeFolderCreate, folder_id=None):
     repo = KnowledgeWorkspaceRepository(db)
     await repo.require_base(uid, kb_id, lock=True)
     await repo.folder(kb_id, payload.parent_id)
@@ -122,7 +122,7 @@ async def delete_folder(db, uid, kb_id, folder_id):
     return {"folder_id": folder_id}
 
 
-async def update_file(db, uid, kb_id, file_id, payload):
+async def update_file(db, uid, kb_id, file_id, payload: KnowledgeFileUpdate):
     repo = KnowledgeWorkspaceRepository(db)
     await guard_manual_operation(db, uid, kb_id, file_id)
     await repo.folder(kb_id, payload.folder_id)

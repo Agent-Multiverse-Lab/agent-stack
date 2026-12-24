@@ -1,7 +1,32 @@
 from typing import Any
 
-from backend.api.entities.tool import ToolArgumentItem, ToolCatalogItem, ToolOptionItem
+from pydantic import BaseModel
+
 from backend.extensions.tools.repository import get_registered_tools, get_tool_metadata
+
+
+class ToolArgumentItem(BaseModel):
+    name: str
+    type: str
+    description: str
+    required: bool
+
+
+class ToolCatalogItem(BaseModel):
+    slug: str
+    name: str
+    description: str
+    metadata: dict[str, Any]
+    args: list[ToolArgumentItem]
+    category: str
+    tags: list[str]
+    icon: str
+    config_guide: str
+
+
+class ToolOptionItem(BaseModel):
+    label: str
+    value: str
 
 
 def _load_builtin_tools() -> None:

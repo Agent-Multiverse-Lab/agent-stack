@@ -3,15 +3,21 @@
 from sqlalchemy import MetaData, Table
 from sqlalchemy.engine import Connection
 
+from backend.agents.models.cooperation_events import CooperationEvent
+from backend.agents.models.turns import AgentTurn
 from backend.database.base import Base
 
 
 def create_test_tables(connection: Connection, *models: type[Base]) -> None:
+    """复制指定模型建表，未指定模型时复制完整测试库。"""
     # PostgreSQL 用 ALTER TABLE 处理循环外键时会标记约束，复用它们会让 SQLite 漏建外键。
     metadata = MetaData()
-    for model in models:
-        table = model.__table__
+    # 轮次终态与状态事件在同一事务中写入。
+    if AgentTurn in models and CooperationEvent not in models:
+        models = (*models, CooperationEvent)
+    tables = (model.__table__ for model in models) if models else Base.metadata.tables.values()
+    for table in tables:
         if not isinstance(table, Table):
-            raise TypeError(f"{model.__name__} is not mapped to a table")
+            raise TypeError(f"{table} is not a table")
         table.to_metadata(metadata)
     metadata.create_all(connection)

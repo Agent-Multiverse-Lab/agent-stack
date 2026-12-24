@@ -13,7 +13,7 @@ from backend.agents.repositories.input_receipt import AgentInputReceiptRepositor
 from backend.agents.services.public_items import list_session_items
 from backend.agents.services.public_resources import run_response, thread_summary
 from backend.agents.services.queue_control import get_thread_queue_state
-from backend.agents.services.thread_access import require_thread
+from backend.agents.services.thread_access import require_dialog, require_thread
 from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.database import AgentSession
 from backend.database.models import User
@@ -168,9 +168,9 @@ async def get_thread_detail(
     message_limit: int,
     before_message_id: int | None = None,
 ) -> dict[str, Any]:
-    """加载指定顶层对话及一页持久化消息。"""
+    """加载当前用户会话及一页持久化消息，包括有效协作成员。"""
     agent_sessions = AgentSessionRepository(db)
-    agent_session = await require_thread(agent_sessions, uid, thread_id)
+    agent_session = await require_dialog(agent_sessions, uid, thread_id)
     history = await list_session_items(
         db, agent_session, message_limit=message_limit, before_message_id=before_message_id, public=False,
     )

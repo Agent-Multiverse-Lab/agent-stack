@@ -6,7 +6,8 @@ import errno
 import io
 import os
 import stat
-from collections.abc import Generator
+from collections import deque
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -137,6 +138,36 @@ class WorkspaceFiles:
                 if stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode):
                     entries.append((name, info))
         return entries
+
+    def walk_visible(self, *, exclude_dirs: frozenset[str], max_entries: int, max_depth: int) -> Iterator[tuple[str, str, bool]]:
+        """按层枚举虚拟路径。预算包含跳过的条目，避免一个大目录耗尽搜索资源。"""
+        pending = deque([(WORKSPACE_PATH, 1)])
+        while pending and max_entries > 0:
+            directory, depth = pending.popleft()
+            try:
+                with self._directory(directory) as parent, os.scandir(parent) as entries:
+                    for entry in entries:
+                        max_entries -= 1
+                        if max_entries < 0:
+                            return
+                        name = entry.name
+                        if name.startswith(".") or not name.isprintable():
+                            continue
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        if is_dir and name in exclude_dirs:
+                            continue
+                        if not is_dir and not entry.is_file(follow_symlinks=False):
+                            continue
+                        path = f"{directory}/{name}"
+                        if len(path) > 4096:
+                            continue
+                        if is_dir and depth < max_depth:
+                            pending.append((path, depth + 1))
+                        yield name, path, is_dir
+            except (FileNotFoundError, PermissionError, ValueError):
+                # 子目录在两次扫描之间可能已删除、换成链接或不可读。
+                if directory == WORKSPACE_PATH:
+                    raise
 
     def is_file(self, path: str) -> bool:
         if normalize_workspace_path(path) == WORKSPACE_PATH:
