@@ -20,6 +20,12 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
+已有 0050 数据库先备份，停止旧 API、Agent Worker 和沙箱服务，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0052_schedule_occurrences` 后启动新版服务。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+
+在 Worker 所在容器内运行 `python -m backend.worker.health`，退出码 0 表示当前主机和队列在最近 90 秒内完成过整轮巡检。失效时按日志中的 `phase` 分阶段检查数据库、Redis、沙箱服务和等待点。清理长期不结束时，先查沙箱服务日志和容器状态，避免手工清空标记导致旧容器与新执行并存。
+
+重启后，`queued` 输入仍需等待会话可派发，未认领的 `pending` 按原 ID 补投。已运行的任务按租约处理。遇到 `LeaseExpired` 或 `WorkerShutdownError` 先核对工具产生的外部结果再决定是否重新提交。详见[故障收尾与重启恢复](decisions/implemented/2026-12-24-run-recovery.md)。
+
 ## 知识任务和定时计划
 
 已有数据库升级时先暂停知识库写入，等在途任务结束后停止旧 Worker。检查同一用户下的库名、同目录下的文件名和文件夹名是否各自唯一。[迁移 0040](../../migrate/versions/0040_knowledge_publication.py) 遇到重名会停止并提示表和分组字段，确认要保留的名称并改名后再升级。回退前须处理已发布的新代次索引并等待外部清理完成。
@@ -41,6 +47,7 @@ uv run --no-sync python -m backend.worker.task_worker
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
 - API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
 - `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
+- `GET /api/scheduled-tasks/{schedule_id}/occurrences` 按原定时刻倒序查询自己的计划，可按 `limit` 和 `offset` 分页。`submitted` 表示输入已提交，可用 `request_id` 和 `turn_id` 继续查询。停机错过的周期合并触发一次，上一轮尚未结束时本次记为 `skipped`。停用会取消未提交的触发，删除计划会删除触发历史。
 
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
 

@@ -36,7 +36,7 @@ Worker 根据提交回执发布事件。转向投递暂时失败时保留原后�
 
 部署前应用 [0046 迁移](../../../../migrate/versions/0046_turn_lifecycle.py)，协调切换 Worker、API 和前端。旧 Worker 不识别 `yielded`。旧版已完成但没有匹配回答的记录保留空结果指针。旧人工等待点只校验 Run 归属，新等待点还会核对图提供的中断 ID。
 
-取消会关闭数据库等待点。整树停止与继续见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。输入等待支持截止时间，见[协作会话与检查点恢复](2026-12-22-cooperation-sessions.md)。图 checkpoint 的物理清理独立处理。
+取消时有待清理资源或等待点的轮次保持 `cancel_requested`，确认清理后才关闭数据库等待点。整树停止与继续见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。输入等待支持截止时间，见[协作会话与检查点恢复](2026-12-22-cooperation-sessions.md)。图检查点与沙箱收尾见[取消和资源清理](2026-12-24-run-recovery.md#取消和资源清理)。
 
 ## 验证
 
