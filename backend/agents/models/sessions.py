@@ -1,6 +1,6 @@
 """会话和父子会话关系。"""
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, func, text
+from sqlalchemy import JSON, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, func, text
 from sqlalchemy.orm import relationship
 
 from backend.database.base import Base
@@ -30,6 +30,7 @@ class AgentSession(Base):
     title = Column(String(255), nullable=False, comment="会话标题")
     project_id = Column(String(64), ForeignKey("project.project_id", ondelete="SET NULL"), nullable=True, index=True)
     tree_root_thread_id = Column(String(64), nullable=True)
+    cooperation_stopped = Column(Boolean, nullable=False, server_default=text("false"), default=False)
     cooperation_name = Column(String(64), nullable=True)
     cooperation_path = Column(String(1024), nullable=True)
     config_snapshot = Column(JSON(none_as_null=True), nullable=True)

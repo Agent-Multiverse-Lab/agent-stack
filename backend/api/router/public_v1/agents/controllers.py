@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
 from backend.agents.services import request_queue_service as queue
 from backend.agents.services import request_service, run_service
+from backend.agents.services.cooperation_runtime import control_tree
 from backend.agents.services.public_resources import resume_response
-from backend.agents.services.thread_access import require_thread
+from backend.agents.services.thread_access import require_dialog, require_thread
 from backend.agents.services.turn_service import TurnService
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response as respond
@@ -18,7 +19,7 @@ from backend.database import get_db
 from backend.exception import AgentRunConflictError
 
 from .responses import dispatch_response
-from .schemas import CancelEvent, ContinueEvent, InputImage, InputText, MessageEvent, ResumeEvent, SessionEvent
+from .schemas import CancelEvent, ContinueEvent, InputImage, InputText, MessageEvent, ResumeEvent, SessionEvent, TreeControlEvent
 
 
 class SessionController:
@@ -29,8 +30,9 @@ class SessionController:
         self.turns = TurnService(db)
         self.receipts = AgentInputReceiptRepository(db)
 
-    async def require_session(self, session_id: str):
-        return await respond(require_thread(self.turns.sessions, self.uid, session_id))
+    async def require_session(self, session_id: str, *, allow_member: bool = False):
+        require = require_dialog if allow_member else require_thread
+        return await respond(require(self.turns.sessions, self.uid, session_id))
 
     async def require_input(self, session_id: str, input_id: str):
         await self.require_session(session_id)
@@ -56,8 +58,14 @@ class SessionController:
         }
 
     async def submit(self, session_id: str, event: SessionEvent, key: str) -> dict:
+        if isinstance(event, TreeControlEvent):
+            await self.require_session(session_id)
+            return await control_tree(
+                self.db, uid=self.uid, thread_id=session_id, idempotency_key=key,
+                stopped=event.type == "agent.session.tree.stop",
+            )
         if isinstance(event, MessageEvent):
-            session = await self.require_session(session_id)
+            session = await self.require_session(session_id, allow_member=True)
             parts = event.input[0].content
             query = "\n".join(part.text for part in parts if isinstance(part, InputText))
             images = [part.image_url for part in parts if isinstance(part, InputImage)]
@@ -102,7 +110,7 @@ class SessionController:
             run = await self.turns.lock_control_target(
                 uid=self.uid, thread_id=session_id, turn_id=event.turn_id, expected_run_id=event.expected_run_id,
                 waitpoint_id=event.waitpoint_id if resume else None,
-                root_thread_id=event.root_thread_id if resume else None,
+                root_thread_id=event.root_thread_id,
             )
         else:
             # 升级前未绑定 Turn 的历史执行也通过事件入口恢复。
@@ -133,7 +141,10 @@ class SessionController:
             return {"run_id": run.id, "thread_id": session_id, "agent_id": run.agent_id, "status": run.agent_status}
         receipt.run_id, receipt.turn_id = run.id, event.turn_id
         self.db.add(receipt)
-        return await run_service.cancel_agent_run(run_id=run.id, current_user_id=self.uid, db=self.db)
+        return await run_service.cancel_agent_run(
+            run_id=run.id, current_user_id=self.uid, db=self.db,
+            allow_subagent=bool(event.turn_id and event.root_thread_id),
+        )
 
 
 Context = Annotated[SessionController, Depends()]

@@ -19,11 +19,12 @@ Agent 详情接口与执行图共用内置工具定义。两类执行图都装�
 | 操作 | 约束 |
 | --- | --- |
 | `list_agents` | 返回启用的 Agent。仅供内部调用的配置仍可参与协作 |
-| `create_session`、`list_sessions` | 创建命名子会话或独立根会话，列出当前会话与直属分支 |
-| `submit_input`、`get_result`、`wait_inputs` | 按名称或完整路径提交输入，按输入标识查询结果、限时等待 |
+| `create_session`、`list_sessions` | 创建命名子会话或独立根会话，列出当前项目或本人所有项目中的有效会话摘要 |
+| `submit_input`、`get_result`、`wait_inputs` | 按标识、本树路径或直属名称提交输入，按输入标识查询结果、限时等待 |
+| `send_message`、`wait_sessions` | 投递定向消息，按游标等待一组成员的消息或轮次状态 |
 | `spawn_agent` | 创建独立 Session、thread_id、会话关系及首轮任务 |
-| `send_task` | 按线程标识向直属子会话提交新输入，沿用会话模型和检查点 |
-| `get_turn`、`cancel_turn` | 校验用户、直接会话关系及该轮委派来源。取消只沿本次委派链传播 |
+| `send_task` | 按线程标识向本人其他会话提交新输入，沿用会话模型和检查点 |
+| `get_turn`、`cancel_turn` | 校验用户、有效会话及目标轮次。取消只影响指定轮次 |
 | `wait_for_turns` | 支持等待任一或全部轮次终结。人工中断仍属于未完成轮次 |
 
 请求实际派发时，Turn 服务在同一事务创建 Turn 和首个 Run。人工恢复沿用 Turn 并创建新的 Run。
@@ -46,11 +47,11 @@ Worker 启动和周期巡检共用过期检查。新进程上线时保留其他�
 
 ## 后果
 
-已有库需升级至 `0048_cooperation_sessions`。旧角色列仅为回退保留。`internal_only` 控制用户能否直接发起会话，`run_type=subagent` 记录委派来源。
-调用方结束时会收回该轮仍在执行的委派。需要结果的 Agent 应先等待。忙碌的直属会话允许排队。正在取消或等待人工回答的会话拒绝新委派。
+已有库需执行 `alembic upgrade head`。旧角色列仅为回退保留。`internal_only` 控制用户能否直接发起会话，`run_type=subagent` 记录委派来源。
+调用方结束后，其他会话独立运行。忙碌的会话允许排队。正在取消或等待人工回答的会话拒绝新委派。详见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。
 
 ## 验证
 
-[协作集成测试](../../../../test/integration/services/test_agent_collaboration.py) 覆盖 PostgreSQL 并发、检查点、跨会话访问、递归取消及恢复后的最终输出。单并发用例在独立 Redis 中运行一个 ARQ Worker，固定模型输出，核对父会话挂起、子任务执行和同轮恢复的顺序。
+[协作集成测试](../../../../test/integration/services/test_agent_collaboration.py) 覆盖 PostgreSQL 并发、检查点、跨会话访问、单轮取消及恢复后的最终输出。单并发用例在独立 Redis 中运行一个 ARQ Worker，固定模型输出，核对父会话挂起、子任务执行和同轮恢复的顺序。
 [消息审计测试](../../../../test/integration/test_message_audit.py) 验证等待调用重放、参数冲突和终态保护。
 [请求派发测试](../../../../test/integration/services/test_agent_run_request_dispatch.py) 覆盖迁移和事务边界。[租约测试](../../../../test/integration/test_agent_run_lease.py) 覆盖超时与回收。

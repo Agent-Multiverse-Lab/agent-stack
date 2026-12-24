@@ -22,6 +22,7 @@ from backend.database.models import (
     ToolCall,
 )
 from backend.exception import AgentRunConflictError
+from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 
 
@@ -31,11 +32,9 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-            AgentRun.metadata.create_all(conn, tables=[
-                model.__table__ for model in (
-                    Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentRunRequest, Message, ToolCall,
-                )
-            ])
+            create_test_tables(
+                conn, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentRunRequest, Message, ToolCall,
+            )
         self.sql = Session(engine, expire_on_commit=False)
         self.addCleanup(self.sql.close)
         self.db = AsyncSessionAdapter(self.sql)
@@ -101,12 +100,12 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         successor = await self.service.runs.set_running(receipt.next_run_id, worker_id="owner")
         self.assertEqual(successor.turn_id, self.turn_id)
         self.assertEqual(successor.run_metadata["previous_run_id"], "first")
-        self.assertFalse(await self.service.runs.source_stopped(first))
+        self.assertEqual(turn.current_run_id, successor.id)
         result = await self.settle(successor.id, answer="done")
         self.sql.expire_all()
         self.assertEqual((result.status, turn.status, turn.result_run_id), ("completed", "completed", successor.id))
         self.assertEqual(self.sql.get(Message, successor.output_message_id).content, "done")
-        self.assertTrue(await self.service.runs.source_stopped(first))
+        self.assertIsNotNone(turn.finished_at)
 
     async def test_promoted_steer_after_resume_keeps_original_model_and_turn(self):
         await self.settle(interrupt={

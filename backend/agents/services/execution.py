@@ -21,6 +21,7 @@ from backend.agents.services.agent_stream import AgentStreamResult, process_agen
 from backend.agents.services.checkpoint_messages import save_message_from_langgraph_state, save_partial_message
 from backend.agents.services.input_message_service import AgentInputMsg
 from backend.agents.services.run_lifecycle import TurnSettlement
+from backend.agents.services.thread_access import dialog_run_type
 from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.database import Agent, AgentSession, User, postgres_manager
 from backend.extensions.skills.service import SkillService
@@ -64,7 +65,7 @@ async def _build_agent_runtime(
         raise ValueError(f"当前会话未绑定智能体：{agent_slug}")
 
     agent_record = await agent_repo.get_by_slug_for_run_type(
-        slug=agent_slug, run_type=run_type
+        slug=agent_slug, run_type=await dialog_run_type(db, current_thread) if run_type == "chat" else run_type,
     )
 
     if not agent_record:
@@ -115,11 +116,11 @@ async def check_agent_interrupt_handler(
     deadlines = {item["id"]: item.get("deadline") for item in previous}
     for event in events:
         value = getattr(event, "value", None)
-        if isinstance(value, dict) and value.get("name") in {"wait_for_turns", "wait_for_inputs"}:
+        if isinstance(value, dict) and value.get("name") in {"wait_for_turns", "wait_for_inputs", "wait_sessions"}:
             waits.append({
                 "id": event.id,
                 "tool_call_id": value.get("tool_call_id"),
-                **({"input_ids": value["input_ids"]} if "input_ids" in value else {"turn_ids": value["turn_ids"]}),
+                **{key: value[key] for key in ("input_ids", "turn_ids", "thread_ids", "after_cursor") if key in value},
                 "deadline": deadlines.get(event.id) or value.get("deadline"),
                 "mode": value["mode"],
             })

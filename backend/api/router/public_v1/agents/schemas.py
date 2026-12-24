@@ -62,8 +62,13 @@ class ResumeEvent(WireModel):
     response: Answer
 
 
+class TreeControlEvent(WireModel):
+    type: Literal["agent.session.tree.stop", "agent.session.tree.continue"]
+
+
 class CancelEvent(WireModel):
     type: Literal["agent.session.input.cancel"]
+    root_thread_id: Identifier | None = None
     turn_id: Identifier | None = None
     expected_run_id: Identifier
 
@@ -78,7 +83,8 @@ class InputControlEvent(WireModel):
 
 
 SessionEvent = Annotated[
-    MessageEvent | ResumeEvent | CancelEvent | ContinueEvent | InputControlEvent, Field(discriminator="type"),
+    MessageEvent | ResumeEvent | CancelEvent | ContinueEvent | InputControlEvent | TreeControlEvent,
+    Field(discriminator="type"),
 ]
 
 
@@ -174,6 +180,34 @@ class InteractionRequired(BaseModel):
     name: str = "ask_user"
     created_by_run_id: str
     questions: list[dict[str, Any]]
+
+
+class CooperationQuestion(InteractionRequired):
+    waitpoint_id: str
+
+
+class CooperationMember(BaseModel):
+    thread_id: str
+    root_thread_id: str
+    parent_thread_id: str | None
+    agent_id: str
+    agent_slug: str
+    title: str | None
+    project_id: str | None
+    name: str
+    path: str
+    status: str
+    turn_id: str | None
+    run_id: str | None
+    waiting_for: str | None
+    pending_interaction: CooperationQuestion | None
+    has_pending_input: bool
+    queue_paused: bool
+
+
+class CooperationTree(BaseModel):
+    members: list[CooperationMember]
+    stopped: bool
 
 
 class ThreadMessageAttachmentResponse(BaseModel):

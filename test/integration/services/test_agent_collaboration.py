@@ -32,6 +32,7 @@ from backend.database.models import (
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
+    CooperationEvent,
     Message,
     Project,
     ToolCall,
@@ -214,14 +215,14 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         async with self.session() as db:
             await AgentRunRepository(db).set_running(second["run_id"], worker_id="worker-c")
         child = BaseContext(uid="u", thread_id=second["thread_id"], run_id=second["run_id"]).collaboration
-        with self.assertRaises(ValueError):
-            await child.cancel_turn(self.root_turn)
+        self.assertEqual((await child.inspect_turns([self.root_turn]))[0]["thread_id"], self.service.thread_id)
         grandchild = await child.submit(tool_call_id="next", agent_slug="general", description="核对")
-        with self.assertRaises(ValueError):
-            await self.service.inspect_turns([grandchild["turn_id"]])
+        self.assertEqual(
+            (await self.service.inspect_turns([grandchild["turn_id"]]))[0]["thread_id"], grandchild["thread_id"],
+        )
         await self.service.cancel_turn(second["turn_id"])
         async with self.session() as db:
-            self.assertEqual((await db.get(AgentTurn, grandchild["turn_id"])).status, "cancelled")
+            self.assertEqual((await db.get(AgentTurn, grandchild["turn_id"])).status, "running")
             self.assertEqual((await db.get(AgentTurn, second["turn_id"])).status, "cancel_requested")
             self.assertEqual((await db.get(AgentTurn, self.root_turn)).status, "running")
 
@@ -305,6 +306,117 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await runs.set_running(successor_id, worker_id="duplicate"))
             self.assertEqual((await db.get(AgentTurn, second["turn_id"])).status, "running")
 
+    async def test_message_delivery_is_idempotent_and_inbox_consumption_does_not_create_work(self):
+        from backend.agents.middlewares.cooperation_middleware import CooperationMiddleware
+
+        task = await self.spawn()
+        async with self.session() as db:
+            db.add(AgentSession(uid="u", title="独立", thread_id="peer", agent_id="general"))
+            db.add(AgentSession(uid="other", title="他人", thread_id="other", agent_id="general"))
+            await AgentRunRepository(db).set_running(task["run_id"], worker_id="child")
+        child = BaseContext(uid="u", thread_id=task["thread_id"], run_id=task["run_id"], request_id=task["input_id"])
+        delivery = {"target": task["thread_id"], "content": "补充资料", "tool_call_id": "memo"}
+        first, repeated = await asyncio.gather(self.service.send_message(**delivery), self.service.send_message(**delivery))
+        self.assertEqual(first, repeated)
+        with self.assertRaises(ValueError):
+            await self.service.send_message(**{**delivery, "content": "不同意图"})
+        with self.assertRaises(ValueError):
+            await self.service.send_message(**{**delivery, "target": "peer"})
+        with self.assertRaises((ValueError, LookupError)):
+            await self.service.send_message(target="other", content="不可见", tool_call_id="private")
+        with self.assertRaises((ValueError, LookupError)):
+            await self.service.wait_sessions(["other"])
+        with self.assertRaises(ValueError):
+            await self.service.wait_sessions(["root"])
+        await self.service.send_message(target="peer", content="独立会话信息", tool_call_id="peer")
+        from langchain.agents import create_agent
+        from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+        from langchain_core.messages import HumanMessage
+
+        graph = create_agent(
+            model=FakeMessagesListChatModel(responses=[AIMessage(content="收到")]),
+            middleware=[CooperationMiddleware()], context_schema=BaseContext,
+            checkpointer=InMemorySaver(),
+        )
+        cfg = {"configurable": {"thread_id": task["thread_id"]}}
+        for question in ("查看补充信息", "继续"):
+            await graph.ainvoke({"messages": [HumanMessage(content=question)]}, cfg, context=child)
+            state = (await graph.aget_state(cfg)).values
+            self.assertEqual(state["cooperation_cursor"], first["message_id"])
+            self.assertEqual(sum(m.id == f"cooperation:{first['message_id']}" for m in state["messages"]), 1)
+        result = await child.collaboration.wait_sessions(["root"])
+        self.assertEqual([e["content"] for e in result["updates"]], ["补充资料"])
+        waiting = await child.collaboration.wait_sessions(["root"], after_cursor=result["cursor"])
+        self.assertEqual(waiting["name"], "wait_sessions")
+        async with self.session() as db:
+            self.assertEqual(len((await db.scalars(select(CooperationEvent))).all()), 2)
+            self.assertEqual(len((await db.scalars(select(AgentTurn))).all()), 2)
+            self.assertEqual(len((await db.scalars(select(AgentRunRequest))).all()), 1)
+
+    async def test_event_wait_timeout_preserves_target_and_replay_keeps_original_message(self):
+        from datetime import UTC, datetime, timedelta
+
+        from backend.agents.services.cooperation_recovery import recover_wait
+
+        child = await self.spawn()
+        delivery = {"target": child["thread_id"], "content": "前一执行段的信息", "tool_call_id": "memo"}
+        original = await self.service.send_message(**delivery)
+        group = await self.service.wait_sessions([child["thread_id"]], timeout_seconds=60)
+        self.assertEqual(group["name"], "wait_sessions")
+        group["id"] = "wait"
+        await lease.suspend_for_turns("a", "worker-a", [group])
+        self.wake.assert_not_awaited()
+        async with self.session() as db:
+            successor = await recover_wait(db, self.root_turn, now=datetime.now(UTC) + timedelta(minutes=2))
+            self.assertEqual(successor.run_metadata["resume"]["answers"], {"wait": False})
+            await AgentRunRepository(db).set_running(successor.id, worker_id="next")
+            self.assertEqual((await db.get(AgentTurn, child["turn_id"])).status, "running")
+        resumed = BaseContext(uid="u", thread_id="root", run_id=successor.id)
+        self.assertEqual(await resumed.collaboration.send_message(**delivery), original)
+
+    async def test_event_wait_recovers_on_message_and_later_observes_the_exact_turn_status(self):
+        task = await self.spawn()
+        graph_builder = StateGraph(MessagesState, context_schema=BaseContext)
+        graph_builder.add_node("tools", ToolNode(COLLABORATION_TOOLS))
+        graph_builder.add_edge(START, "tools")
+        graph_builder.add_edge("tools", END)
+        graph = graph_builder.compile(checkpointer=InMemorySaver())
+        cfg = {"configurable": {"thread_id": "root", "uid": "u"}}
+        message = AIMessage(
+            content="", tool_calls=[{"name": "wait_sessions", "id": "w", "args": {"targets": [task["thread_id"]]}}],
+        )
+        await graph.ainvoke({"messages": [message]}, cfg, context=self.ctx)
+        chunks = [item async for item in check_agent_interrupt_handler(
+            checkpoint=await graph.aget_state(cfg), runtime_metadata={},
+            chunk_iterator=lambda **kwargs: kwargs, context=self.ctx,
+        )]
+        groups = chunks[0]["groups"]
+        self.assertEqual(groups[0]["thread_ids"], [task["thread_id"]])
+        self.assertEqual(groups[0]["after_cursor"], 0)
+        await lease.suspend_for_turns("a", "worker-a", groups)
+        self.wake.assert_not_awaited()
+        async with self.session() as db:
+            await AgentRunRepository(db).set_running(task["run_id"], worker_id="child")
+        child = BaseContext(uid="u", thread_id=task["thread_id"], run_id=task["run_id"])
+        sent = await child.collaboration.send_message(target="root", content="阶段结果", tool_call_id="progress")
+        await asyncio.gather(lease.recover_cooperation_waits(), lease.recover_cooperation_waits())
+        self.wake.assert_awaited_once()
+        successor_id, = self.wake.await_args.args
+        async with self.session() as db:
+            successor = await AgentRunRepository(db).set_running(successor_id, worker_id="next")
+        resumed = BaseContext(uid="u", thread_id="root", run_id=successor_id)
+        result = await graph.ainvoke(Command(resume=successor.run_metadata["resume"]["answers"]), cfg, context=resumed)
+        self.assertFalse((await graph.aget_state(cfg)).interrupts)
+        delivered = json.loads(result["messages"][-1].content)
+        self.assertEqual(delivered["cursor"], sent["message_id"])
+        self.assertEqual(delivered["updates"][0]["content"], "阶段结果")
+        async with self.session() as db:
+            await AgentRunRepository(db).set_agent_terminal(task["run_id"], status="failed", worker_id="child")
+        info = await resumed.collaboration.wait_sessions([task["thread_id"]], after_cursor=delivered["cursor"])
+        self.assertEqual(len(info["updates"]), 1)
+        self.assertEqual(info["updates"][0]["status"], "failed")
+        self.assertEqual(info["updates"][0]["turn_id"], task["turn_id"])
+
     async def test_input_wait_recovers_exactly_once_when_three_workers_receive_the_same_notification(self):
         task = await self.spawn()
         graph_builder = StateGraph(MessagesState, context_schema=BaseContext)
@@ -356,10 +468,10 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             await run_service.request_cancel_agent_run(run_id="a", current_uid="u", db=db)
         await lease.wake_turn_waiters(task["turn_id"])
         await lease.recover_unclaimed_pending_runs()
-        self.wake.assert_not_awaited()
+        self.wake.assert_awaited_once_with(task["run_id"])
         async with self.session() as db:
-            for turn_id in (self.root_turn, task["turn_id"]):
-                self.assertEqual((await db.get(AgentTurn, turn_id)).status, "cancelled")
+            self.assertEqual((await db.get(AgentTurn, self.root_turn)).status, "cancelled")
+            self.assertEqual((await db.get(AgentTurn, task["turn_id"])).status, "running")
             self.assertIsNone(await AgentRunRepository(db).agent_run_execution_repo.get_active_execution("a"))
 
     async def test_interruption_keeps_turn_and_resume_delivers_final_message(self):

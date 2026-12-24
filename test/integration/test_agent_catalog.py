@@ -141,7 +141,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["summary_tool_result_token_limit"], 300)
         self.assertEqual(context["mcps"], ["documents"])
         self.assertEqual(set(context["tools"]), {
-            "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs",
+            "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs", "send_message", "wait_sessions",
             "list_agents", "spawn_agent", "send_task", "get_turn", "wait_for_turns", "cancel_turn",
             "knowledge_search", "web_search",
         })

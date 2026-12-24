@@ -17,7 +17,7 @@ from backend.api.router.knowledge import knowledge_router
 from backend.api.router.tasks.background_jobs import router as task_router
 from backend.api.router.tasks.schedules import router as schedule_router
 from backend.configs import config
-from backend.database import Base, get_db
+from backend.database import get_db
 from backend.database.models import (
     Agent,
     AgentSession,
@@ -27,6 +27,7 @@ from backend.database.models import (
 )
 from backend.service import knowledge_service
 from backend.worker import task_worker
+from test.support.schema import create_test_tables
 
 TEST_URL = os.getenv("TASK_TEST_POSTGRES_URL") or os.getenv("SANDBOX_TEST_POSTGRES_URL")
 
@@ -50,7 +51,7 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.dispose)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(create_test_tables)
         async with self.sessions.begin() as db:
             db.add(User(uid="owner", email="owner@test", password_hash="test"))
             db.add(Agent(slug="leader", backend_id="leader", name="Leader", internal_only=False))

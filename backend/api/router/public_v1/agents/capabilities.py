@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 
+from backend.agents.services.cooperation_runtime import is_tree_stopped
 from backend.agents.services.cooperation_sessions import session_tree
 from backend.api.errors import agent_response as respond
 from backend.api.responses.files import download_response
@@ -9,15 +10,16 @@ from backend.api.uploads import prepare_attachment_uploads
 from backend.service import attachment_service
 
 from .controllers import Context
-from .schemas import AttachmentItem, AttachmentListResponse, AttachmentRenameRequest, UploadedAttachmentResponse
+from .schemas import AttachmentItem, AttachmentListResponse, AttachmentRenameRequest, CooperationTree, UploadedAttachmentResponse
 
 router = APIRouter()
 
 
-@router.get("/sessions/{session_id}/cooperation")
+@router.get("/sessions/{session_id}/cooperation", response_model=CooperationTree)
 async def get_cooperation_tree(session_id: str, context: Context):
     root = await context.require_session(session_id)
-    return {"members": await session_tree(context.db, root)}
+    stopped = await is_tree_stopped(context.db, root)
+    return {"members": await session_tree(context.db, root, stopped=stopped), "stopped": stopped}
 
 
 @router.post("/files", status_code=201, response_model=list[UploadedAttachmentResponse])

@@ -332,6 +332,7 @@ async def cancel_agent_run(
     run_id: str,
     current_user_id: str,
     db: AsyncSession,
+    allow_subagent: bool = False,
 ) -> dict[str, str]:
     """取消当前用户的 Agent Run，并返回接口所需的运行信息。"""
 
@@ -339,6 +340,7 @@ async def cancel_agent_run(
         run_id=run_id,
         current_uid=current_user_id,
         db=db,
+        allow_subagent=allow_subagent,
     )
     return {
         "run_id": str(run.id),
@@ -354,7 +356,7 @@ async def request_cancel_agent_run(
     db: AsyncSession,
     allow_subagent: bool = False,
 ) -> AgentRun:
-    """持久化目标 Agent Run 及其活跃子 Run 的取消请求。"""
+    """持久化目标 Agent Run 的取消请求。"""
 
     run, signal_run_ids = await TurnService(db).cancel_run(
         run_id=run_id, current_uid=current_uid, allow_subagent=allow_subagent,

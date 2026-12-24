@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from backend.agents.repositories.cooperation_events import CooperationEventRepository
 from backend.database.models import MODEL_AUDIT_MESSAGE_TYPE, AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message
 
 TURN_TERMINAL = frozenset({"completed", "cancelled", "failed"})
@@ -168,6 +169,10 @@ class AgentTurnRepository:
             turn.waitpoint = None
             turn.result_run_id = run.id if status == "completed" else None
             turn.finished_at = run.finished_at or datetime.now(UTC)
+        if status in TURN_TERMINAL or (status == "interrupted" and run.error_type != "cooperation_wait"):
+            await CooperationEventRepository(self.session).append(
+                run, status="waiting_for_user" if status == "interrupted" else status,
+            )
 
     async def get_child(self, caller: AgentRun, target: str, *, by_path: bool = False) -> AgentSession | None:
         key = AgentSession.cooperation_path if by_path else AgentSession.thread_id
@@ -187,33 +192,22 @@ class AgentTurnRepository:
         return result.scalar_one_or_none()
 
     async def delegated_turn(self, caller: AgentRun, turn_id: str) -> tuple[AgentTurn, AgentRun] | None:
-        """仅允许当前会话通过有效的直接分支访问自己投递的轮次。"""
-        origin = aliased(AgentRun)
-        creator = aliased(AgentRun)
-        edge = AgentSessionRelation
+        """按用户可访问的会话和精确轮次返回执行，禁止自等待与自取消。"""
+        from backend.agents.repositories.agent_session_repository import AgentSessionRepository
+
+        available = AgentSessionRepository.accessible_sessions(caller.uid).with_only_columns(AgentSession.id)
         result = await self.session.execute(
             select(AgentTurn, AgentRun)
             .select_from(AgentTurn)
-            .join(AgentSession, AgentSession.id == AgentTurn.agent_session_id)
-            .join(edge, edge.child_agent_session_id == AgentSession.id)
-            .join(origin, origin.turn_id == AgentTurn.id)
-            .join(creator, creator.id == origin.created_by_run_id)
             .join(AgentRun, AgentRun.turn_id == AgentTurn.id)
             .where(
                 AgentTurn.id == turn_id,
-                AgentSession.uid == caller.uid,
-                AgentSession.deleted_at.is_(None),
-                edge.uid == caller.uid,
-                edge.deleted_at.is_(None),
-                edge.parent_agent_session_id == caller.agent_session_id,
-                creator.agent_session_id == caller.agent_session_id,
-                creator.uid == caller.uid,
-                origin.uid == caller.uid,
-                origin.run_type == "subagent",
+                AgentTurn.agent_session_id.in_(available),
+                AgentTurn.agent_session_id != caller.agent_session_id,
+                AgentRun.agent_session_id == AgentTurn.agent_session_id,
                 AgentRun.uid == caller.uid,
                 AgentRun.id == func.coalesce(AgentTurn.result_run_id, AgentTurn.current_run_id),
             )
-            .limit(1)
             .execution_options(populate_existing=True)
         )
         row = result.one_or_none()

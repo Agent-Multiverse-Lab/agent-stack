@@ -8,11 +8,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentMessageRepository, AgentRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.repositories.cooperation_runtime import require_tree_running
 from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
 from backend.agents.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.agents.services.input_message_service import build_agent_input_msg
 from backend.agents.services.queue_control import is_steerable_run
 from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
+from backend.agents.services.thread_access import dialog_run_type
 from backend.database.models import AgentRun, AgentRunRequest, AgentSession, User
 from backend.database.repositories import MessageAttachmentRepository
 from backend.exception import AgentRunConflictError
@@ -74,7 +76,7 @@ async def create_agent_run_request(
         msg_metadata=msg_metadata,
     )
     agent = await AgentRepository(db).get_by_slug_for_run_type(
-        slug=agent_id, run_type="chat"
+        slug=agent_id, run_type=await dialog_run_type(db, agent_session)
     )
     if agent is None:
         raise LookupError("智能体不存在或已停用")
@@ -256,6 +258,7 @@ async def submit_agent_run_request(
             if status == "failed":
                 raise AgentRunConflictError(agent_run_request.error or "请求派发失败")
 
+        await require_tree_running(db, agent_session)
         if (
             await agent_run_repo.get_pending_interaction_run(
                 uid=uid, thread_id=thread_id

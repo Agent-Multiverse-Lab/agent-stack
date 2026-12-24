@@ -93,7 +93,7 @@ async def finalize_run(
             raise ValueError("结算回执不属于当前 Run")
         agent_status, changed = settlement.status, True
         await notify_run_terminal(
-            run_id, agent_status, settlement.turn_id, settlement.signal_run_ids, next_run_id=settlement.next_run_id,
+            run_id, agent_status, settlement.turn_id, next_run_id=settlement.next_run_id,
         )
 
     end_payload = dict(payload or {}) if status == agent_status else {}
@@ -337,7 +337,7 @@ async def process_agent_run(ctx, run_id: str):
                                 )
                                 return {"run_id": run_id, "status": settlement.status}
                             else:
-                                await notify_run_terminal(run_id, settlement.status, settlement.turn_id, settlement.signal_run_ids)
+                                await notify_run_terminal(run_id, settlement.status, settlement.turn_id)
                                 await recover_cooperation_waits(waiting_turn_id=settlement.turn_id)
                             return {"run_id": run_id, "status": "waiting_for_turns"}
                         elif status == "ask_human":

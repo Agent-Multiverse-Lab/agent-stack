@@ -45,13 +45,13 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
         }]
 
     async def test_committed_yield_does_not_write_a_second_terminal_or_publish_completion(self):
-        receipt = TurnSettlement("r", "yielded", "turn", "next", ())
+        receipt = TurnSettlement("r", "yielded", "turn", "next")
         outcome = await self.finalize(
             "r", thread_id="t", worker_id="worker", status="completed", settlement=receipt,
         )
         self.assertEqual(outcome, ("yielded", True))
         self.namespace["set_run_terminal"].assert_not_awaited()
-        self.namespace["notify_run_terminal"].assert_awaited_once_with("r", "yielded", "turn", (), next_run_id="next")
+        self.namespace["notify_run_terminal"].assert_awaited_once_with("r", "yielded", "turn", next_run_id="next")
         self.namespace["write_end_stream_event"].assert_awaited_once_with(
             "r", {"status": "yielded", "next_run_id": "next"}, "t",
         )

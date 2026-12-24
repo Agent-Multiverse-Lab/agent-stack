@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentSessionRepository, AgentTurnRepository
+from backend.agents.repositories.cooperation_events import CooperationEventRepository
 from backend.agents.services.run_creation import create_resume_run
 from backend.database.models import AgentRun, AgentSession, AgentTurn
 
@@ -32,7 +33,22 @@ async def recover_wait(db: AsyncSession, turn_id: str, *, now: datetime | None =
     point = current.waitpoint or {}
     if point.get("kind") != "cooperation" or point.get("run_id") != previous.id or not point.get("groups"):
         return None
-    answers = await turns.ready_responses(point["groups"], now or datetime.now(UTC))
+    now = now or datetime.now(UTC)
+    groups = point["groups"]
+    answers = await turns.ready_responses([entry for entry in groups if "thread_ids" not in entry], now)
+    for entry in groups:
+        if "thread_ids" not in entry:
+            continue
+        try:
+            updates = await CooperationEventRepository(db).read(
+                session, targets=entry["thread_ids"], after=entry["after_cursor"],
+            )
+        except ValueError:
+            # 被删除的目标也应唤醒，工具重验时返回权限错误，避免永久挂起。
+            answers[entry["id"]] = True
+        else:
+            if updates or now >= datetime.fromisoformat(entry["deadline"]):
+                answers[entry["id"]] = bool(updates)
     if not answers:
         return None
     successor = await create_resume_run(

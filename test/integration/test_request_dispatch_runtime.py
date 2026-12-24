@@ -320,15 +320,29 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_suspension_wakes_a_deferred_member_with_a_new_job_key(self):
+        from backend.worker import lease
+
+        repo = SimpleNamespace(suspend_for_turns=AsyncMock(return_value=SimpleNamespace(turn_id="turn")))
+        deferred = SimpleNamespace(id="child", run_metadata={"cooperation_deferred_at": "waiting-since"})
+        with (
+            patch.object(lease.postgres_manager, "get_async_session_context", fake_session),
+            patch.object(lease, "AgentRunRepository", return_value=repo),
+            patch.object(lease, "enqueue_sandbox_release", AsyncMock()),
+            patch.object(lease, "deferred_member", AsyncMock(return_value=deferred)),
+            patch.object(lease, "recover_cooperation_waits", AsyncMock()) as recover,
+            patch.object(lease, "enqueue_agent_run", AsyncMock()) as enqueue,
+        ):
+            await lease.suspend_for_turns("parent", "owner", [{"turn_ids": ["child-turn"]}])
+        recover.assert_awaited_once_with(waiting_turn_id="turn")
+        enqueue.assert_awaited_once_with("child", wake_token="slot:waiting-since")
+
     async def test_reconcile_and_set_run_terminal_do_not_dispatch_queue_directly(self):
         from backend.worker import lease as worker_lease
 
         fake_repo = SimpleNamespace(
             reconcile_expired_leases=AsyncMock(
-                return_value=(
-                    [SimpleNamespace(id="r1", thread_id="t1", agent_status="failed")],
-                    ["sub-expired"],
-                )
+                return_value=[SimpleNamespace(id="r1", thread_id="t1", agent_status="failed")]
             ),
             recover_unclaimed_pending_runs=AsyncMock(
                 return_value=(
@@ -340,7 +354,6 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 return_value=RunTerminalResult(
                     run=SimpleNamespace(id="r1", thread_id="t1", agent_status="completed"),
                     changed=True,
-                    cascaded_signal_run_ids=["sub-terminal"],
                 )
             ),
         )
@@ -353,27 +366,22 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(),
             ) as dispatch_mock,
             patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,
-            patch.object(
-                worker_lease, "publish_agent_run_cancel_signal", AsyncMock()
-            ) as signal_mock,
+            patch.object(worker_lease, "deferred_member", AsyncMock(return_value=None)) as deferred,
         ):
             reconciled_count = await worker_lease.reconcile_expired_run_leases()
             self.assertEqual(1, reconciled_count)
             enqueue_mock.assert_not_awaited()
-            signal_mock.assert_awaited_once_with("sub-expired")
+            deferred.assert_not_awaited()
             dispatch_mock.assert_not_awaited()
 
-            signal_mock.reset_mock()
             timed_out_count = await worker_lease.recover_unclaimed_pending_runs()
             recover_waits.assert_awaited_once_with()
             self.assertEqual(1, timed_out_count)
             enqueue_mock.assert_awaited_once_with("r-pending")
-            signal_mock.assert_not_awaited()
             dispatch_mock.assert_not_awaited()
 
-            signal_mock.reset_mock()
             await worker_lease.set_run_terminal("r1", status="completed", worker_id="w1")
-            signal_mock.assert_awaited_once_with("sub-terminal")
+            deferred.assert_awaited_once()
             dispatch_mock.assert_not_awaited()
 
     async def test_lease_reaper_runs_ready_queue_recovery(self):

@@ -8,10 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository, AgentTurnRepository
 from backend.agents.services.waitpoints import build_agent_interrupt_message
-from backend.database.models import Agent, AgentRun, AgentSession, AgentSessionRelation
+from backend.configs import config
+from backend.database.models import Agent, AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation
 from backend.database.repositories import ProjectRepository
-
-MAX_DEPTH = 8
 
 
 def identity(session: AgentSession) -> dict:
@@ -35,7 +34,7 @@ async def create_member(
         await ProjectRepository(db).require_for_user(caller.uid, parent.project_id)
     child = mode == "child"
     path = f"{parent.cooperation_path or '/root'}/{name}" if child else "/root"
-    if len(path) > 1024 or path.count("/") - 1 > MAX_DEPTH:
+    if len(path) > 1024 or path.count("/") - 1 > config.max_cooperation_depth:
         raise ValueError("已超过协作会话深度上限")
     thread_id = str(uuid5(NAMESPACE_URL, f"agent-stack:session:{request_id}"))
     root = (parent.tree_root_thread_id or parent.thread_id) if child else thread_id
@@ -60,20 +59,69 @@ async def create_member(
     return member
 
 
-async def session_tree(db: AsyncSession, root: AgentSession, *, direct: bool = False) -> list[dict]:
-    """按真实父子关系读取，路径只用于显示，不授予访问权。"""
-    sessions = AgentSessionRepository(db)
-    if direct:
-        members = [root, *(await db.execute(
-            select(AgentSession).join(
-                AgentSessionRelation, AgentSessionRelation.child_agent_session_id == AgentSession.id,
-            ).where(
-                AgentSessionRelation.uid == root.uid, AgentSessionRelation.parent_agent_session_id == root.id,
-                AgentSessionRelation.deleted_at.is_(None), AgentSession.uid == root.uid, AgentSession.deleted_at.is_(None),
-            )
-        )).scalars()]
+async def resolve_target(db: AsyncSession, caller: AgentSession, target: str) -> AgentSession:
+    """按稳定 ID 访问本人会话。路径只在本树有效，短名只解析直属成员。"""
+    if not target or target != target.strip():
+        raise LookupError("协作会话不存在")
+    accessible = AgentSessionRepository.accessible_sessions(caller.uid)
+    if not target.startswith("/"):
+        found = await db.scalar(accessible.where(AgentSession.thread_id == target))
+        if found is not None:
+            return found
+        if "/" in target:
+            raise LookupError("请使用完整路径或会话 ID")
+        target = f"{caller.cooperation_path or '/root'}/{target}"
+    root_id = caller.tree_root_thread_id or caller.thread_id
+    if target == "/root":
+        member = await db.scalar(accessible.where(AgentSession.thread_id == root_id))
     else:
-        members = await sessions.list_tree_for_user(root_agent_session_id=root.id, uid=root.uid)
+        member = await db.scalar(accessible.where(
+            AgentSession.tree_root_thread_id == root_id, AgentSession.cooperation_path == target,
+        ))
+    if member is None:
+        raise LookupError("协作会话不存在")
+    return member
+
+
+async def session_directory(db: AsyncSession, caller: AgentSession, scope: str, offset: int) -> list[dict]:
+    """会话发现只返回运行摘要，不暴露历史、等待内容或模型配置。"""
+    if scope not in {"project", "all"} or offset < 0:
+        raise ValueError("查询范围为 project 或 all，偏移量不能为负")
+    query = AgentSessionRepository.accessible_sessions(caller.uid)
+    if scope == "project":
+        query = query.where(AgentSession.project_id == caller.project_id).order_by(AgentSession.id)
+    else:
+        query = query.order_by(AgentSession.updated_at.desc(), AgentSession.id.desc()).offset(offset).limit(10)
+    members = (await db.execute(query)).scalars().all()
+    views = await AgentTurnRepository(db).list_current_views(session_ids=[item.id for item in members], uid=caller.uid)
+    result = []
+    for member in members:
+        view = views.get(member.id)
+        turn = view[0] if view else None
+        result.append({
+            **identity(member), "title": member.title,
+            "turn_id": turn.id if turn else None,
+            "status": turn.status if turn else "idle",
+            "waiting_for": (turn.waitpoint or {}).get("kind") if turn else None,
+        })
+    return result
+
+
+async def session_tree(db: AsyncSession, root: AgentSession, *, stopped: bool = False) -> list[dict]:
+    """整树查询按真实关系加载成员和待办，不按名称前缀判断归属。"""
+    members = await AgentSessionRepository(db).list_tree_for_user(root_agent_session_id=root.id, uid=root.uid)
+    threads = {member.id: member.thread_id for member in members}
+    edges = await db.execute(select(
+        AgentSessionRelation.child_agent_session_id, AgentSessionRelation.parent_agent_session_id,
+    ).where(
+        AgentSessionRelation.uid == root.uid, AgentSessionRelation.deleted_at.is_(None),
+        AgentSessionRelation.child_agent_session_id.in_(threads), AgentSessionRelation.parent_agent_session_id.in_(threads),
+    ))
+    parents = {child: threads[parent] for child, parent in edges}
+    pending = set((await db.execute(select(AgentRunRequest.thread_id).where(
+        AgentRunRequest.uid == root.uid, AgentRunRequest.status == "queued",
+        AgentRunRequest.thread_id.in_(list(threads.values())),
+    ).distinct())).scalars())
     views = await AgentTurnRepository(db).list_current_views(session_ids=[member.id for member in members], uid=root.uid)
     result = []
     for member in members:
@@ -82,7 +130,7 @@ async def session_tree(db: AsyncSession, root: AgentSession, *, direct: bool = F
         run = view[1] if view else None
         point = (turn.waitpoint or {}) if turn else {}
         interaction = None
-        if (not direct and turn and turn.status == "waiting" and point.get("kind") == "human" and point.get("id")
+        if (turn and turn.status == "waiting" and point.get("kind") == "human" and point.get("id")
                 and run and run.id == point.get("run_id") and run.agent_status == "interrupted"):
             interaction = {
                 **build_agent_interrupt_message(
@@ -97,6 +145,11 @@ async def session_tree(db: AsyncSession, root: AgentSession, *, direct: bool = F
             "run_id": turn.current_run_id if turn else None,
             "status": turn.status if turn else "idle",
             "waiting_for": point.get("kind"),
-            **({} if direct else {"pending_interaction": interaction}),
+            "pending_interaction": interaction,
+            "parent_thread_id": parents.get(member.id),
+            "title": member.title,
+            "agent_id": member.agent_id,
+            "has_pending_input": member.thread_id in pending,
+            "queue_paused": stopped and member.thread_id in pending,
         })
     return sorted(result, key=lambda item: item["path"])

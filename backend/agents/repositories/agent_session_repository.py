@@ -111,6 +111,32 @@ class AgentSessionRepository:
             for row in result.all()
         ]
 
+    @staticmethod
+    def accessible_sessions(uid: str):
+        """可见根会话和通过有效父子关系可达的成员。持久路径不能替代授权。"""
+        edge = aliased(AgentSessionRelation)
+        tree = select(
+            AgentSession.id, AgentSession.thread_id.label("root_id"),
+        ).where(
+            AgentSession.uid == uid, AgentSession.deleted_at.is_(None),
+            or_(AgentSession.tree_root_thread_id.is_(None), AgentSession.tree_root_thread_id == AgentSession.thread_id),
+            ~exists(select(edge.id).where(
+                edge.child_agent_session_id == AgentSession.id, edge.deleted_at.is_(None),
+            )),
+        ).cte("accessible_sessions", recursive=True)
+        child = aliased(AgentSession)
+        tree = tree.union(
+            select(child.id, tree.c.root_id)
+            .select_from(tree)
+            .join(edge, edge.parent_agent_session_id == tree.c.id)
+            .join(child, child.id == edge.child_agent_session_id)
+            .where(
+                edge.uid == uid, edge.deleted_at.is_(None), child.uid == uid, child.deleted_at.is_(None),
+                child.tree_root_thread_id == tree.c.root_id,
+            )
+        )
+        return select(AgentSession).join(tree, tree.c.id == AgentSession.id)
+
     async def get_top_level_for_user(
         self,
         *,

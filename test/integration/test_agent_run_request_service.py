@@ -14,7 +14,6 @@ from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepos
 from backend.agents.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.agents.services import request_service as agent_run_request_service
 from backend.agents.services import scheduler
-from backend.database.base import Base
 from backend.database.models import (
     Agent,
     AgentInputReceipt,
@@ -32,10 +31,14 @@ from backend.database.models import (
 )
 from backend.exception import AgentRunConflictError
 from backend.service import attachment_service
+from test.support.schema import create_test_tables
 
 
 def _sqlite_async_adapter(db: Session):
     class AsyncSessionAdapter:
+        def get_bind(self):
+            return db.get_bind()
+
         def add(self, value):
             db.add(value)
 
@@ -74,26 +77,9 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.engine.dispose)
         with self.engine.begin() as connection:
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-            Base.metadata.create_all(
-                connection,
-                tables=[
-                    model.__table__
-                    for model in (
-                        User,
-                        Agent,
-                        Project,
-                        AgentSession,
-                        AgentTurn,
-                        Message,
-                        Attachment,
-                        MessageAttachment,
-                        ToolCall,
-                        AgentInputReceipt,
-                        AgentRun,
-                        AgentRunExecution,
-                        AgentRunRequest,
-                    )
-                ],
+            create_test_tables(
+                connection, User, Agent, Project, AgentSession, AgentTurn, Message, Attachment,
+                MessageAttachment, ToolCall, AgentInputReceipt, AgentRun, AgentRunExecution, AgentRunRequest,
             )
         self.db = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.db.close)

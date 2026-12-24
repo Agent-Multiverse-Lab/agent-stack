@@ -18,7 +18,9 @@ router = APIRouter(prefix="/sessions/{session_id}")
 @router.post("/events", status_code=202)
 async def submit_event(session_id: str, payload: SessionEventCreate, idempotency_key: CommandKey, context: Context):
     event = payload.events[0]
-    if not config.enable_run_queue and event.type not in {"agent.session.input.cancel", "agent.session.input.cancel_input"}:
+    if not config.enable_run_queue and event.type not in {
+        "agent.session.input.cancel", "agent.session.input.cancel_input", "agent.session.tree.stop",
+    }:
         raise HTTPException(503, "请开启 ARQ 队列模式")
     try:
         result = await context.submit(session_id, event, idempotency_key)

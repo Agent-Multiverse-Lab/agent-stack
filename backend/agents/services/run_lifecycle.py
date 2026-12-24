@@ -27,7 +27,6 @@ class TurnSettlement:
     status: str
     turn_id: str | None
     next_run_id: str | None
-    signal_run_ids: tuple[str, ...]
 
 
 class RunLifecycle:
@@ -120,7 +119,7 @@ class RunLifecycle:
                 next_run_id = str(successor.id)
                 run.run_metadata = {**(run.run_metadata or {}), "next_run_id": next_run_id}
             receipt = TurnSettlement(
-                run_id, status, run.turn_id, next_run_id, tuple(terminal.cascaded_signal_run_ids),
+                run_id, status, run.turn_id, next_run_id,
             )
             await self.db.commit()
             return receipt

@@ -33,3 +33,16 @@ def test_cooperation_session_backfill_and_downgrade():
         }
         assert sql("SELECT count(*) FROM agent_session").scalar() == 6
     engine.dispose()
+
+
+def test_cooperation_stop_defaults_to_running_for_existing_trees():
+    migration = import_module("migrate.versions.0050_cooperation_runtime")
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        conn.exec_driver_sql("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql("INSERT INTO agent_session VALUES (1)")
+        migration.upgrade()
+        assert conn.exec_driver_sql("SELECT cooperation_stopped FROM agent_session").scalar() == 0
+        migration.downgrade()
+        assert [column["name"] for column in inspect(conn).get_columns("agent_session")] == ["id"]
+    engine.dispose()
