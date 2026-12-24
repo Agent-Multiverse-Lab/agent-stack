@@ -496,16 +496,38 @@ class AgentSchedule(Base):
     __tablename__ = "agent_schedule"
     __table_args__ = (Index("ix_agent_schedule_due", "enabled", "next_fire_at"),)
 
-    schedule_id = Column(String(32), primary_key=True)
-    uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
-    thread_id = Column(String(64), nullable=False)
-    agent_id = Column(String(128), nullable=False)
-    query = Column(Text, nullable=False)
-    model_spec = Column(String(512))
-    next_fire_at = Column(DateTime(timezone=True))
-    interval_minutes = Column(Integer)
-    enabled = Column(Boolean, nullable=False, default=True)
-    last_fire_at = Column(DateTime(timezone=True))
-    last_request_id = Column(String(128))
-    last_error = Column(Text)
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    schedule_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    uid: Mapped[str] = mapped_column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
+    thread_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    model_spec: Mapped[str | None] = mapped_column(String(512))
+    next_fire_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    interval_minutes: Mapped[int | None] = mapped_column(Integer)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_fire_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_request_id: Mapped[str | None] = mapped_column(String(128))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AgentScheduleOccurrence(Base):
+    """每次到期的派发意图。实际执行状态由对应请求和轮次提供。"""
+
+    __tablename__ = "agent_schedule_occurrence"
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "scheduled_for", name="uq_agent_schedule_occurrence_due"),
+        CheckConstraint(
+            "status IN ('dispatching', 'submitted', 'skipped', 'cancelled', 'failed')",
+            name="ck_agent_schedule_occurrence_status",
+        ),
+        Index("ix_agent_schedule_recovery", "status", "updated_at", "occurrence_id"),
+    )
+
+    occurrence_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    schedule_id: Mapped[str] = mapped_column(String(32), ForeignKey("agent_schedule.schedule_id", ondelete="CASCADE"), nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())

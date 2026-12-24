@@ -447,7 +447,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
         phases = [
             "reconcile_expired_run_leases", "reconcile_pending_runtime_cleanups", "reconcile_stopped_trees",
             "reconcile_checkpoints", "recover_cooperation_waits", "recover_unclaimed_pending_runs",
-            "recover_ready_queued_requests",
+            "recover_ready_queued_requests", "recover_scheduled_dispatches", "claim_and_dispatch_due_jobs",
         ]
         self.enterContext(patch.object(worker_lifespan.config, "enable_run_queue", True))
         tracker = Mock()

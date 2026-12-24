@@ -6,6 +6,7 @@ from backend.agents.repositories import AgentRepository
 from backend.agents.services.cancellation_cleanup import reconcile_checkpoints
 from backend.agents.services.cooperation_runtime import reconcile_stopped_trees
 from backend.agents.services.runtime_cleanup import reconcile_pending_runtime_cleanups
+from backend.agents.services.schedule_service import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
 from backend.agents.services.scheduler import (
     recover_ready_queued_requests,
 )
@@ -76,6 +77,11 @@ async def reconcile_once(redis) -> bool:
         ("pending_runs", recover_unclaimed_pending_runs),
         ("queued_requests", recover_ready_queued_requests),
     ]
+    if config.enable_run_queue:
+        phases.extend([
+            ("scheduled_dispatches", recover_scheduled_dispatches),
+            ("due_jobs", claim_and_dispatch_due_jobs),
+        ])
 
     healthy = True
     for name, operation in phases:

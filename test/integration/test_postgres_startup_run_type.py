@@ -139,6 +139,13 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
 
+    async def test_existing_turns_require_recovery_migrations_before_bootstrap(self):
+        self.db.execute("CREATE TABLE agent_run (id TEXT PRIMARY KEY)")
+        self.db.execute("CREATE TABLE agent_turn (id TEXT PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "0051 和 0052"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)

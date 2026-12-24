@@ -39,6 +39,20 @@ class ScheduleUpdate(BaseModel):
     enabled: bool
 
 
+class ScheduleOccurrenceView(BaseModel):
+    occurrence_id: str
+    scheduled_for: datetime
+    status: Literal["dispatching", "submitted", "skipped", "cancelled", "failed"]
+    error: str | None
+    request_id: str | None
+    request_status: str | None
+    turn_id: str | None
+    turn_status: str | None
+    run_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class ScheduleView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     schedule_id: str
