@@ -1,7 +1,7 @@
 import unittest
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -54,11 +54,11 @@ class MentionResourcesTest(unittest.TestCase):
         agent.return_value = SimpleNamespace(agent_config={})
         self.assertEqual(self.client.get(path).json(), ["notes", "search"])
         session = SimpleNamespace(agent_id="chat", config_snapshot={"mcps": ["search"]})
-        with patch.object(mentions.AgentSessionRepository, "get_top_level_for_user", new_callable=AsyncMock) as get_session:
+        with patch.object(mentions, "require_thread", new_callable=AsyncMock) as get_session:
             get_session.return_value = session
             self.assertEqual(self.client.get(path + "&thread_id=current").json(), ["search"])
-            get_session.assert_awaited_once_with(uid="owner", thread_id="current")
+            get_session.assert_awaited_once_with(ANY, "owner", "current")
             session.agent_id = "other"
             self.assertEqual(self.client.get(path + "&thread_id=current").status_code, 404)
-            get_session.return_value = None
+            get_session.side_effect = LookupError("会话不可用")
             self.assertEqual(self.client.get(path + "&thread_id=foreign").status_code, 404)

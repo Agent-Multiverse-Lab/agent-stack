@@ -146,6 +146,17 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
 
+    async def test_existing_sessions_require_queue_pause_migration(self):
+        self.db.execute("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        self.db.execute("CREATE TABLE pg_attribute (attrelid TEXT, attname TEXT, attisdropped INTEGER)")
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "0053_cooperation_queue_pause"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+        self.db.execute("INSERT INTO pg_attribute VALUES ('agent_session', 'queue_paused', 0)")
+        await self.manager.ensure_tables_exist()
+        self.create_all.assert_called_once()
+
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)

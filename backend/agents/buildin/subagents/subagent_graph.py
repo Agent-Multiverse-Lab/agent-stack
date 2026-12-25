@@ -53,7 +53,7 @@ class SubAgentGraph(BaseAgent):
     builtin_tools = (knowledge_search, *COLLABORATION_TOOLS, web_search)
 
     async def get_agent(self, context: SubAgentContext):
-        """消费子 Run 自己的 Context，父 Run 只通过身份字段关联。"""
+        """使用当前会话的执行配置，专项 Agent 也可独立发起协作。"""
         tools, mcp_tool_names = await _create_tools(context)
         chat_model = await load_chat_model(
             provider_id=context.provider_id,

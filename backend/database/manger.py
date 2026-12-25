@@ -187,6 +187,12 @@ class PostgreManger:
                 "AND to_regclass('agent_turn') IS NOT NULL AND to_regclass('agent_schedule_occurrence') IS NULL"
             )):
                 raise RuntimeError("缺少执行恢复结构，请先执行 alembic upgrade head 完成 0051 和 0052 迁移")
+            if await connection.scalar(text("SELECT to_regclass('agent_session') IS NOT NULL")):
+                if not await connection.scalar(text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('agent_session') "
+                    "AND attname = 'queue_paused' AND NOT attisdropped)"
+                )):
+                    raise RuntimeError("缺少协作队列暂停字段，请先执行 alembic upgrade head 完成 0053_cooperation_queue_pause 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,

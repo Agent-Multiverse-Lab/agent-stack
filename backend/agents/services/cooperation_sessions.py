@@ -7,9 +7,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository, AgentTurnRepository
+from backend.agents.repositories.cooperation_runtime import pending_queues
 from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.configs import config
-from backend.database.models import Agent, AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation
+from backend.database.models import Agent, AgentRun, AgentSession, AgentSessionRelation
 from backend.database.repositories import ProjectRepository
 
 
@@ -109,7 +110,8 @@ async def session_directory(db: AsyncSession, caller: AgentSession, scope: str, 
 
 async def session_tree(db: AsyncSession, root: AgentSession, *, stopped: bool = False) -> list[dict]:
     """整树查询按真实关系加载成员和待办，不按名称前缀判断归属。"""
-    members = await AgentSessionRepository(db).list_tree_for_user(root_agent_session_id=root.id, uid=root.uid)
+    tree = AgentSessionRepository.accessible_sessions(root.uid, root_thread_id=root.thread_id)
+    members = (await db.execute(tree.order_by(AgentSession.id))).scalars().all()
     threads = {member.id: member.thread_id for member in members}
     edges = await db.execute(select(
         AgentSessionRelation.child_agent_session_id, AgentSessionRelation.parent_agent_session_id,
@@ -118,10 +120,7 @@ async def session_tree(db: AsyncSession, root: AgentSession, *, stopped: bool = 
         AgentSessionRelation.child_agent_session_id.in_(threads), AgentSessionRelation.parent_agent_session_id.in_(threads),
     ))
     parents = {child: threads[parent] for child, parent in edges}
-    pending = set((await db.execute(select(AgentRunRequest.thread_id).where(
-        AgentRunRequest.uid == root.uid, AgentRunRequest.status == "queued",
-        AgentRunRequest.thread_id.in_(list(threads.values())),
-    ).distinct())).scalars())
+    pending = await pending_queues(db, root.uid, members)
     views = await AgentTurnRepository(db).list_current_views(session_ids=[member.id for member in members], uid=root.uid)
     result = []
     for member in members:
@@ -150,6 +149,6 @@ async def session_tree(db: AsyncSession, root: AgentSession, *, stopped: bool = 
             "title": member.title,
             "agent_id": member.agent_id,
             "has_pending_input": member.thread_id in pending,
-            "queue_paused": stopped and member.thread_id in pending,
+            "queue_paused": (stopped or member.queue_paused) and member.thread_id in pending,
         })
     return sorted(result, key=lambda item: item["path"])

@@ -9,12 +9,14 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.repositories.cooperation_runtime import lock_input_queue
 from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
 from backend.agents.schemas import (
     AgentRunRequestViewResponse,
     QueuedAgentRunResponse,
     ThreadQueueSnapshotResponse,
 )
+from backend.agents.services.cooperation_runtime import resume_user_queue
 from backend.agents.services.queue_control import get_thread_queue_state, is_steerable_run
 from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
 from backend.agents.session_urls import input_events_url, run_events_url
@@ -125,6 +127,7 @@ async def get_thread_queue_snapshot(
         uid=uid,
         thread_id=thread_id,
         head=items[0] if items else None,
+        queue_paused=agent_session.queue_paused,
         head_loaded=True,
     )
     return ThreadQueueSnapshotResponse(requests=requests, queue=queue)
@@ -142,16 +145,7 @@ async def continue_thread_queue(
     run: AgentRun | None = None
     last_poison_error: str | None = None
     try:
-        agent_session = await AgentSessionRepository(
-            db
-        ).get_agent_session_by_thread_id_for_user(
-            thread_id=thread_id,
-            user_id=uid,
-            for_update=True,
-        )
-        if agent_session is None:
-            raise LookupError("当前会话不存在或已删除")
-
+        agent_session, tree = await lock_input_queue(db, uid, thread_id)
         receipt, replay = await AgentInputReceiptRepository(db).accept_locked(
             uid, thread_id, idempotency_key, "queue.continue", {},
         )
@@ -173,6 +167,7 @@ async def continue_thread_queue(
             thread_id=thread_id,
             head=head,
             head_loaded=True,
+            queue_paused=agent_session.queue_paused,
         )
         if state.status == "running":
             raise AgentRunConflictError("当前会话有正在执行的任务")
@@ -181,6 +176,7 @@ async def continue_thread_queue(
         if state.status != "paused":
             raise AgentRunConflictError("当前队列不需要人工继续")
 
+        await resume_user_queue(db, agent_session, tree)
         run, last_poison_error = await dispatch_head_in_transaction(
             db=db,
             agent_session=agent_session,
@@ -295,6 +291,8 @@ async def cancel_queued_request(
         if cancelled is None:
             await _raise_dispatched_conflict(run_repo, request)
 
+        if agent_session.queue_paused and await queue_repo.peek_queue_head_for_thread(agent_session.thread_id) is None:
+            agent_session.queue_paused = False
         # 若取消的是阻塞 paused 队列的旧队头，且新队头满足 ready，则顺势派发。
         promoted_run, _ = await dispatch_head_in_transaction(
             db=db,

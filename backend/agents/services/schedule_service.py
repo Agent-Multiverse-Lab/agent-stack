@@ -159,6 +159,7 @@ async def _dispatch(db: AsyncSession, occurrence_id: str, *, before: datetime | 
             db=db,
             current_user=user,
             request_input=SubmitAgentRunRequestInput(
+                origin="schedule",
                 thread_id=schedule.thread_id,
                 agent_id=schedule.agent_id,
                 query=schedule.query,

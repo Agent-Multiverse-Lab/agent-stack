@@ -3,7 +3,7 @@
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -172,6 +172,26 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
         return edge
 
+    async def test_session_resources_follow_active_ownership_at_any_depth(self):
+        url = "/v1/agents/sessions/thread"
+        paths = ("/runs/last", "/items", "/turns", "/turns/b", "/turns/b/items", "/cooperation", "/queue")
+        for path in paths:
+            response = await self.client.get(url + path)
+            self.assertEqual(200, response.status_code, path)
+
+        edge = self.make_member()
+        for path in paths:
+            response = await self.client.get(url + path)
+            self.assertEqual(200, response.status_code, path)
+        tree = (await self.client.get(url + "/cooperation")).json()
+        self.assertEqual(tree["root_thread_id"], "other")
+        self.assertEqual(tree, (await self.client.get("/v1/agents/sessions/other/cooperation")).json())
+        edge.deleted_at = self.start
+        self.db.commit()
+        for path in paths:
+            response = await self.client.get(url + path, params={"scope": "tree"})
+            self.assertEqual(404, response.status_code, path)
+
     async def test_member_history_and_input_require_an_active_owned_branch(self):
         edge = self.make_member()
         url = "/v1/agents/sessions/thread"
@@ -180,7 +200,8 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(row["content"] == "last" for row in detail.json()["messages"]))
         self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign")).status_code)
         tree = (await self.client.get("/v1/agents/sessions/other/cooperation")).json()
-        child = next(row for row in tree["members"] if row["thread_id"] == "thread")
+        self.assertCountEqual([row["thread_id"] for row in tree["sessions"]], ["other", "thread"])
+        child = next(row for row in tree["sessions"] if row["thread_id"] == "thread")
         self.assertEqual((child["parent_thread_id"], child["agent_id"]), ("other", "leader"))
         self.assertFalse(tree["stopped"])
         self.assertFalse(child["has_pending_input"])
@@ -197,6 +218,42 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
         self.assertEqual(404, (await self.client.get(url)).status_code)
         self.assertEqual(404, (await self.command("message", key="detached", **payload)).status_code)
+
+    async def test_member_stream_checks_access_and_run_before_reading_from_cursor(self):
+        edge = self.make_member()
+        url = "/v1/agents/sessions/thread/events"
+        stream = url + "?run_id=last"
+
+        async def frames(*args, **kwargs):
+            yield 'id: 4-1\ndata: {"type":"end","run_id":"last"}\n\n'
+
+        self.enterContext(patch.object(AsyncSessionAdapter, "close", AsyncMock(), create=True))
+        source = self.enterContext(patch(
+            "backend.api.router.public_v1.agents.events.run_service.stream_agent_run_events", side_effect=frames,
+        ))
+        response = await self.client.get(stream, headers={"Last-Event-ID": "last:4-0"})
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertIn("id: 4-1", response.text)
+        source.assert_called_once_with(run_id="last", current_uid="u", thread_id="thread", after_id="4-0")
+        self.assertEqual(400, (await self.client.get(stream, headers={"Last-Event-ID": "first:4-0"})).status_code)
+        package = "backend.api.router.public_v1.agents"
+        with patch(f"{package}.events.session_events", side_effect=frames) as session_source:
+            response = await self.client.get(url, headers={"Last-Event-ID": "last:4-0"})
+            self.assertEqual(200, response.status_code, response.text)
+            session_source.assert_called_once_with("u", "thread", "last", "4-0")
+        with (
+            patch(f"{package}.controllers.queue.get_request_view", return_value=SimpleNamespace(thread_id="thread")),
+            patch(f"{package}.events.request_queue_service.stream_request_events", side_effect=frames) as inputs,
+        ):
+            self.assertEqual(200, (await self.client.get(url + "?input_id=q")).status_code)
+            self.assertEqual(404, (await self.client.get(url.replace("thread", "other") + "?input_id=q")).status_code)
+            inputs.assert_called_once_with(request_id="q", current_uid="u")
+        for path in (url + "?input_id=unknown", stream.replace("thread", "other"), stream.replace("thread", "foreign")):
+            self.assertEqual(404, (await self.client.get(path)).status_code, path)
+        edge.deleted_at = self.start
+        self.db.commit()
+        self.assertEqual(404, (await self.client.get(stream)).status_code)
+        source.assert_called_once()
 
     async def test_steering_an_active_member_uses_its_bound_model(self):
         self.make_member()
@@ -219,21 +276,21 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         pending = self.db.query(AgentRunRequest).one()
         self.assertEqual((pending.thread_id, pending.dispatch_policy, pending.status), ("thread", "steer", "queued"))
 
-    async def test_member_cancel_requires_the_matching_root(self):
+    async def test_cancel_checks_root_only_when_provided(self):
         self.make_member()
         self.wait_for_answer()
         self.db.get(AgentRun, "last").run_type = "subagent"
         self.db.commit()
         payload = {"turn_id": "b", "expected_run_id": "last"}
-        for extra in ({}, {"root_thread_id": "foreign"}, {"root_thread_id": "thread"}):
+        for extra in ({"root_thread_id": "foreign"}, {"root_thread_id": "thread"}):
             self.assertEqual(404, (await self.command("cancel", **payload, **extra)).status_code)
-        result = await self.command("cancel", root_thread_id="other", **payload)
+        result = await self.command("cancel", **payload)
         self.assertEqual(202, result.status_code, result.text)
         self.assertEqual("cancel_requested", self.second.status)
         self.assertEqual("cancel_requested", result.json()["status"])
 
     async def test_stop_continue_commands_are_scoped_and_replay_safe(self):
-        self.make_member()
+        edge = self.make_member()
 
         async def control(session, op, key):
             return await self.client.post(
@@ -242,20 +299,23 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
                 headers={"Idempotency-Key": key},
             )
 
-        for target in ("thread", "foreign"):
-            self.assertEqual(404, (await control(target, "stop", "stop")).status_code)
-        stopped = await control("other", "stop", "stop")
+        self.assertEqual(404, (await control("foreign", "stop", "stop")).status_code)
+        stopped = await control("thread", "stop", "stop")
         self.assertEqual(202, stopped.status_code, stopped.text)
         self.assertTrue(stopped.json()["stopped"])
         self.assertTrue((await self.client.get("/v1/agents/sessions/other/cooperation")).json()["stopped"])
-        self.assertEqual(409, (await control("other", "continue", "stop")).status_code)
+        self.assertEqual(409, (await control("thread", "continue", "stop")).status_code)
         resumed = await control("other", "continue", "restart")
         self.assertEqual(202, resumed.status_code, resumed.text)
         self.assertFalse(resumed.json()["stopped"])
-        self.assertEqual(stopped.json(), (await control("other", "stop", "stop")).json())
+        self.assertEqual(stopped.json(), (await control("thread", "stop", "stop")).json())
         self.assertFalse((await self.client.get("/v1/agents/sessions/other/cooperation")).json()["stopped"])
 
-    async def test_child_question_requires_its_own_root_and_live_waitpoint(self):
+        edge.deleted_at = self.start
+        self.db.commit()
+        self.assertEqual(404, (await control("thread", "stop", "detached")).status_code)
+
+    async def test_answer_requires_an_accessible_session_and_live_waitpoint(self):
         self.wait_for_answer()
         self.db.get(AgentRun, "last").run_type = "subagent"
         self.db.get(AgentSession, 1).cooperation_path = "/root/search"
@@ -267,11 +327,10 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
         url = "/v1/agents/sessions/other/cooperation"
-        for thread in ("thread", "foreign"):
-            self.assertEqual(404, (await self.client.get(f"/v1/agents/sessions/{thread}/cooperation")).status_code)
+        self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign/cooperation")).status_code)
         response = await self.client.get(url)
         self.assertEqual(200, response.status_code, response.text)
-        child = response.json()["members"][1]
+        child = response.json()["sessions"][1]
         self.assertEqual((child["thread_id"], child["turn_id"], child["run_id"]), ("thread", "b", "last"))
         self.assertNotIn("model_spec", response.text)
         question = child["pending_interaction"]
@@ -280,13 +339,12 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
             "expected_run_id": child["run_id"], "waitpoint_id": question["waitpoint_id"],
             "turn_id": child["turn_id"], "key": "answer-child", "response": {"type": "answer", "answers": {"q": "yes"}},
         }
-        for extra in ({}, {"root_thread_id": "foreign"}, {"root_thread_id": "unrelated"}):
+        for extra in ({"root_thread_id": "foreign"}, {"root_thread_id": "unrelated"}):
             self.assertEqual(404, (await self.command("resume", **payload, **extra)).status_code)
-        payload["root_thread_id"] = "other"
         result = await self.command("resume", **payload)
         self.assertEqual(202, result.status_code, result.text)
         self.assertEqual(result.json()["turn_id"], "b")
-        self.assertIsNone((await self.client.get(url)).json()["members"][1]["pending_interaction"])
+        self.assertIsNone((await self.client.get(url)).json()["sessions"][1]["pending_interaction"])
         self.assertEqual(result.json()["run_id"], (await self.command("resume", **payload)).json()["run_id"])
         edge.deleted_at = self.start
         self.db.commit()
@@ -334,6 +392,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
         payload = {"session": "other", "expected_run_id": parent.id, "response": {"type": "answer", "answers": {"q": "yes"}}}
+        self.assertEqual(404, (await self.command("resume", root_thread_id="foreign", **payload)).status_code)
         first = await self.command("resume", **payload)
         self.assertEqual(202, first.status_code, first.text)
         self.assertTrue(parent.turn_id)

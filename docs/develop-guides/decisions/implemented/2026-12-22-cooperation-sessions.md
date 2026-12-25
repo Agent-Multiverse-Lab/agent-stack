@@ -14,7 +14,7 @@ Owner：Agent 服务、Worker 与聊天页
 - `create_session` 默认继承当前角色的配置和模型。指定角色时使用目标角色配置。独立根会话需要可公开运行的角色，保留项目归属，使用独立的会话树。会话访问范围与整树控制见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。
 - [委派服务](../../../../backend/agents/services/collaboration_service.py)使用调用方轮次与工具调用标识去重。首条任务与追加输入共用队列。用 `submit_input` 按线程标识、直属名称或本树完整路径追加任务，排队期间用 `input_id` 追踪。派发后才分配 Turn。相同调用标识携带不同意图会被拒绝。
 - `wait_inputs` 默认等待 300 秒，允许 1 至 86400 秒。挂起时保存中断标识、输入或轮次、截止时间并释放租约。[恢复服务](../../../../backend/agents/services/cooperation_recovery.py)在会话、Run、Turn 行锁内复查等待点并创建同轮后继。超时只返回进度。并行等待只回答就绪或到期的组。定期扫描覆盖丢失的通知和未认领的后继。
-- 用户通过 `GET /api/v1/agents/sessions/{root}/cooperation` 获取整棵有效会话树与待回答问题。[聊天页](../../../../frontend/src/pages/chat/components/ChildQuestions.tsx)按子会话的当前 Turn、Run 和等待点提交回答，保留主会话的事件订阅。重复回答共用请求标识，过期回答不会写入新执行。
+- 用户通过 `GET /api/v1/agents/sessions/{session_id}/cooperation` 获取整棵有效会话树与待回答问题。[聊天页](../../../../frontend/src/pages/chat/components/CooperationQuestions.tsx)按目标会话的当前 Turn、Run 和等待点提交回答，保留当前聊天的事件订阅。重复回答共用请求标识，过期回答不会写入新执行。
 
 ## 替代方案
 
@@ -28,4 +28,4 @@ Owner：Agent 服务、Worker 与聊天页
 
 - [会话与模型测试](../../../../test/integration/test_collaboration_model_binding.py)覆盖项目继承、排队、重放、超时和取消。[迁移测试](../../../../test/integration/test_cooperation_session_migration.py)检查嵌套分支和回退。
 - [真实队列测试](../../../../test/integration/services/test_agent_collaboration.py)在隔离的 PostgreSQL 和 Redis 上检查行锁、并发唤醒、工具检查点和单槽 Worker。
-- [轮次 HTTP 测试](../../../../test/integration/test_turn_resources.py)验证会话授权和过期等待点。[聊天页测试](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)检查子问题提交期间的父会话订阅。
+- [轮次 HTTP 测试](../../../../test/integration/test_turn_resources.py)验证会话授权和过期等待点。[聊天页测试](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)检查回答其他会话提问期间的当前会话订阅。

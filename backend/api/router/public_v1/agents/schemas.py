@@ -186,7 +186,7 @@ class CooperationQuestion(InteractionRequired):
     waitpoint_id: str
 
 
-class CooperationMember(BaseModel):
+class CooperationSession(BaseModel):
     thread_id: str
     root_thread_id: str
     parent_thread_id: str | None
@@ -206,7 +206,8 @@ class CooperationMember(BaseModel):
 
 
 class CooperationTree(BaseModel):
-    members: list[CooperationMember]
+    root_thread_id: str
+    sessions: list[CooperationSession]
     stopped: bool
 
 

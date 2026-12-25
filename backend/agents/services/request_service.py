@@ -8,9 +8,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentMessageRepository, AgentRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
-from backend.agents.repositories.cooperation_runtime import require_tree_running
+from backend.agents.repositories.cooperation_runtime import lock_input_queue, require_tree_running
 from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
 from backend.agents.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
+from backend.agents.services.cooperation_runtime import resume_user_queue
 from backend.agents.services.input_message_service import build_agent_input_msg
 from backend.agents.services.queue_control import is_steerable_run
 from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
@@ -34,6 +35,7 @@ class SubmitAgentRunRequestInput:
 
     agent_id: str
     thread_id: str
+    origin: Literal["user", "schedule"] = "user"
     idempotency_key: str | None = None
     query: str | None = None
     request_metadata: dict[str, Any] = field(default_factory=dict)
@@ -192,11 +194,8 @@ async def submit_agent_run_request(
     result: AgentRun | QueuedAgentRunResponse | RejectedAgentRunResponse
 
     try:
-        agent_session = await agent_session_repo.get_agent_session_by_thread_id_for_user(
-            thread_id=thread_id, user_id=uid, for_update=True,
-        )
-        if agent_session is None:
-            raise LookupError("当前会话不存在或已删除")
+        user_input = request_input.origin == "user"
+        agent_session, tree = await lock_input_queue(db, uid, thread_id, user_input=user_input)
         if agent_session.agent_id != agent_id:
             raise ValueError("当前会话未绑定所选智能体")
 
@@ -258,7 +257,8 @@ async def submit_agent_run_request(
             if status == "failed":
                 raise AgentRunConflictError(agent_run_request.error or "请求派发失败")
 
-        await require_tree_running(db, agent_session)
+        if not user_input:
+            await require_tree_running(db, agent_session)
         if (
             await agent_run_repo.get_pending_interaction_run(
                 uid=uid, thread_id=thread_id
@@ -293,6 +293,9 @@ async def submit_agent_run_request(
         )
 
         created_now = agent_run_request is None
+        resume_queue = False
+        if user_input and created_now and not reject_without_dispatch:
+            resume_queue = await resume_user_queue(db, agent_session, tree)
         if created_now:
             agent_run_request, resolved_model_ref = await create_agent_run_request(
                 db=db,
@@ -330,7 +333,7 @@ async def submit_agent_run_request(
         dispatched_run, _ = await dispatch_head_in_transaction(
             db=db,
             agent_session=agent_session,
-            allow_paused=False,
+            allow_paused=resume_queue,
             expected_request_id=request_id if dispatch_policy == "reject" else None,
             skip_model_check_request_id=request_id if created_now else None,
         )

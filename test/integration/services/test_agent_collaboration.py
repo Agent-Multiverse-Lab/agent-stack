@@ -419,6 +419,8 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_input_wait_recovers_exactly_once_when_three_workers_receive_the_same_notification(self):
         task = await self.spawn()
+        other = await self.service.submit(name="review", tool_call_id="review", description="复核", mode="root")
+        inputs = [task["input_id"], other["input_id"]]
         graph_builder = StateGraph(MessagesState, context_schema=BaseContext)
         graph_builder.add_node("tools", ToolNode(COLLABORATION_TOOLS))
         graph_builder.add_edge(START, "tools")
@@ -426,7 +428,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         graph = graph_builder.compile(checkpointer=InMemorySaver())
         cfg = {"configurable": {"thread_id": "root", "uid": "u"}}
         message = AIMessage(
-            content="", tool_calls=[{"name": "wait_inputs", "id": "w1", "args": {"input_ids": [task["input_id"]]}}],
+            content="", tool_calls=[{"name": "wait_inputs", "id": "w1", "args": {"input_ids": inputs}}],
         )
         await graph.ainvoke({"messages": [message]}, cfg, context=self.ctx)
         chunks = [item async for item in check_agent_interrupt_handler(
@@ -434,16 +436,24 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             chunk_iterator=lambda **kwargs: kwargs, context=self.ctx,
         )]
         groups = chunks[0]["groups"]
-        self.assertEqual(groups[0]["input_ids"], [task["input_id"]])
+        self.assertEqual(groups[0]["input_ids"], inputs)
         await lease.suspend_for_turns("a", "worker-a", groups)
         self.wake.assert_not_awaited()
         async with self.session() as db:
             runs = AgentRunRepository(db)
             await runs.set_running(task["run_id"], worker_id="child")
             await runs.set_agent_terminal(task["run_id"], status="failed", worker_id="child")
+        await lease.recover_cooperation_waits(completed_turn_id=task["turn_id"])
+        self.wake.assert_not_awaited()
+        async with self.session() as db:
+            await AgentRunRepository(db).set_running(other["run_id"], worker_id="review")
+        await self.bind_answer(other["run_id"], worker_id="review")
+        async with self.session() as db:
+            await AgentRunRepository(db).set_agent_terminal(other["run_id"], status="completed", worker_id="review")
+            self.assertEqual(await AgentTurnRepository(db).cooperation_waiters(other["turn_id"]), [self.root_turn])
         await asyncio.gather(
             lease.recover_cooperation_waits(),
-            lease.recover_cooperation_waits(child_turn_id=task["turn_id"]),
+            lease.recover_cooperation_waits(completed_turn_id=other["turn_id"]),
             lease.recover_cooperation_waits(waiting_turn_id=self.root_turn),
         )
         self.wake.assert_awaited_once()
@@ -457,7 +467,9 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await graph.aget_state(cfg)).interrupts)
         info = json.loads(result["messages"][-1].content)
         self.assertFalse(info["wait_timed_out"])
-        self.assertEqual(info["results"][0]["status"], "failed")
+        self.assertEqual([item["input_id"] for item in info["results"]], inputs)
+        self.assertEqual([item["status"] for item in info["results"]], ["failed", "completed"])
+        self.assertEqual(info["results"][1]["result"], "done")
 
     async def test_cancel_suspended_run_closes_its_turn_and_prevents_late_wake(self):
         task = await self.spawn()

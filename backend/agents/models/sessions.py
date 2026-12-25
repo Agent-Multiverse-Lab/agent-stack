@@ -31,6 +31,7 @@ class AgentSession(Base):
     project_id = Column(String(64), ForeignKey("project.project_id", ondelete="SET NULL"), nullable=True, index=True)
     tree_root_thread_id = Column(String(64), nullable=True)
     cooperation_stopped = Column(Boolean, nullable=False, server_default=text("false"), default=False)
+    queue_paused = Column(Boolean, nullable=False, server_default=text("false"), default=False)
     cooperation_name = Column(String(64), nullable=True)
     cooperation_path = Column(String(1024), nullable=True)
     config_snapshot = Column(JSON(none_as_null=True), nullable=True)

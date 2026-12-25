@@ -1,37 +1,11 @@
-"""顶层管理操作和成员对话的读取边界。"""
+"""按用户和有效协作关系访问会话，目录管理操作单独限定顶层。"""
 
 from backend.agents.repositories import AgentSessionRepository
 from backend.database.models import AgentSession
 
 
-async def require_thread(
-    agent_sessions: AgentSessionRepository,
-    uid: str,
-    thread_id: str,
-) -> AgentSession:
-    """读取当前用户未删除的顶层对话。"""
-    agent_session = await agent_sessions.get_top_level_for_user(
-        uid=uid,
-        thread_id=thread_id,
-    )
-    if agent_session is None:
-        raise LookupError("当前会话不存在或已删除")
-    return agent_session
-
-
-async def dialog_run_type(db, session: AgentSession) -> str:
-    """已创建的子会话允许继续使用它的内部角色。公开入口仍需公开角色。"""
-    root = getattr(session, "tree_root_thread_id", None)
-    if not root or root == session.thread_id:
-        return "chat"
-    available = AgentSessionRepository.accessible_sessions(session.uid)
-    if not await db.scalar(available.where(AgentSession.id == session.id)):
-        raise LookupError("协作会话不存在")
-    return "subagent"
-
-
-async def require_dialog(sessions: AgentSessionRepository, uid: str, thread_id: str) -> AgentSession:
-    """历史和普通输入可以访问协作成员，管理入口仍只接受根会话。"""
+async def require_thread(sessions: AgentSessionRepository, uid: str, thread_id: str) -> AgentSession:
+    """普通操作按目标会话授权。子会话须从当前用户的根会话沿有效关系可达。"""
     session = await sessions.get_top_level_for_user(uid=uid, thread_id=thread_id)
     if session is None:
         session = await sessions.session.scalar(
@@ -40,3 +14,28 @@ async def require_dialog(sessions: AgentSessionRepository, uid: str, thread_id: 
     if session is None:
         raise LookupError("当前会话不存在或已删除")
     return session
+
+
+async def require_root_thread(sessions: AgentSessionRepository, uid: str, thread_id: str) -> AgentSession:
+    """目录中的独立会话才允许移动项目、归档整树等操作。"""
+    root = await sessions.get_top_level_for_user(uid=uid, thread_id=thread_id)
+    if root is None:
+        raise LookupError("当前会话不存在或已删除")
+    return root
+
+
+def check_expected_root(session: AgentSession, root_thread_id: str | None) -> None:
+    """旧客户端可附带根标识作为断言。授权始终来自目标会话自身。"""
+    if root_thread_id is not None and root_thread_id != (session.tree_root_thread_id or session.thread_id):
+        raise LookupError("协作会话不存在")
+
+
+async def dialog_run_type(db, session: AgentSession) -> str:
+    """已创建的子会话允许继续使用它的内部角色。公开入口仍需公开角色。"""
+    root = getattr(session, "tree_root_thread_id", None)
+    if not root or root == session.thread_id:
+        return "chat"
+    available = AgentSessionRepository.accessible_sessions(session.uid, root_thread_id=root)
+    if not await db.scalar(available.where(AgentSession.id == session.id)):
+        raise LookupError("协作会话不存在")
+    return "subagent"

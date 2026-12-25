@@ -49,6 +49,29 @@ def test_runtime_cleanup_migration_preserves_existing_runs():
     engine.dispose()
 
 
+def test_queue_pause_backfill_only_applies_to_pending_work_in_stopped_trees():
+    migration = import_module("migrate.versions.0053_cooperation_queue_pause")
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        sql = conn.exec_driver_sql
+        sql("""CREATE TABLE agent_session (
+            uid TEXT, thread_id TEXT PRIMARY KEY, tree_root_thread_id TEXT,
+            cooperation_stopped BOOLEAN, deleted_at TEXT)""")
+        sql("CREATE TABLE agent_run_request (uid TEXT, thread_id TEXT, status TEXT)")
+        sql("""INSERT INTO agent_session VALUES
+            ('u','main',NULL,1,NULL), ('u','left','main',0,NULL), ('u','right','main',0,NULL),
+            ('u','other','other',0,NULL), ('v','foreign','main',0,NULL), ('u','gone','main',0,'deleted')""")
+        sql("""INSERT INTO agent_run_request VALUES
+            ('u','main','queued'), ('u','left','queued'), ('u','right','dispatched'),
+            ('u','other','queued'), ('v','foreign','queued'), ('u','gone','queued')""")
+        migration.upgrade()
+        assert set(sql("SELECT thread_id FROM agent_session WHERE queue_paused").scalars()) == {"main", "left"}
+        migration.downgrade()
+        assert "queue_paused" not in {column["name"] for column in inspect(conn).get_columns("agent_session")}
+        assert sql("SELECT count(*) FROM agent_run_request").scalar() == 6
+    engine.dispose()
+
+
 def test_cooperation_stop_defaults_to_running_for_existing_trees():
     migration = import_module("migrate.versions.0050_cooperation_runtime")
     engine = create_engine("sqlite://")

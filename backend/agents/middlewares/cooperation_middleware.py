@@ -37,7 +37,6 @@ class CooperationMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         identity = request.state.get("cooperation_identity")
         if identity:
-            role = "根会话" if identity["path"] == "/root" else "子会话"
-            prompt = f"当前协作身份（{role}）\n{json.dumps(identity, ensure_ascii=False)}"
+            prompt = f"当前会话及协作路径\n{json.dumps(identity, ensure_ascii=False)}"
             request = request.override(system_message=append_to_system_message(request.system_message, prompt))
         return await handler(request)

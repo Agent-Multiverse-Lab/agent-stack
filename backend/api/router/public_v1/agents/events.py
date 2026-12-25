@@ -41,7 +41,7 @@ async def observe_events(
     session_id: str, context: Context, run_id: str | None = None, input_id: str | None = None,
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ):
-    """不指定过滤器时跟随整个会话。指定输入或运行时仅发送对应事件，直到终态。"""
+    """不指定过滤器时跟随整个会话。指定输入或运行时仅发送对应事件，直到终态。所有可访问会话使用相同的订阅方式。"""
     if run_id and input_id:
         raise HTTPException(400, "只能指定一个事件来源")
     if input_id:

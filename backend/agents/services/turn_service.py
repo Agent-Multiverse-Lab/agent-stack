@@ -7,7 +7,7 @@ from backend.agents.services.public_items import list_session_items, serialize_m
 from backend.agents.services.public_resources import public_run, turn_core
 from backend.agents.services.run_creation import create_resume_run
 from backend.agents.services.runtime_cleanup import has_pending_cleanup
-from backend.agents.services.thread_access import require_thread
+from backend.agents.services.thread_access import check_expected_root, require_thread
 from backend.database.models import AgentRun, AgentSession, AgentTurn, Message
 from backend.exception import AgentRunConflictError
 
@@ -98,19 +98,13 @@ class TurnService:
         root_thread_id: str | None = None,
     ) -> AgentRun:
         """与结算保持相同的会话、执行段、轮次锁序，拒绝过期页面上的操作。"""
-        if root_thread_id is None:
-            session, _ = await self._require_turn(uid, thread_id, turn_id)
-        else:
-            root = await require_thread(self.sessions, uid, root_thread_id)
-            members = await self.sessions.list_tree_for_user(root_agent_session_id=root.id, uid=uid)
-            session = next((item for item in members if item.thread_id == thread_id and item.id != root.id), None)
-            if session is None:
-                raise LookupError("协作会话不存在")
+        session, _ = await self._require_turn(uid, thread_id, turn_id)
         locked = await self.sessions.get_agent_session_by_thread_id_for_user(
             thread_id=thread_id, user_id=uid, for_update=True,
         )
         if locked is None or locked.id != session.id:
             raise LookupError("会话不存在")
+        check_expected_root(locked, root_thread_id)
         run = await self.runs.lock_user_run(run_id=expected_run_id, uid=uid, thread_id=thread_id)
         if run is None or run.agent_session_id != locked.id or run.turn_id != turn_id:
             raise AgentRunConflictError("执行段不属于目标轮次")

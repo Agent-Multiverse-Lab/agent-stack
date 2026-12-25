@@ -240,6 +240,50 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().project_id)
         self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=root["thread_id"]).one().project_id, "project-1")
 
+    async def test_specialist_collects_parallel_results_across_trees_once(self):
+        self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False))
+        self.db.commit()
+        planner = await self.create()
+        runs = AgentRunRepository(self.session)
+        await runs.set_running(planner["run_id"], worker_id="planner")
+        sender = CollaborationService("u", planner["thread_id"], planner["run_id"])
+        local = await sender.submit(name="check", tool_call_id="check", description="核对数据")
+        with self.assertRaisesRegex(ValueError, "不可公开运行"):
+            await sender.submit(name="private", mode="root", tool_call_id="private", description="内部角色")
+        other = await sender.submit(
+            name="sources", mode="root", agent_slug="general", tool_call_id="sources", description="查找来源",
+        )
+        self.assertEqual(local["root_thread_id"], "caller")
+        self.assertEqual(other["root_thread_id"], other["thread_id"])
+        ids = [local["input_id"], other["input_id"]]
+        await runs.suspend_for_turns(planner["run_id"], "planner", [{"id": "collect", "mode": "all", "input_ids": ids}])
+        self.db.commit()
+
+        async def complete(task, text):
+            run = await runs.set_running(task["run_id"], worker_id="worker")
+            output = Message(agent_session_id=run.agent_session_id, agent_run_id=run.id, role="assistant", content=text)
+            self.db.add(output)
+            self.db.flush()
+            await runs.set_output_message(run_id=run.id, worker_id="worker", output_message_id=output.id)
+            await runs.set_agent_terminal(run.id, worker_id="worker", status="completed")
+            self.db.commit()
+
+        turns = AgentTurnRepository(self.session)
+        waiting = planner["turn_id"]
+        self.assertEqual(await turns.cooperation_waiters("turn-a"), [])
+        await complete(local, "数据已核对")
+        self.assertEqual(await turns.cooperation_waiters(local["turn_id"]), [waiting])
+        self.assertIsNone(await recover_wait(self.session, waiting))
+        await complete(other, "来源已确认")
+        self.assertEqual(await turns.cooperation_waiters(other["turn_id"]), [waiting])
+        successor = await recover_wait(self.session, waiting)
+        self.db.commit()
+        self.assertEqual(successor.run_metadata["resume"]["answers"], {"collect": True})
+        self.assertIsNone(await recover_wait(self.session, waiting))
+        await runs.set_running(successor.id, worker_id="resumed")
+        result = await CollaborationService("u", planner["thread_id"], successor.id).inspect_inputs(ids)
+        self.assertEqual([item["result"] for item in result], ["数据已核对", "来源已确认"])
+
     async def wait_for_child(self, *, deadline=None):
         self.parent.agent_status = "pending"
         self.db.commit()

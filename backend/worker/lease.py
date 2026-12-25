@@ -225,13 +225,13 @@ async def suspend_for_turns(run_id: str, worker_id: str, groups: list[dict]) -> 
     await recover_cooperation_waits(waiting_turn_id=turn_id)
 
 
-async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, child_turn_id: str | None = None) -> None:
+async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, completed_turn_id: str | None = None) -> None:
     """就绪通知与定期巡检共用行锁裁决。提交后才投递，失败保留 pending。"""
     if waiting_turn_id:
         candidates = [waiting_turn_id]
     else:
         async with postgres_manager.get_async_session_context() as db:
-            candidates = await AgentTurnRepository(db).cooperation_waiters(child_turn_id)
+            candidates = await AgentTurnRepository(db).cooperation_waiters(completed_turn_id)
     failures = 0
     for turn_id in candidates:
         try:
@@ -243,14 +243,14 @@ async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, child
         except Exception:
             failures += 1
             logger.exception("协作等待恢复失败，交给巡检 turn_id=%s", turn_id)
-    if failures and waiting_turn_id is None and child_turn_id is None:
+    if failures and waiting_turn_id is None and completed_turn_id is None:
         raise RuntimeError(f"协作等待恢复失败 {failures} 条")
 
 
 async def wake_turn_waiters(turn_id: str) -> None:
     # 新等待点创建同轮恢复段，升级前挂起的 pending 记录保留旧唤醒协议。
     try:
-        await recover_cooperation_waits(child_turn_id=turn_id)
+        await recover_cooperation_waits(completed_turn_id=turn_id)
     except Exception:
         logger.exception("协作等待扫描失败，交给巡检 turn_id=%s", turn_id)
     try:

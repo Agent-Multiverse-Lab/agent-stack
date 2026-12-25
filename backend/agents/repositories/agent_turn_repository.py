@@ -221,19 +221,48 @@ class AgentTurnRepository:
         row = result.one_or_none()
         return (row[0], row[1]) if row else None
 
-    async def cooperation_waiters(self, child_turn_id: str | None = None) -> list[str]:
-        """发现已提交的协作等待点。定时扫描也覆盖唤醒消息丢失和超时。"""
+    async def cooperation_waiters(self, completed_turn_id: str | None = None) -> list[str]:
+        """按实际等待目标唤醒发起方。定时扫描覆盖丢失的通知和超时。"""
         query = select(AgentTurn.id).where(
             AgentTurn.status == "waiting", AgentTurn.waitpoint["kind"].as_string() == "cooperation",
             AgentTurn.waitpoint["groups"].is_not(None),
         )
-        if child_turn_id is not None:
-            target = aliased(AgentTurn)
-            parents = select(AgentSessionRelation.parent_agent_session_id).join(
-                target, target.agent_session_id == AgentSessionRelation.child_agent_session_id,
-            ).where(target.id == child_turn_id, AgentSessionRelation.deleted_at.is_(None))
-            query = query.where(AgentTurn.agent_session_id.in_(parents))
-        return list((await self.session.execute(query)).scalars())
+        if completed_turn_id is None:
+            return list((await self.session.execute(query)).scalars())
+
+        target = (await self.session.execute(
+            select(AgentSession.uid, AgentSession.thread_id)
+            .join(AgentTurn, AgentTurn.agent_session_id == AgentSession.id)
+            .where(AgentTurn.id == completed_turn_id)
+        )).one_or_none()
+        if target is None:
+            return []
+        # 同一用户可委派给同级会话或另一棵树。只锁定并复核确实关注本次完成的等待点。
+        waiting = (await self.session.execute(
+            query.add_columns(AgentTurn.waitpoint)
+            .join(AgentSession, AgentSession.id == AgentTurn.agent_session_id)
+            .where(AgentSession.uid == target.uid, AgentSession.deleted_at.is_(None))
+        )).all()
+        if not waiting:
+            return []
+        # Input 可绑定到首个 Run，最终交付则可能来自同一 Turn 的恢复 Run。
+        inputs = set((await self.session.execute(
+            select(AgentRunRequest.request_id)
+            .join(AgentRun, AgentRun.id == AgentRunRequest.dispatched_run_id)
+            .where(
+                AgentRun.turn_id == completed_turn_id, AgentRun.uid == target.uid,
+                AgentRunRequest.uid == target.uid, AgentRunRequest.thread_id == target.thread_id,
+            )
+        )).scalars())
+        return [
+            turn_id for turn_id, point in waiting
+            if any(
+                completed_turn_id in group.get("turn_ids", ())
+                or target.thread_id in group.get("thread_ids", ())
+                or not inputs.isdisjoint(group.get("input_ids", ()))
+                for group in point["groups"]
+            )
+        ]
 
     async def ready_responses(self, groups: list[dict], now: datetime) -> dict[str, bool]:
         """仅回答已就绪或已超时的中断，其他并行等待继续留在图中。"""

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from backend.agents.repositories import AgentSessionRepository, AgentTurnRepository
 from backend.agents.services.run_service import stream_agent_run_events
+from backend.agents.services.thread_access import require_thread
 from backend.database.session import session_context
 
 
@@ -24,8 +25,9 @@ async def session_events(uid: str, thread_id: str, previous: str | None, cursor:
     last_run = None
     while True:
         async with session_context() as db:
-            session = await AgentSessionRepository(db).get_top_level_for_user(uid=uid, thread_id=thread_id)
-            if not session:
+            try:
+                session = await require_thread(AgentSessionRepository(db), uid, thread_id)
+            except LookupError:
                 return
             views = await AgentTurnRepository(db).list_current_views(session_ids=[session.id], uid=uid)
             view = views.get(session.id)

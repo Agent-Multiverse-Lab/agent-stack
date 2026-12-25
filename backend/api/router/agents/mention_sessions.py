@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository, AgentSessionRepository
-from backend.agents.services.thread_access import require_thread
+from backend.agents.services.thread_access import dialog_run_type, require_thread
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response
 from backend.database import get_db
@@ -40,12 +40,16 @@ async def list_mention_mcps(
 ) -> list[str]:
     """已有会话使用与执行服务一致的配置快照，空名单表示所有已启用服务。"""
     snapshot = None
+    run_type = "chat"
     if thread_id is not None:
-        session = await agent_response(require_thread(AgentSessionRepository(db), str(current_user.uid), thread_id))
+        session = await agent_response(
+            require_thread(AgentSessionRepository(db), str(current_user.uid), thread_id)
+        )
         if session.agent_id != agent_id:
             raise HTTPException(404, "会话未绑定此智能体")
         snapshot = session.config_snapshot
-    agent = await AgentRepository(db).get_by_slug_for_run_type(slug=agent_id, run_type="chat")
+        run_type = await agent_response(dialog_run_type(db, session))
+    agent = await AgentRepository(db).get_by_slug_for_run_type(slug=agent_id, run_type=run_type)
     if agent is None:
         raise HTTPException(404, "智能体不存在")
     config = snapshot if isinstance(snapshot, dict) else agent.agent_config or {}

@@ -199,6 +199,7 @@ def make_agent_session(
     """构造测试 AgentSession。"""
     return SimpleNamespace(
         id=agent_session_id,
+        queue_paused=False,
         project_id=None,
         pinned_at=None,
         uid="user-1",
@@ -497,6 +498,15 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
             ],
             result["queued_requests"],
         )
+
+        self.agent_sessions.agent_session.queue_paused = True
+        paused = await thread_service.get_thread_detail(
+            self.db, uid="user-1", thread_id="thread-1", message_limit=10,
+        )
+        self.assertEqual(paused["queue_state"]["status"], "paused")
+        self.assertTrue(paused["queue_state"]["can_continue"])
+        self.assertIsNone(paused["queue_state"]["paused_reason"])
+        self.assertEqual(paused["queued_requests"], result["queued_requests"])
 
     async def test_detail_returns_pending_ask_user_interaction(self) -> None:
         self.agent_sessions.agent_session = make_agent_session(1)

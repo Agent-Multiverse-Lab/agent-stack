@@ -13,7 +13,7 @@ from backend.agents.repositories.input_receipt import AgentInputReceiptRepositor
 from backend.agents.services.public_items import list_session_items
 from backend.agents.services.public_resources import run_response, thread_summary
 from backend.agents.services.queue_control import get_thread_queue_state
-from backend.agents.services.thread_access import require_dialog, require_thread
+from backend.agents.services.thread_access import require_root_thread, require_thread
 from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.database import AgentSession
 from backend.database.models import User
@@ -70,7 +70,7 @@ async def create_thread(
             {"agent_id": agent_id, "project_id": project_id, "title": title, "metadata": metadata},
         )
         if replay:
-            return await require_thread(AgentSessionRepository(db), uid, thread_id)
+            return await require_root_thread(AgentSessionRepository(db), uid, thread_id)
         db.add(receipt)
     if project_id is not None:
         await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
@@ -170,7 +170,7 @@ async def get_thread_detail(
 ) -> dict[str, Any]:
     """加载当前用户会话及一页持久化消息，包括有效协作成员。"""
     agent_sessions = AgentSessionRepository(db)
-    agent_session = await require_dialog(agent_sessions, uid, thread_id)
+    agent_session = await require_thread(agent_sessions, uid, thread_id)
     history = await list_session_items(
         db, agent_session, message_limit=message_limit, before_message_id=before_message_id, public=False,
     )
@@ -206,6 +206,7 @@ async def get_thread_detail(
         uid=uid,
         thread_id=thread_id,
         head=queued_requests[0] if queued_requests else None,
+        queue_paused=agent_session.queue_paused,
         head_loaded=True,
         run_repo=run_repository,
         active_run=active_run,
@@ -267,7 +268,7 @@ async def update_thread(
         raise ValueError("未提供可更新的对话字段")
 
     agent_sessions = AgentSessionRepository(db)
-    agent_session = await require_thread(agent_sessions, uid, thread_id)
+    agent_session = await require_root_thread(agent_sessions, uid, thread_id)
     title_text = str(agent_session.title)
     existing_metadata = dict(agent_session.agent_session_metadata or {})
     thread_metadata = dict(existing_metadata)
@@ -319,7 +320,7 @@ async def delete_thread(
 ) -> None:
     """确认没有活动 Run 后软删除根对话及内部子对话。"""
     agent_sessions = AgentSessionRepository(db)
-    agent_session = await require_thread(agent_sessions, uid, thread_id)
+    agent_session = await require_root_thread(agent_sessions, uid, thread_id)
     agent_session_tree = await agent_sessions.list_tree_for_user(
         root_agent_session_id=int(agent_session.id),
         uid=uid,

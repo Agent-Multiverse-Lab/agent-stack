@@ -290,7 +290,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
             yield "id: 52-1\nevent: end\ndata: {}\n\n"
 
         sessions = Mock()
-        sessions.get_top_level_for_user = AsyncMock(side_effect=[SimpleNamespace(id=1), SimpleNamespace(id=1), None])
+        sessions.get_top_level_for_user = AsyncMock(side_effect=[SimpleNamespace(id=1), SimpleNamespace(id=1), LookupError()])
         turns = Mock()
         turns.list_current_views = AsyncMock(side_effect=[
             {1: (None, SimpleNamespace(id=run_id), None)} for run_id in ("first", "second")

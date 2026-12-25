@@ -11,7 +11,7 @@ from backend.agents.services import request_queue_service as queue
 from backend.agents.services import request_service, run_service
 from backend.agents.services.cooperation_runtime import control_tree
 from backend.agents.services.public_resources import resume_response
-from backend.agents.services.thread_access import require_dialog, require_thread
+from backend.agents.services.thread_access import check_expected_root, require_thread
 from backend.agents.services.turn_service import TurnService
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response as respond
@@ -30,9 +30,8 @@ class SessionController:
         self.turns = TurnService(db)
         self.receipts = AgentInputReceiptRepository(db)
 
-    async def require_session(self, session_id: str, *, allow_member: bool = False):
-        require = require_dialog if allow_member else require_thread
-        return await respond(require(self.turns.sessions, self.uid, session_id))
+    async def require_session(self, session_id: str):
+        return await respond(require_thread(self.turns.sessions, self.uid, session_id))
 
     async def require_input(self, session_id: str, input_id: str):
         await self.require_session(session_id)
@@ -65,7 +64,7 @@ class SessionController:
                 stopped=event.type == "agent.session.tree.stop",
             )
         if isinstance(event, MessageEvent):
-            session = await self.require_session(session_id, allow_member=True)
+            session = await self.require_session(session_id)
             parts = event.input[0].content
             query = "\n".join(part.text for part in parts if isinstance(part, InputText))
             images = [part.image_url for part in parts if isinstance(part, InputImage)]
@@ -120,6 +119,7 @@ class SessionController:
             )
             if locked is None or locked.id != session.id:
                 raise LookupError("会话不存在")
+            check_expected_root(locked, event.root_thread_id)
             run = await self.turns.runs.lock_user_run(run_id=event.expected_run_id, uid=self.uid, thread_id=session_id)
             if run is None or run.agent_session_id != locked.id:
                 raise LookupError("执行段不存在")
@@ -143,7 +143,7 @@ class SessionController:
         self.db.add(receipt)
         return await run_service.cancel_agent_run(
             run_id=run.id, current_user_id=self.uid, db=self.db,
-            allow_subagent=bool(event.turn_id and event.root_thread_id),
+            allow_subagent=event.turn_id is not None,
         )
 
 

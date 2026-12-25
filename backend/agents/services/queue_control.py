@@ -28,6 +28,7 @@ async def get_thread_queue_state(
     thread_id: str,
     head: AgentRunRequest | None = None,
     head_loaded: bool = False,
+    queue_paused: bool = False,
     run_repo: AgentRunRepository | None = None,
     active_run: AgentRun | None = None,
     active_run_loaded: bool = False,
@@ -59,6 +60,9 @@ async def get_thread_queue_state(
             status="interrupted",
             blocking_run_id=str(pending_interaction.id),
         )
+
+    if queue_paused:
+        return QueueStateResponse(status="paused", can_continue=True)
 
     latest_run = await runs.get_latest_top_level_for_thread(
         uid=uid, thread_id=thread_id

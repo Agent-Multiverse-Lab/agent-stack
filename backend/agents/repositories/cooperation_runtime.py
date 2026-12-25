@@ -4,8 +4,10 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from backend.database.models import AgentRun, AgentSession, AgentTurn
+from backend.database.models import AgentRun, AgentRunRequest, AgentSession, AgentTurn
 from backend.exception import AgentRunConflictError
+
+from .agent_session_repository import AgentSessionRepository
 
 
 def tree_members(uid: str, root_id: str):
@@ -53,10 +55,44 @@ async def lock_tree(db: AsyncSession, uid: str, thread_id: str) -> tuple[AgentSe
         if not new:
             break
         locked.update({item.id: item for item in new})
+    # 锁定后复核关系，断开连接的会话即使保留旧的根标识也不能发起或接收整树控制。
+    accessible = AgentSessionRepository.accessible_sessions(uid, root_thread_id=root_id)
+    live_ids = set((await db.execute(accessible.with_only_columns(AgentSession.id))).scalars())
+    locked = {key: item for key, item in locked.items() if key in live_ids}
     root = next((item for item in locked.values() if item.thread_id == root_id), None)
     if root is None or member.id not in locked:
         raise LookupError("协作会话不存在")
     return root, list(locked.values())
+
+
+async def pending_queues(db: AsyncSession, uid: str, members: list[AgentSession]) -> set[str]:
+    rows = await db.execute(select(AgentRunRequest.thread_id).where(
+        AgentRunRequest.uid == uid, AgentRunRequest.status == "queued",
+        AgentRunRequest.thread_id.in_([session.thread_id for session in members]),
+    ).distinct())
+    return set(rows.scalars())
+
+
+async def lock_input_queue(
+    db: AsyncSession, uid: str, thread_id: str, *, user_input: bool = True,
+) -> tuple[AgentSession, tuple[AgentSession, list[AgentSession]] | None]:
+    """仅停止后的首次用户输入需要整树锁。先探测再按固定顺序加锁，避免持有子会话锁再反向锁根。"""
+    if user_input:
+        root = aliased(AgentSession)
+        stopped = await db.scalar(
+            select(root.cooperation_stopped).select_from(AgentSession)
+            .join(root, root.thread_id == func.coalesce(AgentSession.tree_root_thread_id, AgentSession.thread_id))
+            .where(AgentSession.uid == uid, AgentSession.thread_id == thread_id, root.uid == uid)
+        )
+        if stopped:
+            tree = await lock_tree(db, uid, thread_id)
+            return next(item for item in tree[1] if item.thread_id == thread_id), tree
+    target = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(
+        thread_id=thread_id, user_id=uid, for_update=True,
+    )
+    if target is None:
+        raise LookupError("当前会话不存在或已删除")
+    return target, None
 
 
 def _active_run():

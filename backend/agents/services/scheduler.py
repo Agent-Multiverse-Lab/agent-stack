@@ -87,7 +87,7 @@ async def dispatch_head_in_transaction(
     uid = str(agent_session.uid)
     thread_id = str(agent_session.thread_id)
     last_poison_error: str | None = None
-    if await is_tree_stopped(db, agent_session) or await has_pending_cleanup(db, thread_id):
+    if agent_session.queue_paused or await is_tree_stopped(db, agent_session) or await has_pending_cleanup(db, thread_id):
         return None, None
 
     while True:

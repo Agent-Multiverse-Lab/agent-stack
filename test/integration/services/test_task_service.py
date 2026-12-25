@@ -12,6 +12,7 @@ from backend.database.models import (
     AgentRunRequest,
     AgentSchedule,
     AgentScheduleOccurrence,
+    AgentSession,
     AgentTurn,
     KnowledgeFile,
     KnowledgeTask,
@@ -104,6 +105,20 @@ class TaskIntegrationTests(TaskCase):
     async def fire(self, now):
         async with self.sessions() as db:
             return await schedule_service.fire_one(db, now)
+
+    async def test_due_schedule_cannot_reopen_a_stopped_tree(self):
+        schedule_id, due = await self.create_schedule()
+        async with self.sessions.begin() as db:
+            target = await db.scalar(select(AgentSession).where(AgentSession.thread_id == "thread"))
+            target.cooperation_stopped = True
+        self.assertTrue(await self.fire(due))
+        async with self.sessions() as db:
+            self.assertTrue(await db.scalar(select(AgentSession.cooperation_stopped).where(AgentSession.thread_id == "thread")))
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentRunRequest)), 0)
+            occurrence = await db.scalar(select(AgentScheduleOccurrence).where(AgentScheduleOccurrence.schedule_id == schedule_id))
+            self.assertEqual(occurrence.status, "failed")
+            self.assertIn("协作树已停止", occurrence.error)
+        self.enqueue.assert_not_awaited()
 
     async def test_parallel_schedule_uses_existing_submit_and_deduplicates(self):
         sid, due = await self.create_schedule(30)

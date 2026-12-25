@@ -142,4 +142,5 @@ async def archive_session(session_id: str, context: Context):
 
 @router.get("/{session_id}/queue", response_model=ThreadQueueSnapshotResponse)
 async def get_queue(session_id: str, context: Context):
+    await context.require_session(session_id)
     return await respond(request_queue_service.get_thread_queue_snapshot(db=context.db, uid=context.uid, thread_id=session_id))

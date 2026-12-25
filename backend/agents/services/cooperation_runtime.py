@@ -9,12 +9,14 @@ from backend.agents.repositories.cooperation_runtime import (
     active_run_ids,
     is_tree_stopped,
     lock_tree,
+    pending_queues,
     require_tree_running,
     stopped_roots,
     tree_cleanup_pending,
 )
 from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
 from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
+from backend.database.models import AgentSession
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError
 from backend.service.arq_queue_servcie import publish_agent_run_cancel_signal
@@ -24,6 +26,9 @@ __all__ = ["control_tree", "is_tree_stopped", "require_tree_running"]
 
 
 async def _stop_members(db, uid, members) -> list[str]:
+    pending = await pending_queues(db, uid, members)
+    for member in members:
+        member.queue_paused = member.thread_id in pending
     runs = AgentRunRepository(db)
     now = datetime.now(UTC)
     signals = []
@@ -63,6 +68,30 @@ async def reconcile_stopped_trees() -> int:
     return len(roots)
 
 
+async def _resume_tree(db: AsyncSession, root: AgentSession, members: list[AgentSession]) -> None:
+    """持有整树锁时复核停止状态，所有执行和清理均已结束才允许恢复。"""
+    if not root.cooperation_stopped:
+        return
+    if await active_run_ids(db, root.uid, members) or await tree_cleanup_pending(db, members):
+        raise AgentRunConflictError("仍在停止协作任务，清理完成后才能继续队列")
+    root.cooperation_stopped = False
+    await db.flush()
+
+
+async def resume_user_queue(
+    db: AsyncSession, target: AgentSession, tree: tuple[AgentSession, list[AgentSession]] | None,
+) -> bool:
+    """仅在新用户命令的事务内解除目标队列的整树暂停。重放不再次恢复。"""
+    if tree is None:
+        # 前置探测与取得会话锁之间可能刚提交停止操作，此时拒绝本次请求。
+        await require_tree_running(db, target)
+    else:
+        await _resume_tree(db, *tree)
+    paused = target.queue_paused
+    target.queue_paused = False
+    return paused
+
+
 async def control_tree(
     db: AsyncSession, *, uid: str, thread_id: str, stopped: bool, idempotency_key: str,
 ) -> dict:
@@ -85,12 +114,13 @@ async def control_tree(
         if stopped:
             root.cooperation_stopped = True
             signals = await _stop_members(db, uid, members)
-        elif root.cooperation_stopped:
-            if await active_run_ids(db, uid, members) or await tree_cleanup_pending(db, members):
-                raise AgentRunConflictError("仍在停止协作任务，清理完成后才能继续队列")
-            root.cooperation_stopped = False
-            await db.flush()
+        else:
+            await _resume_tree(db, root, members)
+            # 单独恢复过部分会话后也可以继续其余队列，不解除失败或单轮取消导致的普通暂停。
             for member in members:
+                if not member.queue_paused:
+                    continue
+                member.queue_paused = False
                 run, _ = await dispatch_head_in_transaction(db=db, agent_session=member, allow_paused=True)
                 if run is not None:
                     ready.append(run)
