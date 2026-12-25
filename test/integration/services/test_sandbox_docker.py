@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from backend.agents.models.docker_sandbox import DockerSandbox
+from backend.agents.models.docker_sandbox import DockerCommand, DockerSandbox
 from backend.agents.repositories import AgentRunRepository
 from backend.agents.services import runtime_cleanup
 from backend.api.dependencies.auth import get_current_user
@@ -34,7 +34,7 @@ from backend.database import get_db
 from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
 from backend.sandbox import client, docker_runtime, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
-from backend.sandbox.providers.docker.provider import OWNER_LABEL, RUN_LABEL, SCOPE_LABEL, DockerProvider, execution_label
+from backend.sandbox.providers.docker.provider import OWNER_LABEL, RUN_LABEL, SCOPE_LABEL, DockerCapacityError, DockerProvider, execution_label
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
 from test.support.schema import create_test_tables
@@ -111,7 +111,8 @@ class Engine:
             if path[2] == "start":
                 assert json.loads(request.content) == {"Detach": False, "Tty": False}
                 cmd["started"] = True
-                return httpx.Response(200, content=self.logs)
+                acknowledgement = frame(cmd["spec"]["Cmd"][4].encode())
+                return httpx.Response(200, content=acknowledgement + self.logs)
             assert path[2] == "json" and cmd["started"]
             return httpx.Response(200, json={"Running": False, "ExitCode": 7})
         assert path[0] == "containers"
@@ -153,7 +154,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(service, "docker_runtime", SimpleNamespace(
             reserve=AsyncMock(), finish=AsyncMock(), lock_entry=AsyncMock(return_value=None),
         )))
-        self.enterContext(patch.object(service, "_guard_start", side_effect=lambda _: nullcontext()))
+        self.enterContext(patch.object(service, "_guard_start", side_effect=lambda _, **kw: nullcontext()))
         self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
         self.claim = AsyncMock()
         self.locks = {}
@@ -280,6 +281,22 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.engine.commands), 1)
         self.assertEqual(len(self.engine.containers), 1)
 
+    async def test_supervisor_failure_cannot_return_a_command_slot_as_confirmed(self):
+        post = self.engine.handle
+
+        async def crash(request):
+            response = await post(request)
+            if "/exec/" in request.url.path and request.url.path.endswith("/start"):
+                return httpx.Response(200, content=frame(b"supervisor died", 2))
+            return response
+
+        client = DockerClient("/test.sock", transport=httpx.MockTransport(crash))
+        self.addAsyncCleanup(client.close)
+        with patch.object(self.provider, "client", client), self.assertRaisesRegex(RuntimeError, "acknowledgement"):
+            await self.execute()
+        cid, = self.engine.containers
+        service.docker_runtime.finish.assert_awaited_once_with(self.req, cid, confirmed=False)
+
     async def test_logs_split_across_frames_and_utf8_budget(self):
         async def chunks():
             for byte in frame("文".encode()) + frame(b"!", 2):
@@ -333,15 +350,18 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             self.assertIsInstance(provider, DockerProvider)
             called.set()
         ctx = {}
+        self.enterContext(patch.object(service, "cancel_pending_commands", AsyncMock()))
         self.enterContext(patch.object(docker_runtime, "due_ids", AsyncMock(return_value=[])))
         with patch.object(config, "sandbox_service_secret", SecretStr("s" * 32)), patch.object(config, "database_url", "postgres://test"), patch.object(service, "release_finished_sandboxes", sweep):
             await worker.startup(ctx)
             await asyncio.wait_for(called.wait(), timeout=2)
             reaper = ctx["reaper"]
+            canceller = ctx["canceller"]
             command_reaper = ctx["command_reaper"]
             await worker.shutdown(ctx)
             self.assertTrue(reaper.cancelled())
             self.assertTrue(command_reaper.cancelled())
+            self.assertTrue(canceller.cancelled())
         with patch.object(config, "sandbox_provider", "cube"), self.assertRaisesRegex(RuntimeError, "CUBE_TEMPLATE_ID"):
             create_provider()
         with patch.object(config, "sandbox_provider", "unknown"), self.assertRaises(ValueError):
@@ -391,7 +411,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(db_engine.dispose)
         sessions = async_sessionmaker(db_engine, expire_on_commit=False)
         async with db_engine.begin() as conn:
-            await conn.run_sync(create_test_tables, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution, DockerSandbox)
+            await conn.run_sync(create_test_tables, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution, DockerSandbox, DockerCommand)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
             db.add(AgentSession(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
@@ -406,10 +426,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(service, "_guard_start", self.guard_from_db))
         return sessions, url, schema, rid
 
-    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
-    async def test_docker_api_scopes_status_and_rebuild_to_owned_idle_generation(self):
-        sessions, _, _, rid = await self.postgres_run()
-        await self.execute()
+    async def sandbox_api(self, sessions):
         user = SimpleNamespace(uid=self.req.uid)
         app = FastAPI()
         app.include_router(sandbox_router)
@@ -423,10 +440,17 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         api = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
         ))
+        return app, user, api
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_docker_api_scopes_status_and_rebuild_to_owned_idle_generation(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        app, user, api = await self.sandbox_api(sessions)
         path = "/sandbox/runtime"
         item, = (await api.get(path)).json()
         self.assertEqual((item["run_id"], item["status"]), (rid, "idle"))
-        self.assertEqual(set(item), {"run_id", "thread_id", "status", "command_id", "deadline", "generation"})
+        self.assertEqual(set(item), {"run_id", "thread_id", "status", "command_id", "deadline", "generation", "commands"})
         rebuild = f"{path}/{item['generation']}/rebuild"
         user.uid = "different-user"
         self.assertEqual((await api.get(path)).json(), [])
@@ -436,10 +460,27 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             self.assertEqual((await api.get(path)).status_code, 404)
             self.assertEqual((await api.post(rebuild)).status_code, 404)
         cid, = self.engine.containers
-        await docker_runtime.reserve(self.req, cid, 5)
+        await self.reserve(sessions, self.req, cid, 5)
         self.assertEqual((await api.post(rebuild)).status_code, 409)
-        self.assertEqual((await api.get(path)).json()[0]["status"], "running")
+        item, = (await api.get(path)).json()
+        self.assertEqual(item["status"], "running")
+        self.assertEqual(item["commands"], [dict(command_id=self.req.command_id, deadline=item["deadline"], cancel_requested=False)])
+        cancel = f"{path}/{item['generation']}/commands/{self.req.command_id}/cancel"
+        user.uid = "different-user"
+        self.assertEqual((await api.post(cancel)).status_code, 404)
+        user.uid = self.req.uid
+        self.assertEqual((await api.post(cancel.replace(item["generation"], uuid4().hex))).status_code, 404)
+        self.assertEqual((await api.post(cancel.replace(self.req.command_id, uuid4().hex))).status_code, 404)
+        with patch.object(config, "sandbox_provider", "cube"):
+            self.assertEqual((await api.post(cancel)).status_code, 404)
+        for _ in range(2):
+            response = await api.post(cancel)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json(), {"status": "cancelling"})
+        self.assertEqual((await api.post(rebuild)).status_code, 409)
+        self.assertTrue((await api.get(path)).json()[0]["commands"][0]["cancel_requested"])
         await docker_runtime.finish(self.req, cid, confirmed=True)
+        self.assertEqual((await api.post(cancel)).status_code, 404)
         # 旧容器已被外部删除。必须先确认旧登记可回收，不能静默替换。
         await self.client.remove(cid)
         with self.assertRaisesRegex(RuntimeError, "changed"):
@@ -461,24 +502,171 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         sessions, _, _, rid = await self.postgres_run()
         await self.execute()
         old, = self.engine.containers
-        await docker_runtime.reserve(self.req, old, 5)
+        await self.reserve(sessions, self.req, old, 5)
         self.assertEqual(await docker_runtime.due_ids(), [])
         past = datetime.now(UTC) - timedelta(seconds=1)
         async with sessions.begin() as db:
+            command = await db.get(DockerCommand, self.req.command_id)
+            command.deadline = past
+        self.assertEqual(await docker_runtime.due_ids(), [])
+        with patch("backend.sandbox.providers.docker.commands.stop_command", AsyncMock()) as stop:
+            await service.cancel_pending_commands(self.provider)
+            stop.assert_awaited_once_with(self.client, old, self.req.command_id)
+        self.assertIn(old, self.engine.containers)
+        async with sessions.begin() as db:
+            self.assertIsNone(await db.get(DockerCommand, self.req.command_id))
             row = await db.get(DockerSandbox, rid)
-            row.deadline = past
+            row.cleanup_requested = True
         await service.release_candidates(self.provider, await docker_runtime.due_ids())
         self.assertNotIn(old, self.engine.containers)
         await self.execute()
         current, = self.engine.containers
-        await docker_runtime.reserve(self.req, current, 5)
+        await self.reserve(sessions, self.req, current, 5)
         await docker_runtime.finish(self.req, old, confirmed=True)
         async with sessions.begin() as db:
-            self.assertEqual((await db.get(DockerSandbox, rid)).command_id, self.req.command_id)
+            self.assertEqual((await db.get(DockerCommand, self.req.command_id)).run_id, rid)
             lease = await AgentRunRepository(db).agent_run_execution_repo.get_active_execution(rid)
             lease.lease_expires_at = past
         await service.release_candidates(self.provider, await docker_runtime.due_ids())
         self.assertEqual(self.engine.containers, {})
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_single_command_cancel_after_claim_prevents_exec_start(self):
+        sessions, _, _, rid = await self.postgres_run()
+        original = self.client.http.post
+
+        async def cancel_before_start(path, **kwargs):
+            response = await original(path, **kwargs)
+            if path.endswith("/exec"):
+                await docker_runtime.cancel_request(self.req.model_copy(update={"owner": "stale"}))
+                self.assertEqual(await docker_runtime.pending_stops(), [])
+                await docker_runtime.cancel_request(self.req)
+            return response
+
+        with patch.object(self.client.http, "post", side_effect=cancel_before_start), self.assertRaises(PermissionError):
+            await self.execute()
+        self.claim.assert_awaited_once()
+        self.assertEqual([cmd["started"] for cmd in self.engine.commands.values()], [False])
+        target, = await docker_runtime.pending_stops()
+        self.assertEqual((target.run_id, target.command_id), (rid, self.req.command_id))
+        await self.client.remove(target.container_id)
+        await service.cancel_pending_commands(self.provider)
+        self.assertEqual(await docker_runtime.due_ids(), [rid])
+        await service.release_candidates(self.provider, [rid])
+        async with sessions() as db:
+            self.assertIsNone(await db.get(DockerCommand, self.req.command_id))
+
+    async def reserve(self, sessions, request, cid, timeout):
+        async with sessions.begin() as db:
+            await docker_runtime.reserve(db, request, cid, timeout)
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_idle_rebuild_cannot_interleave_with_command_registration(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        original = docker_runtime.reserve
+
+        async def observe_reservation(db, request, cid, timeout):
+            async with sessions.begin() as other:
+                query = select(DockerSandbox).where(DockerSandbox.run_id == rid).with_for_update(skip_locked=True)
+                self.assertIsNone(await other.scalar(query))
+            await original(db, request, cid, timeout)
+
+        async def observe_claim():
+            async with sessions() as db:
+                self.assertIsNotNone(await db.get(DockerCommand, self.req.command_id))
+
+        self.claim.side_effect = observe_claim
+        with patch.object(docker_runtime, "reserve", observe_reservation):
+            await self.execute()
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_concurrent_reservations_share_limit_and_reject_stale_stops(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        cid, = self.engine.containers
+        requests = [self.req.model_copy(update={"command_id": uuid4().hex}) for _ in range(3)]
+        with patch.object(config, "sandbox_container_max_execs", 2):
+            results = await asyncio.gather(*(self.reserve(sessions, req, cid, 5) for req in requests), return_exceptions=True)
+        self.assertEqual(results.count(None), 2)
+        self.assertEqual(sum(isinstance(item, DockerCapacityError) for item in results), 1)
+        first, second = [req for req, result in zip(requests, results, strict=True) if result is None]
+        await docker_runtime.cancel_request(first)
+        stale, = await docker_runtime.pending_stops()
+        await docker_runtime.finish(first, cid, confirmed=True)
+        await docker_runtime.confirm_stop(stale, container_gone=True)
+        async with sessions() as db:
+            self.assertFalse((await db.get(DockerSandbox, rid)).cleanup_requested)
+            self.assertFalse((await db.get(DockerCommand, second.command_id)).cancel_requested)
+
+    @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1" and os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires Docker and PostgreSQL")
+    async def test_real_parallel_commands_cancel_one_via_api_and_reuse_container(self):
+        sessions, _, _, rid = await self.postgres_run()
+        self.use_real_engine(rid)
+        _, _, api = await self.sandbox_api(sessions)
+        output = self.root / "workspaces/alice/outputs"
+        self.enterContext(patch.object(config, "sandbox_container_max_execs", 2))
+        self.req.command = "touch outputs/first && sleep 10 && touch outputs/late"
+        peer = self.req.model_copy(update={
+            "command_id": uuid4().hex,
+            "command": "touch outputs/second && while [ ! -e outputs/done ]; do sleep 0.05; done; printf kept",
+        })
+        first = asyncio.create_task(self.execute())
+        second = asyncio.create_task(service.execute(peer, provider=self.provider, locks=self.locks, claim=self.claim))
+        try:
+            async with asyncio.timeout(8):
+                while not all((output / name).exists() for name in ("first", "second")):
+                    for task in (first, second):
+                        if task.done():
+                            self.fail(str(task.result()))
+                    await asyncio.sleep(0.05)
+                path = "/sandbox/runtime"
+                cid = (await self.provider.run_containers(rid))[rid]
+                instance, = (await api.get(path)).json()
+                self.assertEqual({cmd["command_id"] for cmd in instance["commands"]}, {peer.command_id, self.req.command_id})
+                third = peer.model_copy(update={"command_id": uuid4().hex, "command": "printf again"})
+                with self.assertRaises(DockerCapacityError):
+                    await service.execute(third, provider=self.provider, locks=self.locks, claim=self.claim)
+                self.assertEqual(self.claim.await_count, 2)
+                cancel = f"{path}/{instance['generation']}/commands/{self.req.command_id}/cancel"
+                self.assertEqual((await api.post(cancel)).status_code, 202)
+                await service.cancel_pending_commands(self.provider)
+                self.assertEqual((await first)["exit_code"], 143)
+                self.assertFalse(second.done())
+                remaining = (await api.get(path)).json()[0]["commands"]
+                self.assertEqual([cmd["command_id"] for cmd in remaining], [peer.command_id])
+                result = await service.execute(third, provider=self.provider, locks=self.locks, claim=self.claim)
+                self.assertEqual(result["output"], "again")
+                (output / "done").touch()
+                self.assertEqual((await second)["output"], "kept")
+                self.assertEqual((await self.provider.run_containers(rid))[rid], cid)
+                self.assertFalse((output / "late").exists())
+                self.assertEqual((await api.get(path)).json()[0]["status"], "idle")
+        finally:
+            first.cancel()
+            second.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+
+    @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1" and os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires Docker and PostgreSQL")
+    async def test_real_same_user_parallel_runs_share_workspace_and_separate_containers(self):
+        sessions, _, _, rid = await self.postgres_run()
+        other = uuid4().hex
+        self.use_real_engine(rid, other)
+        async with sessions.begin() as db:
+            db.add(AgentSession(id=2, uid=self.req.uid, thread_id="t2", agent_id="test", title="peer"))
+            await db.flush()
+            db.add(AgentRun(id=other, agent_session_id=2, uid=self.req.uid, thread_id="t2", agent_id="test"))
+            await db.flush()
+            await AgentRunRepository(db).set_running(other, worker_id=self.req.owner)
+        self.req.command = "touch /tmp/own outputs/first; while [ ! -e outputs/second ]; do sleep 0.1; done"
+        peer = self.req.model_copy(update={
+            "run_id": other, "thread_id": "t2", "command_id": uuid4().hex,
+            "command": "while [ ! -e outputs/first ]; do sleep 0.1; done; test ! -e /tmp/own && touch outputs/second",
+        })
+        async with asyncio.timeout(8):
+            results = await asyncio.gather(self.execute(), service.execute(peer, provider=self.provider, locks=self.locks, claim=self.claim))
+        self.assertEqual([result["exit_code"] for result in results], [0, 0])
+        self.assertNotEqual((await self.provider.run_containers(rid))[rid], (await self.provider.run_containers(other))[other])
 
     @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1" and os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires Docker and PostgreSQL")
     async def test_real_cancel_reclaims_sleeping_process_before_timeout_and_preserves_workspace(self):
@@ -559,10 +747,10 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                     locked.append(await db.scalar(query) is None)
             return await post(request)
 
-        async def cancel_while_reading(chunks):
+        async def cancel_while_reading(chunks, acknowledgement):
             async with asyncio.timeout(2), sessions.begin() as db:
                 await AgentRunRepository(db).request_cancel(rid)
-            return await _read_logs(chunks)
+            return await _read_logs(chunks, acknowledgement)
 
         client = DockerClient("/test.sock", transport=httpx.MockTransport(observe_start))
         self.addAsyncCleanup(client.close)
@@ -578,10 +766,10 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         entered = asyncio.Event()
         released = asyncio.Event()
 
-        async def wait_for_release(chunks):
+        async def wait_for_release(chunks, acknowledgement):
             entered.set()
             await released.wait()
-            return await _read_logs(chunks)
+            return await _read_logs(chunks, acknowledgement)
 
         with patch("backend.sandbox.providers.docker.client._read_logs", side_effect=wait_for_release):
             task = asyncio.create_task(self.execute())
@@ -589,7 +777,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                 await asyncio.wait_for(entered.wait(), 5)
                 async with sessions.begin() as db:
                     record = await db.get(DockerSandbox, rid)
-                    self.assertEqual(record.command_id, self.req.command_id)
+                    self.assertEqual((await db.get(DockerCommand, self.req.command_id)).run_id, rid)
                     self.assertEqual(record.owner, self.req.owner)
                     await AgentRunRepository(db).request_cancel(rid)
                 candidates = await docker_runtime.due_ids()
@@ -609,20 +797,25 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.execute()
         old, = self.engine.containers
-        self.assertEqual(await docker_runtime.due_ids(), [rid])
-        with self.assertRaisesRegex(RuntimeError, "busy"):
-            await self.execute()
-        await service.release_candidates(self.provider, await docker_runtime.due_ids())
+        self.assertEqual(await docker_runtime.due_ids(), [])
+        failed_id = self.req.command_id
+        with patch("backend.sandbox.providers.docker.commands.stop_command", side_effect=TimeoutError), self.assertLogs(service.logger, level="ERROR"):
+            await service.cancel_pending_commands(self.provider)
+        async with sessions() as db:
+            self.assertTrue((await db.get(DockerCommand, failed_id)).cancel_requested)
         self.engine.logs = frame(b"ok")
         self.req.command_id = uuid4().hex
+        with patch.object(config, "sandbox_container_max_execs", 1), self.assertRaises(DockerCapacityError):
+            await self.execute()
         await self.execute()
-        current, = self.engine.containers
-        self.assertNotEqual(current, old)
+        with patch("backend.sandbox.providers.docker.commands.stop_command", AsyncMock()) as stop:
+            await service.cancel_pending_commands(self.provider)
+            stop.assert_awaited_once_with(self.client, old, failed_id)
         await service.release_candidates(self.provider, [rid])
-        self.assertIn(current, self.engine.containers)
+        self.assertEqual(set(self.engine.containers), {old})
         async with sessions() as db:
             row = await db.get(DockerSandbox, rid)
-            self.assertIsNone(row.command_id)
+            self.assertIsNone(await db.get(DockerCommand, failed_id))
             self.assertFalse(row.cleanup_requested)
 
     @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
@@ -788,6 +981,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             "redis_url": os.environ["SANDBOX_TEST_REDIS_URL"],
             "sandbox_service_secret": SecretStr(uuid4().hex),
             "sandbox_queue_name": f"arq:sandbox-test:{rid}",
+            "sandbox_max_jobs": 1,
         }.items():
             self.enterContext(patch.object(config, key, value))
         self.enterContext(patch.object(worker, "_reap_sandboxes", new_callable=AsyncMock))
@@ -803,6 +997,27 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                         self.fail("ARQ stopped before becoming healthy")
                     await asyncio.sleep(0.05)
                 context = SimpleNamespace(uid=self.req.uid, thread_id=self.req.thread_id, run_id=rid, skill_root=self.root / "skills/tool")
+                if real_engine:
+                    # 调用方退出时，已被领取的命令只能由独立巡检终止。此时唯一的 ARQ 名额仍在执行它。
+                    ready = self.root / "workspaces/alice/outputs/claimed"
+                    caller = asyncio.create_task(client.execute(context, "touch outputs/claimed && sleep 10 && touch outputs/late", 12))
+                    try:
+                        async with asyncio.timeout(8):
+                            while not ready.exists():
+                                if caller.done():
+                                    self.fail(str(caller.result()))
+                                await asyncio.sleep(0.05)
+                    finally:
+                        caller.cancel()
+                        await asyncio.gather(caller, return_exceptions=True)
+                    self.assertTrue(caller.cancelled())
+                    async with asyncio.timeout(7):
+                        while True:
+                            async with sessions() as db:
+                                if await db.scalar(select(DockerCommand.command_id).where(DockerCommand.run_id == rid)) is None:
+                                    break
+                            await asyncio.sleep(0.05)
+                    self.assertFalse((ready.parent / "late").exists())
                 reply = await client.execute(context, "printf queued > outputs/result && cat outputs/result", 10)
                 self.assertEqual(reply["exit_code"], 0 if real_engine else 7, reply)
                 self.assertEqual(reply["output"], "queued" if real_engine else "out\nerr")

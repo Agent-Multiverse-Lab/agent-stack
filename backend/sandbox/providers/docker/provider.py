@@ -1,5 +1,6 @@
 """按 Run 发现和创建容器，每次领取的命令单独执行。"""
 
+import asyncio
 import hashlib
 import os
 import re
@@ -7,9 +8,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.configs import config
 from backend.sandbox.providers.base import LaunchGuard, StartCommand, host_paths
-from backend.sandbox.transport import MAX_OUTPUT_BYTES
 
 from .client import DockerClient
 
@@ -19,8 +22,9 @@ OWNER_LABEL = "agent-stack.execution"
 _RUN_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _NAME_PREFIX = "agent-stack-run-"
 
-# 在 exec 的输出流上保留一个额外字节判断截断。排空管道，避免 SIGPIPE 改变命令结果。
-_BOUNDED_COMMAND = f'/bin/bash -lc "$1" 2>&1 | {{ head -c {MAX_OUTPUT_BYTES + 1} && cat >/dev/null; }}; exit "${{PIPESTATUS[0]}}"'
+
+class DockerCapacityError(RuntimeError):
+    """已达到 Docker 容器或命令并发上限。"""
 
 
 def execution_label(owner: str) -> str:
@@ -43,6 +47,18 @@ class DockerProvider:
             raise ValueError("Docker requires an image and an absolute socket path")
         self.host_dir = config.sandbox_docker_host_save_dir or str(Path(config.save_dir).resolve())
         self.client = client or DockerClient(config.sandbox_docker_socket)
+        self._local_creation_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def _creation_slot(self, db: AsyncSession | None):
+        """在 Run 锁之后、Docker 清点之前加锁。保护范围只覆盖首次创建。"""
+        if db is None:
+            # 本地独立客户端没有数据库事务。沙箱服务始终传入持有 Run 锁的会话。
+            async with self._local_creation_lock:
+                yield
+            return
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('agent-stack:docker-capacity', 0))"))
+        yield
 
     def _spec(self, workspace: str, skills: str, run_id: str, owner: str) -> dict:
         return {
@@ -71,18 +87,22 @@ class DockerProvider:
             },
         }
 
-    async def _find_or_create(self, run_id: str, workspace: str, skills: str, owner: str, expected_id: str | None) -> tuple[str, bool]:
+    async def _find_or_create(self, run_id: str, workspace: str, skills: str, owner: str, expected_id: str | None, db: AsyncSession | None) -> tuple[str, bool]:
         name = f"{_NAME_PREFIX}{run_id}"
         info = await self.client.inspect(name)
         if expected_id is not None and (info is None or info["Id"] != expected_id):
             raise RuntimeError("Docker sandbox changed; rebuild the idle instance first")
         if info is None:
-            cid = await self.client.create(name, self._spec(workspace, skills, run_id, owner))
-            if cid is not None:
-                return cid, True
-            info = await self.client.inspect(name)
-        if expected_id is not None and (info is None or info["Id"] != expected_id):
-            raise RuntimeError("Docker sandbox changed; rebuild the idle instance first")
+            # 加锁前的快照可能过期。新建、已停止、等待回收的受管容器都占用名额。
+            async with self._creation_slot(db):
+                containers = await self.run_containers()
+                if run_id not in containers:
+                    if len(containers) >= config.sandbox_container_max_containers:
+                        raise DockerCapacityError("Docker 容器数量已达上限，请稍后重试")
+                    cid = await self.client.create(name, self._spec(workspace, skills, run_id, owner))
+                    if cid is not None:
+                        return cid, True
+                info = await self.client.inspect(name)
         if info is None:
             raise RuntimeError("Conflicting Docker container disappeared")
         labels = info["Config"].get("Labels") or {}
@@ -99,31 +119,23 @@ class DockerProvider:
         return info["Id"], status == "created"
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, owner: str = "", expected_id: str | None = None):
+    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, owner: str = "", expected_id: str | None = None, command_id: str = "", db: AsyncSession | None = None):
         if not owner.strip():
             raise ValueError("Docker requires an execution owner")
-        if timeout <= 0 or not command.strip():
+        if timeout <= 0 or not command.strip() or not re.fullmatch(r"[a-f0-9]{32}", command_id):
             raise ValueError("Invalid command or timeout")
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid Docker Run ID")
         workspace, skills = host_paths(self.host_dir, uid, thread_id, skill_root)
-        cid, needs_start = await self._find_or_create(run_id, workspace, skills, owner, expected_id)
+        cid, needs_start = await self._find_or_create(run_id, workspace, skills, owner, expected_id, db)
 
         async def start_command(guard: LaunchGuard):
+            from .commands import command_args
+
             if needs_start:
                 await self.client.start(cid)
-            args = [
-                "/usr/bin/timeout",
-                "--signal=TERM",
-                "--kill-after=5s",
-                f"{timeout}s",
-                "/bin/bash",
-                "-c",
-                _BOUNDED_COMMAND,
-                "sandbox",
-                command,
-            ]
-            return await self.client.execute(cid, args, timeout, guard=guard)
+            args = command_args(command_id, command, timeout)
+            return await self.client.execute(cid, args, timeout, guard=guard, acknowledgement=command_id.encode("ascii"))
 
         yield DockerLaunch(cid, start_command)
 
@@ -143,8 +155,7 @@ class DockerProvider:
                 containers[rid] = row["Id"]
         return containers
 
-    async def release(self, run_id: str, *, container_id: str | None = None, owner: str | None = None) -> None:
-        """删除锁内核对过的物理实例。无法确认消失时保留数据库清理责任。"""
+    async def inspect_owned(self, run_id: str, container_id: str | None, owner: str | None) -> dict | None:
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid Docker Run ID")
         name = f"{_NAME_PREFIX}{run_id}"
@@ -158,7 +169,13 @@ class DockerProvider:
                 or (container_id is not None and info["Id"] != container_id)
                 or (owner is not None and labels.get(OWNER_LABEL) != execution_label(owner))
             ):
-                raise RuntimeError("Docker sandbox release identity mismatch")
+                raise RuntimeError("Docker sandbox identity mismatch")
+        return info
+
+    async def release(self, run_id: str, *, container_id: str | None = None, owner: str | None = None) -> None:
+        """删除锁内核对过的物理实例。无法确认消失时保留数据库清理责任。"""
+        info = await self.inspect_owned(run_id, container_id, owner)
+        if info is not None:
             await self.client.remove(info["Id"])
             if await self.client.inspect(info["Id"]) is not None:
                 raise RuntimeError("Docker sandbox still present after release")

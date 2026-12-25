@@ -47,6 +47,15 @@ async def _reconcile_commands(provider) -> None:
         await asyncio.sleep(COMMAND_CHECK_SECONDS)
 
 
+async def _cancel_commands(provider) -> None:
+    while True:
+        try:
+            await service.cancel_pending_commands(provider)
+        except Exception:
+            logger.exception("Docker command cancellation sweep failed")
+        await asyncio.sleep(COMMAND_CHECK_SECONDS)
+
+
 async def startup(ctx: dict) -> None:
     codec()
     if not config.database_url:
@@ -55,12 +64,13 @@ async def startup(ctx: dict) -> None:
     ctx["locks"] = WeakValueDictionary()
     if config.sandbox_provider == "docker":
         ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"]))
+        ctx["canceller"] = asyncio.create_task(_cancel_commands(ctx["provider"]))
         ctx["command_reaper"] = asyncio.create_task(_reconcile_commands(ctx["provider"]))
 
 
 async def shutdown(ctx: dict) -> None:
     try:
-        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper") if key in ctx]
+        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper", "canceller") if key in ctx]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -96,7 +106,13 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
         return await service.execute(request, provider=ctx["provider"], locks=ctx["locks"], claim=claim)
     except Exception as exc:
         logger.warning("Sandbox command failed: id=%s error=%s", command_id, type(exc).__name__)
-        return {"command_id": command_id, "output": f"Sandbox command failed ({type(exc).__name__})", "exit_code": 1, "truncated": False}
+        output = f"Sandbox command failed ({type(exc).__name__})"
+        if config.sandbox_provider == "docker":
+            from backend.sandbox.providers.docker.provider import DockerCapacityError
+
+            if isinstance(exc, DockerCapacityError):
+                output = str(exc)
+        return {"command_id": command_id, "output": output, "exit_code": 1, "truncated": False}
     finally:
         if pending:
             await discard_request(ctx["redis"], key)

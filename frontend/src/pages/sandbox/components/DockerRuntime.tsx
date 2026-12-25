@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Container, RefreshCw } from "lucide-react";
 
-import { listDockerInstances, rebuildDockerInstance, type DockerInstance } from "@/api/sandbox";
+import { cancelDockerCommand, listDockerInstances, rebuildDockerInstance, type DockerCommand, type DockerInstance } from "@/api/sandbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,6 +26,52 @@ export default function DockerRuntime() {
   );
 }
 
+function canRebuild(item: DockerInstance) {
+  return item.status === "idle" && !item.commands?.length && !item.command_id;
+}
+
+function CommandRow({ generation, command, disabled, refresh }: {
+  generation: string;
+  command: DockerCommand;
+  disabled: boolean;
+  refresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const [request, setRequest] = useState<"idle" | "cancelling" | "failed">("idle");
+  const cancelling = command.cancel_requested || request === "cancelling";
+  const label = cancelling ? t("Cancelling") : t("Cancel command");
+
+  async function cancel() {
+    if (disabled || cancelling) return;
+    setRequest("cancelling");
+    try {
+      await cancelDockerCommand(generation, command.command_id);
+    } catch {
+      setRequest("failed");
+    } finally {
+      refresh();
+    }
+  }
+
+  return (
+    <li className="space-y-1 py-2">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="break-all">{t("Command ID")} · <code>{command.command_id}</code></p>
+          <p className="text-muted-foreground">{t("Cleanup deadline")} · {new Date(command.deadline).toLocaleString()}</p>
+        </div>
+        <Button variant="outline" size="sm" disabled={disabled || cancelling}
+          aria-label={`${label} ${command.command_id}`} onClick={() => void cancel()}>
+          {label}
+        </Button>
+      </div>
+      {request === "failed" && !cancelling && (
+        <p role="alert" className="text-destructive">{t("Could not cancel the command. Refresh and try again.")}</p>
+      )}
+    </li>
+  );
+}
+
 function InstanceList() {
   const { t } = useTranslation();
   const [instances, setInstances] = useState<DockerInstance[]>();
@@ -45,7 +91,7 @@ function InstanceList() {
         if (controller.signal.aborted) return;
         setInstances(items);
         setFailed(false);
-        setConfirm((id) => items.some((item) => item.generation === id && item.status === "idle") ? id : undefined);
+        setConfirm((id) => items.some((item) => item.generation === id && canRebuild(item)) ? id : undefined);
       } catch {
         if (!controller.signal.aborted) setFailed(true);
       } finally {
@@ -92,14 +138,14 @@ function InstanceList() {
       {!failed && !instances && <p role="status" className="text-sm text-muted-foreground">{t("Loading…")}</p>}
       {!failed && instances?.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{t("No Docker instances in use")}</p>}
       {instances && instances.length > 0 && (
-        <ScrollArea className="max-h-[55dvh]">
+        <ScrollArea className="min-w-0 [&_[data-slot=scroll-area-viewport]]:max-h-[55dvh]">
           <ul className="divide-y divide-border">
             {instances.map((item) => (
               <li key={item.generation} className="space-y-2 py-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={item.status === "running" ? "default" : "secondary"}>{t(labels[item.status])}</Badge>
                   <span className="min-w-0 flex-1 truncate font-mono" title={item.run_id}>Run {item.run_id}</span>
-                  {item.status === "idle" && confirm !== item.generation && (
+                  {canRebuild(item) && confirm !== item.generation && (
                     <Button variant="outline" size="sm" disabled={failed || saving}
                       onClick={() => { setWriteFailed(false); setConfirm(item.generation); }}>
                       {t("Rebuild")}
@@ -107,9 +153,20 @@ function InstanceList() {
                   )}
                 </div>
                 <p className="break-all text-muted-foreground">{t("Session")} · {item.thread_id}</p>
-                {item.command_id && <p className="break-all text-muted-foreground">{t("Command ID")} · {item.command_id}</p>}
-                {item.deadline && <p className="text-muted-foreground">{t("Cleanup deadline")} · {new Date(item.deadline).toLocaleString()}</p>}
-                {confirm === item.generation && item.status === "idle" && (
+                {item.commands?.length ? (
+                  <ul className="divide-y divide-border">
+                    {item.commands.map((command) => (
+                      <CommandRow key={command.command_id} generation={item.generation} command={command}
+                        disabled={failed || item.status !== "running"} refresh={() => setRevision((value) => value + 1)} />
+                    ))}
+                  </ul>
+                ) : item.command_id && (
+                  <>
+                    <p className="break-all text-muted-foreground">{t("Command ID")} · {item.command_id}</p>
+                    {item.deadline && <p className="text-muted-foreground">{t("Cleanup deadline")} · {new Date(item.deadline).toLocaleString()}</p>}
+                  </>
+                )}
+                {confirm === item.generation && canRebuild(item) && (
                   <>
                     <p>{t("Temporary files and background processes will be removed. The next command creates a new container.")}</p>
                     <div className="flex justify-end gap-2">

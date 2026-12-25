@@ -215,6 +215,8 @@ class Config(BaseSettings):
     sandbox_queue_name: str = Field(default="arq:sandbox", min_length=1)
     sandbox_service_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     sandbox_max_jobs: int = Field(default=4, gt=0)
+    sandbox_container_max_containers: int = Field(default=32, ge=1, description="Docker 受管容器总数上限")
+    sandbox_container_max_execs: int = Field(default=8, ge=1, description="单个 Docker 容器的并发命令上限")
     cube_api_url: str = Field(default="http://localhost:3000", description="CubeAPI 管理地址")
     cube_master_url: str = Field(default="http://localhost:8089", description="CubeMaster 严格节点查询地址")
     cube_node_id: str = Field(default="agent-stack-node", min_length=1, description="同机 Cubelet 的稳定节点 ID")

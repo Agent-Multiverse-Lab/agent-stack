@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { listThreads } from "@/api/thread";
-import { deleteSandboxFile, downloadSandboxFile, listDockerInstances, rebuildDockerInstance, listSandboxWorkspace, readSandboxFile, renameSandboxFile, updateSandboxFile, uploadSandboxFile } from "@/api/sandbox";
+import { cancelDockerCommand, deleteSandboxFile, downloadSandboxFile, listDockerInstances, rebuildDockerInstance, listSandboxWorkspace, readSandboxFile, renameSandboxFile, updateSandboxFile, uploadSandboxFile } from "@/api/sandbox";
 import SandboxPage from "@/pages/sandbox/SandboxPage";
 import { installBrowserStubs } from "@/test/browserStubs";
 
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn() }));
 vi.mock("@/api/sandbox", () => ({
+  cancelDockerCommand: vi.fn(),
   listDockerInstances: vi.fn(),
   rebuildDockerInstance: vi.fn(),
   listSandboxWorkspace: vi.fn(),
@@ -126,6 +127,64 @@ it("only rebuilds an idle instance after confirmation and refreshes the result",
   expect(rebuildDockerInstance).toHaveBeenCalledWith("instance");
   expect(await screen.findByText("Releasing container")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Rebuild" })).toBeNull();
+});
+
+const firstCommand = { command_id: "first", deadline: "2026-09-21T12:00:00Z", cancel_requested: false };
+const secondCommand = { ...firstCommand, command_id: "second" };
+const activeInstance = {
+  generation: "generation", run_id: "run", thread_id: "thread-1", status: "running" as const,
+  command_id: firstCommand.command_id, deadline: firstCommand.deadline, commands: [firstCommand, secondCommand],
+};
+
+async function openDockerInstances() {
+  vi.mocked(listSandboxWorkspace).mockResolvedValueOnce({
+    docker_runtime_enabled: true, thread_id: "thread-1", sandbox_id: "logical", status: "running", path: "/workspace", entries: [],
+  });
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Docker instances" }));
+  await screen.findByText("Command running");
+}
+
+it("cancels only the selected command and blocks rebuild until the last command exits", async () => {
+  vi.mocked(listDockerInstances).mockResolvedValue([activeInstance]);
+  vi.mocked(cancelDockerCommand).mockResolvedValue({ status: "cancelling" });
+  await openDockerInstances();
+  expect(screen.getAllByRole("button", { name: /^Cancel command / })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
+  expect(cancelDockerCommand).toHaveBeenCalledExactlyOnceWith("generation", "second");
+  await waitFor(() => expect(listDockerInstances).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button", { name: "Cancelling second" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel command first" }).hasAttribute("disabled")).toBe(false);
+
+  const refresh = screen.getByRole("button", { name: "Refresh instances" });
+  vi.mocked(listDockerInstances).mockResolvedValue([{
+    ...activeInstance, command_id: "second", commands: [{ ...secondCommand, cancel_requested: true }],
+  }]);
+  fireEvent.click(refresh);
+  await waitFor(() => expect(screen.queryByText("first")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Rebuild" })).toBeNull();
+  vi.mocked(listDockerInstances).mockResolvedValue([{
+    ...activeInstance, status: "idle", command_id: null, deadline: null, commands: [],
+  }]);
+  fireEvent.click(refresh);
+  expect(await screen.findByRole("button", { name: "Rebuild" })).toBeTruthy();
+  expect(screen.queryByText("second")).toBeNull();
+});
+
+it("respects remote cancellation and refreshes after a failed request without affecting other commands", async () => {
+  vi.mocked(listDockerInstances).mockResolvedValue([{
+    ...activeInstance, commands: [{ ...firstCommand, cancel_requested: true }, secondCommand],
+  }]);
+  vi.mocked(cancelDockerCommand).mockRejectedValueOnce(new Error("request failed")).mockResolvedValue({ status: "cancelling" });
+  await openDockerInstances();
+  expect(screen.getByRole("button", { name: "Cancelling first" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
+  expect(await screen.findByText("Could not cancel the command. Refresh and try again.")).toBeTruthy();
+  expect(listDockerInstances).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
+  expect(await screen.findByRole("button", { name: "Cancelling second" })).toBeTruthy();
+  expect(screen.queryByText("Could not cancel the command. Refresh and try again.")).toBeNull();
+  expect(cancelDockerCommand).toHaveBeenCalledTimes(2);
 });
 
 it("opens a workspace folder from the real sandbox response and hides outputs in workspace", async () => {

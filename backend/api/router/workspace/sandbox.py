@@ -30,6 +30,20 @@ async def docker_instances(current_user: AuthenticatedUser, db: AsyncSession = D
     return await docker_sandbox_service.list_instances(db, str(current_user.uid))
 
 
+@router.post("/runtime/{generation}/commands/{command_id}/cancel", status_code=202)
+async def cancel_docker_command(
+    generation: str, command_id: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+):
+    """请求终止此容器中的一条命令，保留同一执行的其他命令。"""
+    if config.sandbox_provider != "docker":
+        raise HTTPException(status_code=404, detail="Docker 未启用")
+    try:
+        await docker_sandbox_service.request_command_cancel(db, str(current_user.uid), generation, command_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "cancelling"}
+
+
 @router.post("/runtime/{generation}/rebuild", status_code=202)
 async def rebuild_docker_instance(generation: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
     """请求回收空闲实例，下一条命令按需创建新容器。"""

@@ -12,11 +12,18 @@ from backend.service.sandbox_service import SandboxWorkspaceResponse as SandboxW
 ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
+class DockerCommandResponse(BaseModel):
+    command_id: str
+    deadline: datetime
+    cancel_requested: bool
+
+
 class DockerRuntimeResponse(BaseModel):
     generation: str
     run_id: str
     thread_id: str
     status: Literal["idle", "running", "releasing"]
+    commands: list[DockerCommandResponse]
     command_id: str | None
     deadline: datetime | None
 

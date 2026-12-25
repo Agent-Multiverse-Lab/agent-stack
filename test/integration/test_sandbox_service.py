@@ -72,6 +72,19 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
             with self.assertLogs(client.logger, level="WARNING"):
                 await client.enqueue_sandbox_release("r1")
 
+    async def test_docker_cancelled_caller_withdraws_queue_key_before_marking_claimed_command(self):
+        self.redis.enqueue_job.return_value.result.side_effect = asyncio.CancelledError
+        seen = []
+
+        async def mark(request):
+            self.assertFalse(self.requests)
+            seen.append(request.command_id)
+
+        with patch.object(config, "sandbox_provider", "docker"), patch("backend.sandbox.docker_runtime.cancel_request", mark):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.backend.aexecute("sleep 10")
+        self.assertEqual(seen, [self.redis.enqueue_job.await_args.args[1]])
+
     async def test_only_id_queued_timeout_capped_and_replay_denied(self):
         reply = await self.backend.aexecute("private-command", timeout=500)
         self.assertEqual((reply.exit_code, reply.output), (7, "ok"))

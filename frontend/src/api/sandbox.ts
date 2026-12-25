@@ -1,16 +1,29 @@
 import { apiClient } from "@/api/client"
 
+export interface DockerCommand {
+  command_id: string
+  deadline: string
+  cancel_requested: boolean
+}
+
 export interface DockerInstance {
   generation: string
   thread_id: string
   run_id: string
   status: "idle" | "running" | "releasing"
+  commands?: DockerCommand[]
   command_id: string | null
   deadline: string | null
 }
 
 export const listDockerInstances = (signal: AbortSignal) =>
   apiClient.apiGet<DockerInstance[]>("/api/sandbox/runtime", { requiresAuth: true, signal })
+
+export const cancelDockerCommand = (generation: string, commandId: string) =>
+  apiClient.apiPost<{ status: "cancelling" }>(
+    `/api/sandbox/runtime/${encodeURIComponent(generation)}/commands/${encodeURIComponent(commandId)}/cancel`,
+    undefined, { requiresAuth: true },
+  )
 
 export const rebuildDockerInstance = (generation: string) =>
   apiClient.apiPost<{ status: "releasing" }>(

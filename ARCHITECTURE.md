@@ -8,7 +8,7 @@
 - **Redis / Redis Stream / ARQ**：仅作运行时通道与可重建缓存（ARQ 队列、取消信号、append-only 事件流、已启用脱敏模型目录缓存），不承接状态真相。
 - **RustFS / Milvus / Neo4j**：RustFS 存原始上传文件与解析产物；Milvus 存知识分块与实体向量；Neo4j 存知识图谱节点与关系。
 - **Workspace** 按用户持久保存文件。API 和 Agent 文件工具直接读写同一目录，文件生命周期独立于 Run 和 VM。聊天提及沿用原有授权，附件另存后形成独立的工作区文件。详见[聊天资源与回答引用](docs/develop-guides/decisions/implemented/2026-12-23-chat-resources.md)。
-- **Sandbox Service** 通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。Cube 按用户和挂载的 Agent 技能视图复用 MicroVM。Docker 为首次执行命令的 Run 创建容器，用容器名和标签关联 Run 和执行归属。[命令登记](backend/sandbox/docker_runtime.py)保留物理实例和命令期限。沙箱服务在取消、失联或执行结束时核对并回收容器。API 和 Agent Worker 无需访问 Docker Socket。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
+- **Sandbox Service** 通过独立 ARQ 队列接收命令，在准备执行环境前后校验 Run 租约，原子领取请求后启动命令。Cube 按用户和挂载的 Agent 技能视图复用 MicroVM。Docker 为首次执行命令的 Run 创建容器，用容器名和标签关联 Run 和执行归属。同一用户的多个 Run 可并行，同一容器内的命令分别占用名额并独立取消。[命令登记](backend/sandbox/docker_runtime.py)记录每条活动命令的期限和取消状态。沙箱服务按进程组停止单条命令，Run 结束或租约失效时回收整个容器。API 和 Agent Worker 无需访问 Docker Socket。详见[工作区与命令执行分离](docs/develop-guides/decisions/implemented/2026-12-08-sandbox-service-separation.md)。
 
 ## 核心域不变量
 

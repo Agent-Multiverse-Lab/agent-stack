@@ -187,6 +187,10 @@ class PostgreManger:
                 "AND to_regclass('agent_turn') IS NOT NULL AND to_regclass('agent_schedule_occurrence') IS NULL"
             )):
                 raise RuntimeError("缺少执行恢复结构，请先执行 alembic upgrade head 完成 0051 和 0052 迁移")
+            if await connection.scalar(text(
+                "SELECT to_regclass('docker_sandbox') IS NOT NULL AND to_regclass('docker_command') IS NULL"
+            )):
+                raise RuntimeError("缺少 Docker 命令登记表，请先执行 alembic upgrade head 完成 0056_docker_commands 迁移")
             if await connection.scalar(text("SELECT to_regclass('agent_session') IS NOT NULL")):
                 if not await connection.scalar(text(
                     "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('agent_session') "

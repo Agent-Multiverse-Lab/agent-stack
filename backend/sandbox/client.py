@@ -69,11 +69,14 @@ async def execute(context, command: str, timeout: int | None) -> dict:
     async with asyncio.timeout(5):
         redis = await create_pool(RedisSettings.from_dsn(config.redis_url), job_serializer=serialize, job_deserializer=deserialize)
     async with redis:
+        submitted = False
+        received = False
         try:
             async with asyncio.timeout(5):
                 if not await redis.exists(queue + health_check_key_suffix):
                     raise ConnectionError("Sandbox Service unavailable")
                 await redis.set(key, payload, ex=QUEUE_SECONDS)
+                submitted = True
                 job = await redis.enqueue_job("execute_command", command_id, _job_id=f"sandbox:{command_id}", _queue_name=queue, _expires=QUEUE_SECONDS)
                 if job is None:
                     raise RuntimeError("Duplicate sandbox job")
@@ -81,6 +84,15 @@ async def execute(context, command: str, timeout: int | None) -> dict:
                 result = await job.result(poll_delay=0.2)
             if result.pop("command_id") != command_id:
                 raise RuntimeError("Mismatched command result")
+            received = True
             return result
         finally:
             await discard_request(redis, key)
+            if submitted and not received and config.sandbox_provider == "docker":
+                from backend.sandbox import docker_runtime
+
+                try:
+                    async with asyncio.timeout(3):
+                        await docker_runtime.cancel_request(request)
+                except Exception:
+                    logger.warning("Could not request cancellation of Docker command %s", command_id, exc_info=True)
