@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.agents.repositories.agent_run_repository import AgentRunRepository
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
 
 
 class _EmptyResult:
@@ -157,6 +157,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         AgentRun.metadata.create_all(engine, tables=[
             User.__table__, AgentSession.__table__, AgentTurn.__table__, Message.__table__, AgentRun.__table__,
             AgentRunExecution.__table__,
+            CooperationSettings.__table__,
         ])
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)

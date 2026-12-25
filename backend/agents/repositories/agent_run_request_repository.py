@@ -15,6 +15,19 @@ class AgentRunRequestRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    async def dispatched_input_ids(self, *, uid: str, thread_id: str, run_id: str) -> list[str]:
+        """只返回本段实际接收的输入，排除同一轮次的其他执行段。"""
+        result = await self.session.execute(
+            select(AgentRunRequest.request_id)
+            .where(
+                AgentRunRequest.uid == uid,
+                AgentRunRequest.thread_id == thread_id,
+                AgentRunRequest.dispatched_run_id == run_id,
+            )
+            .order_by(AgentRunRequest.queue_seq, AgentRunRequest.created_at, AgentRunRequest.request_id)
+        )
+        return list(result.scalars().all())
+
     async def get_run_request_by_request_id(self, request_id: str) -> AgentRunRequest | None:
         result = await self.session.execute(
             select(AgentRunRequest)

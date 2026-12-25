@@ -16,6 +16,7 @@ class AgentSessionApiTest(unittest.TestCase):
         session = base + "/{session_id}"
         for path, methods in {
             "/api/agent": {"get"},
+            "/api/agent/settings/cooperation": {"get", "put", "delete"},
             "/api/agent/{agent_id}": {"get", "put"},
             "/api/v1/agents/": {"get"},
             "/api/v1/agents/files": {"get", "post"},
@@ -42,6 +43,7 @@ class AgentSessionApiTest(unittest.TestCase):
             headers = {p["name"] for p in operation["parameters"] if p["in"] == "header" and p["required"]}
             self.assertIn("Idempotency-Key", headers)
         self.assertEqual(
-            {path for path in paths if path.startswith("/api/agent/")}, {"/api/agent/{agent_id}"},
+            {path for path in paths if path.startswith("/api/agent/")},
+            {"/api/agent/{agent_id}", "/api/agent/settings/cooperation"},
         )
         self.assertFalse(any(path.startswith(("/api/chat/", "/api/library")) for path in paths))

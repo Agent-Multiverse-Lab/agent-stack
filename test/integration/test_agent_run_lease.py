@@ -12,7 +12,7 @@ from backend.agents.repositories.agent_run_repository import (
     AgentRunRepository,
 )
 from backend.configs import config
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, User
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
 
 
 class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
@@ -26,6 +26,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
             Message.__table__,
             AgentRun.__table__,
             AgentRunExecution.__table__,
+            CooperationSettings.__table__,
         ])
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)

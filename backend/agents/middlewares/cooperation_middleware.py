@@ -19,7 +19,7 @@ class CooperationMiddleware(AgentMiddleware):
     async def abefore_model(self, state, runtime):
         context = runtime.context
         if not all(getattr(context, key, None) for key in ("uid", "thread_id", "run_id", "request_id")):
-            return None
+            return {"cooperation_identity": {}} if state.get("cooperation_identity") else None
         member, events = await context.collaboration.cooperation_inbox(state.get("cooperation_cursor", 0))
         update = {"cooperation_identity": member}
         if events:

@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository, AgentTurnRepository
 from backend.agents.repositories.cooperation_runtime import pending_queues
+from backend.agents.repositories.cooperation_settings import get_cooperation_limits
 from backend.agents.services.waitpoints import build_agent_interrupt_message
-from backend.configs import config
 from backend.database.models import Agent, AgentRun, AgentSession, AgentSessionRelation
 from backend.database.repositories import ProjectRepository
 
@@ -35,8 +35,10 @@ async def create_member(
         await ProjectRepository(db).require_for_user(caller.uid, parent.project_id)
     child = mode == "child"
     path = f"{parent.cooperation_path or '/root'}/{name}" if child else "/root"
-    if len(path) > 1024 or path.count("/") - 1 > config.max_cooperation_depth:
-        raise ValueError("已超过协作会话深度上限")
+    if child:
+        limits = await get_cooperation_limits(db)
+        if len(path) > 1024 or path.count("/") - 1 > limits.max_cooperation_depth:
+            raise ValueError("已超过协作会话深度上限")
     thread_id = str(uuid5(NAMESPACE_URL, f"agent-stack:session:{request_id}"))
     root = (parent.tree_root_thread_id or parent.thread_id) if child else thread_id
     # 创建方已锁定父会话，同名检查与关系写入在同一事务内完成。

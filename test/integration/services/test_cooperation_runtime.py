@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.agents.models.inputs import AgentInputReceipt
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
 from backend.agents.repositories.cooperation_runtime import deferred_member
+from backend.agents.repositories.cooperation_settings import save_cooperation_limits
 from backend.agents.services import cancellation_cleanup, cooperation_runtime, request_queue_service, request_service, scheduler
 from backend.agents.services.cooperation_recovery import recover_wait
 from backend.agents.services.cooperation_sessions import session_tree
@@ -235,6 +236,24 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await self.control("stop-right", True, target="right")
         async with self.sessions() as db:
             self.assertEqual((await db.get(AgentRun, "left")).agent_status, "pending")
+
+    async def test_committed_limit_changes_affect_next_claim_without_revoking_workers(self):
+        async def set_limit(value):
+            async with self.sessions.begin() as db:
+                await save_cooperation_limits(db, max_cooperation_depth=2, max_cooperation_concurrency=value)
+
+        await set_limit(1)
+        self.assertIsNotNone(await self.claim("left"))
+        self.assertIsNone(await self.claim("right"))
+        await set_limit(2)
+        self.assertIsNotNone(await self.claim("right"))
+        await set_limit(1)
+        self.assertIsNone(await self.claim("main"))
+        self.assertIsNotNone(await self.claim("other"))
+        async with self.sessions() as db:
+            for run_id in ("left", "right"):
+                run = await db.get(AgentRun, run_id)
+                self.assertEqual((run.agent_status, run.worker_id), ("running", "worker-" + run_id))
 
     async def test_atomic_claim_limits_siblings_but_not_independent_trees(self):
         self.enterContext(patch.object(config, "max_cooperation_concurrency", 1))

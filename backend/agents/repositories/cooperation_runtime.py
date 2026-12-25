@@ -195,11 +195,12 @@ async def deferred_member(db: AsyncSession, run_id: str) -> AgentRun | None:
     )
 
 
-async def occupied_slots(db: AsyncSession, root: AgentSession) -> int:
+async def occupied_slots(db: AsyncSession, member: AgentSession) -> int:
+    root_id = member.tree_root_thread_id or member.thread_id
     return await db.scalar(
         select(func.count()).select_from(AgentRun).join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
         .where(
-            tree_members(root.uid, root.thread_id), AgentRun.uid == root.uid,
+            tree_members(member.uid, root_id), AgentRun.uid == member.uid,
             AgentRun.agent_status.in_(("running", "cancel_requested")), AgentRun.worker_id.is_not(None),
         )
     )

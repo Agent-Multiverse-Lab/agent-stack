@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.agents.base_context import BaseContext
 from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
+from backend.agents.repositories.cooperation_settings import save_cooperation_limits
 from backend.agents.services import collaboration_service, run_service, scheduler
 from backend.agents.services.execution import check_agent_interrupt_handler
 from backend.agents.services.run_creation import RunCreation
@@ -190,6 +191,46 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
     async def spawn(self, call="first"):
         return await self.service.submit(tool_call_id=call, description="检索", agent_slug="search")
 
+    async def test_caller_identity_tracks_depth_and_actual_inputs_across_limit_changes(self):
+        async with self.session() as db:
+            await save_cooperation_limits(db, max_cooperation_depth=0, max_cooperation_concurrency=2)
+        with self.assertRaisesRegex(ValueError, "深度"):
+            await self.spawn()
+        root, _ = await self.service.cooperation_inbox(0)
+        self.assertEqual((root["role"], root["depth"], root["input_ids"]), ("根会话", 0, []))
+        self.assertEqual((root["run_id"], root["turn_id"]), ("a", self.root_turn))
+        async with self.session() as db:
+            await save_cooperation_limits(db, max_cooperation_depth=1, max_cooperation_concurrency=3)
+        task = await self.spawn()
+        async with self.session() as db:
+            await AgentRunRepository(db).set_running(task["run_id"], worker_id="child")
+        child = BaseContext(uid="u", thread_id=task["thread_id"], run_id=task["run_id"]).collaboration
+        with self.assertRaisesRegex(ValueError, "深度"):
+            await child.submit(tool_call_id="deep", description="检查")
+        current, _ = await child.cooperation_inbox(0)
+        self.assertEqual((current["role"], current["depth"], current["max_cooperation_depth"]), ("子会话", 1, 1))
+        self.assertEqual(current["input_ids"], [task["input_id"]])
+        self.assertEqual((current["run_id"], current["turn_id"]), (task["run_id"], task["turn_id"]))
+        self.assertEqual((current["tree_occupied_slots"], current["tree_available_slots"]), (2, 1))
+        async with self.session() as db:
+            await save_cooperation_limits(db, max_cooperation_depth=0, max_cooperation_concurrency=1)
+            original = await db.get(AgentRunRequest, task["input_id"])
+            for key, uid, thread, seq in (
+                ("later", "u", task["thread_id"], 3),
+                ("unrelated", "u", "root", 4),
+                ("other-user", "other", task["thread_id"], 5),
+                ("earlier", "u", task["thread_id"], 2),
+            ):
+                db.add(AgentRunRequest(
+                    request_id=key, uid=uid, thread_id=thread, queue_seq=seq, agent_id=original.agent_id,
+                    trigger_message_id=original.trigger_message_id, agent_request_config={},
+                    dispatched_run_id=task["run_id"],
+                ))
+        current, _ = await child.cooperation_inbox(0)
+        self.assertEqual(current["input_ids"], [task["input_id"], "earlier", "later"])
+        self.assertEqual((current["tree_execution_slots"], current["tree_available_slots"]), (1, 0))
+        self.assertEqual(current["max_cooperation_depth"], 0)
+
     async def test_concurrent_replay_branch_reuse_and_scope(self):
         first, repeated = await asyncio.gather(self.spawn(), self.spawn())
         self.assertEqual(first, repeated)
@@ -276,6 +317,8 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             execution = await AgentRunRepository(db).agent_run_execution_repo.get_active_execution(successor_id)
             self.assertEqual(execution.execution_no, 1)
         ctx = BaseContext(uid="u", thread_id="root", run_id=successor_id)
+        resumed, _ = await ctx.collaboration.cooperation_inbox(0)
+        self.assertEqual((resumed["run_id"], resumed["turn_id"], resumed["input_ids"]), (successor_id, self.root_turn, []))
         result = await graph.ainvoke(Command(resume=run.run_metadata["resume"]["answers"]), cfg, context=ctx)
         self.assertFalse((await graph.aget_state(cfg)).interrupts)
         self.assertEqual(
@@ -333,15 +376,28 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
         from langchain_core.messages import HumanMessage
 
+        prompts = []
+
+        class CaptureModel(FakeMessagesListChatModel):
+            def _generate(self, messages, *args, **kwargs):
+                prompts.append(messages[0].text)
+                return super()._generate(messages, *args, **kwargs)
+
         graph = create_agent(
-            model=FakeMessagesListChatModel(responses=[AIMessage(content="收到")]),
+            model=CaptureModel(responses=[AIMessage(content="收到")]),
             middleware=[CooperationMiddleware()], context_schema=BaseContext,
             checkpointer=InMemorySaver(),
         )
         cfg = {"configurable": {"thread_id": task["thread_id"]}}
-        for question in ("查看补充信息", "继续"):
+        for question, limit in (("查看补充信息", 4), ("继续", 1)):
+            async with self.session() as db:
+                await save_cooperation_limits(db, max_cooperation_depth=2, max_cooperation_concurrency=limit)
             await graph.ainvoke({"messages": [HumanMessage(content=question)]}, cfg, context=child)
             state = (await graph.aget_state(cfg)).values
+            self.assertEqual(state["cooperation_identity"]["tree_execution_slots"], limit)
+            self.assertEqual(json.loads(prompts[-1].splitlines()[-1]), state["cooperation_identity"])
+            self.assertEqual(state["cooperation_identity"]["input_ids"], [task["input_id"]])
+            self.assertEqual(state["cooperation_identity"]["tree_occupied_slots"], 2)
             self.assertEqual(state["cooperation_cursor"], first["message_id"])
             self.assertEqual(sum(m.id == f"cooperation:{first['message_id']}" for m in state["messages"]), 1)
         result = await child.collaboration.wait_sessions(["root"])

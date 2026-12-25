@@ -3,11 +3,26 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from backend.agents.schemas import AgentContext as AgentContext
 from backend.agents.schemas import AgentResponse as AgentResponse
 from backend.service.mention_file_service import MentionFile as MentionFile
+
+
+class CooperationSettingsUpdate(BaseModel):
+    """整组替换部署范围的协作限制。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_cooperation_depth: int = Field(strict=True, ge=0, le=2_147_483_647)
+    max_cooperation_concurrency: int = Field(strict=True, ge=1, le=2_147_483_647)
+
+
+class CooperationSettingsResponse(BaseModel):
+    max_cooperation_depth: int
+    max_cooperation_concurrency: int
+    overridden: bool
 
 
 class AgentUpdateRequest(BaseModel):

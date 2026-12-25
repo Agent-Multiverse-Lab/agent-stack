@@ -20,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.agents.models.cooperation_events import CooperationEvent as CooperationEvent
+from backend.agents.models.cooperation_settings import CooperationSettings as CooperationSettings
 from backend.agents.models.inputs import AgentInputReceipt as AgentInputReceipt
 from backend.agents.models.inputs import AgentRunRequest as AgentRunRequest
 from backend.agents.models.messages import AUDIT_MESSAGE_TYPES as AUDIT_MESSAGE_TYPES

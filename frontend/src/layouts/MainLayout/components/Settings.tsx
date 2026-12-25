@@ -42,6 +42,7 @@ import {
 import type { UserResponse } from "@/api/auth";
 import { useTranslation } from "@/i18n";
 import SettingsModels from "@/layouts/MainLayout/components/SettingsModels";
+import { SettingsCooperation } from "./SettingsCooperation";
 import { Skill } from "./settings-extensions/Skill";
 import { Mcp } from "./settings-extensions/Mcp";
 
@@ -212,6 +213,12 @@ export function Settings({ open, close, user }: SettingsProps) {
                               <SelectItem value="zh-CN">简体中文</SelectItem>
                             </SelectContent>
                           </Select>,
+                        )}
+                        {open && user?.is_admin && (
+                          <>
+                            <FieldSeparator />
+                            <SettingsCooperation key={user.uid} />
+                          </>
                         )}
                       </FieldGroup>
                     ) : (

@@ -5,7 +5,10 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.repositories.agent_run_request_repository import AgentRunRequestRepository
 from backend.agents.repositories.cooperation_events import CooperationEventRepository
+from backend.agents.repositories.cooperation_runtime import occupied_slots
+from backend.agents.repositories.cooperation_settings import get_cooperation_limits
 from backend.agents.services.cooperation_sessions import identity
 from backend.database.models import AgentRun, AgentSession, CooperationEvent
 from backend.database.session import session_context
@@ -43,18 +46,34 @@ class CooperationEvents(ABC):
             )
             return {"status": "received", "message_id": event.id, "thread_id": recipient.thread_id}
 
-    async def _member(self, db: AsyncSession) -> AgentSession:
+    async def _caller_session(self, db: AsyncSession) -> tuple[AgentRun, AgentSession]:
         run = await self._caller(db)
         member = await db.get(AgentSession, run.agent_session_id)
         if member is None or member.deleted_at is not None or member.uid != run.uid:
             raise ValueError("当前协作会话不可用")
-        return member
+        return run, member
 
     async def cooperation_inbox(self, after: int) -> tuple[dict, list[dict]]:
         async with session_context() as db:
-            member = await self._member(db)
+            run, member = await self._caller_session(db)
+            limits = await get_cooperation_limits(db)
+            occupied = await occupied_slots(db, member)
+            current = identity(member)
+            current.update(
+                role="根会话" if member.thread_id == current["root_thread_id"] else "子会话",
+                depth=current["path"].count("/") - 1,
+                run_id=run.id,
+                turn_id=run.turn_id,
+                input_ids=await AgentRunRequestRepository(db).dispatched_input_ids(
+                    uid=str(run.uid), thread_id=str(run.thread_id), run_id=str(run.id),
+                ),
+                max_cooperation_depth=limits.max_cooperation_depth,
+                tree_execution_slots=limits.max_cooperation_concurrency,
+                tree_occupied_slots=occupied,
+                tree_available_slots=max(0, limits.max_cooperation_concurrency - occupied),
+            )
             events = await CooperationEventRepository(db).read(member, after=after)
-            return identity(member), [_update(item) for item in events]
+            return current, [_update(item) for item in events]
 
     async def wait_sessions(
         self, targets: list[str], *, after_cursor: int = 0, timeout_seconds: int = 300,
@@ -65,7 +84,7 @@ class CooperationEvents(ABC):
         if not 1 <= len(targets) <= 100 or not 0 <= after_cursor < 2**63 or not 1 <= timeout_seconds <= 1800:
             raise ValueError("请选择 1 到 100 个会话、有效游标和 1 到 1800 秒的等待时间")
         async with session_context() as db:
-            member = await self._member(db)
+            _, member = await self._caller_session(db)
             ids = [str((await resolve_target(db, member, target)).thread_id) for target in dict.fromkeys(targets)]
             ids = list(dict.fromkeys(ids))
             events = await CooperationEventRepository(db).read(member, targets=ids, after=after_cursor)

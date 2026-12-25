@@ -2,6 +2,33 @@ import type { InteractionRequiredResponse } from "@/api/agent-run";
 import { sendSessionEvent, sessionPath } from "@/api/agent-session";
 import { apiClient } from "@/api/client";
 
+export interface CooperationLimits {
+  max_cooperation_depth: number;
+  max_cooperation_concurrency: number;
+}
+
+export interface CooperationSettings extends CooperationLimits {
+  overridden: boolean;
+}
+
+const settingsPath = "/api/agent/settings/cooperation";
+
+export const getCooperationSettings = (signal: AbortSignal) =>
+  apiClient.apiGet<CooperationSettings>(settingsPath, { requiresAuth: true, signal });
+
+export const saveCooperationSettings = async (limits: CooperationLimits): Promise<CooperationSettings> => {
+  const response = await apiClient.apiFetch(settingsPath, {
+    method: "PUT",
+    requiresAuth: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(limits),
+  });
+  return response.json();
+};
+
+export const resetCooperationSettings = () =>
+  apiClient.apiDelete<CooperationSettings>(settingsPath, { requiresAuth: true });
+
 export interface CooperationSession {
   thread_id: string;
   path: string;

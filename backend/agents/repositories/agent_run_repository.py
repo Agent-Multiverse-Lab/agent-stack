@@ -13,6 +13,7 @@ from backend.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentRunExecu
 from .agent_run_execution_repository import AgentRunExecutionRepository
 from .agent_turn_repository import AgentTurnRepository, get_turn_wait
 from .cooperation_runtime import lock_run_root, occupied_slots
+from .cooperation_settings import get_cooperation_limits
 
 AGENT_RUN_TERMINAL_STATUSES = frozenset(
     {"completed", "failed", "cancelled", "interrupted", "yielded"}
@@ -621,11 +622,13 @@ class AgentRunRepository:
 
         # 名额按实际租约计算。等待和未认领状态不占名额，也不会消耗 execution 编号。
         metadata = dict(run.run_metadata or {})
-        if current_status != "cancel_requested" and await occupied_slots(self.session, root) >= config.max_cooperation_concurrency:
-            metadata["cooperation_deferred_at"] = (now or datetime.now(UTC)).isoformat()
-            run.run_metadata = metadata
-            await self.session.flush()
-            return None
+        if current_status != "cancel_requested":
+            limits = await get_cooperation_limits(self.session)
+            if await occupied_slots(self.session, root) >= limits.max_cooperation_concurrency:
+                metadata["cooperation_deferred_at"] = (now or datetime.now(UTC)).isoformat()
+                run.run_metadata = metadata
+                await self.session.flush()
+                return None
         if metadata.pop("cooperation_deferred_at", None) is not None:
             run.run_metadata = metadata
 

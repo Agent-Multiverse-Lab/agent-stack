@@ -20,7 +20,9 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
-已有 0050 至 0052 数据库先备份，停止旧 API、Agent Worker 和沙箱服务，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0053_cooperation_queue_pause` 后启动新版服务。0053 为已停止协作树中有待办的会话回填队列暂停状态。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+已有 0050 至 0053 数据库先备份，停止旧 API、Agent Worker 和沙箱服务，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0054_cooperation_settings` 后启动新版服务。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+
+管理员可在“设置 → 通用 → 会话协作”调整最大深度和每棵树的并发上限。保存后，新建子会话和下一次任务认领会读取最新设置，无需重启。恢复部署默认值时，API 和 Worker 分别读取启动时加载的 `MAX_COOPERATION_DEPTH` 和 `MAX_COOPERATION_CONCURRENCY`，请保持两端一致。详见[协作限制和模型上下文](decisions/implemented/2026-12-23-session-cooperation.md#协作限制和模型上下文)。
 
 在 Worker 所在容器内运行 `python -m backend.worker.health`，退出码 0 表示当前主机和队列在最近 90 秒内完成过整轮巡检。失效时按日志中的 `phase` 分阶段检查数据库、Redis、沙箱服务和等待点。清理长期不结束时，先查沙箱服务日志和容器状态，避免手工清空标记导致旧容器与新执行并存。
 

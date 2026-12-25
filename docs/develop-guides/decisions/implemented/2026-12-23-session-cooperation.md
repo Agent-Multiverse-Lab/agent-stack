@@ -40,6 +40,14 @@ Owner：Agent 服务、Worker 与聊天页
 
 发起方用 `wait_inputs` 等待一组 `input_id`，核对各项结果、失败和未完成项，再汇总答复。分工与总结由模型根据任务决定。[Worker](../../../../backend/worker/lease.py)根据实际等待的输入、轮次或会话通知发起方，支持同级和跨树等待。恢复时在锁内重新判断等待条件，只有已就绪或超时的等待才能继续。定期巡检处理遗漏的通知。
 
+### 协作限制和模型上下文
+
+管理员在“设置 → 通用 → 会话协作”查看有效值及其来源。[管理接口](../../../../backend/api/router/agents/management.py)对 `/api/agent/settings/cooperation` 的读取、写入和删除都要求管理员权限。`PUT` 用一笔事务替换两个整数，`max_cooperation_depth` 至少为 0，`max_cooperation_concurrency` 至少为 1。并发编辑以最后一次提交为准。`DELETE` 恢复部署默认值。限制适用于所有用户，并发名额按树分开计算。
+
+[协作配置](../../../../backend/agents/repositories/cooperation_settings.py)只持久化管理员覆盖值。创建子会话时读取深度上限，Worker 在树根锁内按当前上限分配执行名额。调低额度不撤销已有租约，也不删除已有会话。调高额度后，等待中的执行在下次认领时可以使用新增名额。取消收尾不受额度限制。
+
+[协作中间件](../../../../backend/agents/middlewares/cooperation_middleware.py)在每次模型调用前校验当前执行，更新树中位置、项目、会话、`turn_id`、`run_id` 和按队列顺序排列的 `input_ids`。输入仅来自当前用户、当前会话和本次执行的派发记录。恢复执行没有新输入时列表为空。`role` 描述会话在树中的位置，任务分工仍由发起方决定。`tree_execution_slots`、`tree_occupied_slots`、`tree_available_slots` 分别表示上限、占用数和可用数。它们是决策时的快照，实际名额以 Worker 认领结果为准。
+
 ### 消息与等待
 
 - `submit_input` 创建任务。`send_message` 只写入定向消息，按来源轮次与工具调用标识去重。空闲成员会在下一次调用模型前收到消息。[收件箱](../../../../backend/agents/middlewares/cooperation_middleware.py)将消费游标保存在图检查点中。协作内容不能替代用户授权。
@@ -58,6 +66,8 @@ Owner：Agent 服务、Worker 与聊天页
 
 ## 替代方案
 
+只使用环境变量需要重启所有进程才能调整限制。进程内缓存也可能令不同 Worker 使用不同额度。选择在使用时查询共享数据库，代价是创建、认领和模型调用路径增加查询。API 和 Worker 必须配置相同的部署默认值。
+
 将每个会话都作为独立的目录入口会让同一次分工散落在历史列表中。根页面加标签保留了用户的工作上下文，代价是恢复链接时需要校验目标所属的树。只保留根会话的停止标记无法表达局部恢复，后台补派也可能误启动其他会话的旧任务，因此另存会话级暂停状态。
 
 轮询完整历史会重复传输旧消息，也会延迟显示增量内容。按成员订阅会占用更多连接，所以侧栏将订阅范围限制在用户打开的标签内。
@@ -69,9 +79,12 @@ Owner：Agent 服务、Worker 与聊天页
 - 协作树响应将 `members` 改为 `sessions`，同时返回 `root_thread_id`。前端和 API 需同步升级。
 - 在启用新版 API 和 Worker 前执行 `alembic upgrade head`。[0049](../../../../migrate/versions/0049_cooperation_events.py)创建事件表，[0050](../../../../migrate/versions/0050_cooperation_runtime.py)保存根会话的停止状态。旧树默认可运行。避免新旧 Worker 混用。回退前先处理等待中的会话并备份数据，降级会移除消息记录和停止状态。
 - [迁移 0053](../../../../migrate/versions/0053_cooperation_queue_pause.py)为停止树中有积压的会话回填 `queue_paused`。降级前先处理剩余暂停队列，回退到 0052 会删除标记。部署步骤见[开发指南](../../development.md)。
+- [迁移 0054](../../../../migrate/versions/0054_cooperation_settings.py)新增空的 `cooperation_settings` 表。升级保留原有部署默认值。回退会丢失管理员覆盖值，先记录所需配置。
 - `MAX_COOPERATION_DEPTH` 默认 2，根为第 0 层。设为 0 禁止创建子会话。限制只在创建时检查，已有深层成员仍可访问。`MAX_COOPERATION_CONCURRENCY` 默认 4，按树计算，包含根会话。超出上限的执行等名额释放后再认领。
 - 各会话可以继续独立消耗模型和 Worker 资源。用户需要结束整组工作时使用“停止全部”。
 
 ## 验证
+
+[管理接口测试](../../../../test/integration/test_cooperation_settings.py)覆盖权限、输入校验、持久化和恢复默认值。[通用设置测试](../../../../frontend/src/layouts/MainLayout/components/Settings.test.tsx)覆盖管理员入口、失败重试和保存。真实服务测试还验证调整额度时的租约和模型实际收到的执行上下文。
 
 [模型与访问测试](../../../../test/integration/test_collaboration_model_binding.py)覆盖专用 Agent 跨树汇总、跨用户隔离、失效关系与工具重放。[HTTP 测试](../../../../test/integration/test_turn_resources.py)覆盖用户直接操作成员、成员订阅授权和过期事件。[协作集成测试](../../../../test/integration/services/test_agent_collaboration.py)验证消息唤醒、游标与检查点恢复。[并发测试](../../../../test/integration/services/test_cooperation_runtime.py)验证并发认领、整树停止与队列恢复。[侧栏测试](../../../../frontend/src/pages/chat/components/CooperationSidebar.test.tsx)覆盖独立附件、并行输出、断线续传、后继执行和关闭连接。[路由测试](../../../../frontend/src/pages/chat/hooks/useSessionNavigation.test.tsx)覆盖跨树跳转、刷新和失效链接。[工具测试](../../../../frontend/src/pages/chat/components/CooperationTool.test.tsx)覆盖等待、回执关联与导航。

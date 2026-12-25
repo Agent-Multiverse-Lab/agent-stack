@@ -4,6 +4,8 @@ from sqlalchemy import MetaData, Table
 from sqlalchemy.engine import Connection
 
 from backend.agents.models.cooperation_events import CooperationEvent
+from backend.agents.models.cooperation_settings import CooperationSettings
+from backend.agents.models.sessions import AgentSession
 from backend.agents.models.turns import AgentTurn
 from backend.database.base import Base
 
@@ -15,6 +17,8 @@ def create_test_tables(connection: Connection, *models: type[Base]) -> None:
     # 轮次终态与状态事件在同一事务中写入。
     if AgentTurn in models and CooperationEvent not in models:
         models = (*models, CooperationEvent)
+    if AgentSession in models and CooperationSettings not in models:
+        models = (*models, CooperationSettings)
     tables = (model.__table__ for model in models) if models else Base.metadata.tables.values()
     for table in tables:
         if not isinstance(table, Table):

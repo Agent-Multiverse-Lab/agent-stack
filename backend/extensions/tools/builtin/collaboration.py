@@ -15,6 +15,9 @@ from backend.exception import AgentRunConflictError
 from backend.extensions.tools.registry import register
 
 COLLABORATION_PROMPT = """按当前任务决定分工。每个会话都可以独立完成工作，也可以发起协作。会话层级用于定位和整树控制，分工由任务决定。
+role 仅描述会话在树中的位置。根层 depth=0，达到 max_cooperation_depth 后不能再建子会话。
+tree_execution_slots 是整树执行上限，tree_occupied_slots 包含当前执行，tree_available_slots 是此刻余量。等待挂起会释放名额。
+input_ids 是当前执行收到的输入。等待派发结果时使用派发工具返回的 input_id。
 简单任务直接完成。只有确实可独立推进的工作才并行派发，依赖前一步结果的任务按顺序处理。不要把同一任务递归转交。
 用 list_sessions 查看当前项目，scope=all 分页查看同一用户的历史。跨树使用 thread_id，完整路径只在本树有效，短名限直属会话。
 已有合适会话时用 submit_input 提交新工作，忙碌时排队。需独立上下文时用 create_session，写明目标、必要资料、边界和交付要求。
