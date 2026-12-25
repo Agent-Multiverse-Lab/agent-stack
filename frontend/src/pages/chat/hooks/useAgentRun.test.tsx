@@ -307,7 +307,30 @@ it.each(["enqueue", "steer"] as const)("keeps the active stream when a busy %s r
   });
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");
-  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "thread", [], undefined, policy);
+  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "thread", [], undefined, policy, expect.any(String));
+});
+
+it("reuses a receipt key until the submission has a response", async () => {
+  const { result } = renderHook(() => useAgentRun());
+  const input = { query: "retry", agentId: "writer", threadId: "t", attachmentFileIds: ["file"] };
+  mocks.createRun.mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValue({ run_id: null, status: "queued" });
+  await expect(result.current.createRun(input)).rejects.toThrow("offline");
+  await result.current.createRun(input);
+  await result.current.createRun(input);
+  const [failed, retried, fresh] = mocks.createRun.mock.calls.slice(-3).map((args) => args[5]);
+  expect(failed).toBeTruthy();
+  expect(retried).toEqual(failed);
+  expect(fresh).not.toEqual(retried);
+});
+
+it("allows steering an active collaboration run only when bound to a turn", () => {
+  const { result } = renderHook(() => useAgentRun());
+  const active = { ...detail.active_run!, run_type: "subagent" };
+  act(() => result.current.restoreRunFromThread({ ...detail, active_run: active }));
+  expect(result.current.isSteerable()).toBe(false);
+  act(() => result.current.restoreRunFromThread({ ...detail, active_run: { ...active, turn_id: "turn" } }));
+  expect(result.current.isSteerable()).toBe(true);
 });
 
 it("restores, updates, steers, continues paused queue, and evaluates isSteerable", async () => {

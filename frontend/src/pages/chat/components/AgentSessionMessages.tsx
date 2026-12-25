@@ -1,6 +1,7 @@
 import { buildChatRenderItems } from "@/pages/chat/chat-render-items"
 import type { ChatMessage as Message } from "@/pages/chat/types"
 import { ChatMessage } from "./ChatMessage"
+import { CooperationReceipts } from "./CooperationTool"
 
 interface Props {
   messages: Message[]
@@ -22,5 +23,9 @@ export function AgentSessionMessages(props: Props) {
     startedAt: props.startedAt,
   })
 
-  return items.map((item) => <ChatMessage key={item.key} item={item} />)
+  return (
+    <CooperationReceipts items={items}>
+      {items.map((item) => <ChatMessage key={item.key} item={item} />)}
+    </CooperationReceipts>
+  )
 }

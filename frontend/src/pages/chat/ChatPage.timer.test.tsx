@@ -170,14 +170,15 @@ beforeEach(() => {
   streams.length = 0;
   reqStreams.length = 0;
   HTMLElement.prototype.scrollTo = vi.fn();
-  mocks.children.mockResolvedValue({ members: [] });
+  mocks.children.mockResolvedValue({ root_thread_id: "A", sessions: [] });
   mocks.getThreadDetail.mockImplementation(async (id: string) =>
     detail(id, id === "B" ? new Date(startMs + 1_000).toISOString() : start),
   );
   mocks.getQueueSnapshot.mockResolvedValue(makeSnapshot([]));
-  mocks.consume.mockImplementation((_url: string, signal: AbortSignal, emit: (event: AgentRunStreamEvent) => Promise<void>) => {
+  mocks.consume.mockImplementation((url: string, signal: AbortSignal, emit: (event: AgentRunStreamEvent) => Promise<void>) => {
+    const run_id = url.split("/")[2];
     return new Promise((resolve, reject) => {
-      streams.push({ signal, emit, finish: () => resolve(event({ type: "end", status: "completed" })) });
+      streams.push({ signal, emit, finish: () => resolve(event({ run_id, type: "end", status: "completed" })) });
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     });
   });
@@ -207,7 +208,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it("answers only the waiting child without replacing the parent stream", async () => {
-  mocks.children.mockResolvedValueOnce({ members: [{
+  mocks.children.mockResolvedValueOnce({ root_thread_id: "A", sessions: [{
     thread_id: "child", turn_id: "task", run_id: "work", path: "/root/search", status: "waiting",
     pending_interaction: {
       name: "ask_user", created_by_run_id: "work", waitpoint_id: "point", questions: [],
@@ -220,7 +221,7 @@ it("answers only the waiting child without replacing the parent stream", async (
   await waitFor(() => expect(mocks.answerChild).toHaveBeenCalledWith(
     { threadId: "child", turnId: "task" },
     {
-      root_thread_id: "A", expected_run_id: "work", waitpoint_id: "point",
+      expected_run_id: "work", waitpoint_id: "point",
       request_id: expect.any(String), answers: { database: "postgresql" },
     },
   ));
@@ -325,7 +326,7 @@ it("persists busy enqueue submissions immediately, supports reload recovery, opt
 
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Drop me" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
-  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("Drop me", "A", [], "model", "enqueue"));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith("Drop me", "A", [], "model", "enqueue", expect.any(String)));
   expect(await screen.findByText("Drop me")).toBeTruthy();
   expect(streams).toHaveLength(1);
   expect(streams[0].signal.aborted).toBe(false);
@@ -444,7 +445,7 @@ it("finishes an in-flight enqueue submission when Request SSE hands over to anot
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Another request" } });
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
   await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
-  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "A", [], "model", "enqueue");
+  expect(mocks.create).toHaveBeenLastCalledWith("Another request", "A", [], "model", "enqueue", expect.any(String));
 });
 
 it("does not let an old submission clear a new submission after switching away and back", async () => {
@@ -534,7 +535,7 @@ it("handles 409 already-promoted conflicts, paused Continue queue, and Request S
     });
   mocks.consume.mockImplementationOnce((_url: string, signal: AbortSignal) =>
     new Promise((resolve, reject) => {
-      streams.push({ signal, emit: async () => {}, finish: () => resolve(event({ type: "end", status: "failed", error: "Boom" })) });
+      streams.push({ signal, emit: async () => {}, finish: () => resolve(event({ run_id: "run-fail", type: "end", status: "failed", error: "Boom" })) });
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     }),
   );

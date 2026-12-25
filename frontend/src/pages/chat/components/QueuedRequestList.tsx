@@ -64,7 +64,9 @@ export function QueuedRequestList({
   const pausedNotice =
     queueState?.paused_reason === "cancelled"
       ? t("Previous run was cancelled. Waiting queue is paused.")
-      : t("Previous run failed. Waiting queue is paused.");
+      : queueState?.paused_reason === "failed"
+        ? t("Previous run failed. Waiting queue is paused.")
+        : t("This queue is paused. Send a message or continue to resume it.");
 
   return (
     <Collapsible

@@ -1,19 +1,26 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import type { CooperationTree, SessionMember } from "@/api/cooperation";
+import type { CooperationTree, CooperationSession } from "@/api/cooperation";
 import { useCooperation } from "../hooks/useCooperation";
-import { ChildQuestions } from "./ChildQuestions";
+import { CooperationQuestions } from "./CooperationQuestions";
 import { CooperationSidebar } from "./CooperationSidebar";
 
-const api = vi.hoisted(() => ({ apiGet: vi.fn(), apiPost: vi.fn() }));
-vi.mock("@/api/client", () => ({ apiClient: api }));
+const api = vi.hoisted(() => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiFetch: vi.fn() }));
+vi.mock("@/api/client", () => ({ apiClient: api, ApiError: class extends Error {} }));
+vi.mock("@/context/ModelContext", () => ({
+  useModel: () => ({ models: [], loading: false, selectedModelId: "root:model", selectModel: vi.fn() }),
+}));
 vi.mock("@/i18n", () => ({
+  default: { t: (key: string) => key },
   useTranslation: () => ({ t: (key: string, args?: { name: string }) => key.replace("{{name}}", args?.name || "") }),
 }));
-vi.mock("./AgentSessionMessages", () => ({ AgentSessionMessages: ({ threadId }: { threadId: string }) => <p>History {threadId}</p> }));
+vi.mock("./AgentSessionMessages", () => ({
+  AgentSessionMessages: ({ threadId, messages }: { threadId: string; messages: unknown[] }) =>
+    <><p>History {threadId}</p><pre data-testid={threadId}>{JSON.stringify(messages)}</pre></>,
+}));
 
-function member(id: string, status = "completed"): SessionMember {
+function member(id: string, status = "completed"): CooperationSession {
   return {
     thread_id: id, name: id, agent_id: "leader", title: id, path: id === "root" ? "/root" : "/root/" + id,
     parent_thread_id: id === "root" ? null : "root", turn_id: "turn-" + id, run_id: "run-" + id,
@@ -24,11 +31,11 @@ function member(id: string, status = "completed"): SessionMember {
     },
   };
 }
-function Workspace() {
-  const tree = useCooperation("root", false);
+function Workspace({ currentId = "root" }: { currentId?: string }) {
+  const tree = useCooperation(currentId, false);
   return (
     <>
-      <ChildQuestions tree={tree} showQuestion onOpen={tree.open} />
+      <CooperationQuestions tree={tree} showQuestion onOpen={tree.open} />
       <CooperationSidebar tree={tree} />
     </>
   );
@@ -41,10 +48,21 @@ let snapshot: CooperationTree;
 
 beforeEach(() => {
   vi.resetAllMocks();
-  snapshot = { members: [member("root"), member("writer"), member("research", "running")], stopped: false };
-  api.apiGet.mockImplementation(async (path: string) =>
-    path.endsWith("/cooperation") ? snapshot : { messages: [] });
-  api.apiPost.mockResolvedValue({ status: "queued" });
+  snapshot = { root_thread_id: "root", sessions: [member("root"), member("writer"), member("research", "running")], stopped: false };
+  api.apiGet.mockImplementation(async (path: string) => {
+    if (path.endsWith("/cooperation")) return snapshot;
+    const id = path.split("/").pop();
+    const session = snapshot.sessions.find((item) => item.thread_id === id);
+    if (!session) return [];
+    const run = { run_id: session.run_id, turn_id: session.turn_id, status: session.status, run_type: "subagent" };
+    return {
+      thread: { thread_id: id, agent_id: session.agent_id, metadata: {} }, messages: [],
+      active_run: session.status === "running" ? run : null,
+      pending_interaction: session.pending_interaction,
+    };
+  });
+  api.apiFetch.mockImplementation(async () => new Response(new ReadableStream<Uint8Array>()));
+  api.apiPost.mockResolvedValue({ status: "queued", run_id: null });
 });
 afterEach(cleanup);
 
@@ -56,10 +74,11 @@ it("keeps independent drafts and targets the selected member, including a scoped
   fireEvent.change(screen.getByLabelText("Message writer"), { target: { value: "Report" } });
   fireEvent.click(tab("Session tree"));
   fireEvent.click(button(/research/));
+  await screen.findByText("History research");
   fireEvent.change(screen.getByLabelText("Message research"), { target: { value: "Search" } });
-  fireEvent.click(button("Cancel task"));
+  fireEvent.click(button("Cancel response"));
   await waitFor(() => expect(api.apiPost).toHaveBeenCalledWith(command("research"), {
-    events: [{ type: "agent.session.input.cancel", expected_run_id: "run-research", turn_id: "turn-research", root_thread_id: "root" }],
+    events: [{ type: "agent.session.input.cancel", expected_run_id: "run-research", turn_id: "turn-research" }],
   }, expect.objectContaining({ headers: { "Idempotency-Key": expect.any(String) } })));
   fireEvent.click(tab("writer"));
   expect(screen.getByDisplayValue("Report")).toBeTruthy();
@@ -83,7 +102,7 @@ it("retries after a failed tree operation and routes stop and continue to the ro
   api.apiPost.mockRejectedValueOnce(new Error("Not accepted"));
   fireEvent.click(button("Stop all"));
   expect(await screen.findByRole("alert")).toBeTruthy();
-  snapshot = { members: [member("root"), member("writer", "cancelled")], stopped: true };
+  snapshot = { root_thread_id: "root", sessions: [member("root"), member("writer", "cancelled")], stopped: true };
   fireEvent.click(button("Stop all"));
   fireEvent.click(await screen.findByRole("button", { name: "Continue all queues" }));
   await waitFor(() => expect(api.apiPost).toHaveBeenCalledTimes(3));
@@ -92,8 +111,63 @@ it("retries after a failed tree operation and routes stop and continue to the ro
   ]);
 });
 
+it("keeps attachments local to the selected tab and can send after the tree stopped", async () => {
+  snapshot.stopped = true;
+  snapshot.sessions = [member("root"), member("writer"), member("research")];
+  render(<Workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  fireEvent.click(button(/writer/));
+  await screen.findByText("History writer");
+  const input = screen.getByLabelText("Message writer").closest("form")!.querySelector('input[type="file"]')!;
+  const file = new File(["report"], "data.txt", { type: "text/plain" });
+  api.apiPost.mockResolvedValueOnce([{
+    file_id: "doc", file_name: "data.txt", content_type: "text/plain", file_size: file.size,
+  }]);
+  fireEvent.change(input, { target: { files: [file] } });
+  await screen.findByText("data.txt");
+  fireEvent.click(tab("Session tree"));
+  fireEvent.click(button(/research/));
+  await screen.findByText("History research");
+  expect(within(screen.getByRole("tabpanel")).queryByText("data.txt")).toBeNull();
+  fireEvent.click(tab("writer"));
+  fireEvent.click(button("Send message"));
+  await waitFor(() => expect(api.apiPost).toHaveBeenLastCalledWith(command("writer"), {
+    events: [{
+      type: "agent.session.input.message", input: [{ role: "user", content: [] }],
+      options: { mode: "follow_up", attachment_file_ids: ["doc"] },
+    }],
+  }, expect.anything()));
+});
+
+it("allows continuing the remaining paused queues after one session has restarted", async () => {
+  snapshot.sessions = [member("root", "running"), { ...member("writer"), has_pending_input: true, queue_paused: true }];
+  render(<Workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  expect(button("Stop all")).toBeTruthy();
+  fireEvent.click(button("Continue all queues"));
+  await waitFor(() => expect(api.apiPost).toHaveBeenCalledWith(command("root"), {
+    events: [{ type: "agent.session.tree.continue" }],
+  }, expect.anything()));
+});
+
+it("opens the root and siblings from another session and controls the same tree", async () => {
+  render(<Workspace currentId="writer" />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  expect(button(/Current session/).title).toBe("/root/writer");
+  fireEvent.click(screen.getByTitle("/root"));
+  expect(await screen.findByText("History root")).toBeTruthy();
+  fireEvent.click(tab("Session tree"));
+  fireEvent.click(button(/research/));
+  expect(await screen.findByText("History research")).toBeTruthy();
+  fireEvent.click(tab("Session tree"));
+  fireEvent.click(button("Stop all"));
+  await waitFor(() => expect(api.apiPost).toHaveBeenCalledWith(command("writer"), {
+    events: [{ type: "agent.session.tree.stop" }],
+  }, expect.anything()));
+});
+
 it("opens the requested pending question and keeps the other pending action available", async () => {
-  snapshot.members = [member("root"), member("research", "waiting"), member("writer", "waiting")];
+  snapshot.sessions = [member("root"), member("research", "waiting"), member("writer", "waiting")];
   render(<Workspace />);
   fireEvent.click(await screen.findByRole("button", { name: "/root/writer" }));
   expect(await screen.findByText("Pick writer")).toBeTruthy();
@@ -103,4 +177,96 @@ it("opens the requested pending question and keeps the other pending action avai
   fireEvent.click(button("Close collaboration"));
   expect(screen.queryByRole("complementary")).toBeNull();
   expect(button("/root/writer")).toBeTruthy();
+});
+
+function liveWorkspace() {
+  snapshot.sessions = [member("root"), member("writer", "running"), member("research", "running")];
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  api.apiFetch.mockImplementation(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { streams.push(controller); },
+  })));
+  api.apiGet.mockImplementation(async (path: string) => {
+    if (path.endsWith("/cooperation")) return snapshot;
+    const id = path.split("/").pop();
+    const current = snapshot.sessions.find((item) => item.thread_id === id);
+    if (!current) return [];
+    return {
+      thread: { thread_id: id, agent_id: current.agent_id, metadata: {} },
+      messages: current.status === "completed" ? [{ role: "assistant", content: "Saved answer" }] : [],
+      active_run: current.status === "running" ? { run_id: current.run_id, status: "running", run_type: "subagent" } : null,
+    };
+  });
+  render(<Workspace />);
+  return {
+    streams,
+    emit: async (index: number, thread: string, id: string, fields: Record<string, unknown>) => {
+      const event = { scope: "agent_run", thread_id: thread, run_id: "run-" + thread, ...fields };
+      await act(async () => streams[index].enqueue(new TextEncoder().encode(
+        `id: ${id}\ndata: ${JSON.stringify(event)}\n\n`,
+      )));
+    },
+  };
+}
+
+function delta(text: string) {
+  return { type: "messages", items: [{ stream_event: [
+    { type: "message_delta", message_id: "shared-id", content_delta: text },
+  ] }] };
+}
+
+it("isolates simultaneous member streams and reuses them across tab and queue changes", async () => {
+  const { streams, emit } = liveWorkspace();
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  expect(streams).toHaveLength(0);
+  fireEvent.click(button(/writer/));
+  await waitFor(() => expect(streams).toHaveLength(1));
+  expect(api.apiFetch.mock.calls[0][0]).toBe(command("writer") + "?run_id=run-writer");
+  fireEvent.click(tab("Session tree"));
+  fireEvent.click(button(/research/));
+  await waitFor(() => expect(streams).toHaveLength(2));
+  await emit(0, "writer", "1-0", delta("Draft"));
+  await emit(1, "research", "1-0", delta("Researching"));
+  await emit(1, "writer", "1-1", delta("Wrong run"));
+  await emit(1, "research", "1-2", { type: "custom", name: "agent_execute_event",
+    event: { stream_data: { event: "tool-started", tool_call_id: "search-1", tool_name: "file_search" } } });
+  await waitFor(() => expect(screen.getByTestId("research").textContent).toContain("Researching"));
+  expect(screen.getByTestId("research").textContent).toContain("file_search");
+  expect(screen.getByTestId("research").textContent).not.toMatch(/Wrong run|Draft/);
+  fireEvent.click(tab("writer"));
+  snapshot = { ...snapshot, sessions: snapshot.sessions.map((item) =>
+    item.name === "writer" ? { ...item, has_pending_input: true } : item) };
+  fireEvent.click(button("Refresh sessions"));
+  await waitFor(() => expect(api.apiGet.mock.calls.filter(([url]) => url.endsWith("/writer"))).toHaveLength(2));
+  await emit(0, "writer", "1-1", delta("ing"));
+  await waitFor(() => expect(screen.getByTestId("writer").textContent).toContain("Drafting"));
+  expect(streams).toHaveLength(2);
+  fireEvent.click(button("Close writer"));
+  expect(api.apiFetch.mock.calls[0][1].signal.aborted).toBe(true);
+  expect(api.apiFetch.mock.calls[1][1].signal.aborted).toBe(false);
+  fireEvent.click(button("Close collaboration"));
+  expect(api.apiFetch.mock.calls[1][1].signal.aborted).toBe(true);
+});
+
+it("resumes from the last applied frame, follows a successor with a fresh cursor and reconciles history", async () => {
+  const { streams, emit } = liveWorkspace();
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  fireEvent.click(button(/writer/));
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await emit(0, "writer", "12-3", delta("First"));
+  await act(async () => streams[0].error(new Error("Disconnected")));
+  expect(screen.getByTestId("writer").textContent).toContain("First");
+  await waitFor(() => expect(streams).toHaveLength(2), { timeout: 2500 });
+  expect(api.apiFetch.mock.calls[1][1].headers).toEqual({ "Last-Event-ID": "12-3" });
+  await emit(1, "writer", "12-4", delta(" part"));
+  await waitFor(() => expect(screen.getByTestId("writer").textContent).toContain("First part"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  snapshot = { ...snapshot, sessions: [member("root"), { ...member("writer", "running"), run_id: "next" }] };
+  await emit(1, "writer", "12-5", { type: "end", status: "yielded", next_run_id: "next" });
+  await waitFor(() => expect(streams).toHaveLength(3));
+  expect(api.apiFetch.mock.calls[2][0]).toBe(command("writer") + "?run_id=next");
+  expect(api.apiFetch.mock.calls[2][1].headers).toBeUndefined();
+  snapshot = { ...snapshot, sessions: [member("root"), { ...member("writer"), run_id: "next" }] };
+  await emit(2, "writer", "1-0", { type: "end", status: "completed", run_id: "next" });
+  await waitFor(() => expect(screen.getByTestId("writer").textContent).toContain("Saved answer"));
+  expect(streams).toHaveLength(3);
 });

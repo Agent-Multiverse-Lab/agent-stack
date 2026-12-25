@@ -114,6 +114,7 @@ export function useAgentRun() {
   const [state, setState] = useState<RunState>(initialState);
   const current = useRef(state);
   const version = useRef(0);
+  const pendingSubmission = useRef<{ fingerprint: string; key: string } | null>(null);
   const resumeOp = useRef(0);
   const continueOp = useRef(0);
 
@@ -124,12 +125,12 @@ export function useAgentRun() {
     () => isActiveStatus(current.current.runStatus),
     [],
   );
-  /** 主会话首次执行和同轮恢复执行都能在安全点转向。 */
+  /** 有轮次的协作和恢复执行也能在安全点转向。 */
   const isSteerable = useCallback(
     () =>
       current.current.runStatus === "running" &&
       (current.current.runType === "chat" ||
-        (current.current.runType === "resume" && current.current.turn !== null)),
+        ((current.current.runType === "resume" || current.current.runType === "subagent") && current.current.turn !== null)),
     [],
   );
   /** 同步更新异步流程读取的状态 ref 和驱动页面渲染的 React state。 */
@@ -144,13 +145,21 @@ export function useAgentRun() {
    */
   async function createRun(request: AgentRunCreateInput) {
     const expected = ++version.current;
+    // 传输失败后重试同一份草稿时沿用回执键，收到回执后再次发送属于新输入。
+    const fingerprint = JSON.stringify(request);
+    if (pendingSubmission.current?.fingerprint !== fingerprint) {
+      pendingSubmission.current = { fingerprint, key: crypto.randomUUID() };
+    }
+    const submission = pendingSubmission.current;
     const run = await createAgentRun(
       request.query,
       request.threadId,
       request.attachmentFileIds,
       request.dispatchPolicy === "steer" ? undefined : request.modelSpec,
       request.dispatchPolicy,
+      submission.key,
     );
+    if (pendingSubmission.current === submission) pendingSubmission.current = null;
     if (version.current === expected && run.run_id !== null) {
       update((previous) => ({
         ...previous,
@@ -247,6 +256,7 @@ export function useAgentRun() {
   async function consumeRunStream(
     signal: AbortSignal,
     onMessageEvent: (event: AgentRunStreamEvent) => void | Promise<void>,
+    lastEventId?: string,
   ) {
     const { runId, streamUrl } = getState();
     if (!runId || !streamUrl || !isActive()) return null;
@@ -254,7 +264,7 @@ export function useAgentRun() {
       streamUrl,
       signal,
       async (event) => {
-        if (getState().runId !== runId) return;
+        if (signal.aborted || getState().runId !== runId || event.run_id !== runId) return;
         if (event.type === "status" && typeof event.status === "string") {
           const runStatus = event.status;
           update((previous) => ({
@@ -281,10 +291,12 @@ export function useAgentRun() {
         }
         await onMessageEvent(event);
       },
+      lastEventId,
     );
-    if (getState().runId === runId) {
+    if (endEvent.run_id !== runId) throw new Error("Request failed");
+    if (!signal.aborted && getState().runId === runId) {
       await onMessageEvent(endEvent);
-      if (getState().runId === runId) {
+      if (!signal.aborted && getState().runId === runId) {
         update((previous) => ({
           ...previous,
           runStatus: endEvent.status,
@@ -392,6 +404,7 @@ export function useAgentRun() {
 
   /** 清空本地 Run 状态并使在途操作失效，后台执行是否停止由取消接口决定。 */
   function clearRun() {
+    pendingSubmission.current = null;
     version.current += 1;
     resumeOp.current += 1;
     continueOp.current += 1;

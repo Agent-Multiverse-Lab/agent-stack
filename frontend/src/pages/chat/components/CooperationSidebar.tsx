@@ -5,32 +5,33 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 
-import { controlCooperationTree, type SessionMember } from "@/api/cooperation";
+import { controlCooperationTree, type CooperationSession } from "@/api/cooperation";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslation } from "@/i18n";
-import { hasActiveTurn, memberStatus, type Cooperation } from "../hooks/useCooperation";
-import { MemberConversation } from "./MemberConversation";
+import { hasActiveTurn, sessionStatus, type Cooperation } from "../hooks/useCooperation";
+import { SessionWorkspace } from "./SessionWorkspace";
 
-function MemberIcon({ member }: { member: SessionMember }) {
-  if (member.pending_interaction) return <MessageCircleQuestion className="size-4 text-primary" />;
-  if (member.status === "running") return <LoaderCircle className="size-4 animate-spin text-primary motion-reduce:animate-none" />;
-  if (member.parent_thread_id) return <GitBranch className="size-4 text-muted-foreground" />;
+function SessionIcon({ session }: { session: CooperationSession }) {
+  if (session.pending_interaction) return <MessageCircleQuestion className="size-4 text-primary" />;
+  if (session.status === "running") return <LoaderCircle className="size-4 animate-spin text-primary motion-reduce:animate-none" />;
+  if (session.parent_thread_id) return <GitBranch className="size-4 text-muted-foreground" />;
   return <Circle className="size-3 fill-current text-muted-foreground" />;
 }
 
-function MemberList({ tree }: { tree: Cooperation }) {
+function SessionList({ tree }: { tree: Cooperation }) {
   const { t } = useTranslation();
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState("");
-  const working = tree.members.some(hasActiveTurn);
-  const pending = tree.members.some((m) => m.has_pending_input);
+  const working = tree.sessions.some(hasActiveTurn);
+  const pending = tree.sessions.some((session) => session.has_pending_input);
+  const paused = tree.sessions.some((session) => session.queue_paused && session.has_pending_input);
 
   async function control(stop: boolean) {
     setChanging(true);
     setError("");
     try {
-      await controlCooperationTree(tree.root, stop, crypto.randomUUID());
+      await controlCooperationTree(tree.currentId, stop, crypto.randomUUID());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("Request failed"));
     } finally {
@@ -41,15 +42,16 @@ function MemberList({ tree }: { tree: Cooperation }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex min-h-12 items-center justify-between gap-2 px-3">
+      <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-1.5">
         <span className="text-xs font-medium text-muted-foreground">
-          {tree.stopped ? t("Stopped") : t("{{count}} sessions", { count: tree.members.length })}
+          {tree.stopped ? t("Stopped") : t("{{count}} sessions", { count: tree.sessions.length })}
         </span>
-        {tree.stopped ? (
-          <Button size="sm" variant="outline" disabled={changing || working} onClick={() => void control(false)}>
+        {(tree.stopped || paused) && (
+          <Button size="sm" variant="outline" disabled={changing || (tree.stopped && working)} onClick={() => void control(false)}>
             <Play />{t("Continue all queues")}
           </Button>
-        ) : (working || pending) && (
+        )}
+        {!tree.stopped && (working || pending) && (
           <Button size="sm" variant="destructive" disabled={changing} onClick={() => void control(true)}>
             <Square />{t("Stop all")}
           </Button>
@@ -57,24 +59,24 @@ function MemberList({ tree }: { tree: Cooperation }) {
       </div>
       {error && <p role="alert" className="px-3 py-2 text-xs text-destructive">{error}</p>}
       <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-4">
-        {tree.members.map((member) => {
-          const isRoot = member.thread_id === tree.root;
-          const depth = Math.max(0, member.path.split("/").length - 2);
+        {tree.sessions.map((session) => {
+          const isCurrent = session.thread_id === tree.currentId;
+          const depth = Math.max(0, session.path.split("/").length - 2);
           return (
-            <li key={member.thread_id} style={{ paddingInlineStart: Math.min(depth, 6) * 14 }}>
-              <Button variant="ghost" title={member.path}
+            <li key={session.thread_id} style={{ paddingInlineStart: Math.min(depth, 6) * 14 }}>
+              <Button variant="ghost" title={session.path}
                 className="h-auto w-full min-w-0 justify-start gap-2.5 px-2.5 py-2.5 text-left"
-                onClick={() => isRoot ? tree.close() : tree.open(member.thread_id)}>
-                <MemberIcon member={member} />
+                onClick={() => isCurrent ? tree.close() : tree.open(session.thread_id)}>
+                <SessionIcon session={session} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{isRoot ? t("Main session") : member.name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{member.path}</span>
+                  <span className="block truncate font-medium">{isCurrent ? t("Current session") : session.name}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{session.path}</span>
                 </span>
                 <span className={cn("max-w-[45%] truncate text-xs",
-                  member.pending_interaction ? "text-primary" : "text-muted-foreground")}>
-                  {t(memberStatus(member))}
+                  session.pending_interaction ? "text-primary" : "text-muted-foreground")}>
+                  {t(sessionStatus(session))}
                 </span>
-                {!isRoot && <ChevronRight className="size-3.5 text-muted-foreground" />}
+                {!isCurrent && <ChevronRight className="size-3.5 text-muted-foreground" />}
               </Button>
             </li>
           );
@@ -87,7 +89,7 @@ function MemberList({ tree }: { tree: Cooperation }) {
 export function CooperationSidebar({ tree }: { tree: Cooperation }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const selected = tree.opened.some((m) => m.thread_id === tree.selected) ? tree.selected : tree.root;
+  const selected = tree.opened.some((m) => m.thread_id === tree.selected) ? tree.selected : tree.currentId;
   const display = expanded ? "w-full" : "w-full lg:w-[min(44%,32rem)]";
   if (!tree.visible && !tree.opened.length) return null;
 
@@ -115,30 +117,30 @@ export function CooperationSidebar({ tree }: { tree: Cooperation }) {
         className="min-h-0 min-w-0 flex-1 flex-col">
         <div className="shrink-0 overflow-x-auto border-b">
           <TabsList className="h-10 gap-1 px-3" aria-label={t("Session tabs")}>
-            <TabsTrigger value={tree.root} className="h-full border-b-2 border-transparent px-1.5 text-xs data-active:border-primary">
+            <TabsTrigger value={tree.currentId} className="h-full border-b-2 border-transparent px-1.5 text-xs data-active:border-primary">
               {t("Session tree")}
             </TabsTrigger>
-            {tree.opened.map((member) => (
-              <div key={member.thread_id} className="flex h-full items-center gap-0.5">
-                <TabsTrigger value={member.thread_id} title={member.path}
+            {tree.opened.map((session) => (
+              <div key={session.thread_id} className="flex h-full items-center gap-0.5">
+                <TabsTrigger value={session.thread_id} title={session.path}
                   className="h-full max-w-36 border-b-2 border-transparent px-1.5 text-xs data-active:border-primary">
-                  <span className="truncate">{member.name}</span>
-                  {member.pending_interaction && <MessageCircleQuestion className="size-3.5 shrink-0 text-primary" />}
+                  <span className="truncate">{session.name}</span>
+                  {session.pending_interaction && <MessageCircleQuestion className="size-3.5 shrink-0 text-primary" />}
                 </TabsTrigger>
-                <Button size="icon-xs" variant="ghost" aria-label={t("Close {{name}}", { name: member.name })}
-                  onClick={() => tree.closeTab(member.thread_id)}>
+                <Button size="icon-xs" variant="ghost" aria-label={t("Close {{name}}", { name: session.name })}
+                  onClick={() => tree.closeTab(session.thread_id)}>
                   <X />
                 </Button>
               </div>
             ))}
           </TabsList>
         </div>
-        <TabsContent value={tree.root} className="min-h-0">
-          <MemberList tree={tree} />
+        <TabsContent value={tree.currentId} className="min-h-0">
+          <SessionList tree={tree} />
         </TabsContent>
-        {tree.opened.map((member) => (
-          <TabsContent key={member.thread_id} value={member.thread_id} keepMounted className="min-h-0">
-            <MemberConversation tree={tree} member={member} active={tree.visible && selected === member.thread_id} />
+        {tree.opened.map((session) => (
+          <TabsContent key={session.thread_id} value={session.thread_id} keepMounted className="min-h-0 min-w-0 flex-1 data-[hidden]:hidden">
+            <SessionWorkspace embedded tree={tree} session={session} focused={tree.visible && selected === session.thread_id} />
           </TabsContent>
         ))}
       </Tabs>

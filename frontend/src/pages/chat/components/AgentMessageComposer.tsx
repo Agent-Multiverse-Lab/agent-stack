@@ -11,6 +11,8 @@ import {
   BookOpenIcon,
   FileTextIcon,
   FolderIcon,
+  ListEndIcon,
+  CornerDownRightIcon,
   LoaderCircleIcon,
   MessageSquareIcon,
   MicIcon,
@@ -65,6 +67,7 @@ import type { ChatModelOption } from "@/types/model";
 
 type AgentMessageComposerProps = {
   draft: string;
+  messageLabel?: string;
   setDraft: (value: string) => void;
   attachments: UploadedAttachmentResponse[];
   uploading: number;
@@ -163,6 +166,7 @@ function MentionItemIcon({ item }: { item: MentionItem }) {
 
 export function AgentMessageComposer({
   draft,
+  messageLabel,
   setDraft,
   attachments,
   uploading,
@@ -631,7 +635,7 @@ export function AgentMessageComposer({
       aria-label={t("Agent message composer")}
       aria-busy={uploading > 0}
       data-expanded={expanded}
-      className="relative isolate flex w-full flex-col rounded-2xl border border-input bg-card p-3 shadow-xs transition-shadow duration-200 focus-within:border-ring/30 focus-within:ring-2 focus-within:ring-ring/10"
+      className="@container relative isolate flex w-full min-w-0 flex-col rounded-2xl border border-input bg-card p-3 shadow-xs transition-shadow duration-200 focus-within:border-ring/30 focus-within:ring-2 focus-within:ring-ring/10"
       onSubmit={onSubmit}
       onDragOver={(event) => event.preventDefault()}
       onDrop={onDrop}
@@ -765,7 +769,7 @@ export function AgentMessageComposer({
             setCaretOffset(caret);
           }}
           disabled={disabled}
-          aria-label={t("Message")}
+          aria-label={messageLabel ?? t("Message")}
           placeholder={listening ? t("Listening…") : t("Ask anything")}
           rows={1}
           className="field-sizing-fixed max-h-[200px] min-h-11 min-w-0 resize-none rounded-none border-0 bg-transparent px-1 pt-0.5 pb-1 text-[15px] leading-[1.5] shadow-none focus-visible:ring-0 disabled:bg-transparent disabled:opacity-60 placeholder:text-muted-foreground/60"
@@ -816,10 +820,10 @@ export function AgentMessageComposer({
             </DropdownMenu>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 items-center justify-end gap-1.5">
             <div
               data-composer-control="model"
-              className="min-w-0"
+              className="min-w-0 max-w-[168px] [&>button]:max-w-full"
             >
               <ModelSelector
                 models={models}
@@ -858,8 +862,18 @@ export function AgentMessageComposer({
             {running && (draft.trim() || attachments.length > 0) && (
               <>
                 <DropdownMenu>
-                  <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />} disabled={disabled} aria-label={t("Dispatch policy")}>
-                    {t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
+                  <DropdownMenuTrigger
+                    render={<Button variant="ghost" size="sm" />}
+                    disabled={disabled}
+                    aria-label={t("Dispatch policy")}
+                    title={t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
+                  >
+                    {effectiveDispatchPolicy === "enqueue"
+                      ? <ListEndIcon aria-hidden className="hidden @max-[24rem]:block" />
+                      : <CornerDownRightIcon aria-hidden className="hidden @max-[24rem]:block" />}
+                    <span className="@max-[24rem]:sr-only">
+                      {t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
+                    </span>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent>
                     <DropdownMenuItem onClick={() => setDispatchPolicy("enqueue")}>{t("Queue message")}</DropdownMenuItem>

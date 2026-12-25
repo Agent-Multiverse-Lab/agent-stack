@@ -279,9 +279,11 @@ const readRequestSSEBlock = (block: string): AgentRunRequestStreamEvent | null =
 export const consumeAgentRunStream = async (
   streamUrl: string,
   signal: AbortSignal,
-  onEvent?: (event: AgentRunStreamEvent) => void | Promise<void>
+  onEvent?: (event: AgentRunStreamEvent) => void | Promise<void>,
+  lastEventId?: string,
 ): Promise<AgentRunEndEvent> => {
   const response = await apiClient.apiFetch(streamUrl, {
+    ...(lastEventId ? { headers: { "Last-Event-ID": lastEventId } } : {}),
     requiresAuth: true,
     method: "GET",
     cache: "no-store",

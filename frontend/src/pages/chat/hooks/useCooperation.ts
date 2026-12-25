@@ -1,58 +1,68 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { getCooperationTree, type CooperationTree, type SessionMember } from "@/api/cooperation";
+import { getCooperationTree, type CooperationTree, type CooperationSession } from "@/api/cooperation";
 
-export function hasActiveTurn(member: SessionMember) {
-  return ["queued", "running", "waiting", "cancel_requested"].includes(member.status);
+export function hasActiveTurn(session: CooperationSession) {
+  return ["queued", "running", "waiting", "cancel_requested"].includes(session.status);
 }
 
-export function memberStatus(member: SessionMember) {
-  if (member.pending_interaction || member.waiting_for === "human") return "Waiting for your response";
-  if (member.waiting_for === "cooperation") return "Waiting for collaborators";
-  if (member.status === "cancel_requested") return "Stopping";
-  if (member.status === "running") return "In progress";
-  if (member.queue_paused) return "Paused";
-  if (member.has_pending_input || member.status === "queued") return "Queued";
-  if (member.status === "completed") return "Completed";
-  if (member.status === "cancelled") return "Cancelled";
-  if (member.status === "failed") return "Failed";
-  return member.status === "waiting" ? "Waiting" : "Idle";
+export function sessionStatus(session: CooperationSession) {
+  if (session.pending_interaction || session.waiting_for === "human") return "Waiting for your response";
+  if (session.waiting_for === "cooperation") return "Waiting for collaborators";
+  if (session.status === "cancel_requested") return "Stopping";
+  if (session.status === "running") return "In progress";
+  if (session.queue_paused) return "Paused";
+  if (session.has_pending_input || session.status === "queued") return "Queued";
+  if (session.status === "completed") return "Completed";
+  if (session.status === "cancelled") return "Cancelled";
+  if (session.status === "failed") return "Failed";
+  return session.status === "waiting" ? "Waiting" : "Idle";
 }
 
 interface Snapshot extends CooperationTree {
-  root: string;
+  currentId: string;
+  target: string | null;
 }
 
-export function useCooperation(root: string, active: boolean) {
+interface Navigation {
+  target: string | null;
+  select: (id: string | null) => void;
+  navigateToSession: (id: string) => Promise<void>;
+}
+
+export function useCooperation(currentId: string, active: boolean, navigation?: Navigation) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const [tabs, setTabs] = useState<string[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const visible = selected !== null;
+  const [localTab, setLocalTab] = useState<string | null>(null);
+  const target = navigation?.target ?? null;
+  const requested = navigation ? target : localTab;
+  const select = navigation?.select ?? setLocalTab;
+  const visible = Boolean(currentId) && requested !== null;
 
   useEffect(() => {
     setSnapshot(undefined);
     setError("");
     setTabs([]);
-    setSelected(null);
-  }, [root]);
+    setLocalTab(null);
+  }, [currentId]);
 
   useEffect(() => {
-    if (!root) return;
+    if (!currentId) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     async function load() {
       try {
-        const next = await getCooperationTree(root, controller.signal);
+        const next = await getCooperationTree(currentId, controller.signal);
         if (controller.signal.aborted) return;
-        setSnapshot({ ...next, root });
+        setSnapshot({ ...next, currentId, target });
         setError("");
         failures = 0;
-        // 父轮次结束后，子会话仍可能在运行或等待用户。
-        if (!active && !visible && !next.members.some((m) => hasActiveTurn(m) || m.has_pending_input)) return;
+        // 当前会话结束后，其他会话仍可能在运行或等待用户。
+        if (!active && !visible && !next.sessions.some((m) => hasActiveTurn(m) || m.has_pending_input)) return;
       } catch (cause) {
         if (controller.signal.aborted) return;
         failures++;
@@ -65,27 +75,38 @@ export function useCooperation(root: string, active: boolean) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [root, active, visible, revision]);
+  }, [currentId, active, visible, revision, target]);
 
-  const members = snapshot?.root === root ? snapshot.members : [];
-  const children = members.filter((member) => member.thread_id !== root);
-  const questions = children.filter((member) => member.pending_interaction && member.turn_id && member.run_id);
-  const opened = tabs.flatMap((id) => children.filter((member) => member.thread_id === id));
+  const tree = snapshot?.currentId === currentId ? snapshot : undefined;
+  const sessions = tree?.sessions ?? [];
+  const otherSessions = sessions.filter((session) => session.thread_id !== currentId);
+  const questions = otherSessions.filter((session) => session.pending_interaction && session.turn_id && session.run_id);
+  // URL 和工具结果都只是定位信息，标签只能从当前用户可访问的树中创建。
+  const selected = requested === currentId || otherSessions.some((s) => s.thread_id === requested)
+    ? requested : null;
+  useEffect(() => {
+    if (!selected || selected === currentId) return;
+    setTabs((all) => all.includes(selected) ? all : [...all, selected]);
+  }, [currentId, selected]);
 
-  function open(id: string = root) {
-    if (id !== root) setTabs((all) => all.includes(id) ? all : [...all, id]);
-    setSelected(id);
+  const opened = tabs.flatMap((id) => otherSessions.filter((session) => session.thread_id === id));
+
+  function open(id: string = currentId) {
+    select(id);
   }
 
   function closeTab(id: string) {
     setTabs((all) => all.filter((item) => item !== id));
-    if (id === selected) setSelected(root);
+    if (id === selected) select(currentId);
   }
 
   return {
-    root, members, children, questions, opened, selected, visible, error,
-    stopped: Boolean(snapshot?.root === root && snapshot.stopped),
-    refresh, open, closeTab, close: () => setSelected(null),
+    currentId, sessions, otherSessions, questions, opened, selected, visible, error,
+    rootId: tree?.root_thread_id,
+    missingTarget: target !== null && tree?.target === target && selected === null,
+    stopped: Boolean(tree?.stopped),
+    refresh, open, closeTab, close: () => select(null),
+    navigateToSession: navigation?.navigateToSession ?? (async (id: string) => open(id)),
   };
 }
 

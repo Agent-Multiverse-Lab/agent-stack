@@ -219,7 +219,7 @@ it("restores the binding when the model catalog arrives after the session", asyn
   let resolveCatalog!: (value: typeof catalog) => void;
   mocks.listModels.mockReturnValueOnce(new Promise((resolve) => { resolveCatalog = resolve; }));
   renderChat("/c/thread-1");
-  await waitFor(() => expect(mocks.getThreadDetail).toHaveBeenCalledWith("thread-1"));
+  await waitFor(() => expect(mocks.getThreadDetail).toHaveBeenCalledWith("thread-1", expect.any(AbortSignal)));
   resolveCatalog(catalog);
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
 });
