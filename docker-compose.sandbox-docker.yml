@@ -7,6 +7,8 @@ x-docker-volumes: &docker-volumes
 
 services:
   api:
+    environment:
+      SANDBOX_PROVIDER: docker
     volumes: *docker-volumes
   agent-worker:
     environment:

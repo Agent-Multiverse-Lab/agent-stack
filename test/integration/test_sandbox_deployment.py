@@ -43,6 +43,8 @@ class SandboxDeploymentTest(unittest.TestCase):
         self.assertEqual(set(sandbox["depends_on"]), {"postgres", "redis"})
         self.assertEqual(sandbox["environment"]["SANDBOX_PROVIDER"], "docker")
         self.assertEqual(services["agent-worker"]["environment"]["SANDBOX_PROVIDER"], "docker")
+        self.assertEqual(services["api"]["environment"]["SANDBOX_PROVIDER"], "docker")
+        self.assertNotIn("SANDBOX_SERVICE_SECRET", services["api"]["environment"])
         self.assertEqual(sandbox["environment"]["CUBE_API_KEY"], "")
         *shares, socket = sandbox["volumes"]
         self.assertEqual(socket["target"], sandbox["environment"]["SANDBOX_DOCKER_SOCKET"])

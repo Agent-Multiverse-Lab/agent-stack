@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/i18n";
+import DockerRuntime from "@/pages/sandbox/components/DockerRuntime";
 import WorkspaceFileList from "@/pages/sandbox/components/WorkspaceFileList";
 import WorkspaceFileDialog from "@/pages/sandbox/components/WorkspaceFileDialog";
 import WorkspacePreview from "@/pages/sandbox/components/WorkspacePreview";
@@ -90,6 +91,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   const previewPanel = useRef<PanelImperativeHandle>(null);
   const previewContainer = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement>(null);
+  const [dockerEnabled, setDockerEnabled] = useState(false);
   const previewOpen = selectedEntry !== null;
 
   useEffect(() => {
@@ -98,6 +100,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     setError("");
     void listSandboxWorkspace(threadId, currentPath).then((response) => {
       if (!active) return;
+      setDockerEnabled(response.docker_runtime_enabled === true);
       const filteredEntries = response.entries.filter(
         (entry) => !(currentPath === "/workspace" && entry.name === "outputs")
       );
@@ -195,6 +198,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {dockerEnabled && <DockerRuntime />}
           {searchOpen && (
             <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("Filter this folder")}
               className="h-8 w-52 rounded-md bg-background shadow-none"

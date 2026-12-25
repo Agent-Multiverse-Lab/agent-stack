@@ -1,7 +1,7 @@
 """项目与用户工作区的 HTTP 请求和响应。"""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -10,6 +10,15 @@ from backend.service.sandbox_service import SandboxWorkspaceEntry as SandboxWork
 from backend.service.sandbox_service import SandboxWorkspaceResponse as SandboxWorkspaceResponse
 
 ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
+class DockerRuntimeResponse(BaseModel):
+    generation: str
+    run_id: str
+    thread_id: str
+    status: Literal["idle", "running", "releasing"]
+    command_id: str | None
+    deadline: datetime | None
 
 
 class ProjectRequest(BaseModel):

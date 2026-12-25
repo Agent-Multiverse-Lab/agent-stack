@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository
+from backend.configs import config
 from backend.service.attachment_service import download_attachment
 from backend.workspace.filesystem import (
     MAX_FILE_PREVIEW_CHARS,
@@ -73,6 +74,7 @@ class SandboxWorkspaceEntry(BaseModel):
 class SandboxWorkspaceResponse(BaseModel):
     thread_id: str
     sandbox_id: str
+    docker_runtime_enabled: bool = Field(default_factory=lambda: config.sandbox_provider == "docker")
     status: str = "running"
     path: str
     entries: list[SandboxWorkspaceEntry] = Field(default_factory=list)

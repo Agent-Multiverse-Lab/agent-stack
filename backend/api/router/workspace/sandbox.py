@@ -3,11 +3,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.responses.files import download_response
+from backend.configs import config
 from backend.database import get_db
-from backend.service import sandbox_service
+from backend.service import docker_sandbox_service, sandbox_service
 from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
 
 from .schemas import (
+    DockerRuntimeResponse,
     SandboxFileContentResponse,
     SandboxFileOperationResponse,
     SandboxFileRenameRequest,
@@ -18,6 +20,28 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
+
+
+@router.get("/runtime", response_model=list[DockerRuntimeResponse])
+async def docker_instances(current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
+    """列出当前用户可访问的 Docker 执行，不唤醒环境。"""
+    if config.sandbox_provider != "docker":
+        raise HTTPException(status_code=404, detail="Docker 未启用")
+    return await docker_sandbox_service.list_instances(db, str(current_user.uid))
+
+
+@router.post("/runtime/{generation}/rebuild", status_code=202)
+async def rebuild_docker_instance(generation: str, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
+    """请求回收空闲实例，下一条命令按需创建新容器。"""
+    if config.sandbox_provider != "docker":
+        raise HTTPException(status_code=404, detail="Docker 未启用")
+    try:
+        await docker_sandbox_service.request_rebuild(db, str(current_user.uid), generation)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "releasing"}
 
 
 def _raise_sandbox_http_error(exc: Exception) -> None:

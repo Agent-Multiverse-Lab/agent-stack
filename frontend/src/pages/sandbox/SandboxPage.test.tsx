@@ -2,12 +2,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { listThreads } from "@/api/thread";
-import { deleteSandboxFile, downloadSandboxFile, listSandboxWorkspace, readSandboxFile, renameSandboxFile, updateSandboxFile, uploadSandboxFile } from "@/api/sandbox";
+import { deleteSandboxFile, downloadSandboxFile, listDockerInstances, rebuildDockerInstance, listSandboxWorkspace, readSandboxFile, renameSandboxFile, updateSandboxFile, uploadSandboxFile } from "@/api/sandbox";
 import SandboxPage from "@/pages/sandbox/SandboxPage";
 import { installBrowserStubs } from "@/test/browserStubs";
 
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn() }));
 vi.mock("@/api/sandbox", () => ({
+  listDockerInstances: vi.fn(),
+  rebuildDockerInstance: vi.fn(),
   listSandboxWorkspace: vi.fn(),
   readSandboxFile: vi.fn(),
   downloadSandboxFile: vi.fn(),
@@ -97,6 +99,33 @@ beforeEach(() => {
     encoding: "utf-8",
     truncated: false,
   }));
+});
+
+it("hides Docker runtime controls for other deployments", async () => {
+  render(<SandboxPage />);
+  await screen.findByText("notes.txt");
+  expect(screen.queryByRole("button", { name: "Docker instances" })).toBeNull();
+  expect(listDockerInstances).not.toHaveBeenCalled();
+});
+
+it("only rebuilds an idle instance after confirmation and refreshes the result", async () => {
+  vi.mocked(listSandboxWorkspace).mockResolvedValueOnce({
+    docker_runtime_enabled: true, thread_id: "thread-1", sandbox_id: "logical", status: "running", path: "/workspace", entries: [],
+  });
+  const idle = { generation: "instance", thread_id: "t", run_id: "r", status: "idle", command_id: null, deadline: null } as const;
+  vi.mocked(listDockerInstances).mockResolvedValueOnce([
+    idle, { ...idle, generation: "other", status: "running", command_id: "busy" },
+  ]).mockResolvedValue([{ ...idle, status: "releasing" }]);
+  vi.mocked(rebuildDockerInstance).mockResolvedValue({ status: "releasing" });
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Docker instances" }));
+  expect(await screen.findByText("Command running")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Rebuild" }));
+  expect(rebuildDockerInstance).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm rebuild" }));
+  expect(rebuildDockerInstance).toHaveBeenCalledWith("instance");
+  expect(await screen.findByText("Releasing container")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Rebuild" })).toBeNull();
 });
 
 it("opens a workspace folder from the real sandbox response and hides outputs in workspace", async () => {

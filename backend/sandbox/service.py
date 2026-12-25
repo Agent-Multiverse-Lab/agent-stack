@@ -5,11 +5,12 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from backend.agents.repositories import AgentRunRepository
 from backend.configs import config
 from backend.database import get_session_maker
+from backend.sandbox import docker_runtime
 from backend.sandbox.providers.base import SandboxProvider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, SETUP_SECONDS, ExecutionRequest
 from backend.workspace.paths import is_skill_view, skill_view_path, workspace_paths
@@ -41,7 +42,7 @@ async def _guard_start(request: ExecutionRequest):
     async with get_session_maker()() as db:
         if not await _active(AgentRunRepository(db), request, lock=True):
             raise PermissionError("Run stopped before command start")
-        yield
+        yield db
 
 
 async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
@@ -57,19 +58,52 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
         if not await _authorized(request):
             raise PermissionError("Inactive Run")
         async with AsyncExitStack() as stack:
-            preparation = provider.prepare(request.uid, request.thread_id, run_id=request.run_id, skill_root=skills, command=request.command, timeout=timeout)
             if config.sandbox_provider == "docker":
-                # 创建容器也需与结束和回收串行，避免回收确认后迟到的准备请求创建旧容器。
-                async with _guard_start(request):
-                    start = await stack.enter_async_context(preparation)
+                docker = cast("DockerProvider", provider)
+                async with _guard_start(request) as db:
+                    entry = await docker_runtime.lock_entry(db, request.run_id)
+                    if entry and (entry.command_id or entry.cleanup_requested):
+                        raise RuntimeError("Docker sandbox is busy or awaiting cleanup")
+                    launch = await stack.enter_async_context(
+                        docker.prepare(
+                            request.uid,
+                            request.thread_id,
+                            run_id=request.run_id,
+                            owner=request.owner,
+                            expected_id=entry.container_id if entry else None,
+                            skill_root=skills,
+                            command=request.command,
+                            timeout=timeout,
+                        )
+                    )
+                if not await _authorized(request):
+                    raise PermissionError("Run expired during sandbox preparation")
+                await claim()
+                await docker_runtime.reserve(request, launch.container_id, timeout)
+                setup.reschedule(None)
+                confirmed = False
+                try:
+                    result = await launch(_guard_start(request))
+                    confirmed = True
+                finally:
+                    # 连接断开或任务被取消时，不能假定进程已经退出。巡检会接管未确认的命令。
+                    await docker_runtime.finish(request, launch.container_id, confirmed=confirmed)
             else:
-                start = await stack.enter_async_context(preparation)
-            if not await _authorized(request):
-                raise PermissionError("Run expired during sandbox preparation")
-            # 两种后端都必须等到原子领取成功才可以启动命令。
-            await claim()
-            setup.reschedule(None)
-            result = await start(_guard_start(request))
+                start = await stack.enter_async_context(
+                    provider.prepare(
+                        request.uid,
+                        request.thread_id,
+                        run_id=request.run_id,
+                        skill_root=skills,
+                        command=request.command,
+                        timeout=timeout,
+                    )
+                )
+                if not await _authorized(request):
+                    raise PermissionError("Run expired during sandbox preparation")
+                await claim()
+                setup.reschedule(None)
+                result = await start(_guard_start(request))
     data = result.output.encode("utf-8")
     return {
         "command_id": request.command_id,
@@ -87,18 +121,26 @@ async def release_finished_sandboxes(provider: "DockerProvider", run_id: str | N
     else:
         candidates = [run_id]
 
+    await release_candidates(provider, candidates)
+
+
+async def release_candidates(provider: "DockerProvider", candidates: list[str]) -> None:
     for rid in candidates:
         try:
             async with get_session_maker().begin() as db:
+                # 即便 Run 仍在执行，也先取同一行锁。允许回收被取消或失去租约的命令。
                 run = await AgentRunRepository(db).lock_runtime_cleanup(rid)
-                if run is None:
+                row = await docker_runtime.lock_entry(db, rid)
+                if run is None and (row is None or not await docker_runtime.may_release(db, row)):
                     continue
-                # 列表仅用于发现候选；持有 Run 锁后重读容器，阻止旧通知影响新执行。
-                cid = (await provider.run_containers(rid)).get(rid)
-                if cid:
-                    await provider.client.remove(cid)
-                    if await provider.run_containers(rid):
-                        raise RuntimeError("Docker sandbox still present after release")
-                run.runtime_cleanup_pending = False
+                await provider.release(
+                    rid,
+                    container_id=row.container_id if row else None,
+                    owner=row.owner if row else None,
+                )
+                if row is not None:
+                    await db.delete(row)
+                if run is not None:
+                    run.runtime_cleanup_pending = False
         except Exception:
             logger.exception("Docker sandbox release failed for Run %s", rid)

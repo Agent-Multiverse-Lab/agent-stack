@@ -1,6 +1,24 @@
 import { apiClient } from "@/api/client"
 
+export interface DockerInstance {
+  generation: string
+  thread_id: string
+  run_id: string
+  status: "idle" | "running" | "releasing"
+  command_id: string | null
+  deadline: string | null
+}
+
+export const listDockerInstances = (signal: AbortSignal) =>
+  apiClient.apiGet<DockerInstance[]>("/api/sandbox/runtime", { requiresAuth: true, signal })
+
+export const rebuildDockerInstance = (generation: string) =>
+  apiClient.apiPost<{ status: "releasing" }>(
+    `/api/sandbox/runtime/${encodeURIComponent(generation)}/rebuild`, undefined, { requiresAuth: true },
+  )
+
 export interface SandboxWorkspaceResponse {
+  docker_runtime_enabled?: boolean
   thread_id: string
   sandbox_id: string
   status: string

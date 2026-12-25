@@ -8,6 +8,7 @@ import runpy
 import struct
 import tempfile
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,18 +18,23 @@ from uuid import uuid4
 
 import httpx
 from arq.jobs import Job
+from fastapi import FastAPI
 from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from backend.agents.models.docker_sandbox import DockerSandbox
 from backend.agents.repositories import AgentRunRepository
 from backend.agents.services import runtime_cleanup
+from backend.api.dependencies.auth import get_current_user
+from backend.api.router.workspace.sandbox import router as sandbox_router
 from backend.configs import config
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall
-from backend.sandbox import client, service, transport, worker
+from backend.database import get_db
+from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.sandbox import client, docker_runtime, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
-from backend.sandbox.providers.docker.provider import RUN_LABEL, SCOPE_LABEL, DockerProvider
+from backend.sandbox.providers.docker.provider import OWNER_LABEL, RUN_LABEL, SCOPE_LABEL, DockerProvider, execution_label
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
 from test.support.schema import create_test_tables
@@ -144,6 +150,9 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                                     skill_dir="tool", command="echo '$USER'", timeout=99)
         self.authorize_from_db = service._authorized
         self.guard_from_db = service._guard_start
+        self.enterContext(patch.object(service, "docker_runtime", SimpleNamespace(
+            reserve=AsyncMock(), finish=AsyncMock(), lock_entry=AsyncMock(return_value=None),
+        )))
         self.enterContext(patch.object(service, "_guard_start", side_effect=lambda _: nullcontext()))
         self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
         self.claim = AsyncMock()
@@ -181,7 +190,9 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertEqual(first, dict(command_id="a" * 32, output="out\nerr", exit_code=7, truncated=False))
         c = self.engine.containers[c1]
         self.assertEqual(c["Name"], "/agent-stack-run-r1")
-        self.assertEqual(c["Config"]["Labels"], {SCOPE_LABEL: "run", RUN_LABEL: "r1"})
+        self.assertEqual(c["Config"]["Labels"], {
+            SCOPE_LABEL: "run", RUN_LABEL: "r1", OWNER_LABEL: execution_label(self.req.owner),
+        })
         self.assertEqual(c["Config"]["WorkingDir"], "/workspace")
         host = c["Config"]["HostConfig"]
         self.assertEqual(host["NetworkMode"], "none")
@@ -251,6 +262,17 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.assertEqual(len(self.engine.commands), 1)
         self.assertEqual(len(self.engine.containers), 1)
 
+    async def test_retry_cannot_inherit_previous_execution_or_delete_replacement(self):
+        await self.execute()
+        cid, = self.engine.containers
+        with patch.object(self.req, "owner", "different"), self.assertRaisesRegex(RuntimeError, "execution"):
+            await self.execute()
+        with self.assertRaisesRegex(RuntimeError, "identity"):
+            await self.provider.release("r1", container_id=cid, owner="different")
+        with self.assertRaisesRegex(RuntimeError, "replacement"):
+            await self.provider.release("r1", container_id="f" * 64, owner=self.req.owner)
+        self.assertIn(cid, self.engine.containers)
+
     async def test_failed_stream_never_replays_or_deletes_shared_container(self):
         self.engine.logs = frame(b"broken")[:-1]
         with self.assertRaises(ValueError):
@@ -311,12 +333,15 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             self.assertIsInstance(provider, DockerProvider)
             called.set()
         ctx = {}
+        self.enterContext(patch.object(docker_runtime, "due_ids", AsyncMock(return_value=[])))
         with patch.object(config, "sandbox_service_secret", SecretStr("s" * 32)), patch.object(config, "database_url", "postgres://test"), patch.object(service, "release_finished_sandboxes", sweep):
             await worker.startup(ctx)
             await asyncio.wait_for(called.wait(), timeout=2)
             reaper = ctx["reaper"]
+            command_reaper = ctx["command_reaper"]
             await worker.shutdown(ctx)
             self.assertTrue(reaper.cancelled())
+            self.assertTrue(command_reaper.cancelled())
         with patch.object(config, "sandbox_provider", "cube"), self.assertRaisesRegex(RuntimeError, "CUBE_TEMPLATE_ID"):
             create_provider()
         with patch.object(config, "sandbox_provider", "unknown"), self.assertRaises(ValueError):
@@ -366,7 +391,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(db_engine.dispose)
         sessions = async_sessionmaker(db_engine, expire_on_commit=False)
         async with db_engine.begin() as conn:
-            await conn.run_sync(create_test_tables, Project, AgentSession, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution)
+            await conn.run_sync(create_test_tables, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution, DockerSandbox)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
             db.add(AgentSession(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
@@ -374,10 +399,116 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             db.add(AgentRun(id=rid, agent_session_id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test"))
             await db.flush()
             await AgentRunRepository(db).set_running(rid, worker_id=self.req.owner)
+        self.enterContext(patch.object(service, "docker_runtime", docker_runtime))
+        self.enterContext(patch.object(docker_runtime, "get_session_maker", return_value=sessions))
         self.enterContext(patch.object(service, "get_session_maker", return_value=sessions))
         self.enterContext(patch.object(service, "_authorized", self.authorize_from_db))
         self.enterContext(patch.object(service, "_guard_start", self.guard_from_db))
         return sessions, url, schema, rid
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_docker_api_scopes_status_and_rebuild_to_owned_idle_generation(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        user = SimpleNamespace(uid=self.req.uid)
+        app = FastAPI()
+        app.include_router(sandbox_router)
+
+        async def database():
+            async with sessions.begin() as db:
+                yield db
+
+        app.dependency_overrides[get_current_user] = lambda: user
+        app.dependency_overrides[get_db] = database
+        api = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ))
+        path = "/sandbox/runtime"
+        item, = (await api.get(path)).json()
+        self.assertEqual((item["run_id"], item["status"]), (rid, "idle"))
+        self.assertEqual(set(item), {"run_id", "thread_id", "status", "command_id", "deadline", "generation"})
+        rebuild = f"{path}/{item['generation']}/rebuild"
+        user.uid = "different-user"
+        self.assertEqual((await api.get(path)).json(), [])
+        self.assertEqual((await api.post(rebuild)).status_code, 404)
+        user.uid = self.req.uid
+        with patch.object(config, "sandbox_provider", "cube"):
+            self.assertEqual((await api.get(path)).status_code, 404)
+            self.assertEqual((await api.post(rebuild)).status_code, 404)
+        cid, = self.engine.containers
+        await docker_runtime.reserve(self.req, cid, 5)
+        self.assertEqual((await api.post(rebuild)).status_code, 409)
+        self.assertEqual((await api.get(path)).json()[0]["status"], "running")
+        await docker_runtime.finish(self.req, cid, confirmed=True)
+        # 旧容器已被外部删除。必须先确认旧登记可回收，不能静默替换。
+        await self.client.remove(cid)
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            await self.execute()
+        self.assertFalse(self.engine.containers)
+        for _ in range(2):
+            self.assertEqual((await api.post(rebuild)).status_code, 202)
+        self.assertEqual((await api.get(path)).json()[0]["status"], "releasing")
+        await service.release_candidates(self.provider, await docker_runtime.due_ids())
+        self.assertEqual((await api.get(path)).json(), [])
+        await self.execute()
+        self.assertEqual((await api.post(rebuild)).status_code, 404)
+        self.assertNotEqual((await api.get(path)).json()[0]["generation"], item["generation"])
+        app.dependency_overrides.pop(get_current_user)
+        self.assertEqual((await api.get(path)).status_code, 401)
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_lost_service_deadline_and_expired_worker_reap_without_terminal_notification(self):
+        sessions, _, _, rid = await self.postgres_run()
+        await self.execute()
+        old, = self.engine.containers
+        await docker_runtime.reserve(self.req, old, 5)
+        self.assertEqual(await docker_runtime.due_ids(), [])
+        past = datetime.now(UTC) - timedelta(seconds=1)
+        async with sessions.begin() as db:
+            row = await db.get(DockerSandbox, rid)
+            row.deadline = past
+        await service.release_candidates(self.provider, await docker_runtime.due_ids())
+        self.assertNotIn(old, self.engine.containers)
+        await self.execute()
+        current, = self.engine.containers
+        await docker_runtime.reserve(self.req, current, 5)
+        await docker_runtime.finish(self.req, old, confirmed=True)
+        async with sessions.begin() as db:
+            self.assertEqual((await db.get(DockerSandbox, rid)).command_id, self.req.command_id)
+            lease = await AgentRunRepository(db).agent_run_execution_repo.get_active_execution(rid)
+            lease.lease_expires_at = past
+        await service.release_candidates(self.provider, await docker_runtime.due_ids())
+        self.assertEqual(self.engine.containers, {})
+
+    @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1" and os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires Docker and PostgreSQL")
+    async def test_real_cancel_reclaims_sleeping_process_before_timeout_and_preserves_workspace(self):
+        sessions, _, _, rid = await self.postgres_run()
+        self.use_real_engine(rid)
+        self.req.command = "printf ready > outputs/ready && sleep 10 && touch outputs/too-late"
+        task = asyncio.create_task(self.execute())
+        output = self.root / "workspaces/alice/outputs"
+        watcher = None
+        try:
+            async with asyncio.timeout(8):
+                while not (output / "ready").exists():
+                    if task.done():
+                        self.fail(str(task.result()))
+                    await asyncio.sleep(0.05)
+                async with sessions.begin() as db:
+                    await AgentRunRepository(db).request_cancel(rid)
+                watcher = asyncio.create_task(worker._reconcile_commands(self.provider))
+                while await self.provider.run_containers(rid):
+                    await asyncio.sleep(0.05)
+            self.assertFalse((output / "too-late").exists())
+            self.assertEqual((output / "ready").read_text(), "ready")
+            async with sessions.begin() as db:
+                self.assertEqual((await db.get(AgentRun, rid)).agent_status, "cancel_requested")
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
     async def test_cancel_after_claim_before_first_exec(self):
@@ -440,6 +571,59 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         ):
             await self.execute()
         self.assertEqual(locked, [True])
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_cancel_during_output_reclaims_only_its_own_command(self):
+        sessions, _, _, rid = await self.postgres_run()
+        entered = asyncio.Event()
+        released = asyncio.Event()
+
+        async def wait_for_release(chunks):
+            entered.set()
+            await released.wait()
+            return await _read_logs(chunks)
+
+        with patch("backend.sandbox.providers.docker.client._read_logs", side_effect=wait_for_release):
+            task = asyncio.create_task(self.execute())
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                async with sessions.begin() as db:
+                    record = await db.get(DockerSandbox, rid)
+                    self.assertEqual(record.command_id, self.req.command_id)
+                    self.assertEqual(record.owner, self.req.owner)
+                    await AgentRunRepository(db).request_cancel(rid)
+                candidates = await docker_runtime.due_ids()
+                self.assertEqual(candidates, [rid])
+                await service.release_candidates(self.provider, candidates)
+                self.assertEqual(await self.provider.run_containers(rid), {})
+            finally:
+                released.set()
+                await task
+        async with sessions() as db:
+            self.assertIsNone(await db.get(DockerSandbox, rid))
+
+    @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
+    async def test_unconfirmed_output_recovered_after_restart_and_late_notification_ignored(self):
+        sessions, _, _, rid = await self.postgres_run()
+        self.engine.logs = frame(b"broken")[:-1]
+        with self.assertRaises(ValueError):
+            await self.execute()
+        old, = self.engine.containers
+        self.assertEqual(await docker_runtime.due_ids(), [rid])
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            await self.execute()
+        await service.release_candidates(self.provider, await docker_runtime.due_ids())
+        self.engine.logs = frame(b"ok")
+        self.req.command_id = uuid4().hex
+        await self.execute()
+        current, = self.engine.containers
+        self.assertNotEqual(current, old)
+        await service.release_candidates(self.provider, [rid])
+        self.assertIn(current, self.engine.containers)
+        async with sessions() as db:
+            row = await db.get(DockerSandbox, rid)
+            self.assertIsNone(row.command_id)
+            self.assertFalse(row.cleanup_requested)
 
     @skipUnless(os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires a test PostgreSQL database")
     async def test_cleanup_retry_keeps_execution_fenced_until_docker_confirms_removal(self):

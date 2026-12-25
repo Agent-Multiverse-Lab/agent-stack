@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from backend.agents.models.docker_sandbox import DockerSandbox
 from backend.agents.models.inputs import AgentInputReceipt
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
 from backend.agents.repositories.cooperation_runtime import deferred_member
@@ -32,6 +33,8 @@ from backend.database.models import (
     User,
 )
 from backend.exception import AgentRunConflictError
+from backend.sandbox import docker_runtime
+from backend.sandbox import service as sandbox_service
 from test.support.schema import create_test_tables
 
 
@@ -51,7 +54,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
             await conn.run_sync(
                 create_test_tables, User, Agent, Project, AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution,
-                AgentTurn, AgentRunRequest, Message, AgentInputReceipt,
+                AgentTurn, AgentRunRequest, Message, AgentInputReceipt, DockerSandbox,
             )
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
         self.enterContext(patch.object(cancellation_cleanup, "session_context", self.sessions.begin))
@@ -272,6 +275,49 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         next_run = await self.claim(pending.id)
         self.assertEqual(next_run.agent_status, "running")
         self.assertNotIn("cooperation_deferred_at", next_run.run_metadata)
+
+    async def test_tree_stop_cleans_docker_members_and_waits_for_failed_release_without_touching_peer_tree(self):
+        self.enterContext(patch.object(config, "sandbox_provider", "docker"))
+        self.enterContext(patch.object(docker_runtime, "get_session_maker", return_value=self.sessions))
+        self.enterContext(patch.object(sandbox_service, "get_session_maker", return_value=self.sessions))
+        provider = SimpleNamespace(release=AsyncMock())
+        for name in ("main", "left", "other"):
+            run = await self.claim(name)
+            async with self.sessions.begin() as db:
+                db.add(DockerSandbox(run_id=name, container_id="container-" + name, owner=run.worker_id))
+
+        await self.control("stop-from-child", True, target="left")
+        self.assertEqual(set(await docker_runtime.due_ids()), {"main", "left"})
+        async with self.sessions.begin() as db:
+            for name in ("main", "left"):
+                await AgentRunRepository(db).set_agent_terminal(name, worker_id="worker-" + name, status="cancelled")
+
+        async def remove(run_id, **kwargs):
+            if run_id == "left":
+                raise OSError("Docker temporarily unavailable")
+
+        provider.release.side_effect = remove
+        with self.assertLogs(sandbox_service.logger, level="ERROR"):
+            await sandbox_service.release_candidates(provider, await docker_runtime.due_ids())
+        with self.assertRaises(AgentRunConflictError):
+            await self.control("blocked", False)
+        self.assertEqual(await docker_runtime.due_ids(), ["left"])
+        # 独立的图存储不在该数据库夹具中。检查点只允许在各自容器移除后清理。
+        with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as clean:
+            self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
+            self.assertEqual(clean.await_args.args[2].id, "main")
+            with self.assertRaises(AgentRunConflictError):
+                await self.control("still-blocked", False)
+            provider.release.side_effect = None
+            await sandbox_service.release_candidates(provider, await docker_runtime.due_ids())
+            self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
+            self.assertEqual(clean.await_args.args[2].id, "left")
+        await self.control("continue", False)
+        self.assertEqual({call.args[0] for call in provider.release.await_args_list}, {"main", "left"})
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(AgentRun, "other")).agent_status, "running")
+            self.assertEqual((await db.get(DockerSandbox, "other")).container_id, "container-other")
+            self.assertIsNone(await db.get(DockerSandbox, "left"))
 
     async def test_stop_cancels_open_turns_only_and_continue_dispatches_preserved_input_once(self):
         await self.claim("main")
