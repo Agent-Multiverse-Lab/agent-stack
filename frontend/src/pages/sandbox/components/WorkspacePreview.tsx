@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { FileImage, FilePenLine, FileText, Maximize2, Minimize2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { Download, File, FileImage, FilePenLine, FileText, Maximize2, Minimize2, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { downloadSandboxFile, readSandboxFile, updateSandboxFile } from "@/api/sandbox";
 import {
@@ -9,12 +10,56 @@ import {
   isMarkdownPath,
 } from "@/components/common/file-content-viewer";
 import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { useTranslation } from "@/i18n";
+import i18n, { useTranslation } from "@/i18n";
 import WorkspaceImagePreview from "@/pages/sandbox/components/WorkspaceImagePreview";
 import type { WorkspaceEntry } from "@/pages/sandbox/types";
+
+const MAX_EDIT_CHARS = 200_000;
+
+const BINARY_EXTENSIONS = new Set([
+  "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub",
+  "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "whl", "jar", "war", "deb", "rpm", "dmg", "iso",
+  "mp3", "wav", "ogg", "flac", "aac", "m4a", "wma", "opus",
+  "mp4", "mov", "avi", "mkv", "webm", "wmv", "flv", "m4v",
+  "parquet", "feather", "arrow", "avro", "orc", "sqlite", "sqlite3", "db", "hdf5", "h5",
+  "npy", "npz", "pkl", "pickle", "pt", "pth", "onnx", "safetensors", "bin", "dat",
+  "exe", "dll", "so", "dylib", "wasm", "class", "pyc", "pyo", "o", "a",
+  "ttf", "otf", "woff", "woff2", "eot",
+  "shp", "shx", "dbf", "gpkg", "mbtiles", "laz", "las",
+]);
+
+export function isBinaryPath(path: string): boolean {
+  const fileName = path.split("/").pop() ?? "";
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot === fileName.length - 1) return false;
+  return BINARY_EXTENSIONS.has(fileName.slice(dot + 1).toLowerCase());
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+}
 
 interface WorkspacePreviewProps {
   threadId: string;
@@ -27,16 +72,19 @@ interface WorkspacePreviewProps {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
   onSaved: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export default function WorkspacePreview({
   threadId, entry, container, expanded, onExpand, onClose, returnFocus,
-  editing, onEditingChange, onSaved,
+  editing, onEditingChange, onSaved, onDirtyChange,
 }: WorkspacePreviewProps) {
   const { t } = useTranslation();
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
   const [file, setFile] = useState({
+    loadId: 0,
     path: "",
+    editable: false,
     content: "",
     imageUrl: "",
     error: "",
@@ -44,40 +92,88 @@ export default function WorkspacePreview({
     truncated: false,
   });
   const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [savingLoadId, setSavingLoadId] = useState<number | null>(null);
   const [saveError, setSaveError] = useState("");
+  const [downloading, setDownloading] = useState(false);
   const generation = useRef(0);
   const objectUrlRef = useRef<string | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   const path = entry?.path ?? "";
   const isImage = Boolean(path && (isImagePath(path) || entry?.fileType === "image"));
+  const isBinary = Boolean(path && !isImage && isBinaryPath(path));
 
-  const revokeCurrentObjectUrl = () => {
+  const revokeCurrentObjectUrl = useCallback(() => {
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-  };
+  }, []);
+
+  const abortActiveDownload = useCallback(() => {
+    if (downloadAbortRef.current) {
+      downloadAbortRef.current.abort();
+      downloadAbortRef.current = null;
+    }
+    setDownloading(false);
+  }, []);
 
   useEffect(() => {
+    onDirtyChangeRef.current?.(false);
+    abortActiveDownload();
     if (!path) {
       revokeCurrentObjectUrl();
-      return;
+      return () => {
+        abortActiveDownload();
+      };
     }
     const loadGeneration = ++generation.current;
+    const controller = new AbortController();
     revokeCurrentObjectUrl();
     setViewMode("preview");
     setSaveError("");
     setDraft("");
-    setFile({ path, content: "", imageUrl: "", error: "", loading: true, truncated: false });
+
+    if (isBinary) {
+      setFile({
+        loadId: loadGeneration,
+        path,
+        editable: false,
+        content: "",
+        imageUrl: "",
+        error: "",
+        loading: false,
+        truncated: false,
+      });
+      return () => {
+        generation.current += 1;
+        controller.abort();
+        abortActiveDownload();
+      };
+    }
+
+    setFile({
+      loadId: loadGeneration,
+      path,
+      editable: editing,
+      content: "",
+      imageUrl: "",
+      error: "",
+      loading: true,
+      truncated: false,
+    });
 
     if (isImage) {
-      void downloadSandboxFile(threadId, path)
+      void downloadSandboxFile(threadId, path, controller.signal)
         .then((blob) => {
-          if (generation.current !== loadGeneration) return;
+          if (controller.signal.aborted || generation.current !== loadGeneration) return;
           const url = createImageObjectUrl(blob, path);
           objectUrlRef.current = url;
           setFile({
+            loadId: loadGeneration,
             path,
+            editable: false,
             content: "",
             imageUrl: url,
             error: "",
@@ -86,71 +182,115 @@ export default function WorkspacePreview({
           });
         })
         .catch((caught: unknown) => {
-          if (generation.current === loadGeneration) {
-            setFile({
-              path,
-              content: "",
-              imageUrl: "",
-              error: caught instanceof Error ? caught.message : t("Request failed"),
-              loading: false,
-              truncated: false,
-            });
-          }
+          if (controller.signal.aborted || generation.current !== loadGeneration) return;
+          setFile({
+            loadId: loadGeneration,
+            path,
+            editable: false,
+            content: "",
+            imageUrl: "",
+            error: caught instanceof Error ? caught.message : i18n.t("Request failed"),
+            loading: false,
+            truncated: false,
+          });
         });
       return () => {
         generation.current += 1;
+        controller.abort();
+        abortActiveDownload();
         revokeCurrentObjectUrl();
       };
     }
 
-    const request = editing ? readSandboxFile(threadId, path, true) : readSandboxFile(threadId, path);
+    const request = editing
+      ? readSandboxFile(threadId, path, true, controller.signal)
+      : readSandboxFile(threadId, path, false, controller.signal);
     void request
       .then((response) => {
-        if (generation.current === loadGeneration) {
-          setFile({
-            path,
-            content: response.content,
-            imageUrl: "",
-            error: "",
-            loading: false,
-            truncated: response.truncated,
-          });
-          setDraft(response.content.replace(/\r\n/g, "\n"));
-        }
+        if (controller.signal.aborted || generation.current !== loadGeneration) return;
+        setFile({
+          loadId: loadGeneration,
+          path,
+          editable: editing,
+          content: response.content,
+          imageUrl: "",
+          error: "",
+          loading: false,
+          truncated: response.truncated,
+        });
+        setDraft(response.content.replace(/\r\n/g, "\n"));
       })
       .catch((caught: unknown) => {
-        if (generation.current === loadGeneration) {
-          setFile({
-            path,
-            content: "",
-            imageUrl: "",
-            error: caught instanceof Error ? caught.message : t("Request failed"),
-            loading: false,
-            truncated: false,
-          });
-        }
+        if (controller.signal.aborted || generation.current !== loadGeneration) return;
+        setFile({
+          loadId: loadGeneration,
+          path,
+          editable: editing,
+          content: "",
+          imageUrl: "",
+          error: caught instanceof Error ? caught.message : i18n.t("Request failed"),
+          loading: false,
+          truncated: false,
+        });
       });
-    return () => { generation.current += 1; };
-  }, [path, threadId, editing, isImage, t]);
+    return () => {
+      generation.current += 1;
+      controller.abort();
+      abortActiveDownload();
+    };
+  }, [path, threadId, editing, isImage, isBinary, abortActiveDownload, revokeCurrentObjectUrl]);
 
-  const current = file.path === path;
-  const canEdit = !isImage && current && !file.loading && !file.error && !file.truncated;
+  const current = file.path === path && (isImage || isBinary || file.editable === editing);
+  const canOpenEditor = !isImage && !isBinary && current && !file.loading && !file.error;
+  const tooLargeToEdit = file.truncated || file.content.length > MAX_EDIT_CHARS;
+  const canEdit = editing && canOpenEditor && !tooLargeToEdit;
+  const saving = savingLoadId !== null && savingLoadId === file.loadId && file.path === path;
+  const normalizedOriginal = file.content.replace(/\r\n/g, "\n");
+  const isDirty = canEdit && !saving && draft !== normalizedOriginal;
+
+  async function handleDownload() {
+    if (!entry || downloading) return;
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloading(true);
+    try {
+      const blob = await downloadSandboxFile(threadId, entry.path, controller.signal);
+      if (controller.signal.aborted) return;
+      triggerBlobDownload(blob, entry.name);
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        toast.error(caught instanceof Error ? caught.message : t("Request failed"));
+      }
+    } finally {
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null;
+        setDownloading(false);
+      }
+    }
+  }
 
   async function save() {
     if (!canEdit || saving) return;
-    setSaving(true);
+    const savedLoadId = file.loadId;
+    setSavingLoadId(savedLoadId);
     setSaveError("");
-    const savedGeneration = generation.current;
+    onDirtyChange?.(false);
     try {
       await updateSandboxFile(threadId, path, draft, file.content);
       onSaved();
-      if (generation.current === savedGeneration) onEditingChange(false);
+      toast.success(t("Saved"));
+      if (generation.current === savedLoadId) onEditingChange(false);
     } catch (caught) {
-      if (generation.current === savedGeneration) setSaveError(caught instanceof Error ? caught.message : t("Request failed"));
+      if (generation.current === savedLoadId) {
+        setSaveError(caught instanceof Error ? caught.message : t("Request failed"));
+        onDirtyChange?.(draft !== normalizedOriginal);
+      }
     } finally {
-      setSaving(false);
+      setSavingLoadId((activeId) => (activeId === savedLoadId ? null : activeId));
     }
   }
+
   return (
     <Sheet open={entry !== null} modal={false} disablePointerDismissal
       onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
@@ -166,6 +306,8 @@ export default function WorkspacePreview({
         <SheetHeader className="flex h-12 shrink-0 flex-row items-center gap-2 px-5 py-2">
           {isImage ? (
             <FileImage className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+          ) : isBinary ? (
+            <File className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
           ) : (
             <FileText className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
           )}
@@ -173,7 +315,20 @@ export default function WorkspacePreview({
             {entry?.name ?? t("File preview")}
           </SheetTitle>
           <SheetDescription className="sr-only">{t("File preview")}</SheetDescription>
-          {!editing && canEdit && <Button type="button" variant="ghost" size="icon-sm" className="rounded-md"
+          {!editing && entry && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="rounded-md"
+              disabled={downloading}
+              aria-label={t("Download")}
+              onClick={() => void handleDownload()}
+            >
+              {downloading ? <Spinner className="size-4" /> : <Download />}
+            </Button>
+          )}
+          {!editing && canOpenEditor && <Button type="button" variant="ghost" size="icon-sm" className="rounded-md"
             aria-label={t("Edit content")} onClick={() => onEditingChange(true)}><FilePenLine /></Button>}
           <Button type="button" variant="ghost" size="icon-sm" className="rounded-md"
             aria-label={t(expanded ? "Restore preview width" : "Expand preview")} onClick={onExpand}>
@@ -183,7 +338,7 @@ export default function WorkspacePreview({
             <X />
           </SheetClose>
         </SheetHeader>
-        {!editing && isMarkdownPath(path) && (
+        {!editing && !isBinary && isMarkdownPath(path) && (
           <Tabs value={viewMode} onValueChange={(value) => setViewMode(value as "preview" | "source")}
             className="shrink-0 px-5 pb-2">
             <TabsList className="gap-1">
@@ -198,17 +353,21 @@ export default function WorkspacePreview({
         )}
         {editing ? (
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-            {canEdit ? <Textarea autoFocus aria-label={t("File content")} value={draft} maxLength={200_000} disabled={saving}
-              onChange={(event) => setDraft(event.target.value)}
+            {canEdit ? <Textarea autoFocus aria-label={t("File content")} value={draft} maxLength={MAX_EDIT_CHARS} disabled={saving}
+              onChange={(event) => {
+                const nextDraft = event.target.value;
+                setDraft(nextDraft);
+                onDirtyChange?.(nextDraft !== normalizedOriginal);
+              }}
               className="h-full min-h-0 flex-1 resize-none rounded-none border-0 px-5 py-4 font-mono text-xs leading-6 field-sizing-fixed" />
               : <div className="min-h-0 flex-1 overflow-auto">
-                  {file.truncated && current ? <p role="alert" className="px-5 py-4 text-sm text-destructive">{t("This file is too large to edit")}</p>
+                  {tooLargeToEdit && current && !file.loading && !file.error ? <p role="alert" className="px-5 py-4 text-sm text-destructive">{t("This file is too large to edit")}</p>
                     : <FileContentViewer path={path} content="" loading={!current || file.loading} error={current ? file.error : ""} />}
                 </div>}
             {saveError && <p role="alert" className="px-5 py-2 text-sm text-destructive">{saveError}</p>}
             <div className="flex shrink-0 justify-end gap-2 px-5 py-3">
               <Button type="button" variant="ghost" disabled={saving} onClick={() => onEditingChange(false)}>{t("Cancel")}</Button>
-              <Button type="submit" disabled={!canEdit || saving || draft === file.content.replace(/\r\n/g, "\n")}>
+              <Button type="submit" disabled={!canEdit || saving || !isDirty}>
                 {t(saving ? "Processing..." : "Save")}
               </Button>
             </div>
@@ -222,6 +381,22 @@ export default function WorkspacePreview({
               loading={!current || file.loading}
               error={current ? file.error : ""}
             />
+          ) : isBinary ? (
+            <Empty className="min-h-56 flex-1">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <File aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>{t("Unable to preview file")}</EmptyTitle>
+                <EmptyDescription>{t("Download this file to view its contents.")}</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button type="button" variant="outline" size="sm" disabled={downloading} onClick={() => void handleDownload()}>
+                  {downloading ? <Spinner className="size-3.5" /> : <Download className="size-3.5" aria-hidden="true" />}
+                  {t("Download")}
+                </Button>
+              </EmptyContent>
+            </Empty>
           ) : (
             <FileContentViewer path={path} content={current ? file.content : ""}
               loading={!current || file.loading} error={current ? file.error : ""}

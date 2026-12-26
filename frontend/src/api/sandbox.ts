@@ -73,13 +73,18 @@ export interface SandboxFileContentResponse {
  * 列出指定会话沙箱工作区目录中的文件与子目录。
  * @param threadId 会话 ID。
  * @param path 目标目录路径，默认为 /workspace。
+ * @param signal 可选的请求中止信号。
  * @returns 沙箱工作区状态及目录条目列表。
  */
-export const listSandboxWorkspace = (threadId: string, path = "/workspace") => {
+export const listSandboxWorkspace = (
+  threadId: string,
+  path = "/workspace",
+  signal?: AbortSignal,
+) => {
   const params = new URLSearchParams({ thread_id: threadId, path })
   return apiClient.apiGet<SandboxWorkspaceResponse>(
     `/api/sandbox/workspace?${params.toString()}`,
-    { requiresAuth: true }
+    { requiresAuth: true, ...(signal ? { signal } : {}) }
   )
 }
 
@@ -88,14 +93,20 @@ export const listSandboxWorkspace = (threadId: string, path = "/workspace") => {
  * @param threadId 会话 ID。
  * @param path 文件路径。
  * @param editable 是否以可编辑模式读取，默认为 false。
+ * @param signal 可选的请求中止信号。
  * @returns 文件文本内容、编码及是否截断标记。
  */
-export const readSandboxFile = (threadId: string, path: string, editable = false) => {
+export const readSandboxFile = (
+  threadId: string,
+  path: string,
+  editable = false,
+  signal?: AbortSignal,
+) => {
   const params = new URLSearchParams({ thread_id: threadId, path })
   if (editable) params.set("editable", "true")
   return apiClient.apiGet<SandboxFileContentResponse>(
     `/api/sandbox/workspace/content?${params.toString()}`,
-    { requiresAuth: true }
+    { requiresAuth: true, ...(signal ? { signal } : {}) }
   )
 }
 
@@ -103,13 +114,18 @@ export const readSandboxFile = (threadId: string, path: string, editable = false
  * 下载沙箱工作区中的指定文件。
  * @param threadId 会话 ID。
  * @param path 文件路径。
+ * @param signal 可选的请求中止信号。
  * @returns 文件二进制 Blob 对象。
  */
-export const downloadSandboxFile = async (threadId: string, path: string): Promise<Blob> => {
+export const downloadSandboxFile = async (
+  threadId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> => {
   const params = new URLSearchParams({ thread_id: threadId, path })
   const response = await apiClient.apiFetch(
     `/api/sandbox/workspace/download?${params.toString()}`,
-    { method: "GET", requiresAuth: true, cache: "no-store" },
+    { method: "GET", requiresAuth: true, cache: "no-store", ...(signal ? { signal } : {}) },
   )
   return response.blob()
 }

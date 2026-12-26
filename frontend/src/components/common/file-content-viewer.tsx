@@ -1,8 +1,9 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, FileText, LoaderCircle } from "lucide-react";
+import { AlertCircle, FileText } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslation } from "@/i18n";
 
@@ -15,8 +16,6 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   jpg: "image/jpeg",
   png: "image/png",
   svg: "image/svg+xml",
-  tif: "image/tiff",
-  tiff: "image/tiff",
   webp: "image/webp",
 };
 
@@ -62,9 +61,12 @@ export function FileContentViewer({
 
   if (loading) {
     return (
-      <div className="grid min-h-56 place-items-center text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="grid min-h-56 place-items-center text-sm text-muted-foreground"
+      >
         <div className="flex items-center gap-2">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner aria-hidden="true" className="size-4 motion-reduce:animate-none" />
           {t("Loading file content…")}
         </div>
       </div>
@@ -72,12 +74,16 @@ export function FileContentViewer({
   }
 
   if (error) {
+    const errorDetail = error.trim();
+    const showDescription = Boolean(
+      errorDetail && errorDetail !== t("Unable to preview file"),
+    );
     return (
       <div className="p-4">
         <Alert variant="destructive">
           <AlertCircle />
           <AlertTitle>{t("Unable to preview file")}</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
+          {showDescription && <AlertDescription>{errorDetail}</AlertDescription>}
         </Alert>
       </div>
     );

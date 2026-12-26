@@ -155,10 +155,13 @@ async def read_workspace_file(
     thread_id = thread_id.strip()
     files = await _owned_workspace(db, uid, thread_id)
     content = await asyncio.to_thread(files.read_text, workspace_path)
-    lines = content.splitlines(keepends=True)
-    truncated = len(lines) > MAX_FILE_PREVIEW_LINES or len(content) > MAX_FILE_PREVIEW_CHARS
-    if not editable and len(lines) > MAX_FILE_PREVIEW_LINES:
-        content = "".join(lines[:MAX_FILE_PREVIEW_LINES])
+    if editable:
+        truncated = len(content) > MAX_FILE_PREVIEW_CHARS
+    else:
+        lines = content.splitlines(keepends=True)
+        truncated = len(lines) > MAX_FILE_PREVIEW_LINES or len(content) > MAX_FILE_PREVIEW_CHARS
+        if len(lines) > MAX_FILE_PREVIEW_LINES:
+            content = "".join(lines[:MAX_FILE_PREVIEW_LINES])
     return SandboxFileContentResponse(
         thread_id=thread_id,
         sandbox_id=f"workspace:{uid}",
