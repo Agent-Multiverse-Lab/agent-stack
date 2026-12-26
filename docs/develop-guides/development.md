@@ -272,8 +272,10 @@ E2E 使用测试账号和已启用的模型，可能发生真实模型调用。�
 | --- | --- |
 | Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
 | Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。仅检查 E2E 能否被 pytest 收集，不调用真实模型。 |
-| Sandbox Integration | 真实 Docker、PostgreSQL、Redis 和 ARQ。验证 Run 结构迁移、派发、取消、容器复用、终态通知与崩溃巡检。任一测试跳过时检查失败。 |
+| Sandbox Integration | 使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
 | Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
+
+本机运行 `integration` 或 `services` 时需安装 LibreOffice Writer。配置好本机 Milvus、Neo4j 和 RustFS 后，设置 `RUN_KNOWLEDGE_STORAGE_TEST=1` 可同时运行真实存储测试。
 
 在仓库根目录安装锁定的依赖并运行离线测试。
 
