@@ -13,12 +13,18 @@ import { installBrowserStubs } from "@/test/browserStubs"
 vi.mock("@/api/sandbox", () => ({
   WORKSPACE_ROOT: "/workspace",
   listSandboxWorkspace: async (_thread: string, path: string) => ({
-    entries: path === "/workspace" ? [{ kind: "directory", name: "Demo", path: "/workspace/Demo" }] : [],
+    entries: (folders[path] ?? []).map((name) => ({ kind: "directory", name, path: `${path}/${name}` })),
   }),
 }))
 vi.mock("@/api/project", () => ({ createProject: vi.fn(), listProjectHistory: vi.fn(), deleteProject: vi.fn(), listProjects: vi.fn(), updateProject: vi.fn() }))
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn(), updateThread: vi.fn(), renameThread: vi.fn(), deleteThread: vi.fn() }))
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "test-token", user: null, logout: vi.fn() }) }))
+
+const folders: Record<string, string[]> = {
+  "/workspace": ["Demo", "Release", "Roadmap"],
+  "/workspace/Demo": ["Linked"],
+  "/workspace/projects/20261226": ["abc123"],
+}
 
 let projects: ProjectResponse[]
 let threads: ThreadMetadataResponse[]
@@ -62,7 +68,7 @@ function Picker() {
 function mount() {
   return render(<MemoryRouter><ProjectProvider><SidebarProvider>
     <AppSidebar onSearch={vi.fn()} onProfile={vi.fn()} onSettings={vi.fn()} />
-    <Picker />
+    <main><Picker /></main>
   </SidebarProvider></ProjectProvider></MemoryRouter>)
 }
 
@@ -70,16 +76,40 @@ async function menu(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }))
 }
 
-it("selects an existing folder and links directly to a chat in the new project", async () => {
+async function confirmFolder(name: string) {
+  await screen.findByRole("button", { name, pressed: true })
+  const confirm = screen.getByRole("button", { name: "Create and select" })
+  expect(confirm).toHaveProperty("disabled", false)
+  fireEvent.click(confirm)
+}
+
+it("keeps new chat separate from returning to the last conversation via AM", async () => {
   mount()
+  const newChat = screen.getByRole("link", { name: "New chat" })
+  const session = await screen.findByRole("link", { name: "Analysis" })
+  fireEvent.click(session)
+  expect(newChat.hasAttribute("aria-current")).toBe(false)
+  fireEvent.click(screen.getByRole("link", { name: "Agent" }))
+  await menu("AM")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Chat" }))
+  expect(session.getAttribute("aria-current")).toBe("page")
+  fireEvent.click(newChat)
+  expect(newChat.getAttribute("aria-current")).toBe("page")
+  expect(session.hasAttribute("aria-current")).toBe(false)
+})
+
+it("selects the newly linked folder in the composer until starting a new chat", async () => {
+  mount()
+  const composer = within(screen.getByRole("main"))
   await menu("Project actions")
   fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
-  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Linked" } })
-  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
-  fireEvent.click(screen.getByRole("button", { name: "Save" }))
-  const link = await screen.findByRole("link", { name: "New chat in Linked" })
-  expect(link.getAttribute("href")).toBe("/?project=proj-2")
-  expect(createProject).toHaveBeenCalledWith("Linked", "Demo", expect.any(String))
+  await menu("Demo")
+  await menu("Linked")
+  await confirmFolder("Linked")
+  expect(await composer.findByRole("button", { name: "Linked" })).toBeTruthy()
+  expect(createProject).toHaveBeenCalledWith("Linked", "Demo/Linked", expect.any(String))
+  fireEvent.click(screen.getByRole("link", { name: "New chat" }))
+  expect(await composer.findByRole("button", { name: "Select project" })).toBeTruthy()
 })
 
 it("creates and renames projects, then archives its sessions when deleted", async () => {
@@ -87,9 +117,8 @@ it("creates and renames projects, then archives its sessions when deleted", asyn
   mount()
   await menu("Project actions")
   fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
-  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Release" } })
-  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
-  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await menu("Release")
+  await confirmFolder("Release")
   expect(await screen.findByRole("button", { name: "Release", expanded: true })).toBeTruthy()
   await menu("Project actions: Release")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
@@ -114,9 +143,8 @@ it("hides the project list when empty and collapses or expands projects like ses
 
   await menu("Project actions")
   fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
-  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Roadmap" } })
-  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
-  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await menu("Roadmap")
+  await confirmFolder("Roadmap")
   expect(await screen.findByRole("button", { name: "Roadmap", expanded: true })).toBeTruthy()
 
   const toggle = screen.getByRole("button", { name: "Projects" })
@@ -135,16 +163,19 @@ it("hides the project list when empty and collapses or expands projects like ses
   expect(within(group).getByRole("button", { name: "Roadmap" })).toBeTruthy()
 })
 
-it("expands more than one project and collapses them independently", async () => {
+it("expands projects independently without repeating the new chat link", async () => {
   projects.push({ ...projects[0], name: "Design", project_id: "proj-2" })
+  threads[0].project_id = "proj-1"
+  threads.push({ ...threads[0], thread_id: "thread-2", project_id: "proj-2", title: "Sketch" })
   mount()
   await menu("Research")
   await menu("Design")
-  expect(screen.getByRole("link", { name: "New chat in Research" })).toBeTruthy()
-  expect(screen.getByRole("link", { name: "New chat in Design" })).toBeTruthy()
+  expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
+  expect(await screen.findByRole("link", { name: "Sketch" })).toBeTruthy()
+  expect(screen.getAllByRole("link", { name: /^New chat/ })).toHaveLength(1)
   await menu("Research")
-  expect(screen.queryByRole("link", { name: "New chat in Research" })).toBeNull()
-  expect(screen.getByRole("link", { name: "New chat in Design" })).toBeTruthy()
+  expect(screen.queryByRole("link", { name: "Analysis" })).toBeNull()
+  expect(screen.getByRole("link", { name: "Sketch" })).toBeTruthy()
 })
 
 it("synchronizes project and session pins and keeps them after remount", async () => {
@@ -207,7 +238,13 @@ it("shows an empty project list without losing the option to create one", async 
   await menu("Select project")
   expect(await screen.findByText("No projects yet")).toBeTruthy()
   await menu("New project")
-  expect(await screen.findByRole("textbox", { name: "Project name" })).toBeTruthy()
+  expect(await screen.findByRole("dialog", { name: "Choose project folder" })).toBeTruthy()
+  expect(screen.queryByRole("textbox", { name: "Project name" })).toBeNull()
+  expect(screen.getByRole("button", { name: "Create and select" })).toHaveProperty("disabled", true)
+  await menu("Demo")
+  await confirmFolder("Demo")
+  expect(await screen.findByRole("button", { name: "Demo", expanded: false })).toBeTruthy()
+  expect(createProject).toHaveBeenCalledWith("Demo", "Demo", expect.any(String))
 })
 
 it("reuses a history folder for a new project without mutating the original session", async () => {
@@ -215,15 +252,15 @@ it("reuses a history folder for a new project without mutating the original sess
   threads[0] = { ...threads[0], project_id: "implicit-1", workdir_path: folder }
   vi.mocked(listProjectHistory).mockResolvedValue({ items: [{ ...threads[0], workdir_path: folder }], has_more: false })
   const view = mount()
+  const composer = within(screen.getByRole("main"))
   expect(await history().findByRole("link", { name: "Analysis" })).toBeTruthy()
   await menu("Select project")
   await menu("Add from chat history")
   fireEvent.click(await screen.findByRole("button", { name: /Analysis/ }))
-  expect(screen.getByRole("textbox", { name: "Project name" })).toHaveProperty("value", "Analysis")
-  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Linked" } })
-  fireEvent.click(screen.getByRole("button", { name: "Save" }))
-  expect(await screen.findByRole("link", { name: "New chat in Linked" })).toBeTruthy()
-  expect(createProject).toHaveBeenCalledWith("Linked", folder, expect.any(String))
+  expect(screen.queryByRole("textbox", { name: "Project name" })).toBeNull()
+  await confirmFolder("abc123")
+  expect(await composer.findByRole("button", { name: "abc123" })).toBeTruthy()
+  expect(createProject).toHaveBeenCalledWith("abc123", folder, expect.any(String))
   expect(updateThread).not.toHaveBeenCalled()
   expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
   expect(projectSessions().queryByRole("link", { name: "Analysis" })).toBeNull()

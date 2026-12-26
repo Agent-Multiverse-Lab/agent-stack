@@ -1,4 +1,4 @@
-import { Link, useNavigate, useSearchParams } from "react-router"
+import { useNavigate, useSearchParams } from "react-router"
 import { useProjects } from "@/context/projects"
 import { useEffect, useId, useState } from "react"
 import {
@@ -168,7 +168,14 @@ export function NavProjectList() {
           {error && <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p><Button variant="ghost" size="sm" onClick={refresh}>{t("Retry")}</Button></SidebarMenuItem>}
           {!dialog && actionError && <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-destructive">{actionError}</p></SidebarMenuItem>}
           {projects.map((project) => <SidebarMenuItem key={project.project_id}>
-            <SidebarMenuButton id={`project-${project.project_id}`} aria-expanded={opened.has(project.project_id)} aria-controls={`project-threads-${project.project_id}`} onClick={() => expand(project.project_id, !opened.has(project.project_id))} title={project.name} className="px-2 text-[13px]">
+            <SidebarMenuButton
+              id={`project-${project.project_id}`}
+              aria-expanded={opened.has(project.project_id)}
+              aria-controls={`project-threads-${project.project_id}`}
+              onClick={() => expand(project.project_id, !opened.has(project.project_id))}
+              title={project.workdir_path ? `${project.name}\n${project.workdir_path}` : project.name}
+              className="px-2 text-[13px]"
+            >
               {opened.has(project.project_id) ? <FolderOpenIcon /> : <FolderIcon />}
               <span>{project.name}</span>
             </SidebarMenuButton>
@@ -180,10 +187,6 @@ export function NavProjectList() {
               onDelete={() => open("delete", project)}
             />
             {opened.has(project.project_id) && <div id={`project-threads-${project.project_id}`} className="ml-3">
-              <SidebarMenuButton render={<Link to={`/?project=${encodeURIComponent(project.project_id)}`} />}
-                aria-label={t("New chat in {{project}}", { project: project.name })} title={project.workdir_path ?? undefined} className="text-[13px] text-muted-foreground">
-                <PlusIcon /><span>{t("New chat")}</span>
-              </SidebarMenuButton>
               <NavProjects projectId={project.project_id} revision={revision} onChanged={refresh} />
             </div>}
           </SidebarMenuItem>)}

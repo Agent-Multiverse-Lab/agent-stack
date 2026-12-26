@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { FolderPlus } from "lucide-react"
+import { Plus } from "lucide-react"
 
 import { createWorkspaceDirectory } from "@/api/sandbox"
 import { Button } from "@/components/ui/button"
@@ -7,7 +7,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { useTranslation } from "@/i18n"
 
-export function NewFolder({ parent, onCreated }: { parent: string; onCreated: (path: string) => void }) {
+export function NewFolder({ parent, parentName, disabled, onCreated }: {
+  parent: string
+  parentName: string
+  disabled: boolean
+  onCreated: (path: string) => void
+}) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState("")
@@ -37,20 +42,20 @@ export function NewFolder({ parent, onCreated }: { parent: string; onCreated: (p
       setError("")
       setName("")
     }}>
-      <DialogTrigger render={<Button type="button" variant="ghost" size="sm" />}>
-        <FolderPlus />{t("New folder")}
+      <DialogTrigger disabled={disabled} render={<Button type="button" variant="outline" />}>
+        <Plus />{t("New folder")}
       </DialogTrigger>
-      <DialogContent showCloseButton={!saving}>
+      <DialogContent showCloseButton={!saving} className="w-[calc(100%-2rem)] max-w-[440px]">
         <DialogHeader>
           <DialogTitle>{t("New folder")}</DialogTitle>
-          <DialogDescription className="break-all">{parent}</DialogDescription>
+          <DialogDescription className="break-all">{t("Create a folder in “{{name}}”", { name: parentName })}</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => {
           event.stopPropagation()
           event.preventDefault()
           void create()
         }}>
-          <Input autoFocus aria-label={t("Folder name")} placeholder={t("Folder name")} disabled={saving} value={name} onChange={(event) => setName(event.target.value)} />
+          <Input autoFocus maxLength={255} aria-label={t("Folder name")} placeholder={t("Folder name")} disabled={saving} value={name} onChange={(event) => { setError(""); setName(event.target.value) }} />
           {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
           <DialogFooter className="mt-4">
             <Button type="button" variant="ghost" disabled={saving} onClick={() => setOpen(false)}>{t("Cancel")}</Button>

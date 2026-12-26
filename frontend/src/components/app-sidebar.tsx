@@ -6,6 +6,7 @@ import {
   HardDriveIcon,
   LibraryBigIcon,
   MessageCircleIcon,
+  MessageCirclePlusIcon,
   PanelLeftOpenIcon,
   SearchIcon,
 } from "lucide-react";
@@ -61,8 +62,9 @@ export function AppSidebar({
   });
   React.useEffect(() => { closeCompact(); }, [location.key]);
 
+  const chat = { title: "Chat", url: lastChat, icon: <MessageCircleIcon />, isActive: isChat };
+  const newChat = { title: "New chat", url: "/", icon: <MessageCirclePlusIcon />, isActive: location.pathname === "/" };
   const sections = [
-    { title: "Chat", url: lastChat, icon: <MessageCircleIcon />, isActive: isChat, newChat: true },
     { title: "Agent", url: "/agent", icon: <BoxIcon />, isActive: location.pathname.startsWith("/agent") },
     { title: "Sandbox", url: "/sandbox", icon: <HardDriveIcon />, isActive: location.pathname.startsWith("/sandbox") },
     { title: "Knowledge", url: "/knowledge", icon: <LibraryBigIcon />, isActive: location.pathname.startsWith("/knowledge") },
@@ -83,7 +85,7 @@ export function AppSidebar({
       )}
       <SidebarHeader className="mt-1.5 h-8 flex-row items-center gap-0.5 px-2 py-0">
         <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-          <TeamSwitcher teams={sections} onSettings={onSettings} />
+          <TeamSwitcher teams={[chat, ...sections]} onSettings={onSettings} />
         </div>
         {accessToken && (
           <Button
@@ -110,7 +112,7 @@ export function AppSidebar({
           ) : null}
         </SidebarTrigger>
       </SidebarHeader>
-      <NavMain items={sections} />
+      <NavMain items={[newChat, ...sections]} />
       <SidebarContent className="mt-3 gap-1 scroll-pb-8 pt-0 pb-8">
         {accessToken && <>
           <NavPinned projects={projects} revision={revision} onChanged={refresh} onOpenProject={(id) => {
