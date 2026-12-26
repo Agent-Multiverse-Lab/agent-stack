@@ -49,7 +49,7 @@ export function AppSidebar({
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
-  const { projects, revision, refresh, expand } = useProjects();
+  const { projects, revision, refresh, expand, newChatUrl } = useProjects();
 
   const { open, compact, setOpen } = useSidebar();
   const isChat = location.pathname === "/" || location.pathname.startsWith("/c/");
@@ -63,7 +63,7 @@ export function AppSidebar({
   React.useEffect(() => { closeCompact(); }, [location.key]);
 
   const chat = { title: "Chat", url: lastChat, icon: <MessageCircleIcon />, isActive: isChat };
-  const newChat = { title: "New chat", url: "/", icon: <MessageCirclePlusIcon />, isActive: location.pathname === "/" };
+  const newChat = { title: "New chat", url: newChatUrl, icon: <MessageCirclePlusIcon />, isActive: location.pathname === "/" };
   const sections = [
     { title: "Agent", url: "/agent", icon: <BoxIcon />, isActive: location.pathname.startsWith("/agent") },
     { title: "Sandbox", url: "/sandbox", icon: <HardDriveIcon />, isActive: location.pathname.startsWith("/sandbox") },

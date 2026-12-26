@@ -9,7 +9,7 @@ import { Link } from "react-router"
 
 type NavItem = {
   title: string
-  url: string
+  url: string | null
   icon?: React.ReactNode
   isActive?: boolean
 }
@@ -24,10 +24,11 @@ export function NavMain({ items }: { items: NavItem[] }) {
           {items.map((item) => (
             <SidebarMenuItem key={item.title}>
               <SidebarMenuButton
-                render={<Link to={item.url} />}
+                render={item.url ? <Link to={item.url} /> : undefined}
+                disabled={item.url === null}
                 aria-label={t(item.title)}
                 isActive={item.isActive}
-                tooltip={t(item.title)}
+                tooltip={item.url ? t(item.title) : undefined}
                 aria-current={item.isActive ? "page" : undefined}
               >
                 {item.icon}

@@ -225,6 +225,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                 render={
                   <Link
                     to={`/c/${encodeURIComponent(item.thread_id)}`}
+                    state={{ projectId: item.project_id }}
                   />
                 }
                 className={
@@ -262,7 +263,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                   align="start"
                 >
                   <DropdownMenuItem
-                    onClick={() => navigate(`/c/${encodeURIComponent(item.thread_id)}`)}
+                    onClick={() => navigate(`/c/${encodeURIComponent(item.thread_id)}`, { state: { projectId: item.project_id } })}
                   >
                     <FolderIcon />
                     <span>{t("Open session")}</span>

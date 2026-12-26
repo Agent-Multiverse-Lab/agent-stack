@@ -98,7 +98,7 @@ it("keeps new chat separate from returning to the last conversation via AM", asy
   expect(session.hasAttribute("aria-current")).toBe(false)
 })
 
-it("selects the newly linked folder in the composer until starting a new chat", async () => {
+it("keeps the newly linked folder selected when starting another chat", async () => {
   mount()
   const composer = within(screen.getByRole("main"))
   await menu("Project actions")
@@ -108,8 +108,37 @@ it("selects the newly linked folder in the composer until starting a new chat", 
   await confirmFolder("Linked")
   expect(await composer.findByRole("button", { name: "Linked" })).toBeTruthy()
   expect(createProject).toHaveBeenCalledWith("Linked", "Demo/Linked", expect.any(String))
-  fireEvent.click(screen.getByRole("link", { name: "New chat" }))
-  expect(await composer.findByRole("button", { name: "Select project" })).toBeTruthy()
+  const newChat = screen.getByRole("link", { name: "New chat" })
+  fireEvent.click(newChat)
+  expect(composer.getByRole("button", { name: "Linked" })).toBeTruthy()
+  fireEvent.click(composer.getByRole("button", { name: "Linked" }))
+  await menu("No project")
+  expect(newChat.getAttribute("href")).toBe("/")
+  fireEvent.click(newChat)
+  expect(composer.getByRole("button", { name: "Select project" })).toBeTruthy()
+})
+
+it("starts a chat in the current session's project, independent of expanded folders", async () => {
+  projects.push({ ...projects[0], name: "Design", project_id: "proj-2" })
+  threads[0].project_id = "implicit-1"
+  threads.push(
+    { ...threads[0], thread_id: "a", title: "Notes", project_id: "proj-1" },
+    { ...threads[0], thread_id: "b", title: "Sketch", project_id: "proj-2" },
+  )
+  mount()
+  const newChat = screen.getByRole("link", { name: "New chat" })
+  await menu("Design")
+  await menu("Research")
+  expect(newChat.getAttribute("href")).toBe("/")
+  fireEvent.click(await screen.findByRole("link", { name: "Notes" }))
+  expect(newChat.getAttribute("href")).toBe("/?project=proj-1")
+  fireEvent.click(await screen.findByRole("link", { name: "Sketch" }))
+  await menu("Design")
+  fireEvent.click(newChat)
+  expect(within(screen.getByRole("main")).getByRole("button", { name: "Design" })).toBeTruthy()
+  fireEvent.click(await history().findByRole("link", { name: "Analysis" }))
+  expect(newChat.getAttribute("href")).toBe("/")
+  expect(updateThread).not.toHaveBeenCalled()
 })
 
 it("creates and renames projects, then archives its sessions when deleted", async () => {
