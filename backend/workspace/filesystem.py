@@ -114,10 +114,13 @@ class WorkspaceFiles:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         # O_NOFOLLOW 只保护最后一段，用户目录的每个祖先也必须逐层打开。
         root = self.root.absolute()
-        directory = os.open(root.anchor, flags)
+        parts = root.parts[1:]
+        # 上级目录可以只允许穿过，只有工作区本身需要可枚举的描述符。
+        search_flags = flags | getattr(os, "O_PATH", 0)
+        directory = os.open(root.anchor, search_flags if parts else flags)
         try:
-            for component in root.parts[1:]:
-                child = os.open(component, flags, dir_fd=directory)
+            for depth, component in enumerate(parts, start=1):
+                child = os.open(component, flags if depth == len(parts) else search_flags, dir_fd=directory)
                 os.close(directory)
                 directory = child
             for part in relative.parts:

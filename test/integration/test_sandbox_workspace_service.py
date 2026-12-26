@@ -172,6 +172,21 @@ class SandboxWorkspaceServiceTest(IsolatedAsyncioTestCase):
             await service.mutate_workspace_file(**self.args, path="/workspace/outputs", operation="delete")
         self.assertTrue((self.root / "outputs").is_dir())
 
+    @skipUnless(hasattr(os, "O_PATH"), "Requires Linux search-only directory descriptors")
+    async def test_workspace_below_search_only_parent(self) -> None:
+        self.report.write_bytes(b"preserved")
+        alias = self.save / "alias"
+        alias.symlink_to(self.root.parent, target_is_directory=True)
+        self.addCleanup(self.save.chmod, 0o700)
+        self.save.chmod(0o100)
+        listing = await service.list_workspace(**self.args, path="/workspace")
+        self.assertIn("report.txt", [item.name for item in listing.entries])
+        self.assertEqual(await service.download_workspace_file(**self.args, path=self.path), (b"preserved", "report.txt"))
+        await service.upload_workspace_file(**self.args, path="/workspace", filename="new.txt", content=b"new")
+        self.assertEqual((self.root / "new.txt").read_bytes(), b"new")
+        with self.assertRaises(ValueError):
+            filesystem.WorkspaceFiles(alias / self.root.name).download(self.path)
+
     async def test_symlinks_and_fifos_are_not_workspace_files(self) -> None:
         secret = self.save / "secret"
         secret.write_text("private")
