@@ -16,6 +16,7 @@ from backend.agents.services.public_resources import run_response, thread_summar
 from backend.agents.services.queue_control import get_thread_queue_state
 from backend.agents.services.thread_access import require_root_thread, require_thread
 from backend.agents.services.waitpoints import build_agent_interrupt_message
+from backend.configs import config
 from backend.database import AgentSession
 from backend.database.models import User
 from backend.database.repositories import ProjectRepository, UserRepository
@@ -86,6 +87,8 @@ async def create_thread(
         raise LookupError("智能体不存在")
 
     title_text = (title or "").strip() or "新对话"
+    if config.default_chat_model and (metadata or {}).get("model_spec") in (None, ""):
+        metadata = {**(metadata or {}), "model_spec": config.default_chat_model}
     thread_metadata = await _normalize_thread_metadata(db, metadata)
     thread_metadata["backend_id"] = str(agent.backend_id)
     if project is None:

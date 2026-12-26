@@ -328,7 +328,16 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent_session.agent_session_metadata["workspace"], "research")
         self.assertNotIn("backend_id", metadata)
 
+    async def test_configured_default_is_used_only_for_unselected_new_chats(self):
+        with patch.object(thread_service.config, "default_chat_model", "provider:preferred"):
+            for metadata, expected in ((None, "provider:preferred"), ({"model_spec": "provider:selected"}, "provider:selected")):
+                session = await thread_service.create_thread(
+                    self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=metadata,
+                )
+                self.assertEqual(session.agent_session_metadata["model_spec"], expected)
+
     async def test_create_thread_without_model_leaves_binding_empty(self):
+        self.enterContext(patch.object(thread_service.config, "default_chat_model", ""))
         self.agents.agent_config = {}
         agent_session = await thread_service.create_thread(
             self.db, uid="user-1", agent_id="leaderagent", title=None, metadata=None,
