@@ -201,15 +201,17 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_named_children_and_replay_keep_project_and_configuration(self):
         parent = self.db.get(AgentSession, 1)
-        self.db.add(Project(uid="u", name="项目", project_id="project-1"))
+        self.db.add(Project(uid="u", name="", project_id="project-1", selection_status="implicit", managed=True))
         self.db.flush()
         parent.project_id = "project-1"
+        parent.workdir_path = "projects/20261226/test01"
         parent.config_snapshot = {"system_prompt": "parent"}
         self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False, agent_config={"system_prompt": "new"}))
         self.db.commit()
         args = dict(name="research", description="资料", tool_call_id="split")
         task = await self.service.submit(**args)
         self.assertEqual(task["project_id"], "project-1")
+        self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().workdir_path, parent.workdir_path)
         self.assertEqual(task["path"], "/root/research")
         self.assertEqual(task["root_thread_id"], "caller")
         self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().config_snapshot,
@@ -233,10 +235,11 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.service.inspect_turns([root["turn_id"]]))[0]["thread_id"], root["thread_id"])
         self.assertEqual((await self.service.inspect_inputs([root["input_id"]]))[0]["thread_id"], root["thread_id"])
 
-        await update_thread(
-            self.session, uid="u", thread_id="caller", fields={"project_id"}, title=None, metadata=None, project_id=None,
-        )
-        self.assertIsNone(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().project_id)
+        with self.assertRaises(ValueError):
+            await update_thread(
+                self.session, uid="u", thread_id="caller", fields={"project_id"}, title=None, metadata=None,
+            )
+        self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().project_id, "project-1")
         self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=root["thread_id"]).one().project_id, "project-1")
 
     async def test_specialist_collects_parallel_results_across_trees_once(self):

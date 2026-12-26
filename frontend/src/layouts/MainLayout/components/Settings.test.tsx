@@ -16,10 +16,6 @@ vi.mock("@/api/cooperation", () => ({
 const defaults = { max_cooperation_depth: 2, max_cooperation_concurrency: 4, overridden: false };
 const admin = { id: 1, uid: "admin", email: "admin@example.test", is_active: true, is_admin: true };
 
-vi.mock("@/layouts/MainLayout/components/SettingsModels", () => ({
-  default: () => <div>Model connection settings</div>,
-}));
-
 afterEach(() => {
   cleanup();
   document.documentElement.classList.remove("dark", "light");
@@ -53,7 +49,7 @@ it("shows the approved Settings sections without unrelated controls", () => {
 
   const navigation = within(screen.getByLabelText("Settings sections"));
   expect(navigation.getAllByRole("button").map((button) => button.textContent))
-    .toEqual(["General", "Account", "Models", "Skills", "MCP"]);
+    .toEqual(["General", "Account"]);
   expect(screen.getByRole("combobox", { name: "Theme" })).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Language" })).toBeTruthy();
   expect(screen.queryByRole("switch")).toBeNull();
@@ -124,7 +120,8 @@ it.each([true, false])("displays the real account email and is_active=%s", (isAc
   expect(screen.queryByText("Not logged in")).toBeNull();
 });
 
-it.each(["Account", "Models", "Skills", "MCP"])("reopens General after closing %s", async (section) => {
+it("reopens General after closing Account", async () => {
+  const section = "Account";
   installBrowserStubs();
   const close = vi.fn();
   const { rerender } = render(<Settings open close={close} user={null} />);
@@ -230,7 +227,7 @@ it("retries failed settings reads and keeps unsaved input when a write fails", a
   expect(screen.getByRole("button", { name: "Save changes" }).hasAttribute("disabled")).toBe(false);
 });
 
-it.each([false, true])("opens model management with is_admin=%s", (isAdmin) => {
+it.each([false, true])("keeps agent configuration out of personal settings with is_admin=%s", (isAdmin) => {
   installBrowserStubs();
   vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
   const user = {
@@ -242,8 +239,6 @@ it.each([false, true])("opens model management with is_admin=%s", (isAdmin) => {
   };
   render(<Settings open close={() => {}} user={user} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "Models" }));
-
-  expect(screen.getByRole("heading", { name: "Models" })).toBeTruthy();
-  expect(screen.getByText("Model connection settings")).toBeTruthy();
+  const sidebar = within(screen.getByLabelText("Settings sections"));
+  expect(sidebar.getAllByRole("button").map((item) => item.textContent)).toEqual(["General", "Account"]);
 });

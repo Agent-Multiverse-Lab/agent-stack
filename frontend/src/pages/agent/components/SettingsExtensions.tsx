@@ -5,10 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { useTranslation } from "@/i18n";
-import { ExtensionDialog } from "./settings-extensions/ExtensionDialog";
-import { SkillCard } from "./settings-extensions/SkillCard";
-import { McpCard } from "./settings-extensions/McpCard";
-import { createPreviewItem, createPreviewItems, type ExtensionKind, type ExtensionPreview } from "./settings-extensions/extension-preview-data";
+import { ExtensionDialog } from "./extensions/ExtensionDialog";
+import { SkillCard } from "./extensions/SkillCard";
+import { McpCard } from "./extensions/McpCard";
+import { createPreviewItem, createPreviewItems, type ExtensionKind, type ExtensionPreview } from "./extensions/extension-preview-data";
 
 type Filter = "all" | "enabled" | "disabled";
 interface Selection { item: ExtensionPreview; isNew: boolean; session: number }

@@ -12,8 +12,11 @@ class AgentRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_slug(self, slug: str) -> Agent | None:
-        result = await self.session.execute(select(Agent).where(Agent.slug == slug))
+    async def get_by_slug(self, slug: str, *, for_update: bool = False) -> Agent | None:
+        query = select(Agent).where(Agent.slug == slug)
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
     async def ensure_agent(

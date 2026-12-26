@@ -4,7 +4,6 @@ import * as React from "react";
 import {
   BotIcon,
   BookOpenCheckIcon,
-  MapIcon,
   SearchIcon,
   SquarePenIcon,
   SquareTerminalIcon,
@@ -16,7 +15,7 @@ import { NavMain } from "@/components/nav-main";
 import { NavProjects } from "@/components/nav-projects";
 import { NavPinned } from "@/components/nav-pinned";
 import { NavProjectList } from "@/components/nav-project-list";
-import { listProjects, type ProjectResponse } from "@/api/project";
+import { useProjects } from "@/context/projects";
 import { NavUser } from "@/components/nav-user";
 import { TeamSwitcher } from "@/components/team-switcher";
 import { Button } from "@/components/ui/button";
@@ -48,22 +47,7 @@ export function AppSidebar({
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
-  const [projects, setProjects] = React.useState<ProjectResponse[]>([]);
-  const [revision, setRevision] = React.useState(0);
-  const [expandedProject, setExpandedProject] = React.useState<string | null>(null);
-  const [projectLoading, setProjectLoading] = React.useState(false);
-  const [projectError, setProjectError] = React.useState("");
-  const changed = () => setRevision((value) => value + 1);
-  React.useEffect(() => {
-    if (!accessToken) return;
-    let active = true;
-    setProjectLoading(true);
-    setProjectError("");
-    listProjects().then((items) => { if (active) setProjects(items); })
-      .catch((cause: unknown) => { if (active) setProjectError(cause instanceof Error ? cause.message : t("Operation failed. Please try again.")); })
-      .finally(() => { if (active) setProjectLoading(false); });
-    return () => { active = false; };
-  }, [accessToken, revision, t]);
+  const { projects, revision, refresh, expand } = useProjects();
 
   const data = {
     user: {
@@ -96,14 +80,6 @@ export function AppSidebar({
           location.pathname.startsWith("/agent/"),
       },
       {
-        name: "Map",
-        logo: <MapIcon />,
-        url: "/map",
-        isActive:
-          location.pathname === "/map" ||
-          location.pathname.startsWith("/map/"),
-      },
-      {
         name: "Sandbox",
         logo: <SquareTerminalIcon />,
         url: "/sandbox",
@@ -130,12 +106,6 @@ export function AppSidebar({
         url: "/agent",
         icon: <BotIcon />,
         isActive: location.pathname === "/agent",
-      },
-      {
-        title: "Map",
-        url: "/map",
-        icon: <MapIcon />,
-        isActive: location.pathname === "/map",
       },
       {
         title: "Sandbox",
@@ -173,13 +143,13 @@ export function AppSidebar({
           <SidebarSeparator className="mx-2.5 my-1 group-data-[collapsible=icon]:hidden" />
         )}
         {accessToken && <>
-          <NavPinned projects={projects} revision={revision} onChanged={changed} onOpenProject={(id) => {
-            setExpandedProject(id);
+          <NavPinned projects={projects} revision={revision} onChanged={refresh} onOpenProject={(id) => {
+            expand(id);
             document.getElementById(`project-${id}`)?.scrollIntoView({ block: "nearest" });
             document.getElementById(`project-${id}`)?.focus();
           }} />
-          <NavProjectList projects={projects} revision={revision} onChanged={changed} expandedProject={expandedProject} onExpand={setExpandedProject} loading={projectLoading} error={projectError} onRetry={changed} />
-          <NavProjects projects={projects} revision={revision} onChanged={changed} onOpenProject={setExpandedProject} />
+          <NavProjectList />
+          <NavProjects revision={revision} onChanged={refresh} />
         </>}
       </SidebarContent>
       <SidebarFooter className="px-2 pt-0 pb-1.5">

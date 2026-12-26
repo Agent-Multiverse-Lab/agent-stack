@@ -8,15 +8,11 @@ import {
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
-  PlusIcon,
-  FolderInputIcon,
-  FolderMinusIcon,
   Trash2Icon,
 } from "lucide-react"
-import { Link, useNavigate, useParams } from "react-router"
+import { Link, useMatch, useNavigate } from "react-router"
 
 import { deleteThread, listThreads, renameThread, updateThread } from "@/api/thread"
-import { createProject, type ProjectResponse } from "@/api/project"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -31,9 +27,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubTrigger,
-  DropdownMenuSubContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
@@ -53,17 +46,15 @@ export interface NavProjectsProps {
   query?: string
   projectId?: string
   pinnedOnly?: boolean
-  projects?: ProjectResponse[]
   revision?: number
   onChanged?: () => void
-  onOpenProject?: (projectId: string) => void
   leading?: ReactNode
   hasLeading?: boolean
 }
 
-export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = false, projects = [], revision = 0, onChanged, onOpenProject, leading, hasLeading = false }: NavProjectsProps) {
+export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = false, revision = 0, onChanged, leading, hasLeading = false }: NavProjectsProps) {
   const { t } = useTranslation()
-  const { threadId } = useParams()
+  const threadId = useMatch("/c/:threadId")?.params.threadId
   const navigate = useNavigate()
   const [threads, setThreads] = useState<ThreadMetadataResponse[]>([])
   const [expanded, setExpanded] = useState(true)
@@ -73,7 +64,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState("")
   const [selected, setSelected] = useState<ThreadMetadataResponse | null>(null)
-  const [action, setAction] = useState<"rename" | "delete" | "create-project">("rename")
+  const [action, setAction] = useState<"rename" | "delete">("rename")
   const [title, setTitle] = useState("")
   const [saving, setSaving] = useState(false)
   const [actionError, setActionError] = useState("")
@@ -100,7 +91,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
         limit: 50,
         cursor: next ?? undefined,
         project_id: projectId,
-        unassigned: !pinnedOnly && projectId === undefined,
+        unassigned: projectId === undefined && !pinnedOnly,
         pinned: pinnedOnly ? true : undefined,
       })
       if (current !== version.current) return
@@ -148,7 +139,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     }
   }, [revision, projectId, pinnedOnly])
 
-  async function organize(item: ThreadMetadataResponse, fields: { pinned?: boolean; project_id?: string | null }) {
+  async function organize(item: ThreadMetadataResponse, fields: { pinned: boolean }) {
     if (saving) return
     setSaving(true)
     setError("")
@@ -165,11 +156,11 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
 
   function openAction(
     thread: ThreadMetadataResponse,
-    nextAction: "rename" | "delete" | "create-project",
+    nextAction: "rename" | "delete",
   ) {
     setSelected(thread)
     setAction(nextAction)
-    setTitle(nextAction === "create-project" ? "" : thread.title)
+    setTitle(thread.title)
     setActionError("")
   }
 
@@ -185,10 +176,6 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             item.thread_id === selected.thread_id ? updated : item,
           ),
         )
-      } else if (action === "create-project") {
-        const created = await createProject(title.trim(), selected.workdir_path ?? undefined)
-        await updateThread(selected.thread_id, { project_id: created.project_id })
-        onOpenProject?.(created.project_id)
       } else {
         await deleteThread(selected.thread_id)
         setThreads((previous) =>
@@ -198,7 +185,6 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
       }
       setSelected(null)
       onChanged?.()
-      if (!onChanged && action === "create-project") void load()
     } catch (cause) {
       setActionError(
         cause instanceof Error
@@ -252,7 +238,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                   threadId === item.thread_id ? "page" : undefined
                 }
               >
-                <span>{item.title}</span>
+                <span className="min-w-0 flex-1 truncate">{item.title}</span>
               </SidebarMenuButton>
               {pinnedOnly && <SidebarMenuAction className="right-7" disabled={saving} aria-label={t("Unpin {{name}}", { name: item.title })} onClick={() => void organize(item, { pinned: false })}><PinOffIcon /></SidebarMenuAction>}
               <DropdownMenu>
@@ -289,29 +275,6 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     {item.pinned ? <PinOffIcon /> : <PinIcon />}
                     <span>{t(item.pinned ? "Unpin" : "Pin")}</span>
                   </DropdownMenuItem>
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger disabled={saving}>
-                      <FolderInputIcon /><span>{t("Add to project")}</span>
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent>
-                      {projects.map((project) => (
-                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id || Boolean(project.workdir_path && project.workdir_path !== item.workdir_path)}
-                          title={project.workdir_path && project.workdir_path !== item.workdir_path ? t("Start a new chat to use another project folder.") : undefined}
-                          onClick={() => void organize(item, { project_id: project.project_id })}>
-                          <FolderIcon />
-                          <span>{project.name}</span>
-                        </DropdownMenuItem>
-                      ))}
-                      {projects.length > 0 && <DropdownMenuSeparator />}
-                      <DropdownMenuItem onClick={() => openAction(item, "create-project")}>
-                        <PlusIcon />
-                        <span>{t("New project")}</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                  {item.project_id !== null && <DropdownMenuItem disabled={saving} onClick={() => void organize(item, { project_id: null })}>
-                    <FolderMinusIcon /><span>{t("Remove from project")}</span>
-                  </DropdownMenuItem>}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
@@ -394,21 +357,17 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             <DialogTitle>
               {action === "rename"
                 ? t("Rename session")
-                : action === "create-project"
-                  ? t("New project")
-                  : t("Delete session")}
+                : t("Delete session")}
             </DialogTitle>
             <DialogDescription
               className={action !== "delete" ? "sr-only" : "break-words"}
             >
               {action === "rename"
                 ? t("Enter a new session title")
-                : action === "create-project"
-                  ? t("Project name")
-                  : t(
-                      "Delete {{title}}? This session will be removed from your history.",
-                      { title: selected?.title },
-                    )}
+                : t(
+                  "Delete {{title}}? This session will be removed from your history.",
+                  { title: selected?.title },
+                )}
             </DialogDescription>
           </DialogHeader>
           <form
@@ -422,7 +381,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                 autoFocus
                 maxLength={255}
                 value={title}
-                aria-label={t(action === "create-project" ? "Project name" : "Session title")}
+                aria-label={t("Session title")}
                 disabled={saving}
                 onChange={(event) => setTitle(event.target.value)}
               />

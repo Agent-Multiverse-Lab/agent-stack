@@ -2,9 +2,6 @@ import { type ReactNode, useEffect, useState } from "react";
 import { useTheme } from "next-themes";
 import type { LucideIcon } from "lucide-react";
 import {
-  BotIcon,
-  BlocksIcon,
-  PlugIcon,
   Settings2Icon,
   UserRoundIcon,
 } from "lucide-react";
@@ -31,12 +28,8 @@ import {
 } from "@/components/ui/select";
 import type { UserResponse } from "@/api/auth";
 import { useTranslation } from "@/i18n";
-import SettingsModels from "@/layouts/MainLayout/components/SettingsModels";
 import { SettingsCooperation } from "./SettingsCooperation";
-import { Skill } from "./settings-extensions/Skill";
-import { Mcp } from "./settings-extensions/Mcp";
-
-type Section = "general" | "account" | "models" | "skills" | "mcp";
+type Section = "general" | "account";
 
 type SectionOption = {
   id: Section;
@@ -62,9 +55,6 @@ export function Settings({ open, close, user }: SettingsProps) {
   const sections: SectionOption[] = [
     { id: "general", name: t("General"), icon: Settings2Icon },
     { id: "account", name: t("Account"), icon: UserRoundIcon },
-    { id: "models", name: t("Models"), icon: BotIcon },
-    { id: "skills", name: t("Skills"), icon: BlocksIcon },
-    { id: "mcp", name: "MCP", icon: PlugIcon },
   ];
   const currentSection =
     sections.find((item) => item.id === section) ?? sections[0];
@@ -148,13 +138,7 @@ export function Settings({ open, close, user }: SettingsProps) {
                     className="p-4.5"
                     aria-labelledby="settings-section-title"
                   >
-                    {section === "models" ? (
-                      <SettingsModels />
-                    ) : section === "skills" ? (
-                      <Skill key={user?.uid ?? "guest"} isAdmin={user?.is_admin} />
-                    ) : section === "mcp" ? (
-                      <Mcp key={user?.uid ?? "guest"} />
-                    ) : section === "general" ? (
+                    {section === "general" ? (
                       <FieldGroup className="max-w-2xl gap-0">
                         {setting(
                           t("Theme"),

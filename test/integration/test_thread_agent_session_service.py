@@ -79,8 +79,6 @@ class FakeAgentSessionRepository:
         agent_session.title = title
         agent_session.agent_session_metadata = agent_session_metadata
         if organization:
-            if "project_id" in organization:
-                agent_session.project_id = organization["project_id"]
             if "pinned" in organization:
                 agent_session.pinned_at = NOW if organization["pinned"] else None
         agent_session.updated_at = NOW
@@ -264,6 +262,9 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
         self.resolve_model = AsyncMock(side_effect=_resolve)
         patches = (
+            patch.object(thread_service, "create_implicit_project", return_value=SimpleNamespace(
+                project_id="implicit-1", workdir_path="projects/test",
+            )),
             patch(
                 "backend.agents.services.session_service.AgentSessionRepository",
                 return_value=self.agent_sessions,

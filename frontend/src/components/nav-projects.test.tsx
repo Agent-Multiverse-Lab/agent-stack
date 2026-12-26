@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { MemoryRouter, Route, Routes } from "react-router"
 
 import { listThreads, renameThread } from "@/api/thread"
+import { ProjectProvider } from "@/context/ProjectProvider"
 import { listProjects } from "@/api/project"
 import { NavProjects } from "@/components/nav-projects"
 import { AppSidebar } from "@/components/app-sidebar"
@@ -135,7 +136,7 @@ it("opens session search dialog from the sidebar header search button", async ()
   render(
     <MemoryRouter initialEntries={["/"]}>
       <SidebarProvider>
-        <AppSidebar onSearch={onSearch} onProfile={vi.fn()} onSettings={vi.fn()} />
+        <ProjectProvider><AppSidebar onSearch={onSearch} onProfile={vi.fn()} onSettings={vi.fn()} /></ProjectProvider>
       </SidebarProvider>
     </MemoryRouter>,
   )

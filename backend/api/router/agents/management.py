@@ -13,9 +13,13 @@ from backend.agents.repositories.cooperation_settings import (
 from backend.agents.services import agent_service
 from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
 from backend.database import get_db
+from backend.extensions.mcp.service import list_mcp_servers
 
 from .schemas import (
     AgentContext,
+    AgentMcpBinding,
+    AgentMcpSettings,
+    AgentMcpUpdate,
     AgentResponse,
     AgentUpdateRequest,
     CooperationSettingsResponse,
@@ -69,6 +73,34 @@ async def clear_cooperation_settings(
     """删除管理员覆盖值，恢复部署默认值。"""
     await reset_cooperation_limits(db)
     return await get_cooperation_limits(db)
+
+
+@agent_router.get("/settings/mcp", response_model=AgentMcpSettings)
+async def read_mcp_settings(
+    current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+) -> AgentMcpSettings:
+    """只读服务名称和各角色的选择，不连接服务或返回连接参数。"""
+    agents = await AgentRepository(db).list_agents(include_disabled=True)
+    return AgentMcpSettings(
+        servers=list(list_mcp_servers()),
+        agents=[
+            AgentMcpBinding(id=a.slug, name=a.name, mcps=(a.agent_config or {}).get("mcps") or [])
+            for a in agents
+        ],
+    )
+
+
+@agent_router.put("/{agent_id}/mcp", response_model=list[str])
+async def update_mcp_binding(
+    agent_id: str, payload: AgentMcpUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> list[str]:
+    """管理员为智能体选择服务，已有会话的快照不变。"""
+    try:
+        return await agent_service.set_agent_mcps(db, agent_id, payload.servers)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @agent_router.get("/{agent_id}", response_model=AgentContext)

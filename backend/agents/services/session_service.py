@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import binascii
 import json
@@ -21,7 +20,8 @@ from backend.database import AgentSession
 from backend.database.models import User
 from backend.database.repositories import ProjectRepository, UserRepository
 from backend.model import get_enabled_model
-from backend.workspace.bindings import allocate_task, require_workdir
+from backend.service.project_service import create_implicit_project
+from backend.workspace.bindings import require_workdir
 
 _THREAD_CURSOR_VERSION = 2
 _SYSTEM_THREAD_METADATA_KEYS = frozenset({"backend_id"})
@@ -92,10 +92,9 @@ async def create_thread(
     thread_metadata = await _normalize_thread_metadata(db, metadata)
     thread_metadata["backend_id"] = str(agent.backend_id)
     if project is None:
-        workdir = await asyncio.to_thread(allocate_task, uid, thread_id)
+        project = await create_implicit_project(db, uid=uid)
     else:
-        workdir = project.workdir_path
-        await require_workdir(uid, workdir)
+        await require_workdir(uid, project.workdir_path)
 
     return await AgentSessionRepository(db).create_agent_session(
         uid=uid,
@@ -104,8 +103,8 @@ async def create_thread(
         title=title_text,
         agent_session_metadata=thread_metadata,
         config_snapshot=agent.agent_config or {},
-        workdir_path=workdir,
-        project_id=project_id,
+        workdir_path=project.workdir_path,
+        project_id=project.project_id,
     )
 
 
@@ -271,11 +270,10 @@ async def update_thread(
     fields: set[str],
     title: str | None,
     metadata: dict[str, Any] | None,
-    project_id: str | None = None,
     pinned: bool | None = None,
 ) -> dict[str, Any]:
     """更新当前用户对话的可变字段。"""
-    allowed_fields = {"title", "metadata", "project_id", "pinned"}
+    allowed_fields = {"title", "metadata", "pinned"}
     if not fields or not fields.issubset(allowed_fields):
         raise ValueError("未提供可更新的对话字段")
 
@@ -300,17 +298,6 @@ async def update_thread(
                 thread_metadata.pop(key, None)
 
     organization = {}
-    if "project_id" in fields:
-        if project_id is not None:
-            target = await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
-            if target.workdir_path and target.workdir_path != agent_session.workdir_path:
-                raise ThreadConflictError("项目目录不同，请在目标项目中新建会话")
-        members = await agent_sessions.list_tree_for_user(root_agent_session_id=agent_session.id, uid=uid, for_update=True)
-        if not members:
-            raise LookupError("当前会话不存在或已删除")
-        for member in members:
-            member.project_id = project_id
-        organization["project_id"] = project_id
     if "pinned" in fields:
         if pinned is None:
             raise ValueError("置顶状态不能为 null")
@@ -318,8 +305,8 @@ async def update_thread(
 
     agent_session = await agent_sessions.update_agent_session(
         agent_session,
-        title=title_text,
-        agent_session_metadata=thread_metadata,
+        title=title_text if "title" in fields else agent_session.title,
+        agent_session_metadata=thread_metadata if "metadata" in fields else agent_session.agent_session_metadata,
         organization=organization,
     )
     views = await AgentTurnRepository(db).list_current_views(session_ids=[agent_session.id], uid=uid)

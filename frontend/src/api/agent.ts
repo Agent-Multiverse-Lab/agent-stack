@@ -1,6 +1,30 @@
 import { apiClient } from "@/api/client"
 import type { Agent, AgentContext } from "@/types/agent"
 
+export interface McpBinding {
+  id: string
+  name: string
+  mcps: string[]
+}
+
+export interface McpSettings {
+  servers: string[]
+  agents: McpBinding[]
+}
+
+export const getMcpSettings = (signal: AbortSignal) =>
+  apiClient.apiGet<McpSettings>("/api/agent/settings/mcp", { requiresAuth: true, signal, cache: "no-store" })
+
+export async function saveMcpBinding(agentId: string, servers: string[] | null): Promise<string[]> {
+  const response = await apiClient.apiFetch(`/api/agent/${encodeURIComponent(agentId)}/mcp`, {
+    requiresAuth: true,
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ servers }),
+  })
+  return response.json()
+}
+
 export interface AgentUpdateRequest {
   name?: string
   description?: string

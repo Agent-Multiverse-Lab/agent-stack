@@ -115,7 +115,6 @@ async def update_session(session_id: str, payload: ThreadUpdateRequest, context:
             fields=payload.model_fields_set,
             title=payload.title,
             metadata=payload.metadata,
-            project_id=payload.project_id,
             pinned=payload.pinned,
         )
     )
