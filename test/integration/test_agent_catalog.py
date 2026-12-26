@@ -2,6 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 from fastapi import FastAPI
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.agents.repositories.agent_repository import AgentRepository
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
+from backend.configs import config
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent
 
@@ -69,7 +71,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             return self.db
 
         async def override_user():
-            return SimpleNamespace(id=1, uid="user-1")
+            return SimpleNamespace(id=1, uid="user-1", email="viewer@example.test")
 
         app = FastAPI()
         app.include_router(agent_router, prefix="/api")
@@ -77,6 +79,35 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         if authenticated:
             app.dependency_overrides[get_current_user] = override_user
         return app
+
+    async def test_mcp_settings_expose_names_only_and_require_admin_to_bind(self):
+        self.enterContext(patch("backend.extensions.mcp.service._CONNECTIONS", {
+            "reports": {"headers": {"Authorization": "hidden-token"}}, "docs": {},
+        }))
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        path = "/api/agent/LeaderAgent/mcp"
+        index = "/api/agent/settings/mcp"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.get(index)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            settings = await client.get(index)
+            self.assertEqual(settings.json()["servers"], ["docs", "reports"])
+            self.assertNotIn("hidden-token", settings.text)
+            self.assertNotIn("private-system-prompt", settings.text)
+            self.assertEqual((await client.put(path, json={"servers": ["docs"]})).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in ({}, {"servers": []}, {"servers": ["unknown"]}, {"servers": ["docs", "docs"]},
+                            {"servers": None, "url": "invalid"}):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/mcp", json={"servers": None})).status_code, 404)
+            self.assertEqual((await client.put(path, json={"servers": ["docs"]})).json(), ["docs"])
+            agents = (await client.get(index)).json()["agents"]
+            self.assertEqual(next(a for a in agents if a["id"] == "LeaderAgent")["mcps"], ["docs"])
+            record = await self.repository.get_by_slug("LeaderAgent")
+            self.assertEqual(record.agent_config, {"system_prompt": "private-system-prompt", "mcps": ["docs"]})
+            self.assertEqual((await client.put(path, json={"servers": None})).json(), [])
+            self.assertEqual((await self.repository.get_by_slug("LeaderAgent")).agent_config["mcps"], [])
 
     async def test_visibility_and_enabled_are_independent_of_graph(self):
         agents = await self.repository.list_agents(include_disabled=True)

@@ -63,8 +63,8 @@ export function Skill({ isAdmin = false }: { isAdmin?: boolean }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-4" aria-busy={isOpening || isLoading}>
-      <div className="flex items-center justify-between gap-3">
-        <InputGroup className="max-w-[280px]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <InputGroup className="min-w-0 max-w-[280px] flex-1">
           <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
           <InputGroupInput aria-label={t("Search skills")} placeholder={t("Search skills")}
             value={search} onChange={(event) => setSearch(event.target.value)} />

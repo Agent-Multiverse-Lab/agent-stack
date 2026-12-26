@@ -4,7 +4,6 @@ import * as React from "react";
 import {
   BotIcon,
   BookOpenCheckIcon,
-  MapIcon,
   SearchIcon,
   SquarePenIcon,
   SquareTerminalIcon,
@@ -96,14 +95,6 @@ export function AppSidebar({
           location.pathname.startsWith("/agent/"),
       },
       {
-        name: "Map",
-        logo: <MapIcon />,
-        url: "/map",
-        isActive:
-          location.pathname === "/map" ||
-          location.pathname.startsWith("/map/"),
-      },
-      {
         name: "Sandbox",
         logo: <SquareTerminalIcon />,
         url: "/sandbox",
@@ -130,12 +121,6 @@ export function AppSidebar({
         url: "/agent",
         icon: <BotIcon />,
         isActive: location.pathname === "/agent",
-      },
-      {
-        title: "Map",
-        url: "/map",
-        icon: <MapIcon />,
-        isActive: location.pathname === "/map",
       },
       {
         title: "Sandbox",
