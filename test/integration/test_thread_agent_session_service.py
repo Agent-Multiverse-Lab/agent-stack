@@ -47,6 +47,7 @@ class FakeAgentSessionRepository:
             created_at=NOW,
             updated_at=NOW,
             project_id=values.get("project_id"),
+            workdir_path=values.get("workdir_path"),
             pinned_at=None,
         )
 
@@ -201,6 +202,7 @@ def make_agent_session(
         id=agent_session_id,
         queue_paused=False,
         project_id=None,
+        workdir_path=None,
         pinned_at=None,
         uid="user-1",
         thread_id=f"thread-{agent_session_id}",

@@ -10,7 +10,8 @@ from backend.agents.backends.memories_backend import UserMemoriesBackend
 from backend.agents.backends.sandbox import SandboxServiceBackend
 from backend.agents.backends.workspace_backend import WorkspaceBackend
 from backend.agents.base_context import BaseContext
-from backend.workspace.paths import ensure_workspace, workspace_paths
+from backend.workspace.bindings import workspace_root_for
+from backend.workspace.paths import workspace_paths
 
 EVICT_TOOL_EXEMPT = {"read_file"}  # 直接返回 read_file 的长结果，避免写入部分后端
 
@@ -34,9 +35,9 @@ class _ReadOnlySkillBackend(FilesystemBackend):
 
 
 def create_composite_backend(context: BaseContext, *, include_memory: bool = True) -> CompositeBackend:
-    """主、子 Agent 共用用户目录，只有主 Agent 装配长期记忆。"""
+    """主、子 Agent 共用会话绑定的目录，只有主 Agent 装配长期记忆。"""
     _, skill_root = workspace_paths(context.uid, context.thread_id, context.skill_root)
-    workspace_root = ensure_workspace(context.uid, context.thread_id)
+    workspace_root = workspace_root_for(context.uid, context.thread_id, context.workdir_path)
     routes: dict[str, BackendProtocol] = {
         ROUTE_SKILL: _ReadOnlySkillBackend(root_dir=skill_root, virtual_mode=True),
         ROUTE_WORKSPACE: WorkspaceBackend(workspace_root),

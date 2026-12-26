@@ -2,6 +2,7 @@ import { apiClient } from "@/api/client"
 
 export interface ProjectResponse {
   project_id: string
+  workdir_path?: string | null
   name: string
   pinned: boolean
   pinned_at: string | null
@@ -19,10 +20,17 @@ export const listProjects = () =>
 /**
  * 创建一个新项目。
  * @param name 项目名称。
+ * @param path 已有目录，空字符串自动创建，省略时兼容旧会话分组。
+ * @param key 重试同一次创建时复用的请求标识。
  * @returns 新创建的项目详情。
  */
-export const createProject = (name: string) =>
-  apiClient.apiPost<ProjectResponse, { name: string }>("/api/projects", { name }, { requiresAuth: true })
+export function createProject(name: string, path?: string, key?: string) {
+  const body = { name, managed: path === "", workdir_path: path || undefined }
+  return apiClient.apiPost<ProjectResponse, typeof body>("/api/projects", body, {
+    requiresAuth: true,
+    headers: key ? { "Idempotency-Key": key } : undefined,
+  })
+}
 
 /**
  * 更新项目名称或置顶状态。
@@ -39,7 +47,7 @@ export const updateProject = async (projectId: string, fields: { name?: string; 
 }
 
 /**
- * 软删除指定项目，并将其下会话转为未归属状态。
+ * 删除项目时保留文件。绑定目录的会话归档，旧分组的会话解除归属。
  * @param projectId 项目的对外 UUID。
  * @returns 删除完成后的空响应。
  */

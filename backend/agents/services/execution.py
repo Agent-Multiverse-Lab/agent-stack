@@ -26,8 +26,10 @@ from backend.agents.services.thread_access import dialog_run_type
 from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.database import Agent, AgentSession, User, postgres_manager
 from backend.extensions.skills.service import SkillService
+from backend.service.attachment_service import materialize_attachments
 from backend.service.langfuse_service import with_langfuse_config
 from backend.utils import logger
+from backend.workspace.bindings import require_workdir
 
 
 async def _build_agent_runtime(
@@ -85,6 +87,8 @@ async def _build_agent_runtime(
         defaults=snapshot if isinstance(snapshot, dict) else agent_record.agent_config,
         created_by_run_id=created_by_run_id,
     )
+    context.workdir_path = getattr(current_thread, "workdir_path", None)
+    await require_workdir(str(user.uid), context.workdir_path)
     context.skill_runtime = await SkillService(db).prepare_for_run(
         uid=str(user.uid), thread_id=thread_id, agent_slug=agent_record.slug, builtin_root=context.skill_root,
         selected=skills, preload=preload_skills,
@@ -324,6 +328,17 @@ async def stream_agent_response(
             skills=runtime_metadata.get("skills"),
             preload_skills=runtime_metadata.get("preload_skills"),
         )
+        file_ids = thread_input_message.msg_metadata.get("attachment_file_ids")
+        if file_ids and getattr(agent_context, "workdir_path", None):
+            paths = await materialize_attachments(
+                session, uid=str(current_user.uid), user_id=current_user.id,
+                message_id=int(runtime_metadata["trigger_message_id"]), file_ids=file_ids, workdir=agent_context.workdir_path,
+            )
+            note = "本次消息附件路径：" + "\n".join(paths)
+            content = human_msg.content
+            human_msg = human_msg.model_copy(update={"content": (
+                content + "\n" + note if isinstance(content, str) else [*content, {"type": "text", "text": note}]
+            )})
         runtime_metadata.update(
             {
                 "query": query,

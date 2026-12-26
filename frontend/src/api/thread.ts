@@ -26,6 +26,7 @@ export interface ThreadMetadataResponse {
   thread_id: string;
   title: string;
   project_id: string | null;
+  workdir_path?: string | null;
   pinned: boolean;
   pinned_at: string | null;
   agent_id: string;

@@ -14,6 +14,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 取消收尾、任务补投和定时触发恢复见[Agent 取消、故障收尾与重启恢复](implemented/2026-12-24-run-recovery.md)。
 
+项目目录、容器挂载和旧库兼容见[项目工作目录与运行容器](implemented/2026-12-26-project-workdir.md)。
+
 ## 生命周期目录
 
 按需在 `docs/develop-guides/decisions/` 下创建对应子目录（仅在存在记录时创建空目录以外的文件）：

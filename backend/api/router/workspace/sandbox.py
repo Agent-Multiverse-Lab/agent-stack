@@ -17,6 +17,7 @@ from .schemas import (
     SandboxFileUpdateRequest,
     SandboxWorkspaceEntry,
     SandboxWorkspaceResponse,
+    WorkspaceDirectoryRequest,
 )
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
@@ -220,3 +221,13 @@ async def upload_workspace_file(
     except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)
 
+
+@router.post("/workspace/directories", response_model=SandboxFileOperationResponse, status_code=201)
+async def create_directory(
+    payload: WorkspaceDirectoryRequest, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+):
+    try:
+        path = await sandbox_service.create_directory(db, uid=current_user.uid, path=payload.path)
+        return SandboxFileOperationResponse(path=path)
+    except (LookupError, ValueError, RuntimeError, OSError) as exc:
+        _raise_sandbox_http_error(exc)

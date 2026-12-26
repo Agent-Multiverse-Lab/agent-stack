@@ -46,6 +46,8 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.redis.enqueue_job.return_value.result = AsyncMock(side_effect=self.consume)
         self.pool = self.enterContext(patch.object(client, "create_pool", AsyncMock(return_value=self.redis)))
         self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
+        self.enterContext(patch.object(service, "get_session_maker", MagicMock()))
+        self.enterContext(patch.object(service, "_session_workdir", AsyncMock(return_value=None)))
         self.ctx = {"provider": self.provider, "locks": {}, "redis": self.redis}
 
     async def consume(self, **kwargs):
@@ -91,7 +93,7 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.execute.assert_called_once_with("private-command", timeout=180)
         self.assertNotIn("private-command", str(self.redis.enqueue_job.call_args))
         self.assertNotIn(b"private-command", self.redis.set.await_args.args[1])
-        self.provider.acquire_async.assert_awaited_once_with("u1", "t1", skill_root=self.root / "skills")
+        self.provider.acquire_async.assert_awaited_once_with("u1", "t1", skill_root=self.root / "skills", workdir=None)
         self.provider.release.assert_called_once_with("vm1")
         self.assertEqual(self.auth.await_count, 2)
         key = self.redis.set.await_args.args[0]

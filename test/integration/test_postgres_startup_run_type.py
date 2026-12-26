@@ -154,6 +154,14 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
         self.db.execute("INSERT INTO pg_attribute VALUES ('agent_session', 'queue_paused', 0)")
+        for table, column in (("agent_session", "workdir_path"), ("project", "workdir_path"), ("project", "managed")):
+            self.db.commit()
+            with self.assertRaisesRegex(RuntimeError, "0057_workspace_binding"):
+                await self.manager.ensure_tables_exist()
+            self.create_all.assert_not_called()
+            if table == "project" and column == "workdir_path":
+                self.db.execute("CREATE TABLE project (id INTEGER PRIMARY KEY)")
+            self.db.execute("INSERT INTO pg_attribute VALUES (?, ?, 0)", (table, column))
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once()
 

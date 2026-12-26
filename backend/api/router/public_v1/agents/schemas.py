@@ -148,6 +148,7 @@ class ThreadSummaryResponse(BaseModel):
     current_turn: TurnSummaryResponse | None = None
     title: str
     project_id: str | None = None
+    workdir_path: str | None = None
     pinned: bool = False
     pinned_at: datetime | None = None
     agent_id: str

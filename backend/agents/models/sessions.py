@@ -28,6 +28,7 @@ class AgentSession(Base):
     thread_id = Column(String(64), unique=True, index=True, nullable=False, comment="会话的thread_id")
     agent_id = Column(String(64), index=True, nullable=False, comment="当前会话绑定的agent")
     title = Column(String(255), nullable=False, comment="会话标题")
+    workdir_path = Column(String(1024), nullable=True, comment="个人工作区内的相对目录，空值保留旧工作区")
     project_id = Column(String(64), ForeignKey("project.project_id", ondelete="SET NULL"), nullable=True, index=True)
     tree_root_thread_id = Column(String(64), nullable=True)
     cooperation_stopped = Column(Boolean, nullable=False, server_default=text("false"), default=False)

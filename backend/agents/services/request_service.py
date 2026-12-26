@@ -28,6 +28,7 @@ from backend.service.attachment_service import (
     delete_copied_targets,
     prepare_message_attachments,
 )
+from backend.workspace.bindings import require_workdir
 
 
 @dataclass(slots=True, kw_only=True)
@@ -274,6 +275,7 @@ async def submit_agent_run_request(
             if status == "failed":
                 raise AgentRunConflictError(agent_run_request.error or "请求派发失败")
 
+        await require_workdir(uid, getattr(agent_session, "workdir_path", None))
         if not user_input:
             await require_tree_running(db, agent_session)
         if (

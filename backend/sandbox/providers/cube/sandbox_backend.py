@@ -42,10 +42,11 @@ except Exception as e:
 class CubeSandboxBackend(BaseSandbox):
     """保留 DeepAgents 文件协议，仅适配 Cube 命令和字节传输。"""
 
-    def __init__(self, *, uid: str, thread_id: str, skill_root=None, client=None, provider=None):
+    def __init__(self, *, uid: str, thread_id: str, skill_root=None, client=None, provider=None, workdir: str | None = None):
         self._uid = uid
         self._thread_id = thread_id
         self._skill_root = skill_root
+        self._workdir = workdir
         self._client = client
         self._provider = provider
         self._operation_lock = RLock()
@@ -60,6 +61,7 @@ class CubeSandboxBackend(BaseSandbox):
             self._uid,
             self._thread_id,
             skill_root=self._skill_root,
+            workdir=self._workdir,
             sandbox_id=self._client.sandbox_id if self._client is not None else None,
         )
 

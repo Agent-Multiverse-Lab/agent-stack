@@ -113,6 +113,41 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 ),
             )
 
+    async def test_audit_waits_for_session_before_locking_sender_run(self):
+        """协作锁住会话后，审计写入不能先占用它接下来要锁的 Run。"""
+        await self.claim("main")
+        pid = asyncio.get_running_loop().create_future()
+
+        async def record_tool():
+            async with self.sessions.begin() as audit:
+                pid.set_result(await audit.scalar(text("SELECT pg_backend_pid()")))
+                run = await AgentRunRepository(audit).lock_output_persistence(
+                    "main", uid="u", worker_id="worker-main", agent_session_thread_id="main", request_id="input-main",
+                )
+                audit.add(Message(agent_session_id=run.agent_session_id, agent_run_id=run.id,
+                                  role="tool", message_type="tool_audit", content=""))
+                await audit.flush()
+
+        async with asyncio.timeout(8):
+            async with self.sessions.begin() as sender:
+                await sender.get(AgentSession, self.root.agent_session_id, with_for_update=True)
+                task = asyncio.create_task(record_tool())
+                try:
+                    audit_pid = await pid
+                    while not await sender.scalar(text(
+                        "SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"
+                    ).bindparams(pid=audit_pid)):
+                        if task.done():
+                            await task
+                            self.fail("审计事务未等待主会话")
+                        await asyncio.sleep(0.01)
+                    await sender.get(AgentRun, "main", with_for_update={"nowait": True})
+                except BaseException:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise
+            await task
+
     async def test_existing_stopped_tree_preserves_sibling_queue_across_upgrade(self):
         from importlib import import_module
 

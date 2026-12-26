@@ -85,6 +85,7 @@ def thread_summary(
         "current_turn": turn_core(*view) if view else None,
         "thread_id": str(agent_session.thread_id),
         "project_id": agent_session.project_id,
+        "workdir_path": agent_session.workdir_path,
         "pinned": agent_session.pinned_at is not None,
         "pinned_at": agent_session.pinned_at,
         "title": str(agent_session.title),

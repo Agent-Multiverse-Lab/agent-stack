@@ -197,6 +197,12 @@ class PostgreManger:
                     "AND attname = 'queue_paused' AND NOT attisdropped)"
                 )):
                     raise RuntimeError("缺少协作队列暂停字段，请先执行 alembic upgrade head 完成 0053_cooperation_queue_pause 迁移")
+                for table, column in (("agent_session", "workdir_path"), ("project", "workdir_path"), ("project", "managed")):
+                    if not await connection.scalar(text(
+                        f"SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('{table}') "
+                        f"AND attname = '{column}' AND NOT attisdropped)"
+                    )):
+                        raise RuntimeError("缺少工作目录字段，请先执行 alembic upgrade head 完成 0057_workspace_binding 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,

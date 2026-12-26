@@ -56,6 +56,7 @@ class BaseContext:
 
     skill_root: str | Path | None = field(default=None, metadata={"description": "agent技能目录"})
 
+    workdir_path: str | None = field(default=None, init=False, repr=False)
     skill_runtime: SkillRuntime | None = field(default=None, init=False, repr=False)
 
     mcps: list[str] = field(
@@ -105,7 +106,7 @@ class BaseContext:
     def update_context(self, context: dict):
         "更新前端覆盖的参数"
         for k, v in context.items():
-            if k != "skill_runtime" and hasattr(self, k):
+            if k not in {"skill_runtime", "workdir_path"} and hasattr(self, k):
                 setattr(self, k, v)
 
 

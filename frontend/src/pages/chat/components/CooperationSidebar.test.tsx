@@ -87,7 +87,7 @@ it("keeps independent drafts and targets the selected member, including a scoped
   await waitFor(() => expect(api.apiPost).toHaveBeenLastCalledWith(command("writer"), {
     events: [{
       type: "agent.session.input.message", input: [{ role: "user", content: [{ type: "input_text", text: "Report" }] }],
-      options: { mode: "follow_up", attachment_file_ids: [] },
+      options: { mode: "follow_up", skills: [], attachment_file_ids: [] },
     }],
   }, expect.anything()));
   fireEvent.click(button("Close writer"));
@@ -153,7 +153,7 @@ it("keeps attachments local to the selected tab and can send after the tree stop
   await waitFor(() => expect(api.apiPost).toHaveBeenLastCalledWith(command("writer"), {
     events: [{
       type: "agent.session.input.message", input: [{ role: "user", content: [] }],
-      options: { mode: "follow_up", attachment_file_ids: ["doc"] },
+      options: { mode: "follow_up", skills: [], attachment_file_ids: ["doc"] },
     }],
   }, expect.anything()));
 });

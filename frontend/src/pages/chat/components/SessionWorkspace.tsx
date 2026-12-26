@@ -72,6 +72,7 @@ type WorkspaceProps = { tree: Cooperation } & (
   | {
       embedded?: false;
       threadId?: string;
+      projectId?: string;
       onCreated: (id: string) => void;
       onStatus: (current: { id: string; active: boolean }) => void;
     }
@@ -81,6 +82,7 @@ type WorkspaceProps = { tree: Cooperation } & (
 /** 每个会话独立管理草稿、上传、模型、等待区和订阅。路由和协作面板由外层页面持有。 */
 export function SessionWorkspace(props: WorkspaceProps) {
   const { tree: cooperation, embedded } = props;
+  const projectId = props.embedded ? undefined : props.projectId;
   const session = props.embedded ? props.session : undefined;
   const threadId = props.embedded ? props.session.thread_id : props.threadId;
   const connected = !embedded || cooperation.visible;
@@ -473,7 +475,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   useEffect(() => {
     if (!embedded) onRouteChange(threadId);
     else if (connected) return () => disconnect();
-  }, [threadId, embedded, connected]);
+  }, [threadId, embedded, connected, projectId]);
   useEffect(() => {
     if (connected && embedded && threadId) void syncTab(threadId);
   }, [threadId, embedded, connected, session?.run_id, session?.turn_id, session?.status,
@@ -711,7 +713,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         const agentId = entryAgentId ?? (await listChatAgents())[0]?.id;
         if (operation.current !== expected) return;
         if (!agentId) throw new Error(t("No agent is available for chat"));
-        const created = await createThread(agentId, selectedModelId || undefined);
+        const created = await createThread(agentId, selectedModelId || undefined, projectId);
         if (operation.current !== expected) return;
         currentThread = created;
         thread.setThread(currentThread);
@@ -1211,6 +1213,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 models={models}
                 modelsLoading={modelsLoading}
                 placement={docked ? "top" : "bottom"}
+                projectId={projectId}
                 threadId={threadState.thread?.thread_id}
                 agentId={threadState.thread?.agent_id ?? entryAgentId}
                 selectModel={selectModel}

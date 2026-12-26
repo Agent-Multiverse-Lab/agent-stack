@@ -365,11 +365,22 @@ class AgentRunRepository:
                 raise RuntimeError(f"Agent Run 当前执行租约已过期：{run_id}")
         return run
 
+    async def _lock_output_owner(self, run_id: str, worker_id: str) -> AgentRun | None:
+        # 协作派发先锁会话再锁 Run。插入 Message 时外键会取会话 KEY SHARE，
+        # 提前按同一顺序取得，避免审计持有 Run 时反向等待会话。
+        await self.session.execute(
+            select(AgentSession.id)
+            .join(AgentRun, AgentRun.agent_session_id == AgentSession.id)
+            .where(AgentRun.id == run_id)
+            .with_for_update(of=AgentSession, read=True, key_share=True)
+        )
+        return await self._lock_owned_run(run_id, worker_id=worker_id)
+
     async def lock_for_output_update(
         self, run_id: str, *, worker_id: str
     ) -> AgentRun:
         """在消息事务内锁定 Run，只允许仍持有效 execution 租约的 owner 保存输出。"""
-        run = await self._lock_owned_run(run_id, worker_id=worker_id)
+        run = await self._lock_output_owner(run_id, worker_id)
         if run is None:
             raise LookupError(f"Agent Run 不存在：{run_id}")
         return run
@@ -390,7 +401,7 @@ class AgentRunRepository:
         """
         if not worker_id.strip():
             raise ValueError("worker_id 不能为空")
-        run = await self._lock_owned_run(run_id, worker_id=worker_id)
+        run = await self._lock_output_owner(run_id, worker_id)
         if run is None:
             return None
         if (
