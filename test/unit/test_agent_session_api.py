@@ -44,6 +44,9 @@ class AgentSessionApiTest(unittest.TestCase):
             self.assertIn("Idempotency-Key", headers)
         self.assertEqual(
             {path for path in paths if path.startswith("/api/agent/")},
-            {"/api/agent/{agent_id}", "/api/agent/settings/cooperation"},
+            {
+                "/api/agent/{agent_id}", "/api/agent/settings/cooperation",
+                "/api/agent/settings/mcp", "/api/agent/{agent_id}/mcp",
+            },
         )
         self.assertFalse(any(path.startswith(("/api/chat/", "/api/library")) for path in paths))

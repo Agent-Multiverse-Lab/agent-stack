@@ -100,6 +100,7 @@ class Project(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     project_id = Column(String(64), unique=True, index=True, nullable=False)
     uid = Column(String(64), nullable=False, index=True)
+    selection_status = Column(String(16), nullable=False, default="selectable", server_default="selectable")
     managed = Column(Boolean, nullable=False, default=False, server_default=false())
     workdir_path = Column(String(1024), nullable=True, comment="个人工作区内的相对目录，空值保留旧工作区")
     name = Column(String(255), nullable=False)

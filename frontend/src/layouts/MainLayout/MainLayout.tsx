@@ -2,6 +2,7 @@ import { type CSSProperties, useEffect, useState } from "react";
 import { Outlet } from "react-router";
 
 import { AppSidebar } from "@/components/app-sidebar";
+import { ProjectProvider } from "@/context/ProjectProvider";
 import { useAuth } from "@/context/AuthContext";
 import {
   SidebarInset,
@@ -40,7 +41,7 @@ export default function MainLayout() {
   };
 
   return (
-    <>
+    <ProjectProvider key={user?.uid}>
       <SidebarProvider
         className="h-dvh min-h-0 overflow-hidden"
         style={{ "--sidebar-width": "230px" } as CSSProperties}
@@ -69,6 +70,6 @@ export default function MainLayout() {
         user={user}
       />
       <SearchChat open={searchOpen} close={() => setSearchOpen(false)} />
-    </>
+    </ProjectProvider>
   );
 }

@@ -56,7 +56,11 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             uid=uid, thread_id=f"thread-{count}", agent_slug="leader", title=f"Thread {count}", project_id=project_id,
         )
 
-    async def test_managed_and_linked_folders_preserve_existing_files(self):
+    async def linked_project(self, root):
+        (root / "workspaces/user-1/test").mkdir(parents=True)
+        return await project_service.create_project(self.db, uid="user-1", name="Test", workdir_path="test")
+
+    async def test_legacy_and_linked_folders_preserve_existing_files(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(root)))
         home = root / "workspaces/user-1"
@@ -67,23 +71,22 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             self.db, uid="user-1", thread_id=old.thread_id, path="/workspace/old.txt",
         )
         self.assertEqual(legacy, (b"legacy", "old.txt"))
-        managed = await project_service.create_project(self.db, uid="user-1", name="Managed", managed=True)
-        self.assertTrue(managed["workdir_path"].startswith("projects/"))
-        directory = home / managed["workdir_path"]
+        first = await self.linked_project(root)
+        directory = home / first["workdir_path"]
         self.assertTrue(directory.is_dir())
         (directory / "keep.txt").write_bytes(b"linked")
         candidates = await mention_file_service.search_files(
-            self.db, uid="user-1", thread_id=None, project_id=managed["project_id"], query=".txt",
+            self.db, uid="user-1", thread_id=None, project_id=first["project_id"], query=".txt",
         )
         self.assertEqual([item.path for item in candidates], ["/workspace/keep.txt"])
         with self.assertRaises(LookupError):
             await mention_file_service.search_files(
-                self.db, uid="user-2", thread_id=None, project_id=managed["project_id"], query="",
+                self.db, uid="user-2", thread_id=None, project_id=first["project_id"], query="",
             )
         shared = await project_service.create_project(
-            self.db, uid="user-1", name="Linked", workdir_path=managed["workdir_path"],
+            self.db, uid="user-1", name="Linked", workdir_path=first["workdir_path"],
         )
-        self.assertNotEqual(shared["project_id"], managed["project_id"])
+        self.assertNotEqual(shared["project_id"], first["project_id"])
         member = await self.agent_session(project_id=shared["project_id"])
         member.workdir_path = shared["workdir_path"]
         await self.db.flush()
@@ -94,17 +97,91 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             await sandbox_service.download_workspace_file(
                 self.db, uid="user-1", thread_id=member.thread_id, path="/workspace/old.txt",
             )
-        with self.assertRaises(thread_service.ThreadConflictError):
-            await thread_service.update_thread(self.db, uid="user-1", thread_id=old.thread_id,
-                                               fields={"project_id"}, title=None, metadata=None, project_id=shared["project_id"])
-        await project_service.delete_project(self.db, uid="user-1", project_id=managed["project_id"])
+        self.assertEqual(await sandbox_service.download_workspace_file(
+            self.db, uid="user-1", thread_id=old.thread_id, path="/workspace/old.txt",
+        ), legacy)
+        await project_service.delete_project(self.db, uid="user-1", project_id=first["project_id"])
         self.assertEqual((directory / "keep.txt").read_bytes(), b"linked")
+        self.assertIsNone(old.deleted_at)
+        self.assertIsNone(old.project_id)
         self.assertEqual((home / "old.txt").read_bytes(), b"legacy")
+
+    async def test_implicit_directory_skips_existing_and_missing_reserved_paths(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "save_dir", str(root)))
+        self.enterContext(patch("backend.workspace.bindings._date", return_value="20261226"))
+        self.enterContext(patch.object(project_service, "uuid4", return_value="abcdef-project"))
+        base = "projects/20261226/abcdef"
+        (root / "workspaces/user-1" / base).mkdir(parents=True)
+        await self.projects.create("user-1", "Reserved", workdir_path=base + "-1")
+        project = await project_service.create_implicit_project(self.db, uid="user-1")
+        self.assertEqual(project.workdir_path, base + "-2")
+        self.assertFalse((root / "workspaces/user-1" / (base + "-1")).exists())
+
+    async def test_implicit_history_links_folder_without_reassigning_the_session(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "save_dir", str(root)))
+        self.enterContext(patch.object(config, "default_chat_model", ""))
+        users = self.enterContext(patch.object(thread_service, "UserRepository"))
+        users.return_value.get_by_uid = AsyncMock(return_value=SimpleNamespace(uid="user-1"))
+        agents = self.enterContext(patch.object(thread_service, "AgentRepository"))
+        agents.return_value.get_by_slug_for_run_type = AsyncMock(
+            return_value=SimpleNamespace(slug="leader", backend_id="leader", agent_config={}),
+        )
+        args = dict(uid="user-1", agent_id="leader", metadata=None)
+        original = await thread_service.create_thread(self.db, title="Original", **args)
+        second = await thread_service.create_thread(self.db, title="Second", **args)
+        self.assertNotEqual(original.project_id, second.project_id)
+        self.assertRegex(original.workdir_path, rf"^projects/\d{{8}}/{original.project_id[:6]}$")
+        self.assertTrue(self.session.query(Project).filter_by(project_id=original.project_id, selection_status="implicit").one().managed)
+        self.assertEqual(await self.projects.list_for_user("user-1"), [])
+        with self.assertRaises(LookupError):
+            await thread_service.create_thread(self.db, title=None, project_id=original.project_id, **args)
+        workdir = root / "workspaces/user-1" / original.workdir_path
+        (workdir / "result.txt").write_bytes(b"original")
+        message = Message(agent_session_id=original.id, role="user", content="history")
+        self.db.add(message)
+        await self.db.flush()
+        ids = (original.id, original.project_id, message.id)
+        foreign = await self.projects.create("user-2", "Other", workdir_path="private")
+        private = await self.agent_session("user-2", foreign.project_id)
+        private.workdir_path = "private"
+        await self.db.flush()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
+            base = "/api/v1/agents/sessions"
+            history = "/api/projects/history-candidates"
+            self.assertEqual((await client.get(history, params={"limit": 1})).json()["has_more"], True)
+            rows = (await client.get(history, params={"query": "ORIGINAL"})).json()["items"]
+            self.assertEqual([item["workdir_path"] for item in rows], [original.workdir_path])
+            hidden = f"/api/projects/{original.project_id}"
+            self.assertEqual((await client.put(hidden, json={"name": "Renamed"})).status_code, 404)
+            self.assertEqual((await client.delete(hidden)).status_code, 404)
+            created = await client.post("/api/projects", json={"name": "Linked", "workdir_path": rows[0]["workdir_path"]})
+            linked = created.json()["project_id"]
+            new = await thread_service.create_thread(self.db, title="New", project_id=linked, **args)
+            self.assertEqual(new.workdir_path, original.workdir_path)
+            self.assertNotEqual(new.project_id, original.project_id)
+            self.assertEqual(len((await client.get(history)).json()["items"]), 2)
+            for target in (linked, None):
+                response = await client.post(f"{base}/{original.thread_id}", json={"project_id": target})
+                self.assertEqual(response.status_code, 422)
+            for params, expected in [({"unassigned": True}, [original, second]), ({"project_id": linked}, [new])]:
+                page = await client.get(base, params=params)
+                self.assertCountEqual([row["thread_id"] for row in page.json()["items"]], [row.thread_id for row in expected])
+            self.assertEqual((await client.delete(f"/api/projects/{linked}")).status_code, 204)
+        self.session.expire_all()
+        self.assertIsNotNone(new.deleted_at)
+        self.assertIsNone(original.deleted_at)
+        self.assertEqual((original.id, original.project_id, message.id), ids)
+        self.assertEqual(message.content, "history")
+        self.assertEqual(await sandbox_service.download_workspace_file(
+            self.db, uid="user-1", thread_id=original.thread_id, path="/workspace/result.txt",
+        ), (b"original", "result.txt"))
 
     async def test_bound_project_waits_for_turn_then_archives_without_removing_files(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(root)))
-        project = await project_service.create_project(self.db, uid="user-1", name="Test", managed=True)
+        project = await self.linked_project(root)
         member = await self.agent_session(project_id=project["project_id"])
         member.workdir_path = project["workdir_path"]
         output = root / "workspaces/user-1" / member.workdir_path / "result.txt"
@@ -125,7 +202,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
     async def test_project_attachment_retry_never_replaces_user_edits(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(root)))
-        project = await project_service.create_project(self.db, uid="user-1", name="Test", managed=True)
+        project = await self.linked_project(root)
         file_id = str(uuid4())
         item = SimpleNamespace(file_id=file_id, user_id=1, deleted_at=None, file_name="data.txt", file_size=3, object_name="obj")
         repository = self.enterContext(patch.object(attachment_service, "MessageAttachmentRepository"))
@@ -181,11 +258,14 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_project_crud_thread_binding_and_user_isolation(self):
-        agent_session = await self.agent_session()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "save_dir", str(root)))
+        (root / "workspaces/user-1/demo").mkdir(parents=True)
         foreign = await self.projects.create("user-2", "Other user")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
             self.assertEqual(422, (await client.post("/api/projects", json={"name": "  "})).status_code)
-            created = await client.post("/api/projects", json={"name": "  Research  "})
+            self.assertEqual(422, (await client.post("/api/projects", json={"name": "Root"})).status_code)
+            created = await client.post("/api/projects", json={"name": "  Research  ", "workdir_path": "demo"})
             self.assertEqual(200, created.status_code)
             project = created.json()
             self.assertNotIn("id", project)
@@ -200,31 +280,28 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("Renamed", updated.json()["name"])
             listed = (await client.get("/api/projects")).json()
             self.assertEqual([project["project_id"]], [row["project_id"] for row in listed])
+            agent_session = await self.agent_session(project_id=project["project_id"])
             thread_path = f"/api/v1/agents/sessions/{agent_session.thread_id}"
-            for fields in ({"project_id": foreign.project_id},):
-                self.assertEqual(404, (await client.post(thread_path, json=fields)).status_code)
+            self.assertEqual(422, (await client.post(thread_path, json={"project_id": foreign.project_id})).status_code)
             for method in (client.put, client.delete):
                 kwargs = {"json": {"name": "Stolen"}} if method == client.put else {}
                 self.assertEqual(404, (await method(f"/api/projects/{foreign.project_id}", **kwargs)).status_code)
             self.assertEqual(404, (await client.get(f"/api/v1/agents/sessions?project_id={foreign.project_id}")).status_code)
             self.assertEqual(422, (await client.get("/api/v1/agents/sessions?project_id=   ")).status_code)
-            bound = await client.post(thread_path, json={"project_id": project["project_id"], "pinned": True})
+            bound = await client.post(thread_path, json={"pinned": True})
             self.assertEqual(project["project_id"], bound.json()["project_id"])
             self.assertTrue(bound.json()["pinned"])
             self.assertEqual([], (await client.get("/api/v1/agents/sessions?unassigned=true")).json()["items"])
             self.assertEqual(1, len((await client.get("/api/v1/agents/sessions?is_pinned=true")).json()["items"]))
             self.assertEqual(1, len((await client.get(f'/api/v1/agents/sessions?project_id={project["project_id"]}')).json()["items"]))
-            # 未传归属字段时保持原值，显式 null 才移出。
             renamed = (await client.post(thread_path, json={"title": "Updated"})).json()
             self.assertEqual(project["project_id"], renamed["project_id"])
-            removed = (await client.post(thread_path, json={"project_id": None, "pinned": False})).json()
-            self.assertIsNone(removed["project_id"])
-            self.assertFalse(removed["pinned"])
-            await client.post(thread_path, json={"project_id": project["project_id"]})
+            unpinned = (await client.post(thread_path, json={"pinned": False})).json()
+            self.assertEqual(unpinned["project_id"], project["project_id"])
+            self.assertFalse(unpinned["pinned"])
             self.assertEqual(204, (await client.delete(path)).status_code)
-            self.assertIsNone(agent_session.project_id)
-            self.assertIsNone(agent_session.deleted_at)
-            self.assertEqual(404, (await client.post(thread_path, json={"project_id": project["project_id"]})).status_code)
+            self.assertEqual(agent_session.project_id, project["project_id"])
+            self.assertIsNotNone(agent_session.deleted_at)
 
     async def test_old_cursor_resumes_at_the_next_session_with_the_same_activity_time(self):
         now = datetime(2026, 11, 13, tzinfo=UTC)
@@ -265,14 +342,15 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
         encoded = thread_service._encode_cursor(now, rows[0].id, now)
         self.assertEqual((now, rows[0].id, now), thread_service._decode_cursor(encoded))
 
-    async def test_soft_delete_and_detach_roll_back_together(self):
+    async def test_soft_delete_and_archive_roll_back_together(self):
         project = await self.projects.create("user-1", "Rollback")
         agent_session = await self.agent_session(project_id=project.project_id)
         self.session.commit()
-        await self.projects.soft_delete(project)
-        self.assertIsNone(agent_session.project_id)
+        await project_service.delete_project(self.db, uid="user-1", project_id=project.project_id)
+        self.assertIsNotNone(agent_session.deleted_at)
         self.session.rollback()
         self.assertIsNone(project.deleted_at)
+        self.assertIsNone(agent_session.deleted_at)
         self.assertEqual(project.project_id, agent_session.project_id)
 
     async def test_creation_rejects_foreign_project_before_creating_thread(self):
@@ -285,6 +363,37 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ProjectMigrationTest(unittest.TestCase):
+    def test_implicit_upgrade_groups_trees_without_moving_files(self):
+        path = PROJECT_ROOT / "migrate/versions/0058_implicit_projects.py"
+        spec = importlib.util.spec_from_file_location("implicit_migration", path)
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        engine = sa.create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as conn, patch.object(migration, "op", Operations(MigrationContext.configure(conn))):
+            sql = conn.exec_driver_sql
+            sql("CREATE TABLE project (uid, project_id, name, managed, workdir_path)")
+            sql("INSERT INTO project VALUES ('u','chosen','Demo',0,'folder')")
+            sql("CREATE TABLE agent_session (id, uid, thread_id, tree_root_thread_id, workdir_path, project_id, deleted_at)")
+            sql("""INSERT INTO agent_session VALUES
+                (1,'u','parent','parent','agents/tasks/old',NULL,NULL),
+                (2,'u','child','parent','agents/tasks/old',NULL,NULL),
+                (3,'u','legacy',NULL,NULL,NULL,NULL),
+                (4,'u','explicit','explicit','folder','chosen',NULL),
+                (5,'u','archived',NULL,NULL,NULL,1)""")
+            sessions = "SELECT * FROM agent_session ORDER BY id"
+            before = sql(sessions).all()
+            migration.upgrade()
+            rows = sql(sessions).all()
+            self.assertEqual(rows[0].project_id, rows[1].project_id)
+            self.assertNotEqual(rows[0].project_id, rows[2].project_id)
+            self.assertEqual(rows[3:], before[3:])
+            self.assertEqual(sql("SELECT workdir_path FROM project WHERE selection_status='implicit' ORDER BY workdir_path").all(),
+                             [(None,), ("agents/tasks/old",)])
+            migration.downgrade()
+            self.assertEqual(sql(sessions).all(), before)
+            self.assertEqual(sql("SELECT project_id FROM project").all(), [("chosen",)])
+
     def test_workspace_upgrade_keeps_legacy_rows_and_guards_downgrade(self):
         path = PROJECT_ROOT / "migrate/versions/0057_workspace_binding.py"
         spec = importlib.util.spec_from_file_location("workspace_migration", path)

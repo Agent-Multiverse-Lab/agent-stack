@@ -46,25 +46,23 @@ async def require_workdir(uid: str, workdir: str | None) -> None:
         await asyncio.to_thread(open_workdir, uid, workdir)
 
 
-def allocate_task(uid: str, thread_id: str) -> str:
-    """未归组的新会话独享一个目录，不接管用户预先创建的同名文件夹。"""
-    return allocate_directory(uid, f"agents/tasks/{_date()}/new-chat-{thread_id}")
-
-
-def allocate_project(uid: str, project_id: str) -> str:
+def project_directory_base(uid: str, project_id: str) -> str:
     validate_identity(uid, project_id)
-    return allocate_directory(uid, f"projects/{_date()}/{project_id}")
+    return f"projects/{_date()}/{project_id[:6]}"
 
 
 def _date() -> str:
     return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
 
 
-def allocate_directory(uid: str, base: str) -> str:
+def allocate_directory(uid: str, base: str, reserved: set[str] | None = None) -> str:
     files = WorkspaceFiles(ensure_workspace(uid, "workspace"))
     suffix = 0
     while True:
         path = f"{base}-{suffix}" if suffix else base
+        if reserved and path in reserved:
+            suffix += 1
+            continue
         try:
             files.mkdir(f"{WORKSPACE_PATH}/{path}", parents=True)
             return path

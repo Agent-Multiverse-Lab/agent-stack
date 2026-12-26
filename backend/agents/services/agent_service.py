@@ -7,6 +7,7 @@ from backend.agents.buildin import AGENT_CLASSES
 from backend.agents.repositories import AgentRepository
 from backend.agents.schemas import AgentContext
 from backend.database.models import User
+from backend.extensions.mcp.service import list_mcp_servers
 from backend.extensions.skills.service import SkillService
 
 
@@ -41,6 +42,23 @@ async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> Agen
     values["skills"] = [skill.slug for skill in skills]
     values["skill_root"] = "/skill"
     return AgentContext(**values)
+
+
+async def set_agent_mcps(db: AsyncSession, agent_id: str, servers: list[str] | None) -> list[str]:
+    """仅显式选择全部时写入空列表，保持运行时及历史会话的配置语义。"""
+    if servers is not None:
+        available = set(list_mcp_servers())
+        if not servers or len(set(servers)) != len(servers) or any(
+            not name.strip() or name != name.strip() or name not in available for name in servers
+        ):
+            raise ValueError("请选择已启用的 MCP 服务，或明确选择全部服务")
+    agent = await AgentRepository(db).get_by_slug(agent_id, for_update=True)
+    if agent is None:
+        raise LookupError("Agent 不存在")
+    selected = servers or []
+    agent.agent_config = {**(agent.agent_config or {}), "mcps": selected}
+    await db.commit()
+    return selected
 
 
 async def update_agent(db: AsyncSession, agent_id: str, fields: dict):

@@ -24,21 +24,6 @@ npm run build
 npm run preview
 ```
 
-## Map page
-
-The `/map` page uses Mapbox GL JS with street and satellite basemaps. Add a
-public Mapbox access token to `frontend/.env.local` before starting Vite:
-
-```dotenv
-VITE_MAPBOX_ACCESS_TOKEN=pk.your-public-token
-```
-
-The token is exposed to the browser; use a public token and configure its allowed
-URLs in the Mapbox console. Restart Vite after changing the environment file.
-The map supports coordinate lookup, street/satellite switching, labels, and linked
-location markers. Without a token, the local illustrative example remains available.
-Live place search and Map session are not connected.
-
 ## Frontend conventions
 
 Development rules live in [`frontend/AGENTS.md`](AGENTS.md); directory ownership, naming, component selection,

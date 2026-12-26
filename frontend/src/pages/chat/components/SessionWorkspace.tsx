@@ -33,6 +33,7 @@ import { Thinking } from "@/pages/chat/components/Thinking";
 import { useSessionStream, waitWithAbort } from "@/pages/chat/hooks/useSessionStream";
 import { useAttachments } from "@/pages/chat/hooks/useAttachments";
 import { useModel } from "@/context/ModelContext";
+import { NewChatProject } from "@/components/new-chat-project";
 import { useTranslation } from "@/i18n";
 
 /** 识别切换会话或卸载页面时主动中断请求产生的异常。 */
@@ -475,7 +476,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   useEffect(() => {
     if (!embedded) onRouteChange(threadId);
     else if (connected) return () => disconnect();
-  }, [threadId, embedded, connected, projectId]);
+  }, [threadId, embedded, connected]);
   useEffect(() => {
     if (connected && embedded && threadId) void syncTab(threadId);
   }, [threadId, embedded, connected, session?.run_id, session?.turn_id, session?.status,
@@ -1015,6 +1016,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         ) : (
           <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-(--page-padding)">
             <div className="flex min-w-0 items-center gap-2">
+              {!threadId && !embedded && <NewChatProject projectId={projectId} disabled={submitting} />}
               {editingTitle ? (
                 <Input
                   value={titleDraft}

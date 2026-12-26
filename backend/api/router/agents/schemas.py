@@ -25,6 +25,24 @@ class CooperationSettingsResponse(BaseModel):
     overridden: bool
 
 
+class AgentMcpBinding(BaseModel):
+    id: str
+    name: str
+    mcps: list[str]
+
+
+class AgentMcpSettings(BaseModel):
+    servers: list[str]
+    agents: list[AgentMcpBinding]
+
+
+class AgentMcpUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 必填。null 明确表示全部服务，拒绝将空选择隐式扩大为全部。
+    servers: list[str] | None
+
+
 class AgentUpdateRequest(BaseModel):
     """只更新数据库 Agent 的基础展示字段和启用状态。"""
 

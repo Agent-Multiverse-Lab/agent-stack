@@ -292,7 +292,7 @@ describe("authentication routes", () => {
     const switcher = screen.getByRole("button", { name: "Agent" })
     expect(switcher).toBeTruthy()
     fireEvent.click(switcher)
-    expect(await screen.findByRole("menuitem", { name: "Map" })).toBeTruthy()
+    expect(await screen.findByRole("menuitem", { name: "Sandbox" })).toBeTruthy()
     expect(screen.queryByText("⌘1")).toBeNull()
     expect(screen.queryByText("⌘2")).toBeNull()
     expect(screen.queryByText("⌘3")).toBeNull()

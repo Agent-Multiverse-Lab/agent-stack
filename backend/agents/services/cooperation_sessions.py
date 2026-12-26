@@ -32,7 +32,7 @@ async def create_member(
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
         raise ValueError("会话名称仅允许 1 到 64 位字母、数字、下划线或连字符")
     if parent.project_id:
-        await ProjectRepository(db).require_for_user(caller.uid, parent.project_id)
+        await ProjectRepository(db).require_for_user(caller.uid, parent.project_id, selectable_only=False)
     child = mode == "child"
     path = f"{parent.cooperation_path or '/root'}/{name}" if child else "/root"
     if child:

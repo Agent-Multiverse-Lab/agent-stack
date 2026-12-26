@@ -77,7 +77,7 @@ import { Switch } from "@/components/ui/switch"
 import { useAuth } from "@/context/AuthContext"
 import { useOptionalModel } from "@/context/ModelContext"
 import { useTranslation } from "@/i18n"
-import { SettingsModelOption } from "@/layouts/MainLayout/components/SettingsModelOption"
+import { SettingsModelOption } from "./SettingsModelOption"
 import { cn } from "@/lib/utils"
 import type {
   ModelProtocol,

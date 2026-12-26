@@ -17,18 +17,34 @@ export interface ProjectResponse {
 export const listProjects = () =>
   apiClient.apiGet<ProjectResponse[]>("/api/projects", { requiresAuth: true })
 
+export interface ProjectHistoryItem {
+  thread_id: string
+  title: string
+  agent_id: string
+  workdir_path: string
+  updated_at: string
+}
+
+/** 按工作目录分页检索当前用户的历史对话。 */
+export function listProjectHistory(query: string, offset: number) {
+  const params = new URLSearchParams({ query, offset: String(offset) })
+  return apiClient.apiGet<{ items: ProjectHistoryItem[]; has_more: boolean }>(
+    `/api/projects/history-candidates?${params}`, { requiresAuth: true },
+  )
+}
+
 /**
  * 创建一个新项目。
  * @param name 项目名称。
- * @param path 已有目录，空字符串自动创建，省略时兼容旧会话分组。
+ * @param path 要关联的工作区相对目录。
  * @param key 重试同一次创建时复用的请求标识。
  * @returns 新创建的项目详情。
  */
-export function createProject(name: string, path?: string, key?: string) {
-  const body = { name, managed: path === "", workdir_path: path || undefined }
+export function createProject(name: string, path: string, key: string) {
+  const body = { name, workdir_path: path }
   return apiClient.apiPost<ProjectResponse, typeof body>("/api/projects", body, {
     requiresAuth: true,
-    headers: key ? { "Idempotency-Key": key } : undefined,
+    headers: { "Idempotency-Key": key },
   })
 }
 
@@ -47,7 +63,7 @@ export const updateProject = async (projectId: string, fields: { name?: string; 
 }
 
 /**
- * 删除项目时保留文件。绑定目录的会话归档，旧分组的会话解除归属。
+ * 删除项目时归档其会话，保留所有文件。
  * @param projectId 项目的对外 UUID。
  * @returns 删除完成后的空响应。
  */

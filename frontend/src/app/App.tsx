@@ -15,7 +15,6 @@ export default function App() {
       "/login": "Log in",
       "/knowledge": "Knowledge",
       "/agent": "Agent",
-      "/map": "Map",
       "/sandbox": "Sandbox",
     };
     const page =
