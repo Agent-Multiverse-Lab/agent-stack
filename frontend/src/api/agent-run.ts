@@ -180,6 +180,7 @@ export const createAgentRun = (
   modelSpec?: string,
   dispatchPolicy: DispatchPolicy = "enqueue",
   idempotencyKey?: string,
+  selection?: { skills?: string[]; preload_skills?: string[] },
 ) =>
   sendSessionEvent<AgentRunCreateResponse | QueuedAgentRunResponse | RejectedAgentRunResponse>(
     threadId,
@@ -190,6 +191,7 @@ export const createAgentRun = (
         mode: dispatchPolicy === "enqueue" ? "follow_up" : dispatchPolicy,
         attachment_file_ids: attachmentFileIds,
         ...(modelSpec && dispatchPolicy !== "steer" ? { model: modelSpec } : {}),
+        ...selection,
       },
     },
     idempotencyKey,

@@ -42,7 +42,7 @@ export const listSkills = (signal?: AbortSignal) =>
   apiClient.apiGet<SkillSummary[]>(base, { ...auth, signal })
 
 export const listAccessibleSkills = (agentId: string, signal?: AbortSignal) =>
-  apiClient.apiGet<SkillSummary[]>(`${base}/accessible?agent_slug=${encodeURIComponent(agentId)}`, { ...auth, signal })
+  apiClient.apiGet<Pick<SkillSummary, "slug" | "name" | "description" | "source_type">[]>(`${base}/accessible?agent_slug=${encodeURIComponent(agentId)}`, { ...auth, signal })
 
 export const getSkill = (slug: string) =>
   apiClient.apiGet<SkillDetail>(`${resource(slug)}/content`, auth)

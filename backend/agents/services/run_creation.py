@@ -50,7 +50,13 @@ async def create_resume_run(
             or previous.thread_id != session.thread_id or previous.agent_id != session.agent_id
             or previous.agent_status != "interrupted" or turn.current_run_id != previous.id):
         raise AgentRunConflictError("恢复执行与当前轮次或会话不匹配")
-    model = (previous.run_metadata or {}).get("model_spec")
+    parent = previous.run_metadata or {}
+    metadata = dict(metadata)
+    for key in ("skills", "preload_skills"):
+        metadata.pop(key, None)
+        if key in parent:
+            metadata[key] = parent[key]
+    model = parent.get("model_spec")
     if not isinstance(model, str) or not model:
         raise ValueError("父 Run 缺少模型配置")
     return await create_turn_run(

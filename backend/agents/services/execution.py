@@ -40,6 +40,8 @@ async def _build_agent_runtime(
     model_spec: str,
     created_by_run_id: str | None = None,
     run_type: str = "chat",
+    skills: list[str] | None = None,
+    preload_skills: list[str] | None = None,
 ) -> tuple[AgentSession, Agent, BaseAgent, BaseContext]:
     """按角色 slug 读取数据库属性，并为本次 Run 创建执行实例。"""
     agent_repo = AgentRepository(db)
@@ -83,9 +85,11 @@ async def _build_agent_runtime(
         defaults=snapshot if isinstance(snapshot, dict) else agent_record.agent_config,
         created_by_run_id=created_by_run_id,
     )
-    context.skill_root = await SkillService(db).prepare_for_run(
+    context.skill_runtime = await SkillService(db).prepare_for_run(
         uid=str(user.uid), thread_id=thread_id, agent_slug=agent_record.slug, builtin_root=context.skill_root,
+        selected=skills, preload=preload_skills,
     )
+    context.skill_root = context.skill_runtime.root
     return current_thread, agent_record, agent_class(), context
 
 
@@ -317,6 +321,8 @@ async def stream_agent_response(
             request_id=runtime_metadata["request_id"],
             created_by_run_id=runtime_metadata.get("created_by_run_id"),
             model_spec=runtime_metadata["model_spec"],
+            skills=runtime_metadata.get("skills"),
+            preload_skills=runtime_metadata.get("preload_skills"),
         )
         runtime_metadata.update(
             {
@@ -469,6 +475,8 @@ async def resume_agent_response(
                 run_id=run_id,
                 request_id=runtime_metadata["request_id"],
                 model_spec=runtime_metadata["model_spec"],
+                skills=runtime_metadata.get("skills"),
+                preload_skills=runtime_metadata.get("preload_skills"),
             )
         audit = _build_message_audit_collector(
             runtime_metadata,

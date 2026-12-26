@@ -158,6 +158,20 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
             await self.submit()
         self.enqueue.assert_not_awaited()
 
+    async def test_resume_keeps_parent_skill_selection_and_discards_overrides(self):
+        self.repo.parent.run_metadata.update(skills=["report"], preload_skills=[])
+        await agent_run_service.create_resume_agent_run(
+            db=self.db, current_user=SimpleNamespace(uid="user-1"), interrupted_run_id="parent-run",
+            agent_id="LeaderAgent", thread_id="thread-1",
+            request_metadata={
+                "type": "resume", "resume": {"answers": ANSWERS},
+                "skills": ["injected"], "preload_skills": ["injected"],
+            },
+        )
+        metadata = self.repo.create_arguments["run_metadata"]
+        self.assertEqual(metadata["skills"], ["report"])
+        self.assertEqual(metadata["preload_skills"], [])
+
     async def test_absent_parent_model_does_not_accept_request_model(self):
         self.repo.parent.run_metadata.pop("model_spec")
         with self.assertRaisesRegex(ValueError, "父 Run 缺少模型配置"):
@@ -285,7 +299,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from backend.agents.services import execution as thread_service
 
-        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
+        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value=SimpleNamespace(root="/skills/run"))))
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
         self.saved = AsyncMock(return_value=None)
         self.agent_session = SimpleNamespace(
@@ -389,7 +403,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def consume(self, interrupted, save_error=None):
         from backend.agents.services import execution as thread_service
 
-        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")))
+        self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value=SimpleNamespace(root="/skills/run"))))
         order = []
         snapshot = StateSnapshot(
             values={}, next=(), config={}, metadata=None, created_at=None,

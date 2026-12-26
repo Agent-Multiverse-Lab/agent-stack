@@ -19,6 +19,7 @@ from backend.agents.services.thread_access import dialog_run_type
 from backend.database.models import AgentRun, AgentRunRequest, AgentSession, User
 from backend.database.repositories import MessageAttachmentRepository
 from backend.exception import AgentRunConflictError
+from backend.extensions.skills.package import SLUG
 from backend.model import get_enabled_model
 from backend.service.arq_queue_servcie import enqueue_agent_run
 from backend.service.attachment_service import (
@@ -44,6 +45,21 @@ class SubmitAgentRunRequestInput:
     dispatch_policy: Literal["enqueue", "reject", "steer"] = "enqueue"
 
 
+def _skill_selection(metadata: dict[str, Any]) -> dict[str, list[str]]:
+    """只持久化选择意图。缺省使用当前 Agent 的可用清单，空列表关闭披露。"""
+    selection = {}
+    for key in ("skills", "preload_skills"):
+        if key not in metadata:
+            continue
+        values = metadata[key]
+        if not isinstance(values, list) or any(
+            not isinstance(slug, str) or len(slug) > 64 or not SLUG.fullmatch(slug) for slug in values
+        ):
+            raise ValueError(f"request_metadata.{key} 必须是 Skill 标识列表")
+        selection[key] = list(dict.fromkeys(values))
+    return selection
+
+
 async def create_agent_run_request(
     *,
     db: AsyncSession,
@@ -66,10 +82,11 @@ async def create_agent_run_request(
     """在会话行锁事务内校验输入、准备消息与附件，并以 queued 或 rejected 落库。"""
     if model_spec is not None and model_spec != "" and not isinstance(model_spec, str):
         raise ValueError("所选模型必须是字符串")
+    selection = _skill_selection(request_metadata)
     msg_metadata = {
         key: value
         for key, value in request_metadata.items()
-        if key not in {"type", "request_id", "resume"}
+        if key not in {"type", "request_id", "resume", *selection}
     }
     file_ids = attachment_file_ids(msg_metadata)
     input_message = build_agent_input_msg(
@@ -135,7 +152,7 @@ async def create_agent_run_request(
         agent_id=agent_id,
         trigger_message_id=int(message.id),
         dispatch_policy=dispatch_policy,
-        agent_request_config={"model_spec": resolved_model_ref},
+        agent_request_config={"model_spec": resolved_model_ref, **selection},
         status="queued",
         queue_seq=queue_seq,
     )

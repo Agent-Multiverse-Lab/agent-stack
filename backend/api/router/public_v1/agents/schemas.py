@@ -40,6 +40,8 @@ class MessageOptions(WireModel):
     mode: Literal["follow_up", "steer", "reject"] = "follow_up"
     model: str | None = None
     attachment_file_ids: list[Identifier] = Field(default_factory=list)
+    skills: list[Identifier] | None = None
+    preload_skills: list[Identifier] | None = None
 
 
 class MessageEvent(WireModel):
