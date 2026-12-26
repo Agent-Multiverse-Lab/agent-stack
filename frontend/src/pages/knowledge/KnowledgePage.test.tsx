@@ -90,9 +90,12 @@ it("keeps the create form accessible without repeating promotional helper copy",
   await screen.findByText("Docs")
   expect(screen.queryByText("Your workspace")).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Create knowledge base" }))
-  expect(screen.getByRole("dialog", { name: "Create knowledge base" })).toBeTruthy()
+  const dialog = screen.getByRole("dialog", { name: "Create knowledge base" })
+  expect(dialog).toBeTruthy()
   expect(screen.queryByText("Bring your documents together in a collection.")).toBeNull()
-  expect(screen.getByRole("textbox", { name: "Knowledge base name" })).toBeTruthy()
+  expect(within(dialog).queryByText(/Milvus/i)).toBeNull()
+  const nameInput = screen.getByRole("textbox", { name: "Knowledge base name" })
+  expect(nameInput.getAttribute("maxlength")).toBe("255")
 })
 
 it("renders the collection toolbar header without redundant banner copy", async () => {

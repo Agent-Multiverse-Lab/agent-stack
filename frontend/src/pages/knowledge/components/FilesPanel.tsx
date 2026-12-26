@@ -22,20 +22,28 @@ import { FileChunksDialog } from "@/pages/knowledge/components/FileChunksDialog"
 import { formatDateTime, formatFileSize } from "@/pages/knowledge/lib/format"
 import type { KnowledgeFile, KnowledgeFileStatus, KnowledgeFolder, KnowledgeOperation, KnowledgeTask } from "@/api/knowledge"
 
-const supported = new Set(["pdf", "doc", "docx", "txt", "md", "markdown", "csv", "xlsx", "pptx", "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "html", "htm"])
+const supported = new Set([
+  "pdf", "doc", "docx",
+  "txt", "md", "markdown", "json", "jsonl", "xml", "log", "rst",
+  "csv", "xls", "xlsx", "pptx",
+  "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff",
+  "html", "htm", "zip"
+])
+const MAX_UPLOAD_SIZE = 100 * 1024 * 1024
 const acceptedFiles = Array.from(supported, extension => `.${extension}`).join(",")
 const PROCESSING: KnowledgeFileStatus[] = ["parsing", "indexing", "extracting"]
 const canParse = (file: KnowledgeFile) => file.status === "uploaded" || file.status === "failed"
 const canExtract = (file: KnowledgeFile) => file.status === "indexed" || file.status === "extracted"
 
 
-export function FilesPanel({ kbId }: { kbId: string }) {
+export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settingsVersion?: number }) {
   const { t } = useTranslation()
   const [files, setFiles] = useState<KnowledgeFile[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
+  const [folderVersion, setFolderVersion] = useState(0)
   const [query, setQuery] = useState("")
   const [uploading, setUploading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -55,6 +63,26 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     setTasks(items)
     setTaskPending(items.some(task => ["pending", "running"].includes(task.status)))
   }
+  function handleFolderChange(next: string | null) {
+    if (next !== folderId) setSelectedIds([])
+    setFolderId(next)
+  }
+  function handleStatusFilterChange(next: string) {
+    if (next !== statusFilter) setSelectedIds([])
+    setStatusFilter(next)
+  }
+  function handleQueryChange(next: string) {
+    if (next !== query) setSelectedIds([])
+    setQuery(next)
+  }
+  function resetFilters() {
+    if (statusFilter !== "all" || folderId !== ALL_KNOWLEDGE_FILES || query !== "") {
+      setSelectedIds([])
+    }
+    setStatusFilter("all")
+    setFolderId(ALL_KNOWLEDGE_FILES)
+    setQuery("")
+  }
   const [editFile, setEditFile] = useState<{ file: KnowledgeFile; name: string; folder: string | null } | null>(null)
   const [bulkDelete, setBulkDelete] = useState(false)
   const [metadataBusy, setMetadataBusy] = useState(false)
@@ -70,7 +98,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
       // 模型状态查询失败时，文件列表和阅读器仍可独立使用。
     })
     return () => { active = false }
-  }, [kbId])
+  }, [kbId, settingsVersion])
 
   useEffect(() => {
     let active = true
@@ -80,6 +108,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
       .then(([items, tasks]) => {
         if (!active) return
         setFiles(items)
+        setSelectedIds((ids) => ids.filter((id) => items.some((file) => file.file_id === id)))
         updateTasks(tasks)
         setSelectedId((current) => items.some((file) => file.file_id === current) ? current : items[0]?.file_id ?? null)
       })
@@ -98,7 +127,13 @@ export function FilesPanel({ kbId }: { kbId: string }) {
       inFlight = true
       try {
         const [items, tasks] = await Promise.all([listKnowledgeFiles(kbId), listKnowledgeTasks(kbId)])
-        if (active) { setFiles(items); updateTasks(tasks); setError("") }
+        if (active) {
+          setFiles(items)
+          setSelectedIds((ids) => ids.filter((id) => items.some((file) => file.file_id === id)))
+          setSelectedId((current) => items.some((file) => file.file_id === current) ? current : items[0]?.file_id ?? null)
+          updateTasks(tasks)
+          setError("")
+        }
       } catch (caught) {
         if (active) setError(caught instanceof Error ? caught.message : t("Request failed"))
       } finally { inFlight = false }
@@ -114,16 +149,17 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     try {
       await processPendingFiles(kbId, operation)
       setTaskPending(true)
-      toast.success("已提交全库待办，可在任务页查看进度")
-    } catch (e) { toast.error(e instanceof Error ? e.message : "提交失败") }
+      toast.success(t("Collection task submitted. Track progress in Tasks."))
+    } catch (e) { toast.error(e instanceof Error ? e.message : t("Submission failed")) }
     finally { setMetadataBusy(false) }
   }
 
   async function refresh() {
     try {
-      const items = await listKnowledgeFiles(kbId)
+      const [items, nextTasks] = await Promise.all([listKnowledgeFiles(kbId), listKnowledgeTasks(kbId)])
       setFiles(items)
       setSelectedIds(ids => ids.filter(id => items.some(file => file.file_id === id)))
+      updateTasks(nextTasks)
       setError("")
       setSelectedId((current) => items.some((file) => file.file_id === current) ? current : items[0]?.file_id ?? null)
     } catch (caught) { setError(caught instanceof Error ? caught.message : t("Request failed")) }
@@ -135,23 +171,45 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     setUploading(true)
     try {
       const knownFolders = [...folders]
+      let uploadedCount = 0
+      let createdFolder = false
       for (const file of selected) {
-        const extension = file.name.split(".").pop()?.toLowerCase() ?? ""
-        if (!supported.has(extension)) { toast.warning(t("{{file}} is not a supported source type.", { file: file.name })); continue }
+        const dotIndex = file.name.lastIndexOf(".")
+        const extension = dotIndex > 0 ? file.name.slice(dotIndex + 1).toLowerCase() : ""
+        if (!supported.has(extension)) {
+          toast.warning(t("{{file}} is not a supported source type.", { file: file.name }))
+          continue
+        }
+        if (file.size === 0) {
+          toast.warning(t("{{file}} is empty and cannot be uploaded.", { file: file.name }))
+          continue
+        }
+        if (file.size > MAX_UPLOAD_SIZE) {
+          toast.warning(t("{{file}} exceeds the 100 MB size limit.", { file: file.name }))
+          continue
+        }
         try {
           let target = folderId === ALL_KNOWLEDGE_FILES ? null : folderId
-          const segments = file.webkitRelativePath.split("/").slice(0, -1)
+          const segments = (file.webkitRelativePath || "").split("/").filter(Boolean).slice(0, -1)
           for (const name of segments) {
             let folder = knownFolders.find(item => item.name === name && item.parent_id === target)
-            if (!folder) { folder = await saveKnowledgeFolder(kbId, { name, parent_id: target }); knownFolders.push(folder) }
+            if (!folder) {
+              folder = await saveKnowledgeFolder(kbId, { name, parent_id: target })
+              knownFolders.push(folder)
+              createdFolder = true
+            }
             target = folder.folder_id
           }
           await uploadKnowledgeFile(kbId, file, target)
+          uploadedCount += 1
         }
         catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Request failed")) }
       }
-      await refresh()
-      setReload(value => value + 1)
+      if (createdFolder) setFolderVersion(value => value + 1)
+      if (uploadedCount > 0) {
+        await refresh()
+        toast.success(t("Successfully uploaded {{files}} file(s)", { files: uploadedCount }))
+      }
     } finally { mutationRef.current = false; setUploading(false) }
   }
 
@@ -166,7 +224,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     try {
       await startKnowledgeTask(kbId, status === "parsing" ? "parse" : status === "indexing" ? "index" : "extract", [file.file_id])
       setTaskPending(true)
-      toast.success("处理任务已提交，可在任务页查看结果")
+      toast.success(t("Task submitted. Check progress in Tasks."))
     } catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Request failed")) }
     finally { await refresh(); mutationRef.current = false; setBusyId(null); setBusyStatus(null) }
   }
@@ -190,8 +248,8 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     try {
       await startKnowledgeTask(kbId, operation, selectedIds)
       setTaskPending(true); setSelectedIds([]); setBulkDelete(false)
-      toast.success("批处理任务已提交")
-    } catch (caught) { toast.error(caught instanceof Error ? caught.message : "任务提交失败") }
+      toast.success(t("Batch task submitted"))
+    } catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Failed to submit task")) }
     finally { setMetadataBusy(false) }
   }
   async function saveFile(event: React.FormEvent) {
@@ -201,12 +259,12 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     try {
       await updateKnowledgeFile(kbId, editFile.file.file_id, { name: editFile.name, folder_id: editFile.folder })
       setEditFile(null); await refresh()
-    } catch (caught) { toast.error(caught instanceof Error ? caught.message : "文件更新失败") }
+    } catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Failed to update file")) }
     finally { setMetadataBusy(false) }
   }
   async function download(file: KnowledgeFile) {
     try { await downloadKnowledgeFile(kbId, file) }
-    catch (caught) { toast.error(caught instanceof Error ? caught.message : "下载失败") }
+    catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Download failed")) }
   }
 
   const isBusy = (file: KnowledgeFile) => uploading || busyId !== null || deleting || PROCESSING.includes(file.status)
@@ -239,13 +297,13 @@ export function FilesPanel({ kbId }: { kbId: string }) {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-(--page-padding) py-2.5">
         <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-          <Button variant={statusFilter === "all" ? "secondary" : "ghost"} size="sm" onClick={() => { setStatusFilter("all"); setFolderId(ALL_KNOWLEDGE_FILES); setQuery("") }}>
+          <Button variant={statusFilter === "all" ? "secondary" : "ghost"} size="sm" onClick={resetFilters}>
             <span className="font-medium text-foreground">{t("All documents")}</span>
             {!loading && <Badge variant="secondary" className="rounded-md tabular-nums">{files.length}</Badge>}
           </Button>
-          <Button variant={statusFilter === "indexed" ? "secondary" : "ghost"} size="sm" onClick={() => setStatusFilter(statusFilter === "indexed" ? "all" : "indexed")}>{t("{{count}} indexed", { count: indexedCount })}</Button>
-          {([["parsed", "待入库", pendingIndex], ["failed", "解析失败", files.filter(file => file.status === "failed").length], ["graph_failed", "图谱失败", graphFailed]] as const).map(([key, label, count]) =>
-            count > 0 && <Button key={key} size="sm" variant={statusFilter === key ? "secondary" : "ghost"} onClick={() => setStatusFilter(statusFilter === key ? "all" : key)}>{label} {count}</Button>
+          <Button variant={statusFilter === "indexed" ? "secondary" : "ghost"} size="sm" onClick={() => handleStatusFilterChange(statusFilter === "indexed" ? "all" : "indexed")}>{t("{{count}} indexed", { count: indexedCount })}</Button>
+          {([["parsed", t("Parsed"), pendingIndex], ["failed", t("Parse failed"), files.filter(file => file.status === "failed").length], ["graph_failed", t("Graph failed"), graphFailed]] as const).map(([key, label, count]) =>
+            count > 0 && <Button key={key} size="sm" variant={statusFilter === key ? "secondary" : "ghost"} onClick={() => handleStatusFilterChange(statusFilter === key ? "all" : key)}>{label} {count}</Button>
           )}
           <span aria-hidden="true" className="text-border">|</span>
           <span>{t("Size")}: {formatFileSize(files.reduce((sum, file) => sum + file.file_size, 0))}</span>
@@ -269,7 +327,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
                 ["processing", t("Processing")],
                 ["failed", t("Failed")]
               ].map(([value, label]) => (
-                <DropdownMenuItem key={value} onClick={() => setStatusFilter(value)}>
+                <DropdownMenuItem key={value} onClick={() => handleStatusFilterChange(value)}>
                   {statusFilter === value ? <Check /> : <span className="size-3.5" />}
                   {label}
                 </DropdownMenuItem>
@@ -280,7 +338,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
             <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => handleQueryChange(event.target.value)}
               placeholder={t("Search files")}
               aria-label={t("Search files")}
               className="h-8 pl-9 pr-8"
@@ -291,14 +349,14 @@ export function FilesPanel({ kbId }: { kbId: string }) {
                 size="icon-xs"
                 className="absolute right-1.5 top-1/2 -translate-y-1/2"
                 aria-label={t("Clear search")}
-                onClick={() => setQuery("")}
+                onClick={() => handleQueryChange("")}
               >
                 <X />
               </Button>
             )}
           </div>
-          {pendingParse > 0 && <Button variant="outline" size="sm" disabled={metadataBusy} onClick={() => processPending("parse")}>批量解析待办</Button>}
-          {pendingIndex > 0 && <Button variant="outline" size="sm" disabled={metadataBusy || modelUnavailable} onClick={() => processPending("index")}>全库待入库</Button>}
+          {pendingParse > 0 && <Button variant="outline" size="sm" disabled={metadataBusy} onClick={() => processPending("parse")}>{t("Parse pending")}</Button>}
+          {pendingIndex > 0 && <Button variant="outline" size="sm" disabled={metadataBusy || modelUnavailable} onClick={() => processPending("index")}>{t("Index pending")}</Button>}
           <Button
             className="h-8 gap-1.5"
             onClick={() => fileInput.current?.click()}
@@ -307,8 +365,8 @@ export function FilesPanel({ kbId }: { kbId: string }) {
             {uploading ? <Spinner /> : <Upload />}
             {t("Upload files")}
           </Button>
-          <Button variant="outline" size="sm" disabled={uploading} onClick={() => folderInput.current?.click()}><FolderUp />上传文件夹</Button>
-          <Input ref={folderInput} type="file" multiple {...{ webkitdirectory: "" }} className="hidden" aria-label="选择上传文件夹" onChange={event => { void handleUpload(Array.from(event.target.files ?? [])); event.target.value = "" }} />
+          <Button variant="outline" size="sm" disabled={uploading} onClick={() => folderInput.current?.click()}><FolderUp />{t("Upload folder")}</Button>
+          <Input ref={folderInput} type="file" multiple {...{ webkitdirectory: "" }} className="hidden" aria-label={t("Choose folder to upload")} onChange={event => { void handleUpload(Array.from(event.target.files ?? [])); event.target.value = "" }} />
           <Input
             ref={fileInput}
             type="file"
@@ -325,12 +383,12 @@ export function FilesPanel({ kbId }: { kbId: string }) {
       </div>
       {modelUnavailable && (
         <p role="alert" className="border-b border-border px-(--page-padding) py-2 text-xs text-destructive">
-          绑定的嵌入模型已停用或不可用。仍可解析、阅读和下载文件。请恢复原模型后再入库或抽取图谱。
+          {t("The bound embedding model is disabled or unavailable. You can still parse, read, and download files. Restore the model before indexing or extracting graphs.")}
         </p>
       )}
-      {selectedIds.length > 0 && <div className="flex items-center gap-2 border-b border-border px-(--page-padding) py-2"><span className="mr-2 text-xs">已选择 {selectedIds.length} 个文件</span>{([['parse', '批量解析'], ['index', '批量索引'], ['extract', '批量抽取']] as const).map(([operation, label]) => <Button key={operation} variant="outline" size="sm" disabled={metadataBusy || (modelUnavailable && operation !== "parse")} onClick={() => runBatch(operation)}>{label}</Button>)}<Button variant="destructive" size="sm" disabled={metadataBusy} onClick={() => setBulkDelete(true)}>批量删除</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>取消选择</Button></div>}
+      {selectedIds.length > 0 && <div className="flex items-center gap-2 border-b border-border px-(--page-padding) py-2"><span className="mr-2 text-xs">{t("{{count}} files selected", { count: selectedIds.length })}</span>{([["parse", t("Batch parse")], ["index", t("Batch index")], ["extract", t("Batch extract")]] as const).map(([operation, label]) => <Button key={operation} variant="outline" size="sm" disabled={metadataBusy || (modelUnavailable && operation !== "parse")} onClick={() => runBatch(operation)}>{label}</Button>)}<Button variant="destructive" size="sm" disabled={metadataBusy} onClick={() => setBulkDelete(true)}>{t("Batch delete")}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>{t("Clear selection")}</Button></div>}
       <div className="flex min-h-0 flex-1">
-      <KnowledgeFolderSidebar kbId={kbId} selected={folderId} onSelect={setFolderId} onLoaded={setFolders} version={reload} />
+      <KnowledgeFolderSidebar kbId={kbId} selected={folderId} onSelect={handleFolderChange} onLoaded={setFolders} version={reload + folderVersion} />
       {loading ? (
         <div className="grid flex-1 place-items-center text-muted-foreground" role="status" aria-label={t("Loading files")}>
           <Spinner className="size-6" />
@@ -354,11 +412,11 @@ export function FilesPanel({ kbId }: { kbId: string }) {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-9 px-2"><Checkbox aria-label="选择当前列表全部文件" checked={visibleFiles.length > 0 && visibleFiles.every(file => selectedIds.includes(file.file_id))} onCheckedChange={value => setSelectedIds(value === true ? visibleFiles.map(file => file.file_id) : [])} /></TableHead>
+                    <TableHead className="w-9 px-2"><Checkbox aria-label={t("Select all visible files")} checked={visibleFiles.length > 0 && visibleFiles.every(file => selectedIds.includes(file.file_id))} onCheckedChange={value => setSelectedIds(value === true ? visibleFiles.map(file => file.file_id) : [])} /></TableHead>
                     <TableHead className="h-11 px-4 text-[11px] font-normal text-muted-foreground">{t("Document")}</TableHead>
                     <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Size")}</TableHead>
                     <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Status")}</TableHead>
-                    <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">图谱</TableHead>
+                    <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Graph")}</TableHead>
                     {!isReading && <TableHead className="h-11 w-36 px-2 text-[11px] font-normal text-muted-foreground">{t("Updated")}</TableHead>}
                     <TableHead className="w-10 px-2"><span className="sr-only">{t("Actions")}</span></TableHead>
                   </TableRow>
@@ -367,7 +425,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
                   {visibleFiles.length ? (
                     visibleFiles.map((file) => (
                       <TableRow key={file.file_id} className={previewOpen && selectedId === file.file_id ? "bg-selection/60 hover:bg-selection" : ""}>
-                        <TableCell className="px-2"><Checkbox aria-label={`选择 ${file.original_file_name}`} checked={selectedIds.includes(file.file_id)} onCheckedChange={value => setSelectedIds(ids => value === true ? [...ids, file.file_id] : ids.filter(id => id !== file.file_id))} /></TableCell>
+                        <TableCell className="px-2"><Checkbox aria-label={t("Select {{name}}", { name: file.original_file_name })} checked={selectedIds.includes(file.file_id)} onCheckedChange={value => setSelectedIds(ids => value === true ? (ids.includes(file.file_id) ? ids : [...ids, file.file_id]) : ids.filter(id => id !== file.file_id))} /></TableCell>
                         <TableCell className="min-w-40 max-w-0 py-3 pl-4 pr-1">
                           <Button
                             variant="ghost"
@@ -398,10 +456,10 @@ export function FilesPanel({ kbId }: { kbId: string }) {
                           <StatusBadge file={["extracting", "extracted"].includes(fileStatus(file).status) ? { ...file, status: "indexed" } : fileStatus(file)} />
                         </TableCell>
                         <TableCell className="w-24 px-2 text-xs text-muted-foreground">
-                          {fileStatus(file).status === "extracting" ? "抽取中" : file.status === "extracted" ? "已构建" :
+                          {fileStatus(file).status === "extracting" ? t("Extracting…") : file.status === "extracted" ? t("Built") :
                             graphFailure(file) ?
-                              <Button variant="ghost" size="sm" className="text-destructive" disabled={isBusy(file) || modelUnavailable} title={file.error_message ?? undefined} onClick={() => runOperation(file, "extracting")}>重试抽取</Button>
-                              : file.status === "indexed" ? "未构建" : "—"}
+                              <Button variant="ghost" size="sm" className="text-destructive" disabled={isBusy(file) || modelUnavailable} title={file.error_message ?? undefined} onClick={() => runOperation(file, "extracting")}>{t("Retry extraction")}</Button>
+                              : file.status === "indexed" ? t("Not built") : "—"}
                         </TableCell>
                         {!isReading && <TableCell className="w-36 px-2 text-[11px] text-muted-foreground">
                           {formatDateTime(file.updated_at ?? file.created_at)}
@@ -419,8 +477,8 @@ export function FilesPanel({ kbId }: { kbId: string }) {
                               <DropdownMenuItem onClick={() => { setSelectedId(file.file_id); setPreviewOpen(true) }}>
                                 <FileText />{t("File preview")}
                               </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => download(file)}><Download />下载原文件</DropdownMenuItem>
-                              <DropdownMenuItem disabled={isBusy(file)} onClick={() => setEditFile({ file, name: file.original_file_name, folder: file.folder_id ?? null })}><Pencil />重命名或移动</DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => download(file)}><Download />{t("Download original")}</DropdownMenuItem>
+                              <DropdownMenuItem disabled={isBusy(file)} onClick={() => setEditFile({ file, name: file.original_file_name, folder: file.folder_id ?? null })}><Pencil />{t("Rename or move")}</DropdownMenuItem>
                               <DropdownMenuItem disabled={isBusy(file) || !canParse(file)} onClick={() => runOperation(file, "parsing")}>
                                 <FileText />{t("Parse file")}
                               </DropdownMenuItem>
@@ -452,7 +510,7 @@ export function FilesPanel({ kbId }: { kbId: string }) {
                       <TableCell colSpan={isReading ? 6 : 7} className="h-48 text-center text-xs text-muted-foreground">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <p>{t("No matching documents")}</p>
-                          <Button variant="ghost" size="sm" onClick={() => setQuery("")}>{t("Clear search")}</Button>
+                          <Button variant="ghost" size="sm" onClick={() => handleQueryChange("")}>{t("Clear search")}</Button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -505,8 +563,8 @@ export function FilesPanel({ kbId }: { kbId: string }) {
         </div>
       )}
       </div>
-      <Dialog open={!!editFile} onOpenChange={open => { if (!open && !metadataBusy) setEditFile(null) }}><DialogContent><DialogHeader><DialogTitle>编辑文件</DialogTitle></DialogHeader>{editFile && <form onSubmit={saveFile} className="grid gap-4"><Label className="grid gap-2 text-sm">文件名<Input required value={editFile.name} onChange={e => setEditFile({ ...editFile, name: e.target.value })} /></Label><Label className="grid gap-2 text-sm">文件夹<FolderSelect folders={folders} value={editFile.folder} onChange={folder => setEditFile({ ...editFile, folder })} /></Label><DialogFooter><Button type="button" variant="outline" onClick={() => setEditFile(null)}>取消</Button><Button disabled={metadataBusy}>保存</Button></DialogFooter></form>}</DialogContent></Dialog>
-      <Dialog open={bulkDelete} onOpenChange={setBulkDelete}><DialogContent><DialogHeader><DialogTitle>删除选中的 {selectedIds.length} 个文件？</DialogTitle><DialogDescription>原文件、解析内容和索引会被永久删除。逐文件结果保存在任务记录中。</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setBulkDelete(false)}>取消</Button><Button variant="destructive" disabled={metadataBusy} onClick={() => runBatch("delete")}>删除选中文件</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog open={!!editFile} onOpenChange={open => { if (!open && !metadataBusy) setEditFile(null) }}><DialogContent><DialogHeader><DialogTitle>{t("Edit file")}</DialogTitle></DialogHeader>{editFile && <form onSubmit={saveFile} className="grid gap-4"><Label className="grid gap-2 text-sm">{t("File name")}<Input required value={editFile.name} onChange={e => setEditFile({ ...editFile, name: e.target.value })} /></Label><Label className="grid gap-2 text-sm">{t("Folder")}<FolderSelect folders={folders} value={editFile.folder} onChange={folder => setEditFile({ ...editFile, folder })} /></Label><DialogFooter><Button type="button" variant="outline" onClick={() => setEditFile(null)}>{t("Cancel")}</Button><Button disabled={metadataBusy}>{t("Save")}</Button></DialogFooter></form>}</DialogContent></Dialog>
+      <Dialog open={bulkDelete} onOpenChange={setBulkDelete}><DialogContent><DialogHeader><DialogTitle>{t("Delete {{count}} selected files?", { count: selectedIds.length })}</DialogTitle><DialogDescription>{t("Original files, parsed content, and indexes will be permanently deleted. Per-file results are recorded in Tasks.")}</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setBulkDelete(false)}>{t("Cancel")}</Button><Button variant="destructive" disabled={metadataBusy} onClick={() => runBatch("delete")}>{t("Delete selected files")}</Button></DialogFooter></DialogContent></Dialog>
       <FileChunksDialog
         kbId={kbId}
         fileId={chunksFile?.file_id ?? null}

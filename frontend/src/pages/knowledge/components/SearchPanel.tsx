@@ -1,8 +1,9 @@
 import { Label } from "@/components/ui/label"
 import { useEffect, useMemo, useState } from "react"
-import { ChevronDown, FileText, Search, Sparkles, X } from "lucide-react"
+import { ChevronDown, Search, Sparkles, X } from "lucide-react"
 
 import { getKnowledgeSettings, listKnowledgeFiles, searchKnowledgeChunks } from "@/api/knowledge"
+import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 import { RetrievalControls } from "./RetrievalControls"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
@@ -24,7 +25,7 @@ const clampTopK = (value: string) => {
   return Math.min(50, Math.max(1, Math.round(parsed)))
 }
 
-export function SearchPanel({ kbId }: { kbId: string }) {
+export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; settingsVersion?: number }) {
   const [config, setConfig] = useState<KnowledgeConfiguration>()
   const [overrides, setOverrides] = useState<KnowledgeSearchOptions>({})
   const [files, setFiles] = useState<KnowledgeFile[]>([])
@@ -52,9 +53,23 @@ export function SearchPanel({ kbId }: { kbId: string }) {
       setFiles(items.filter(file => ["indexed", "extracting", "extracted"].includes(file.status)))
       setTopK(String(value.settings.top_k))
       setMinScore(value.settings.min_score === null ? "" : String(value.settings.min_score))
-    }).catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : "配置读取失败") })
+    }).catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : t("Failed to load settings")) })
     return () => { active = false }
-  }, [kbId, reload])
+  }, [kbId, reload, t])
+
+  useEffect(() => {
+    if (settingsVersion === 0) return
+    let active = true
+    getKnowledgeSettings(kbId).then((value) => {
+      if (!active) return
+      setConfig(value)
+      setTopK(String(value.settings.top_k))
+      setMinScore(value.settings.min_score === null ? "" : String(value.settings.min_score))
+    }).catch(() => {
+      // Retain existing settings and search results if background refresh fails.
+    })
+    return () => { active = false }
+  }, [kbId, settingsVersion])
 
   const groups = useMemo(() => groupChunksByFile(response?.hits ?? []), [response])
   const fileCount = groups.length
@@ -127,6 +142,7 @@ export function SearchPanel({ kbId }: { kbId: string }) {
             <Textarea
               id="knowledge-search-query"
               value={draft}
+              maxLength={2000}
               onChange={(event) => setDraft(event.target.value)}
               placeholder={t("Describe what you are looking for…")}
               rows={3}
@@ -141,7 +157,7 @@ export function SearchPanel({ kbId }: { kbId: string }) {
           <RetrievalControls value={options} capabilities={config?.capabilities}
             onChange={patch => setOverrides(current => ({ ...current, ...patch }))} />
           {files.length > 0 && <Collapsible className="text-xs">
-            <CollapsibleTrigger className="flex w-full items-center justify-between font-medium">检索范围 · {fileIds.length ? `已选 ${fileIds.length} 份` : "全部已入库文档"}<ChevronDown className="size-4" /></CollapsibleTrigger>
+            <CollapsibleTrigger className="flex w-full items-center justify-between font-medium">{t("Search scope")} · {fileIds.length ? t("{{count}} selected", { count: fileIds.length }) : t("All indexed documents")}<ChevronDown className="size-4" /></CollapsibleTrigger>
             <CollapsibleContent>
             <div className="mt-3 grid max-h-40 gap-2 overflow-auto">
               {files.map(file => <Label key={file.file_id} className="flex min-w-0 items-center gap-2 text-xs">
@@ -183,9 +199,9 @@ export function SearchPanel({ kbId }: { kbId: string }) {
           </div>
           <Label className="flex items-center gap-2 text-xs">
             <Checkbox checked={options.rerank ?? false} onCheckedChange={v => setOverrides(current => ({ ...current, rerank: v === true }))} />
-            使用平台重排模型
+            {t("Use platform rerank model")}
           </Label>
-          <p className="text-[11px] leading-4 text-muted-foreground">参数仅用于本次测试。问答仍使用已保存的知识库配置。</p>
+          <p className="text-[11px] leading-4 text-muted-foreground">{t("These options apply only to this test search. Knowledge Chat uses saved collection settings.")}</p>
           <Button type="submit" disabled={!config || !draft.trim() || loading || (options.search_mode === "hybrid" && options.vector_weight === 0 && options.bm25_weight === 0)}>
             {loading ? <Spinner /> : <Search />}
             {loading ? t("Searching…") : t("Search collection")}
@@ -197,9 +213,9 @@ export function SearchPanel({ kbId }: { kbId: string }) {
                 <dd className="text-right text-foreground">
                   {response.rerank?.applied
                     ? t("Reranked by {{model}}", { model: response.rerank.model_spec })
-                    : response.hits[0]?.score_type === "hybrid" ? "混合检索"
+                    : response.hits[0]?.score_type === "hybrid" ? t("Hybrid search")
                     : response.hits[0]?.score_type === "bm25" ? "BM25"
-                    : response.hits[0]?.score_type === "cosine" ? "余弦相似度" : "—"}
+                    : response.hits[0]?.score_type === "cosine" ? t("Cosine similarity") : "—"}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -264,7 +280,7 @@ export function SearchPanel({ kbId }: { kbId: string }) {
                 <section key={group.key} className="overflow-hidden rounded-xl border border-border bg-card/50">
                   <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2.5">
                     <div className="flex min-w-0 items-center gap-2">
-                      <FileText className="size-4 shrink-0 text-primary" />
+                      <FileTypeIcon name={group.fileName} className="size-4" />
                       <span className="truncate text-xs font-medium" title={group.fileName}>
                         {group.fileName}
                       </span>

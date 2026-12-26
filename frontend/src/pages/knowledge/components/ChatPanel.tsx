@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowUp, ArrowUpRight, BookOpen, FileText, MessagesSquare } from "lucide-react"
+import { ArrowUp, ArrowUpRight, BookOpen, FileText, MessagesSquare, Trash2 } from "lucide-react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
@@ -52,11 +52,33 @@ export function ChatPanel({ kbId }: { kbId: string }) {
     } finally { sendingRef.current = false; setSending(false) }
   }
 
+  function handleClear() {
+    if (sendingRef.current) return
+    setMessages([])
+    setError("")
+    setFailedQuery("")
+    inputRef.current?.focus()
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {messages.length > 0 && (
+        <div className="shrink-0 border-b border-border px-(--page-padding) py-2">
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <MessagesSquare className="size-3.5 text-primary" />
+              {t("Knowledge Chat")}
+            </span>
+            <Button type="button" variant="ghost" size="sm" disabled={sending} onClick={handleClear}>
+              <Trash2 className="size-3.5" />
+              {t("Clear conversation")}
+            </Button>
+          </div>
+        </div>
+      )}
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {messages.length ? (
-          <div className="p-(--page-padding)">
+          <div className="mx-auto w-full max-w-3xl p-(--page-padding)">
             <ul className="grid gap-7" aria-live="polite" aria-busy={sending}>
               {messages.map((message, index) => (
                 <li key={index} className={`grid gap-3 ${message.role === "user" ? "justify-items-end" : ""}`}>
@@ -70,7 +92,7 @@ export function ChatPanel({ kbId }: { kbId: string }) {
             {error && <div role="alert" className="mt-5 flex items-center justify-between gap-4 rounded-lg bg-destructive-muted px-4 py-3 text-sm text-destructive"><span>{error}</span><Button variant="outline" size="sm" onClick={() => handleSend(failedQuery)} disabled={sending}>{t("Retry")}</Button></div>}
           </div>
         ) : (
-          <div className="flex h-full min-h-72 flex-col items-center justify-center p-(--page-padding) text-center">
+          <div className="mx-auto flex h-full min-h-72 w-full max-w-3xl flex-col items-center justify-center p-(--page-padding) text-center">
             <div className="mb-6 grid size-16 place-items-center rounded-2xl bg-selection text-selection-foreground"><MessagesSquare className="size-7" strokeWidth={1.4} /></div>
             <h2 className="text-2xl font-medium tracking-tight">{t("Ask your collection")}</h2>
             <div className="mt-7 flex flex-wrap justify-center gap-2">
@@ -80,8 +102,8 @@ export function ChatPanel({ kbId }: { kbId: string }) {
         )}
       </div>
       <form className="shrink-0 px-(--page-padding) pb-(--page-padding) pt-3" onSubmit={(event) => { event.preventDefault(); handleSend() }}>
-        <div className="rounded-xl border border-input bg-card px-4 pb-3 pt-4">
-          <Textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+        <div className="mx-auto w-full max-w-3xl rounded-xl border border-input bg-card px-4 pb-3 pt-4">
+          <Textarea ref={inputRef} value={draft} maxLength={2000} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() }
           }} placeholder={t("Ask a question about your documents…")} aria-label={t("Ask this knowledge base")} rows={2} className="min-h-12 resize-none border-0 bg-transparent p-0" />
           <div className="mt-3 flex items-center justify-between gap-3"><span className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><BookOpen className="size-3" />{t("This collection only")}</span><Button type="submit" aria-label={t("Send question")} disabled={!draft.trim() || sending} size="icon">{sending ? <Spinner /> : <ArrowUp />}</Button></div>

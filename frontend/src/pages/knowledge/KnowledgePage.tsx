@@ -50,10 +50,12 @@ export default function KnowledgePage() {
         provider.models.map(item => provider.provider_id + ":" + item.model_id))
       setCatalog(specs)
       if (specs.length === 1) setModel(specs[0]!)
-      if (!specs.length) setModelError("请先在模型设置中启用嵌入模型。")
-    }).catch(e => { if (active) setModelError(e.message) })
+      if (!specs.length) setModelError(t("Please enable an embedding model in model settings first."))
+    }).catch((caught: unknown) => {
+      if (active) setModelError(caught instanceof Error ? caught.message : t("Request failed"))
+    })
     return () => { active = false }
-  }, [createOpen, modelReload])
+  }, [createOpen, modelReload, t])
 
   useEffect(() => {
     let active = true
@@ -165,21 +167,21 @@ export default function KnowledgePage() {
             <DialogHeader><DialogTitle>{t("Create knowledge base")}</DialogTitle><DialogDescription className="sr-only">{t("Create knowledge base")}</DialogDescription></DialogHeader>
             <div className="grid gap-4 py-5">
               <div className="flex items-center justify-between rounded-lg bg-muted px-3 py-2 text-xs">
-                <span className="flex items-center gap-2 font-medium"><BookOpen className="size-4" />本地 Milvus 知识库</span>
-                <span className="text-muted-foreground">仅本人可用</span>
+                <span className="flex items-center gap-2 font-medium"><BookOpen className="size-4" />{t("Local vector collection")}</span>
+                <span className="text-muted-foreground">{t("Private to you")}</span>
               </div>
-              <div className="grid gap-2"><Label htmlFor="knowledge-name">{t("Knowledge base name")}</Label><Input id="knowledge-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Knowledge base name")} autoFocus disabled={creating} /></div>
+              <div className="grid gap-2"><Label htmlFor="knowledge-name">{t("Knowledge base name")}</Label><Input id="knowledge-name" maxLength={255} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Knowledge base name")} autoFocus disabled={creating} /></div>
               <div className="grid gap-2"><Label htmlFor="knowledge-description">{t("Description (optional)")}</Label><Textarea id="knowledge-description" value={description} onChange={(event) => setDescription(event.target.value)} rows={3} disabled={creating} /></div>
               <div className="grid gap-2">
-                <Label htmlFor="knowledge-model">嵌入模型</Label>
+                <Label htmlFor="knowledge-model">{t("Embedding model")}</Label>
                 <Select value={model || null} onValueChange={value => setModel(value ?? "")} disabled={creating || !catalog.length}>
-                  <SelectTrigger id="knowledge-model" className="w-full"><SelectValue placeholder="选择已启用的模型" /></SelectTrigger>
+                  <SelectTrigger id="knowledge-model" className="w-full"><SelectValue placeholder={t("Select an enabled model")} /></SelectTrigger>
                   <SelectContent>{catalog.map(spec => <SelectItem key={spec} value={spec}>{spec}</SelectItem>)}</SelectContent>
                 </Select>
                 {modelError && <p role="alert" className="text-xs text-destructive">{modelError}
                   <Button type="button" size="sm" variant="ghost" onClick={() => setModelReload(n => n + 1)}>{t("Retry")}</Button>
                 </p>}
-                <p className="text-xs leading-5 text-muted-foreground">创建后锁定模型。首次入库时校验维度，默认按三级标题分块，每块约 512 Token。</p>
+                <p className="text-xs leading-5 text-muted-foreground">{t("Locked after creation. Dimensions are validated on first index; documents default to level-3 heading chunks (~512 tokens each).")}</p>
               </div>
             </div>
             <DialogFooter><Button variant="ghost" type="button" disabled={creating} onClick={() => setCreateOpen(false)}>{t("Cancel")}</Button><Button type="submit" disabled={!name.trim() || !model || creating}>{creating && <Spinner />}{t("Create knowledge base")}</Button></DialogFooter>

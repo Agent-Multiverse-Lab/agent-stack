@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Link, useParams } from "react-router"
+import { Link, useNavigate, useParams } from "react-router"
 import { BookOpen, ClipboardList, Copy, Files, MessagesSquare, Network, Rows3, Search, Settings, ChartNoAxesCombined } from "lucide-react"
 
 import { getKnowledgeBase } from "@/api/knowledge"
@@ -20,11 +20,13 @@ import { SearchPanel } from "@/pages/knowledge/components/SearchPanel"
 
 export default function KnowledgeBaseDetailPage() {
   const { kbId } = useParams<{ kbId: string }>()
+  const navigate = useNavigate()
   const { t } = useTranslation()
   const [base, setBase] = useState<KnowledgeBase | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [reload, setReload] = useState(0)
+  const [settingsVersion, setSettingsVersion] = useState(0)
   const [activeTab, setActiveTab] = useState("documents")
   const [settingsOpen, setSettingsOpen] = useState(false)
 
@@ -79,17 +81,38 @@ export default function KnowledgeBaseDetailPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          <div className="flex min-w-18 flex-1 justify-end gap-1"><Button size="icon-sm" variant="ghost" aria-label="复制知识库 ID" onClick={() => { void navigator.clipboard.writeText(kbId).then(() => toast.success("ID 已复制")).catch(() => toast.error("复制失败")) }}><Copy /></Button><Button size="icon-sm" variant="ghost" aria-label="配置知识库" onClick={() => setSettingsOpen(true)}><Settings /></Button></div>
+          <div className="flex min-w-18 flex-1 justify-end gap-1">
+            <Button size="icon-sm" variant="ghost" aria-label={t("Copy ID")} title={t("Copy ID")} onClick={() => { void navigator.clipboard.writeText(kbId).then(() => toast.success(t("Collection ID copied"))).catch(() => toast.error(t("Unable to copy collection ID"))) }}><Copy /></Button>
+            <Button size="icon-sm" variant="ghost" aria-label={t("Configure knowledge base")} title={t("Configure knowledge base")} onClick={() => setSettingsOpen(true)}><Settings /></Button>
+          </div>
         </header>
-        <TabsContent value="documents" className="min-h-0 flex-1"><FilesPanel kbId={kbId} /></TabsContent>
+        <TabsContent value="documents" className="min-h-0 flex-1"><FilesPanel kbId={kbId} settingsVersion={settingsVersion} /></TabsContent>
         <TabsContent value="chunks" className="min-h-0 flex-1"><ChunksPanel kbId={kbId} /></TabsContent>
-        <TabsContent value="search" className="min-h-0 flex-1"><SearchPanel kbId={kbId} /></TabsContent>
+        <TabsContent value="search" keepMounted className="min-h-0 flex-1"><SearchPanel kbId={kbId} settingsVersion={settingsVersion} /></TabsContent>
         <TabsContent value="graph" className="min-h-0 flex-1"><GraphPanel kbId={kbId} /></TabsContent>
-        <TabsContent value="chat" className="min-h-0 flex-1"><ChatPanel kbId={kbId} /></TabsContent>
-        <TabsContent value="evaluation" className="min-h-0 flex-1"><KnowledgeEvaluationPanel kbId={kbId} /></TabsContent>
+        <TabsContent value="chat" keepMounted className="min-h-0 flex-1"><ChatPanel kbId={kbId} /></TabsContent>
+        <TabsContent value="evaluation" keepMounted className="min-h-0 flex-1"><KnowledgeEvaluationPanel kbId={kbId} /></TabsContent>
         <TabsContent value="tasks" className="min-h-0 flex-1"><KnowledgeTasksPanel kbId={kbId} /></TabsContent>
       </Tabs>
-      <KnowledgeSettingsDialog kbId={kbId} open={settingsOpen} onOpenChange={setSettingsOpen} onSaved={() => setReload(value => value + 1)} />
+      <KnowledgeSettingsDialog
+        kbId={kbId}
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        onSaved={(updated) => {
+          if (updated) {
+            setBase({
+              kb_id: updated.kb_id,
+              name: updated.name,
+              description: updated.description,
+              status: updated.status
+            })
+          } else {
+            void getKnowledgeBase(kbId).then(setBase).catch(() => {})
+          }
+          setSettingsVersion(value => value + 1)
+        }}
+        onDeleted={() => navigate("/knowledge", { replace: true })}
+      />
     </div>
   )
 }

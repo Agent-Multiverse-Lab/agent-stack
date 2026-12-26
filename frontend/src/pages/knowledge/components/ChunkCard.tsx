@@ -1,5 +1,6 @@
-import { useState } from "react"
-import { FileText, Sparkles } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { Check, Copy, FileText, Sparkles } from "lucide-react"
+import { toast } from "sonner"
 
 import type { KnowledgeChunkHit } from "@/api/knowledge"
 import { SourceButton } from "@/components/common/DocumentReader"
@@ -31,8 +32,29 @@ export function ChunkCard({
 }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const content = chunk.content ?? ""
   const collapsible = content.length > 260 || content.split("\n").length > 5
+
+  useEffect(() => () => {
+    clearTimeout(copiedTimerRef.current)
+  }, [])
+
+  function handleCopyChunkId() {
+    if (!chunk.chunk_id) return
+    void navigator.clipboard
+      .writeText(chunk.chunk_id)
+      .then(() => {
+        setCopied(true)
+        clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = setTimeout(() => setCopied(false), 1500)
+        toast.success(t("Chunk ID copied"))
+      })
+      .catch(() => {
+        toast.error(t("Unable to copy chunk ID"))
+      })
+  }
 
   return (
     <article className="overflow-hidden rounded-lg border border-border bg-card">
@@ -54,7 +76,7 @@ export function ChunkCard({
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
           {typeof chunk.score === "number" && (
             <span>
-              {chunk.score_type === "bm25" ? "BM25" : chunk.score_type === "hybrid" ? "混合分" : chunk.score_type === "fusion" ? "融合分" : t("Similarity")}{" "}
+              {chunk.score_type === "bm25" ? "BM25" : chunk.score_type === "hybrid" ? t("Hybrid score") : chunk.score_type === "fusion" ? t("Fusion score") : t("Similarity")}{" "}
               <b className="font-medium text-foreground tabular-nums">
                 {formatScore(chunk.score)}
               </b>
@@ -69,6 +91,19 @@ export function ChunkCard({
               </b>
             </span>
           )}
+          {chunk.chunk_id && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("Copy chunk ID")}
+              title={t("Copy chunk ID")}
+              className="text-muted-foreground hover:text-foreground"
+              onClick={handleCopyChunkId}
+            >
+              {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+            </Button>
+          )}
         </div>
       </header>
       <div className="px-3 py-3">
@@ -81,20 +116,20 @@ export function ChunkCard({
               : part.text)
             : content || t("No chunk content")}
         </p>
-        <div className="mt-2 flex items-center justify-between">
-        <SourceButton kbId={kbId} fileId={fileId} source={chunk.source} />
-        {collapsible && (
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            className="mt-2 h-auto p-0 text-xs"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? t("Collapse chunk") : t("Expand full chunk")}
-          </Button>
-        )}
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <SourceButton kbId={kbId} fileId={fileId} source={chunk.source} />
+          {collapsible && (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? t("Collapse chunk") : t("Expand full chunk")}
+            </Button>
+          )}
         </div>
       </div>
     </article>
