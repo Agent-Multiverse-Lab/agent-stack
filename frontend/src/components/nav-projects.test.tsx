@@ -152,3 +152,113 @@ it("opens session search dialog from the sidebar header search button", async ()
   fireEvent.click(searchButton)
   expect(onSearch).toHaveBeenCalledTimes(1)
 })
+
+it("paginates sessions using next_cursor when has_more is omitted", async () => {
+  installBrowserStubs()
+  const secondThread: ThreadMetadataResponse = {
+    ...thread,
+    thread_id: "thread-2",
+    title: "Second page session",
+  }
+  vi.mocked(listThreads)
+    .mockResolvedValueOnce({
+      items: [thread],
+      next_cursor: "cursor-page-2",
+    })
+    .mockResolvedValueOnce({
+      items: [secondThread],
+      next_cursor: null,
+    })
+
+  render(
+    <MemoryRouter>
+      <SidebarProvider><NavProjects onSearch={vi.fn()} /></SidebarProvider>
+    </MemoryRouter>,
+  )
+
+  expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
+  const loadMore = screen.getByRole("button", { name: "Load more" })
+  fireEvent.click(loadMore)
+
+  expect(await screen.findByRole("link", { name: "Second page session" })).toBeTruthy()
+  expect(listThreads).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ cursor: "cursor-page-2" }),
+  )
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull()
+})
+
+it("does not reload sessions when switching between chats", async () => {
+  installBrowserStubs()
+  const secondThread: ThreadMetadataResponse = {
+    ...thread,
+    thread_id: "thread-2",
+    title: "Second chat",
+  }
+  vi.mocked(listThreads).mockResolvedValue({
+    items: [thread, secondThread],
+    has_more: false,
+    next_cursor: null,
+  })
+
+  render(
+    <MemoryRouter initialEntries={["/c/thread-1"]}>
+      <SidebarProvider>
+        <Routes>
+          <Route
+            path="/c/:threadId"
+            element={<NavProjects onSearch={vi.fn()} />}
+          />
+        </Routes>
+      </SidebarProvider>
+    </MemoryRouter>,
+  )
+
+  const firstLink = await screen.findByRole("link", { name: "Old title" })
+  const secondLink = screen.getByRole("link", { name: "Second chat" })
+  expect(firstLink.getAttribute("aria-current")).toBe("page")
+  expect(listThreads).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(secondLink)
+
+  expect(secondLink.getAttribute("aria-current")).toBe("page")
+  expect(firstLink.getAttribute("aria-current")).toBeNull()
+  expect(listThreads).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText("Loading…")).toBeNull()
+})
+
+it("does not flash loading text during background refreshes when sessions are displayed", async () => {
+  installBrowserStubs()
+  mockThreads()
+  render(
+    <MemoryRouter>
+      <SidebarProvider><NavProjects onSearch={vi.fn()} /></SidebarProvider>
+    </MemoryRouter>,
+  )
+
+  expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
+
+  let resolveRefresh!: (value: {
+    items: ThreadMetadataResponse[]
+    has_more: boolean
+    next_cursor: string | null
+  }) => void
+  vi.mocked(listThreads).mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolveRefresh = resolve
+    }),
+  )
+
+  act(() => window.dispatchEvent(new Event("thread-title-updated")))
+  expect(screen.getByRole("link", { name: "Old title" })).toBeTruthy()
+  expect(screen.queryByText("Loading…")).toBeNull()
+
+  await act(async () => {
+    resolveRefresh({
+      items: [{ ...thread, title: "Updated title" }],
+      has_more: false,
+      next_cursor: null,
+    })
+  })
+  expect(await screen.findByRole("link", { name: "Updated title" })).toBeTruthy()
+})

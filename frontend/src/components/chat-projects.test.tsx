@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { MemoryRouter } from "react-router"
+import { MemoryRouter, Route, Routes } from "react-router"
 
 import { createProject, deleteProject, listProjects, updateProject, type ProjectResponse } from "@/api/project"
 import { listThreads, updateThread, type ThreadMetadataResponse } from "@/api/thread"
@@ -162,4 +162,42 @@ it("shows a failed pin in place and keeps the original session", async () => {
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Save failed")
   expect(screen.getByRole("link", { name: "Analysis" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Unpin Analysis" })).toBeNull()
+})
+
+it("keeps sidebar session lists stable without redundant fetches when clicking between chats", async () => {
+  threads = [
+    threads[0],
+    {
+      ...threads[0],
+      thread_id: "thread-2",
+      title: "Follow-up",
+    },
+  ]
+  render(
+    <MemoryRouter initialEntries={["/c/thread-1"]}>
+      <SidebarProvider>
+        <Routes>
+          <Route
+            path="/c/:threadId"
+            element={
+              <AppSidebar
+                onSearch={vi.fn()}
+                onProfile={vi.fn()}
+                onSettings={vi.fn()}
+              />
+            }
+          />
+        </Routes>
+      </SidebarProvider>
+    </MemoryRouter>,
+  )
+
+  expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
+  const followUp = screen.getByRole("link", { name: "Follow-up" })
+  const callsBeforeClick = vi.mocked(listThreads).mock.calls.length
+
+  fireEvent.click(followUp)
+  expect(followUp.getAttribute("aria-current")).toBe("page")
+  expect(vi.mocked(listThreads).mock.calls.length).toBe(callsBeforeClick)
+  expect(screen.queryByText("Loading…")).toBeNull()
 })

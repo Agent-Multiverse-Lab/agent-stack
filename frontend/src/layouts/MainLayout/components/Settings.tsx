@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useTheme } from "next-themes";
 import type { LucideIcon } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -28,17 +29,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-} from "@/components/ui/sidebar";
 import type { UserResponse } from "@/api/auth";
 import { useTranslation } from "@/i18n";
 import SettingsModels from "@/layouts/MainLayout/components/SettingsModels";
@@ -105,50 +95,43 @@ export function Settings({ open, close, user }: SettingsProps) {
           {t("Application settings.")}
         </DialogDescription>
 
-        <SidebarProvider
-          className="h-full min-h-0 w-full items-stretch"
-          style={{ "--sidebar-width": "11rem" } as CSSProperties}
-        >
-          <Sidebar
-            collapsible="none"
-            aria-label={t("Settings sections")}
-            className="w-(--sidebar-width) shrink-0 border-r border-border bg-sidebar"
-          >
-            <SidebarHeader className="flex h-13 shrink-0 items-center border-b border-border px-4 pt-3 pb-2">
+        <div className="flex h-full min-h-0 w-full items-stretch">
+          <aside className="flex w-44 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
+            <div className="flex h-13 shrink-0 items-center border-b border-border px-4 pt-3 pb-2">
               <DialogTitle className="text-sm font-semibold text-sidebar-foreground">
                 {t("Settings")}
               </DialogTitle>
-            </SidebarHeader>
+            </div>
 
-            <SidebarContent className="p-2">
-              <SidebarGroup className="p-0">
-                <SidebarGroupContent>
-                  <SidebarMenu className="gap-0.5">
-                    {sections.map((item) => {
-                      const Icon = item.icon;
-                      return (
-                        <SidebarMenuItem key={item.id}>
-                          <SidebarMenuButton
-                            type="button"
-                            size="default"
-                            className="h-8 gap-2.5 px-2.5 py-1 text-[13px] font-medium [&>svg]:size-4"
-                            isActive={section === item.id}
-                            aria-current={section === item.id ? "page" : undefined}
-                            onClick={() => setSection(item.id)}
-                          >
-                            <Icon aria-hidden="true" />
-                            <span>{item.name}</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      );
-                    })}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            </SidebarContent>
-          </Sidebar>
+            <nav
+              aria-label={t("Settings sections")}
+              className="flex-1 overflow-y-auto bg-sidebar p-2"
+            >
+              <ul className="flex w-full min-w-0 flex-col gap-0.5">
+                {sections.map((item) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <li key={item.id}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        data-active={active ? "" : undefined}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => setSection(item.id)}
+                        className="h-8 w-full justify-start gap-2.5 rounded-lg px-2.5 py-1 text-[13px] font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/25 data-active:bg-sidebar-primary data-active:font-medium data-active:text-sidebar-primary-foreground data-active:hover:bg-sidebar-primary data-active:hover:text-sidebar-primary-foreground [&>svg]:size-4 [&>svg]:shrink-0"
+                      >
+                        <Icon aria-hidden="true" />
+                        <span className="truncate">{item.name}</span>
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+          </aside>
 
-          <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background">
             <div className="flex h-13 shrink-0 items-center px-5 pr-12 pt-3 pb-2">
               <h2
                 id="settings-section-title"
@@ -163,7 +146,6 @@ export function Settings({ open, close, user }: SettingsProps) {
                 <ScrollArea className="h-full">
                   <section
                     className="p-4.5"
-                    aria-live="polite"
                     aria-labelledby="settings-section-title"
                   >
                     {section === "models" ? (
@@ -244,8 +226,8 @@ export function Settings({ open, close, user }: SettingsProps) {
                 </ScrollArea>
               </div>
             </div>
-          </main>
-        </SidebarProvider>
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
   );

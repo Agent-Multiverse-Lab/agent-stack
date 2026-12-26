@@ -83,13 +83,33 @@ export function AppSidebar({
         name: "Knowledge",
         logo: <BookOpenCheckIcon />,
         url: "/knowledge",
-        isActive: location.pathname.startsWith("/knowledge"),
+        isActive:
+          location.pathname === "/knowledge" ||
+          location.pathname.startsWith("/knowledge/"),
+      },
+      {
+        name: "Agent",
+        logo: <BotIcon />,
+        url: "/agent",
+        isActive:
+          location.pathname === "/agent" ||
+          location.pathname.startsWith("/agent/"),
+      },
+      {
+        name: "Map",
+        logo: <MapIcon />,
+        url: "/map",
+        isActive:
+          location.pathname === "/map" ||
+          location.pathname.startsWith("/map/"),
       },
       {
         name: "Sandbox",
         logo: <SquareTerminalIcon />,
         url: "/sandbox",
-        isActive: location.pathname === "/sandbox",
+        isActive:
+          location.pathname === "/sandbox" ||
+          location.pathname.startsWith("/sandbox/"),
       },
     ],
     navMain: [
@@ -169,7 +189,7 @@ export function AppSidebar({
           onSettings={onSettings}
           onLogout={() => {
             logout();
-            navigate("/login");
+            navigate("/login", { replace: true, state: null });
           }}
         />
       </SidebarFooter>
