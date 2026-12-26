@@ -2,10 +2,20 @@ import { isAgentRunEndType } from "@/api/agent-session-events";
 import { useCallback, useRef } from "react";
 
 import type { AgentRunEndEvent } from "@/api/agent-run";
+import { ApiError } from "@/api/client";
 import { getThreadDetail, type QueuedRunRequestItem } from "@/api/thread";
 import { useTranslation } from "@/i18n";
 import { useAgentRun } from "./useAgentRun";
 import { useThread } from "./useThread";
+
+const NON_RECOVERABLE_STREAM_STATUSES = new Set([401, 403, 404]);
+const MAX_STREAM_RETRIES = 5;
+
+const isNonRecoverableApiError = (cause: unknown) =>
+  cause instanceof ApiError && NON_RECOVERABLE_STREAM_STATUSES.has(cause.status);
+
+const isBadRequestApiError = (cause: unknown) =>
+  cause instanceof ApiError && cause.status === 400;
 
 /** 可被 AbortSignal 立即中断的退避等待，避免切换会话或卸载后泄漏定时器。 */
 export function waitWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -66,7 +76,7 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
         live?.controller.abort();
         subscription.current = null;
         thread.resetStream();
-        thread.setMessages(detail.messages);
+        thread.setMessages(detail.messages, detail.next_before_message_id ?? null);
       }
       onQueue?.(id, detail.queued_requests ?? []);
       return active;
@@ -88,17 +98,21 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
     let cursor = "";
     let delay = 1000;
     let reconnecting = false;
+    let consecutiveFailures = 0;
+    let cursorResetAttempted = false;
     try {
       while (current() && run.getState().runId === runId && run.isActive()) {
         // 有游标时保留已显示的文本、推理和工具参数。只有从头重放才清除该段。
         if (!cursor) thread.clearRunStreamMessages(runId);
         let end: AgentRunEndEvent | null = null;
+        let streamFailed = false;
         try {
           end = await run.consumeRunStream(signal, (event) => {
             if (!current()) return;
             thread.applyRunMessageEvent(event, runId);
             cursor = event.id;
             delay = 1000;
+            consecutiveFailures = 0;
             if (reconnecting || isAgentRunEndType(event.type)) setError("");
             reconnecting = false;
             if (event.type === "agent.session.turn.interaction.required") onTurnChange?.();
@@ -107,9 +121,18 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
           onTurnChange?.();
         } catch (cause) {
           if (!current()) return;
+          streamFailed = true;
           reconnecting = true;
           thread.flushRunStream(runId);
           setError(errorText(cause));
+          if (isNonRecoverableApiError(cause)) return;
+          if (isBadRequestApiError(cause)) {
+            if (cursorResetAttempted) return;
+            cursor = "";
+            cursorResetAttempted = true;
+          } else {
+            consecutiveFailures += 1;
+          }
         }
 
         try {
@@ -117,6 +140,8 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
         } catch (cause) {
           if (!current()) return;
           setError(errorText(cause));
+          if (isNonRecoverableApiError(cause) || isBadRequestApiError(cause)) return;
+          if (!streamFailed) consecutiveFailures += 1;
         }
         if (operation.current !== expected) return;
         if (run.isActive() && run.getState().runId !== runId) {
@@ -127,7 +152,9 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
         } else if (!end && !run.isActive()) {
           setError("");
         }
-        if (end || !run.isActive() || !(await waitWithAbort(delay, signal))) return;
+        if (end || !run.isActive()) return;
+        if (consecutiveFailures >= MAX_STREAM_RETRIES) return;
+        if (!(await waitWithAbort(delay, signal))) return;
         delay = Math.min(15000, delay * 2);
       }
     } finally {

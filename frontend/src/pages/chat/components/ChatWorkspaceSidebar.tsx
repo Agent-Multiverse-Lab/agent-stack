@@ -5,8 +5,6 @@ import {
   CheckCircle2,
   Circle,
   Download,
-  FileText,
-  Folder,
   Folders,
   Loader2,
   Maximize2,
@@ -14,9 +12,11 @@ import {
   PanelRight,
   RefreshCw,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
+
+import folderIcon from "@/assets/folder.svg";
+import { FileTypeIcon } from "@/components/common/FileTypeIcon";
 
 import { toast } from "sonner";
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment";
@@ -217,10 +217,26 @@ export function ChatWorkspaceSidebar({
   }, [currentPath, open, revision, search, tab, threadId, t]);
 
   useEffect(() => {
-    if (!open || !previewFile?.path || !threadId) return;
+    if (!open || !previewFile?.path || !threadId) {
+      if (!open) {
+        setPreviewFile((current) =>
+          current && (current.imageUrl !== undefined || !current.loading || current.error)
+            ? { ...current, imageUrl: undefined, loading: true, error: "" }
+            : current,
+        );
+      }
+      return;
+    }
     let mounted = true;
     let objectUrl = "";
     const targetPath = previewFile.path;
+    setPreviewFile((current) =>
+      current &&
+      current.path === targetPath &&
+      (current.imageUrl !== undefined || !current.loading || current.error)
+        ? { ...current, imageUrl: undefined, loading: true, error: "" }
+        : current,
+    );
     if (isImagePath(targetPath) && !/\.svg$/i.test(targetPath)) {
       void Promise.resolve(downloadSandboxFile(threadId, targetPath))
         .then((blob) => {
@@ -437,7 +453,7 @@ export function ChatWorkspaceSidebar({
             {runId && (
               <CardContent className="border-t border-border/60 pt-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="shrink-0 text-muted-foreground">Run ID</span>
+                  <span className="shrink-0 text-muted-foreground">{t("Run ID")}</span>
                   <span className="truncate font-mono text-[11px] text-muted-foreground">
                     {runId}
                   </span>
@@ -470,6 +486,7 @@ export function ChatWorkspaceSidebar({
               <CardContent className="flex flex-col gap-2">
                 <div
                   role="progressbar"
+                  aria-label={t("Task progress")}
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={todoProgressPercent}
@@ -537,8 +554,8 @@ export function ChatWorkspaceSidebar({
                         onClick={() => handleArtifactClick(artifact)}
                         className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2.5 p-0 text-left text-xs font-normal hover:bg-transparent"
                       >
-                        <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-secondary/60 text-primary">
-                          <Sparkles className="size-3.5" />
+                        <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-secondary/60" aria-hidden="true">
+                          <FileTypeIcon name={artifact.name} className="size-4" />
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium text-foreground">
@@ -796,11 +813,11 @@ export function ChatWorkspaceSidebar({
                             }}
                             className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2.5 p-0 text-left text-xs font-normal hover:bg-transparent"
                           >
-                            <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-secondary/50">
+                            <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-secondary/50" aria-hidden="true">
                               {entry.kind === "directory" ? (
-                                <Folder className="size-4 text-primary" />
+                                <img src={folderIcon} alt="" className="size-4 shrink-0" />
                               ) : (
-                                <FileText className="size-4 text-muted-foreground" />
+                                <FileTypeIcon name={entry.name} className="size-4" />
                               )}
                             </span>
                             <span className="min-w-0 flex-1">

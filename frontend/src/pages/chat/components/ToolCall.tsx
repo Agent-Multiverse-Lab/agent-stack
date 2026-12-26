@@ -127,7 +127,7 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
           aria-label={`${name} ${statusLabel}`}
           aria-expanded={open}
           onClick={() => setOpen((current) => !current)}
-          className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-none p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-0 focus-visible:outline-none"
+          className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-2 focus-visible:ring-ring/25"
         >
           <span
             className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground/60"
@@ -165,7 +165,7 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
       >
         <div className="overflow-hidden">
           {open && sections.length > 0 && (
-            <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 flex w-full min-w-0 flex-col gap-2">
+            <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 flex min-w-0 flex-col gap-2">
               {sections.map((item) => (
                 <div key={item.label} className="w-full min-w-0">
                   <div className="mb-0.5 flex items-center justify-between">

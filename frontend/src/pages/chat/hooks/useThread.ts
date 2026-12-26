@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   useStreamSmoother,
@@ -6,9 +6,10 @@ import {
 } from "@/pages/chat/hooks/useStreamSmoother";
 import type { AgentRunStreamEvent } from "@/api/agent-run";
 import { isAgentRunEndType } from "@/api/agent-session-events";
-import type {
-  ThreadMessageResponse,
-  ThreadMetadataResponse,
+import {
+  getThreadDetail,
+  type ThreadMessageResponse,
+  type ThreadMetadataResponse,
 } from "@/api/thread";
 import type { ChatMessage } from "@/pages/chat/types";
 
@@ -102,6 +103,8 @@ const hasAgentTodo = (event: AgentRunStreamEvent) => {
 interface ThreadState {
   thread: ThreadMetadataResponse | null;
   messages: ChatMessage[];
+  nextBeforeMessageId: number | string | null;
+  loadingEarlier: boolean;
 }
 
 type ThreadStateUpdater = (previous: ThreadState) => ThreadState;
@@ -109,6 +112,8 @@ type ThreadStateUpdater = (previous: ThreadState) => ThreadState;
 const initialThreadState = (): ThreadState => ({
   thread: null,
   messages: [],
+  nextBeforeMessageId: null,
+  loadingEarlier: false,
 });
 
 /** Owns the backend Thread and its persisted and streamed messages. */
@@ -117,6 +122,16 @@ export function useThread() {
   const current = useRef(state);
   const nextOptimisticId = useRef(-1);
   const interactionToolCalls = useRef(new Map<string, Set<string>>());
+  const earlierRequest = useRef<AbortController | null>(null);
+  const paginationGeneration = useRef(0);
+
+  useEffect(
+    () => () => {
+      earlierRequest.current?.abort();
+      earlierRequest.current = null;
+    },
+    [],
+  );
 
   // Async stream callbacks must always read the latest AgentSession snapshot.
   const getState = useCallback(() => current.current, []);
@@ -450,32 +465,142 @@ export function useThread() {
     }
   }
 
+  function abortEarlierLoad() {
+    paginationGeneration.current += 1;
+    earlierRequest.current?.abort();
+    earlierRequest.current = null;
+  }
+
   function resetMessageRuntime() {
     streamSmoother.reset();
     interactionToolCalls.current.clear();
   }
 
   function clearMessages() {
+    abortEarlierLoad();
     resetMessageRuntime();
-    updateMessages([]);
+    update((previous) => ({
+      ...previous,
+      messages: [],
+      nextBeforeMessageId: null,
+      loadingEarlier: false,
+    }));
   }
 
   function setThread(thread: ThreadMetadataResponse | null) {
-    update((previous) => ({ ...previous, thread }));
+    if (current.current.thread?.thread_id !== thread?.thread_id) {
+      abortEarlierLoad();
+    }
+    update((previous) => ({
+      ...previous,
+      thread,
+      ...(previous.thread?.thread_id !== thread?.thread_id
+        ? { loadingEarlier: false }
+        : {}),
+    }));
   }
 
   function clearThread() {
     setThread(null);
   }
 
-  function setMessages(messages: ThreadMessageResponse[]) {
+  function setMessages(
+    messages: ThreadMessageResponse[],
+    nextBeforeMessageId?: number | string | null,
+  ) {
     update((previous) => ({
       ...previous,
       messages: messages.flatMap(toChatMessages),
+      nextBeforeMessageId:
+        nextBeforeMessageId === undefined
+          ? previous.nextBeforeMessageId
+          : nextBeforeMessageId,
     }));
   }
 
+  function prependMessages(
+    olderMessages: ThreadMessageResponse[],
+    nextBeforeMessageId: number | string | null,
+  ) {
+    update((previous) => {
+      const existingIds = new Set<string | number>();
+      for (const item of previous.messages) {
+        const id = chatMessageId(item);
+        if (typeof id === "number" || typeof id === "string") {
+          existingIds.add(id);
+        }
+      }
+      const seenIncoming = new Set<string | number>();
+      const uniqueOlder: ThreadMessageResponse[] = [];
+      for (const message of olderMessages) {
+        if (
+          existingIds.has(message.message_id) ||
+          seenIncoming.has(message.message_id)
+        ) {
+          continue;
+        }
+        seenIncoming.add(message.message_id);
+        uniqueOlder.push(message);
+      }
+      return {
+        ...previous,
+        messages: [...uniqueOlder.flatMap(toChatMessages), ...previous.messages],
+        nextBeforeMessageId,
+        loadingEarlier: false,
+      };
+    });
+  }
+
+  async function loadEarlierMessages(options?: {
+    messageLimit?: number;
+    onBeforePrepend?: () => void;
+  }): Promise<boolean> {
+    const snapshot = current.current;
+    const threadId = snapshot.thread?.thread_id;
+    const beforeId = snapshot.nextBeforeMessageId;
+    if (!threadId || beforeId === null || snapshot.loadingEarlier) {
+      return false;
+    }
+
+    const generation = paginationGeneration.current;
+    const controller = new AbortController();
+    earlierRequest.current = controller;
+    update((previous) => ({ ...previous, loadingEarlier: true }));
+
+    try {
+      const detail = await getThreadDetail(threadId, controller.signal, {
+        before_message_id: beforeId,
+        ...(options?.messageLimit !== undefined
+          ? { message_limit: options.messageLimit }
+          : {}),
+      });
+      if (
+        controller.signal.aborted ||
+        paginationGeneration.current !== generation ||
+        current.current.thread?.thread_id !== threadId
+      ) {
+        return false;
+      }
+      options?.onBeforePrepend?.();
+      prependMessages(detail.messages, detail.next_before_message_id ?? null);
+      return true;
+    } catch (caught) {
+      if (
+        !controller.signal.aborted &&
+        paginationGeneration.current === generation
+      ) {
+        update((previous) => ({ ...previous, loadingEarlier: false }));
+      }
+      throw caught;
+    } finally {
+      if (earlierRequest.current === controller) {
+        earlierRequest.current = null;
+      }
+    }
+  }
+
   function resetThread() {
+    abortEarlierLoad();
     resetMessageRuntime();
     update(() => initialThreadState());
   }
@@ -486,6 +611,8 @@ export function useThread() {
     setThread,
     clearThread,
     setMessages,
+    prependMessages,
+    loadEarlierMessages,
     clearRunStreamMessages,
     applyRunMessageEvent,
     flushStream: streamSmoother.flushThread,

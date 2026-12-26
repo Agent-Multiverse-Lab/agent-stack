@@ -101,14 +101,33 @@ it("retries after a failed tree operation and routes stop and continue to the ro
   fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
   api.apiPost.mockRejectedValueOnce(new Error("Not accepted"));
   fireEvent.click(button("Stop all"));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop all" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
   snapshot = { root_thread_id: "root", sessions: [member("root"), member("writer", "cancelled")], stopped: true };
   fireEvent.click(button("Stop all"));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop all" }));
   fireEvent.click(await screen.findByRole("button", { name: "Continue all queues" }));
   await waitFor(() => expect(api.apiPost).toHaveBeenCalledTimes(3));
   expect(api.apiPost.mock.calls.slice(1).map(([path, body]) => [path, body.events[0].type])).toEqual([
     [command("root"), "agent.session.tree.stop"], [command("root"), "agent.session.tree.continue"],
   ]);
+});
+
+it("asks for confirmation before stopping all sessions and cancels cleanly", async () => {
+  render(<Workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  fireEvent.click(button("Stop all"));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("Stop all sessions?")).toBeTruthy();
+  expect(
+    within(dialog).getByText(
+      "This will stop all running sessions and pause queued requests across this collaboration tree.",
+    ),
+  ).toBeTruthy();
+  expect(api.apiPost).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.apiPost).not.toHaveBeenCalled();
 });
 
 it("keeps attachments local to the selected tab and can send after the tree stopped", async () => {
@@ -161,6 +180,7 @@ it("opens the root and siblings from another session and controls the same tree"
   expect(await screen.findByText("History research")).toBeTruthy();
   fireEvent.click(tab("Session tree"));
   fireEvent.click(button("Stop all"));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop all" }));
   await waitFor(() => expect(api.apiPost).toHaveBeenCalledWith(command("writer"), {
     events: [{ type: "agent.session.tree.stop" }],
   }, expect.anything()));
@@ -268,4 +288,103 @@ it("resumes from the last applied frame, follows a successor with a fresh cursor
   await emit(2, "writer", "1-0", { type: "agent.session.turn.completed", status: "completed", run_id: "next" });
   await waitFor(() => expect(screen.getByTestId("writer").textContent).toContain("Saved answer"));
   expect(streams).toHaveLength(3);
+});
+
+it("propagates rejected and error queued SSE messages and guards handover refresh failures", async () => {
+  const queued = {
+    request_id: "req-1",
+    dispatch_policy: "enqueue",
+    queue_seq: 1,
+    content: "Queued work",
+    created_at: "2026-10-20T00:00:00Z",
+  };
+  let reqStreamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  api.apiGet.mockImplementation(async (path: string) => {
+    if (path.endsWith("/cooperation")) return snapshot;
+    if (path.endsWith("/queue")) {
+      return {
+        requests: [],
+        queue: { status: "idle", paused_reason: null, blocking_run_id: null, can_continue: false },
+      };
+    }
+    const id = path.split("/").pop();
+    const session = snapshot.sessions.find((item) => item.thread_id === id);
+    if (!session) return [];
+    return {
+      thread: { thread_id: id, agent_id: session.agent_id, metadata: {} },
+      messages: [],
+      active_run: null,
+      pending_interaction: null,
+      queued_requests: id === "writer" ? [queued] : [],
+      queue_state: { status: "ready", paused_reason: null, blocking_run_id: null, can_continue: false },
+    };
+  });
+  api.apiFetch.mockImplementation(async (path: string) => {
+    if (path.includes("input_id=req-1")) {
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { reqStreamController = controller; },
+      }));
+    }
+    return new Response(new ReadableStream<Uint8Array>());
+  });
+
+  render(<Workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  fireEvent.click(button(/writer/));
+  await waitFor(() => expect(reqStreamController).toBeTruthy());
+
+  await act(async () => {
+    reqStreamController!.enqueue(new TextEncoder().encode(
+      `event: rejected\ndata: ${JSON.stringify({ request_id: "req-1", thread_id: "writer", status: "rejected", error: "Queue full" })}\n\n`,
+    ));
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe("Queue full");
+
+  cleanup();
+  reqStreamController = null;
+  render(<Workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  fireEvent.click(button(/writer/));
+  await waitFor(() => expect(reqStreamController).toBeTruthy());
+
+  await act(async () => {
+    reqStreamController!.enqueue(new TextEncoder().encode(
+      `event: error\ndata: ${JSON.stringify({ request_id: "req-1", message: "Stream backend error" })}\n\n`,
+    ));
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe("Stream backend error");
+
+  cleanup();
+  reqStreamController = null;
+  let writerGets = 0;
+  api.apiGet.mockImplementation(async (path: string) => {
+    if (path.endsWith("/cooperation")) return snapshot;
+    if (path.endsWith("/writer")) {
+      writerGets += 1;
+      if (writerGets > 1) throw new Error("Handover refresh failed");
+      return {
+        thread: { thread_id: "writer", agent_id: "leader", metadata: {} },
+        messages: [],
+        active_run: null,
+        pending_interaction: null,
+        queued_requests: [queued],
+        queue_state: { status: "ready", paused_reason: null, blocking_run_id: null, can_continue: false },
+      };
+    }
+    return {
+      requests: [],
+      queue: { status: "idle", paused_reason: null, blocking_run_id: null, can_continue: false },
+    };
+  });
+  render(<Workspace />);
+  fireEvent.click(await screen.findByRole("button", { name: /Collaboration/ }));
+  fireEvent.click(button(/writer/));
+  await waitFor(() => expect(reqStreamController).toBeTruthy());
+
+  await act(async () => {
+    reqStreamController!.enqueue(new TextEncoder().encode(
+      `event: run_created\ndata: ${JSON.stringify({ request_id: "req-1", thread_id: "writer", status: "dispatched", run_id: "run-next", stream_url: null })}\n\n`,
+    ));
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe("Handover refresh failed");
 });

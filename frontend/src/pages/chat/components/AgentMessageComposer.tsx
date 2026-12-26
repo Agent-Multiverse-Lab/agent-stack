@@ -186,7 +186,7 @@ export function AgentMessageComposer({
   submit,
   cancel,
 }: AgentMessageComposerProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const composer = useRef<HTMLFormElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -301,6 +301,13 @@ export function AgentMessageComposer({
       recognition.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (recognition.current) {
+      recognition.current.lang =
+        i18n.language || document.documentElement.lang || navigator.language;
+    }
+  }, [i18n.language]);
 
   useEffect(() => {
     if ((disabled || running) && listening) {
@@ -880,7 +887,19 @@ export function AgentMessageComposer({
                     <DropdownMenuItem disabled={!canSteer} onClick={() => setDispatchPolicy("steer")}>{t("Steer response")}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-                <Button type="button" size="icon" disabled={disabled || uploading > 0} aria-label={t("Send message")} onClick={submitMessage}><ArrowUpIcon /></Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={<Button variant="default" size="icon" />}
+                    type="button"
+                    disabled={disabled || uploading > 0}
+                    aria-label={t("Send message")}
+                    onClick={submitMessage}
+                    className="size-8 rounded-full shadow-sm disabled:shadow-none"
+                  >
+                    <ArrowUpIcon />
+                  </TooltipTrigger>
+                  <TooltipContent>{t("Send")}</TooltipContent>
+                </Tooltip>
               </>
             )}
             <Tooltip>
@@ -896,7 +915,7 @@ export function AgentMessageComposer({
                 aria-label={running ? t("Cancel response") : t("Send message")}
                 data-composer-control="submit"
                 onClick={running ? cancel : submitMessage}
-                className="size-8 rounded-full shadow-[0_2px_6px_rgb(0_0_0/0.08)] disabled:shadow-none"
+                className="size-8 rounded-full shadow-sm disabled:shadow-none"
               >
                 {running ? (
                   <SquareIcon className="size-3.5" fill="currentColor" />

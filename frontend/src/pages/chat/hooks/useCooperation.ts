@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { ApiError } from "@/api/client";
 import { getCooperationTree, type CooperationTree, type CooperationSession } from "@/api/cooperation";
+
+const NON_RECOVERABLE_STATUSES = new Set([401, 403, 404]);
+const MAX_CONSECUTIVE_FAILURES = 5;
 
 export function hasActiveTurn(session: CooperationSession) {
   return ["queued", "running", "waiting", "cancel_requested"].includes(session.status);
@@ -65,8 +69,14 @@ export function useCooperation(currentId: string, active: boolean, navigation?: 
         if (!active && !visible && !next.sessions.some((m) => hasActiveTurn(m) || m.has_pending_input)) return;
       } catch (cause) {
         if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : "Request failed";
+        if (cause instanceof ApiError && NON_RECOVERABLE_STATUSES.has(cause.status)) {
+          setError(message);
+          return;
+        }
         failures++;
-        if (failures >= 3) setError(cause instanceof Error ? cause.message : "Request failed");
+        if (failures >= 3) setError(message);
+        if (failures >= MAX_CONSECUTIVE_FAILURES) return;
       }
       timer = setTimeout(load, Math.min(30000, 4000 * 2 ** failures));
     }

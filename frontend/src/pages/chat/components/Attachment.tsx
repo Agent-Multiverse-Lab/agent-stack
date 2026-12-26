@@ -1,5 +1,7 @@
-import { useState } from "react"
-import { File as FileIcon, X } from "lucide-react"
+import { useEffect, useState } from "react"
+import { X } from "lucide-react"
+
+import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogTrigger } from "@/components/ui/dialog"
@@ -19,6 +21,10 @@ export function Attachment({
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [brokenThumbnail, setBrokenThumbnail] = useState(false)
+
+  useEffect(() => {
+    setBrokenThumbnail(false)
+  }, [attachment.access_url])
   const available = !("available" in attachment) || attachment.available
   const name = attachment.file_name
   const thumbnail = available && isImageArtifact(name) && !brokenThumbnail && attachment.access_url
@@ -35,7 +41,7 @@ export function Attachment({
           <span className="grid size-9 place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
             {thumbnail ? (
               <img src={thumbnail} alt="" onError={() => setBrokenThumbnail(true)} className="size-full object-cover" />
-            ) : <FileIcon size={15} />}
+            ) : <FileTypeIcon name={name} className="size-5" />}
           </span>
           <span className="min-w-0">
             <strong className="block truncate text-sm leading-snug font-semibold">{name}</strong>

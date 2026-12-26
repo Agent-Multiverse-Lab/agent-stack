@@ -71,7 +71,7 @@ export function Thinking({
             <Button
               type="button"
               variant="ghost"
-              className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-none p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-0 focus-visible:outline-none"
+              className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-2 focus-visible:ring-ring/25"
             />
           }
         >

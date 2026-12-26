@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "@/test/browserStubs";
+import i18n from "@/i18n";
 import { apiClient } from "@/api/client";
 import { HumanMessageSection } from "@/pages/chat/components/messages/HumanMessageSection";
 import { AgentMessageComposer } from "@/pages/chat/components/AgentMessageComposer";
@@ -26,6 +27,7 @@ const baseProps = {
 
 afterEach(() => {
   cleanup();
+  void i18n.changeLanguage("en");
   vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -148,7 +150,7 @@ describe("AgentMessageComposer", () => {
     expect(composer.getAttribute("data-expanded")).toBe("false");
   });
 
-  it("uses native browser dictation and appends recognized speech", () => {
+  it("uses native browser dictation and appends recognized speech", async () => {
     class FakeSpeechRecognition {
       continuous = false;
       interimResults = false;
@@ -196,6 +198,11 @@ describe("AgentMessageComposer", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Stop dictation" }));
     expect(speech?.stop).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+    expect(speech?.lang).toBe("zh-CN");
   });
 
   it("runs the spectrum sweep after selecting a different model", () => {
@@ -447,7 +454,9 @@ it("submits queue or steer while preserving the explicit stop action", () => {
   expect(submit).toHaveBeenLastCalledWith("enqueue");
   fireEvent.click(screen.getByRole("button", { name: "Dispatch policy" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Steer response" }));
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  const sendButton = screen.getByRole("button", { name: "Send message" });
+  expect(sendButton.className).toContain("rounded-full");
+  fireEvent.click(sendButton);
   expect(submit).toHaveBeenLastCalledWith("steer");
   fireEvent.click(screen.getByRole("button", { name: "Cancel response" }));
   expect(cancel).toHaveBeenCalledOnce();

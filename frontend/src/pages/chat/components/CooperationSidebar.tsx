@@ -7,6 +7,14 @@ import { cn } from "cn";
 
 import { controlCooperationTree, type CooperationSession } from "@/api/cooperation";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslation } from "@/i18n";
 import { hasActiveTurn, sessionStatus, type Cooperation } from "../hooks/useCooperation";
@@ -23,6 +31,7 @@ function SessionList({ tree }: { tree: Cooperation }) {
   const { t } = useTranslation();
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState("");
+  const [confirmStopAllOpen, setConfirmStopAllOpen] = useState(false);
   const working = tree.sessions.some(hasActiveTurn);
   const pending = tree.sessions.some((session) => session.has_pending_input);
   const paused = tree.sessions.some((session) => session.queue_paused && session.has_pending_input);
@@ -52,11 +61,37 @@ function SessionList({ tree }: { tree: Cooperation }) {
           </Button>
         )}
         {!tree.stopped && (working || pending) && (
-          <Button size="sm" variant="destructive" disabled={changing} onClick={() => void control(true)}>
+          <Button size="sm" variant="destructive" disabled={changing} onClick={() => setConfirmStopAllOpen(true)}>
             <Square />{t("Stop all")}
           </Button>
         )}
       </div>
+      <Dialog open={confirmStopAllOpen} onOpenChange={(open) => { if (!changing) setConfirmStopAllOpen(open); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("Stop all sessions?")}</DialogTitle>
+            <DialogDescription>
+              {t("This will stop all running sessions and pause queued requests across this collaboration tree.")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={changing} onClick={() => setConfirmStopAllOpen(false)}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={changing}
+              onClick={() => {
+                setConfirmStopAllOpen(false);
+                void control(true);
+              }}
+            >
+              {t("Stop all")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {error && <p role="alert" className="px-3 py-2 text-xs text-destructive">{error}</p>}
       <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-4">
         {tree.sessions.map((session) => {

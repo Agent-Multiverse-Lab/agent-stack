@@ -81,17 +81,22 @@ export interface QueuedRunRequestItem {
 export interface ThreadDetailResponse {
   thread: ThreadMetadataResponse;
   messages: ThreadMessageResponse[];
-  next_before_message_id: number | null;
+  next_before_message_id?: number | string | null;
   active_run: ThreadRunMetadataResponse | null;
   pending_interaction: InteractionRequiredResponse | null;
   queued_requests?: QueuedRunRequestItem[];
   queue_state?: QueueStateResponse;
 }
 
+export interface GetThreadDetailOptions {
+  before_message_id?: number | string;
+  message_limit?: number;
+}
+
 export interface ThreadListResponse {
   items: ThreadMetadataResponse[];
   next_cursor: string | null;
-  has_more: boolean;
+  has_more?: boolean;
 }
 
 interface CreateThreadRequest {
@@ -205,10 +210,28 @@ export const createThread = (agentId: string, modelSpec?: string, projectId?: st
 /**
  * 获取指定会话的详情、历史消息、活跃 Run 及待处理交互。
  * @param threadId 会话 ID。
+ * @param signal 可选的取消信号。
+ * @param options 可选的历史消息分页参数（before_message_id、message_limit）。
  * @returns 会话详情响应数据。
  */
-export const getThreadDetail = (threadId: string, signal?: AbortSignal) =>
-  apiClient.apiGet<ThreadDetailResponse>(
-    sessionPath(threadId),
-    { requiresAuth: true, signal },
-  );
+export const getThreadDetail = (
+  threadId: string,
+  signal?: AbortSignal,
+  options?: GetThreadDetailOptions,
+) => {
+  const params = new URLSearchParams();
+  if (options?.before_message_id !== undefined) {
+    params.set("before_message_id", String(options.before_message_id));
+  }
+  if (options?.message_limit !== undefined) {
+    params.set("message_limit", String(options.message_limit));
+  }
+  const queryString = params.toString();
+  const path = queryString
+    ? `${sessionPath(threadId)}?${queryString}`
+    : sessionPath(threadId);
+  return apiClient.apiGet<ThreadDetailResponse>(path, {
+    requiresAuth: true,
+    signal,
+  });
+};

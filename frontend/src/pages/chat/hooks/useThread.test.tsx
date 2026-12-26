@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { act, cleanup, renderHook } from "@testing-library/react"
 
+import * as threadApi from "@/api/thread"
 import { useThread } from "@/pages/chat/hooks/useThread"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
 import type { AgentRunStreamEvent } from "@/api/agent-run"
@@ -9,7 +10,7 @@ import type {
   ThreadMessageResponse,
 } from "@/api/thread"
 
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 it("restores tasks, reasoning, failed tools and artifacts with no in-memory stream", () => {
   const { result } = renderHook(() => useThread())
@@ -139,7 +140,12 @@ it("updates thread and messages independently through a retained getter", () => 
   act(() => result.current.clearMessages())
   expect(getState().messages).toEqual([])
   act(() => result.current.resetThread())
-  expect(getState()).toEqual({ thread: null, messages: [] })
+  expect(getState()).toEqual({
+    thread: null,
+    messages: [],
+    nextBeforeMessageId: null,
+    loadingEarlier: false,
+  })
 })
 
 it("smooths a burst before flushing the complete text", () => {
@@ -482,4 +488,143 @@ it("clears buffered text and interaction routing before reusing a call id", () =
   act(() => result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }), "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({ name: "calculator", status: "running" })
+})
+
+it("loads earlier messages with ID deduplication without disturbing active streamed messages", async () => {
+  const { result } = renderHook(() => useThread())
+  const threadMeta = {
+    thread_id: "thread-1",
+    title: "Session",
+    project_id: null,
+    pinned: false,
+    pinned_at: null,
+    agent_id: "LeaderAgent",
+    metadata: {},
+    created_at: "2026-10-20T00:00:00Z",
+    updated_at: "2026-10-20T00:00:00Z",
+  }
+
+  act(() => {
+    result.current.setThread(threadMeta)
+    result.current.setMessages(
+      [
+        { message_id: 20, role: "user", content: "Second question" },
+        { message_id: 21, role: "assistant", content: "Second answer" },
+      ] as ThreadMessageResponse[],
+      20,
+    )
+    result.current.applyRunMessageEvent(textEvent("live-1", "Streaming reply"), "run-1")
+    result.current.flushStream("thread-1")
+  })
+
+  expect(result.current.state.nextBeforeMessageId).toBe(20)
+
+  let resolvePage!: (detail: ThreadDetailResponse) => void
+  const detailSpy = vi.spyOn(threadApi, "getThreadDetail").mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolvePage = resolve
+    }),
+  )
+
+  const beforePrepend = vi.fn()
+  let loadPromise!: Promise<boolean>
+  act(() => {
+    loadPromise = result.current.loadEarlierMessages({
+      messageLimit: 50,
+      onBeforePrepend: beforePrepend,
+    })
+  })
+  expect(result.current.state.loadingEarlier).toBe(true)
+  expect(detailSpy).toHaveBeenCalledWith(
+    "thread-1",
+    expect.any(AbortSignal),
+    { before_message_id: 20, message_limit: 50 },
+  )
+
+  // Duplicate call while already loading is ignored.
+  await act(async () => {
+    expect(await result.current.loadEarlierMessages()).toBe(false)
+  })
+  expect(detailSpy).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    resolvePage({
+      thread: threadMeta,
+      messages: [
+        { message_id: 10, role: "user", content: "First question" },
+        { message_id: 11, role: "assistant", content: "First answer" },
+        { message_id: 20, role: "user", content: "Duplicate second question" },
+      ] as ThreadMessageResponse[],
+      next_before_message_id: null,
+      active_run: null,
+      pending_interaction: null,
+    })
+    expect(await loadPromise).toBe(true)
+  })
+
+  expect(beforePrepend).toHaveBeenCalledTimes(1)
+  expect(result.current.state.loadingEarlier).toBe(false)
+  expect(result.current.state.nextBeforeMessageId).toBeNull()
+  expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
+    { message_id: 10, content: "First question" },
+    { message_id: 11, content: "First answer" },
+    { message_id: 20, content: "Second question" },
+    { message_id: 21, content: "Second answer" },
+    { message_id: "live-1", content: "Streaming reply" },
+  ])
+})
+
+it("aborts an in-flight earlier-history request when the thread is reset", async () => {
+  const { result } = renderHook(() => useThread())
+  const threadMeta = {
+    thread_id: "thread-1",
+    title: "Session",
+    project_id: null,
+    pinned: false,
+    pinned_at: null,
+    agent_id: "LeaderAgent",
+    metadata: {},
+    created_at: "2026-10-20T00:00:00Z",
+    updated_at: "2026-10-20T00:00:00Z",
+  }
+
+  act(() => {
+    result.current.setThread(threadMeta)
+    result.current.setMessages(
+      [{ message_id: 20, role: "user", content: "Latest" }] as ThreadMessageResponse[],
+      20,
+    )
+  })
+
+  let capturedSignal: AbortSignal | undefined
+  let resolvePage!: (detail: ThreadDetailResponse) => void
+  vi.spyOn(threadApi, "getThreadDetail").mockImplementationOnce((_id, signal) => {
+    capturedSignal = signal
+    return new Promise((resolve) => {
+      resolvePage = resolve
+    })
+  })
+
+  let loadPromise!: Promise<boolean>
+  act(() => {
+    loadPromise = result.current.loadEarlierMessages()
+  })
+  expect(capturedSignal?.aborted).toBe(false)
+
+  act(() => {
+    result.current.resetThread()
+  })
+  expect(capturedSignal?.aborted).toBe(true)
+
+  await act(async () => {
+    resolvePage({
+      thread: threadMeta,
+      messages: [{ message_id: 10, role: "user", content: "Stale" }] as ThreadMessageResponse[],
+      next_before_message_id: null,
+      active_run: null,
+      pending_interaction: null,
+    })
+    expect(await loadPromise).toBe(false)
+  })
+  expect(result.current.state.messages).toEqual([])
 })

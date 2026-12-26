@@ -26,7 +26,7 @@ export function AgentReasoningSection({ content }: AgentReasoningSectionProps) {
             type="button"
             variant="ghost"
             size="sm"
-            className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-none p-0 text-left hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-0 focus-visible:outline-none"
+            className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-md p-0 text-left hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-2 focus-visible:ring-ring/25"
           />
         }
       >
@@ -54,7 +54,7 @@ export function AgentReasoningSection({ content }: AgentReasoningSectionProps) {
           aria-hidden="true"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 mt-1 w-full max-h-72 overflow-auto whitespace-pre-wrap break-words py-1 text-xs leading-5 text-muted-foreground/80">
+      <CollapsibleContent className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 mt-1 min-w-0 max-h-72 overflow-auto whitespace-pre-wrap break-words py-1 text-xs leading-5 text-muted-foreground/80">
         {content}
       </CollapsibleContent>
     </Collapsible>

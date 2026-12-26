@@ -113,3 +113,37 @@ it("renders agent tasks in a bordered container with status transitions", () => 
   expect(document.querySelector('[data-task-group-status="completed"]')).toBeTruthy();
   expect(document.querySelectorAll('[data-task-status="completed"]').length).toBe(2);
 });
+
+it("renders structured task details without raw JSON or ml-[6.5px] + w-full overflow", () => {
+  const { container } = render(
+    <ChatMessage
+      message={{
+        type: "ai",
+        payload: {
+          type: "tool",
+          event: {
+            name: "agent_state",
+            agent_state: {
+              agent_todo: [
+                {
+                  content: "Analyze query",
+                  status: "in_progress",
+                  activeForm: "Analyzing query inputs",
+                  notes: "Check edge cases",
+                },
+              ],
+            },
+          },
+        },
+      }}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /Analyze query/ }));
+  expect(screen.getByText("Analyzing query inputs")).toBeTruthy();
+  expect(screen.getByText("Check edge cases")).toBeTruthy();
+  expect(container.querySelector("pre")).toBeNull();
+  const detail = container.querySelector(".ml-\\[6\\.5px\\]");
+  expect(detail).toBeTruthy();
+  expect(detail?.className).not.toContain("w-full");
+});

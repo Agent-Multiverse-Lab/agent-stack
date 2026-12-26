@@ -41,7 +41,7 @@ export function HumanMessageSection({
 
   return (
     <article className="flex justify-end">
-      <div className="my-[0.8rem] max-w-[95%] rounded-lg bg-message px-4 py-2 text-sm leading-6 tracking-[0.25px] text-foreground">
+      <div className="max-w-[95%] rounded-lg bg-message px-4 py-2 text-sm leading-6 tracking-[0.25px] text-foreground">
         {content && (
           <p className="m-0 whitespace-pre-wrap leading-6">
             {segments.map((segment) =>

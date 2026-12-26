@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ArrowDown, PanelRight, Square } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, PanelRight, Square, X } from "lucide-react";
 import type { CooperationSession } from "@/api/cooperation";
 
 import {
@@ -51,6 +51,8 @@ const REQUEST_SSE_STABLE_MS = 30000;
 const REQUEST_SSE_MAX_ATTEMPT = Math.ceil(
   Math.log2(REQUEST_SSE_RETRY_MAX_MS / REQUEST_SSE_RETRY_BASE_MS),
 );
+const REQUEST_SSE_MAX_CONSECUTIVE_FAILURES = 5;
+const NON_RECOVERABLE_HTTP_STATUSES = new Set([401, 403, 404]);
 const REQUEST_SSE_TERMINAL_EVENTS = new Set([
   "run_created",
   "failed",
@@ -93,7 +95,9 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const [localModel, setLocalModel] = useState<string>();
   const follow = useRef(true);
   const attachments = useAttachments(errorText);
+  const { clearAttachmentError } = attachments;
   const scroller = useRef<HTMLDivElement>(null);
+  const pendingScrollRestore = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const requestStreams = useRef<Map<string, AbortController>>(new Map());
   const requestStreamThread = useRef<string | null>(null);
   const threadVersion = useRef(0);
@@ -103,7 +107,18 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [steeringRequestId, setSteeringRequestId] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const [error, setErrorState] = useState("");
+  const setError = useCallback(
+    (message: string) => {
+      if (message) clearAttachmentError();
+      setErrorState(message);
+    },
+    [clearAttachmentError],
+  );
+  const dismissError = () => {
+    clearAttachmentError();
+    setErrorState("");
+  };
   const { thread, run, operation, abortStream, loadThreadDetail, monitorRun } =
     useSessionStream({
       setError, onQueue: subscribeQueuedRequests, onTurnChange: embedded ? cooperation.refresh : undefined,
@@ -153,6 +168,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
     streamController: AbortController,
   ) {
     let attempt = 0;
+    let consecutiveFailures = 0;
     const isCurrent = () =>
       !streamController.signal.aborted &&
       requestStreams.current.get(requestId) === streamController &&
@@ -165,7 +181,12 @@ export function SessionWorkspace(props: WorkspaceProps) {
         items.filter((entry) => entry.request_id !== requestId),
       );
       if (runId && (run.getState().runId !== runId || !run.isActive())) {
-        void refreshAndMonitorThread(id);
+        const expectedThreadVersion = threadVersion.current;
+        void refreshAndMonitorThread(id).catch((caught) => {
+          if (threadVersion.current === expectedThreadVersion && !isAbortError(caught)) {
+            setError(errorText(caught));
+          }
+        });
       }
     };
 
@@ -175,17 +196,30 @@ export function SessionWorkspace(props: WorkspaceProps) {
       if (errorMessage !== undefined) {
         setError(errorMessage || t("Queued request failed"));
       }
-      void syncQueuedRequests(id, operation.current).then((snapshot) => {
-        if (snapshot?.queue.status === "running" && !run.isActive()) {
-          void refreshAndMonitorThread(id);
-        }
-      });
+      const expectedThreadVersion = threadVersion.current;
+      void syncQueuedRequests(id, operation.current)
+        .then((snapshot) => {
+          if (snapshot?.queue.status === "running" && !run.isActive()) {
+            return refreshAndMonitorThread(id);
+          }
+        })
+        .catch((caught) => {
+          if (
+            threadVersion.current === expectedThreadVersion &&
+            !isAbortError(caught) &&
+            errorMessage === undefined
+          ) {
+            setError(errorText(caught));
+          }
+        });
     };
 
     try {
       while (isCurrent()) {
         let terminalHandled = false;
         let firstEventAt: number | null = null;
+        let streamFailed = false;
+        let lastError: unknown = null;
         try {
           const lastEvent = await consumeAgentRunRequestStream(
             id,
@@ -198,14 +232,13 @@ export function SessionWorkspace(props: WorkspaceProps) {
               if (reqEvent.event === "run_created") {
                 terminalHandled = true;
                 handOverDispatchedRun(reqEvent.run_id ?? null);
-              } else if (reqEvent.event === "failed") {
+              } else if (reqEvent.event === "failed" || reqEvent.event === "rejected") {
                 terminalHandled = true;
                 handleTerminalStatus(reqEvent.error ?? null);
-              } else if (
-                reqEvent.event === "cancelled" ||
-                reqEvent.event === "rejected" ||
-                reqEvent.event === "error"
-              ) {
+              } else if (reqEvent.event === "error") {
+                terminalHandled = true;
+                handleTerminalStatus(reqEvent.message ?? null);
+              } else if (reqEvent.event === "cancelled") {
                 terminalHandled = true;
                 handleTerminalStatus();
               }
@@ -220,6 +253,19 @@ export function SessionWorkspace(props: WorkspaceProps) {
           }
         } catch (caught) {
           if (isAbortError(caught) || !isCurrent()) return;
+          if (
+            caught instanceof ApiError &&
+            NON_RECOVERABLE_HTTP_STATUSES.has(caught.status)
+          ) {
+            if (caught.status === 404) {
+              handleTerminalStatus();
+            } else {
+              setError(errorText(caught));
+            }
+            return;
+          }
+          streamFailed = true;
+          lastError = caught;
           console.warn("Request SSE error:", caught);
         }
 
@@ -229,6 +275,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
           Date.now() - firstEventAt >= REQUEST_SSE_STABLE_MS
         ) {
           attempt = 0;
+          consecutiveFailures = 0;
         }
         const delayMs = Math.min(
           REQUEST_SSE_RETRY_BASE_MS * 2 ** attempt,
@@ -250,16 +297,41 @@ export function SessionWorkspace(props: WorkspaceProps) {
             return;
           }
           if (latest.status !== "queued") {
-            handleTerminalStatus(latest.status === "failed" ? latest.error : undefined);
+            handleTerminalStatus(
+              latest.status === "failed" || latest.status === "rejected"
+                ? latest.error
+                : undefined,
+            );
             return;
+          }
+          if (streamFailed) {
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= REQUEST_SSE_MAX_CONSECUTIVE_FAILURES) {
+              setError(errorText(lastError));
+              return;
+            }
+          } else {
+            consecutiveFailures = 0;
           }
         } catch (statusError) {
           if (isAbortError(statusError) || !isCurrent()) return;
-          if (statusError instanceof ApiError && statusError.status === 404) {
-            handleTerminalStatus();
+          if (
+            statusError instanceof ApiError &&
+            NON_RECOVERABLE_HTTP_STATUSES.has(statusError.status)
+          ) {
+            if (statusError.status === 404) {
+              handleTerminalStatus();
+            } else {
+              setError(errorText(statusError));
+            }
             return;
           }
+          consecutiveFailures += 1;
           console.warn("Request status check error:", statusError);
+          if (consecutiveFailures >= REQUEST_SSE_MAX_CONSECUTIVE_FAILURES) {
+            setError(errorText(statusError));
+            return;
+          }
         }
       }
     } finally {
@@ -307,6 +379,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const invalidate = () => {
     operation.current++;
     threadVersion.current++;
+    pendingScrollRestore.current = null;
     attachments.invalidate();
     thread.resetStream();
     abortStream();
@@ -317,6 +390,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   async function loadThread(id: string) {
     const expected = ++operation.current;
     threadVersion.current++;
+    pendingScrollRestore.current = null;
     attachments.reset();
     follow.current = true;
     abortStream();
@@ -405,6 +479,13 @@ export function SessionWorkspace(props: WorkspaceProps) {
   }, [threadId, embedded, connected, session?.run_id, session?.turn_id, session?.status,
     session?.waiting_for, session?.has_pending_input, session?.queue_paused, session?.pending_interaction?.waitpoint_id]);
   useEffect(() => () => onUnmount(), []);
+  useLayoutEffect(() => {
+    const anchor = pendingScrollRestore.current;
+    const element = scroller.current;
+    if (!anchor || !element) return;
+    pendingScrollRestore.current = null;
+    element.scrollTop = anchor.scrollTop + (element.scrollHeight - anchor.scrollHeight);
+  }, [thread.state.messages]);
   useEffect(() => {
     const element = scroller.current;
     if (element && focused && follow.current) {
@@ -412,6 +493,27 @@ export function SessionWorkspace(props: WorkspaceProps) {
       setShowScroll(false);
     }
   }, [focused, thread.state.messages, run.state.pendingInteraction]);
+
+  /** 加载更早一页历史消息，并在前置插入后保持当前阅读滚动位置。 */
+  async function handleLoadEarlier() {
+    follow.current = false;
+    try {
+      await thread.loadEarlierMessages({
+        onBeforePrepend: () => {
+          const element = scroller.current;
+          if (!element) return;
+          pendingScrollRestore.current = {
+            scrollHeight: element.scrollHeight,
+            scrollTop: element.scrollTop,
+          };
+        },
+      });
+    } catch (caught) {
+      if (!isAbortError(caught)) {
+        setError(errorText(caught));
+      }
+    }
+  }
 
   /** 将当前会话标题复制到编辑草稿，并打开标题编辑框。 */
   function startTitleEdit() {
@@ -613,6 +715,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         if (operation.current !== expected) return;
         currentThread = created;
         thread.setThread(currentThread);
+        window.dispatchEvent(new Event("thread-title-updated"));
         if (threadId !== created.thread_id) props.onCreated(created.thread_id);
       }
       if (operation.current !== expected) return;
@@ -923,6 +1026,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
                     if (event.key === "Escape") setEditingTitle(false);
                   }}
                   autoFocus
+                  maxLength={255}
                   aria-label={t("Session title")}
                   className="h-7 w-[min(42vw,360px)] text-sm"
                 />
@@ -931,7 +1035,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   <Button
                     type="button"
                     variant="ghost"
-                    className="h-auto max-w-full truncate rounded-sm p-0 text-left text-sm font-medium hover:bg-transparent hover:text-foreground/80"
+                    disabled={!threadState.thread}
+                    className="h-auto max-w-full truncate rounded-sm p-0 text-left text-sm font-medium hover:bg-transparent hover:text-foreground/80 disabled:cursor-default disabled:opacity-100"
                     title={
                       threadState.thread
                         ? t("Rename session")
@@ -975,114 +1080,149 @@ export function SessionWorkspace(props: WorkspaceProps) {
             {loading ? (
               <Thinking label="Loading session" />
             ) : (
-              <AgentSessionMessages
-                messages={threadState.messages}
-                threadId={threadState.thread?.thread_id}
-                currentRunId={runState.runId}
-                status={runState.runStatus}
-                active={active}
-                waiting={Boolean(pending)}
-                startedAt={runState.startedAt}
-              />
+              <>
+                {threadState.nextBeforeMessageId !== null && (
+                  <div className="flex justify-center">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={threadState.loadingEarlier}
+                      onClick={() => void handleLoadEarlier()}
+                    >
+                      {threadState.loadingEarlier ? t("Loading more...") : t("Load more")}
+                    </Button>
+                  </div>
+                )}
+                <AgentSessionMessages
+                  messages={threadState.messages}
+                  threadId={threadState.thread?.thread_id}
+                  currentRunId={runState.runId}
+                  status={runState.runStatus}
+                  active={active}
+                  waiting={Boolean(pending)}
+                  startedAt={runState.startedAt}
+                />
+              </>
             )}
           </div>
         </div>
 
         <footer
           className={`inset-x-0 ${docked
-              ? "shrink-0 bg-card px-3.5 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]"
+              ? "relative flex shrink-0 flex-col bg-card"
               : "absolute top-[45%] mx-auto w-[90%] max-w-[800px] -translate-y-1/2 px-0"
-            } ${pending || (!embedded && cooperation.questions.length) ? "max-h-full overflow-y-auto overscroll-contain" : ""}`}
+            } ${pending || (!embedded && cooperation.questions.length) ? "max-h-full" : ""}`}
         >
-          <div className="relative mx-auto grid w-full min-w-0 max-w-[800px] grid-cols-1 gap-2">
-            {!docked && !loading && (
-              <div className="mb-4 text-center select-none">
-                <h1 className="text-2xl font-semibold">
-                  {t("Welcome to AM")}
-                </h1>
-              </div>
-            )}
-            {displayedError && (
-              <p
-                role="alert"
-                className="m-0 rounded-md bg-destructive-muted px-3 py-2 text-sm text-destructive"
-              >
-                {displayedError}
-                {threadId && !loadedId && !loading && (
-                  <Button variant="link" size="sm" onClick={() => void loadThread(threadId)}>{t("Retry")}</Button>
-                )}
-              </p>
-            )}
-            {docked && showScroll && (
-              <Button
-                variant="ghost"
-                type="button"
-                aria-label={t("Scroll to latest message")}
-                title={t("Scroll to latest message")}
-                className="z-10 grid size-9 place-items-center justify-self-center rounded-full border border-border bg-card text-muted-foreground"
-                onClick={() => {
-                  follow.current = true;
-                  scroller.current?.scrollTo({
-                    top: scroller.current.scrollHeight,
-                    behavior: "smooth",
-                  });
-                  setShowScroll(false);
+          {docked && showScroll && (
+            <Button
+              variant="ghost"
+              size="icon"
+              type="button"
+              aria-label={t("Scroll to latest message")}
+              title={t("Scroll to latest message")}
+              className="absolute -top-12 left-1/2 z-10 size-9 -translate-x-1/2 rounded-full border border-border bg-card text-muted-foreground shadow-sm hover:bg-muted"
+              onClick={() => {
+                follow.current = true;
+                scroller.current?.scrollTo({
+                  top: scroller.current.scrollHeight,
+                  behavior: "smooth",
+                });
+                setShowScroll(false);
+              }}
+            >
+              <ArrowDown size={17} />
+            </Button>
+          )}
+          <div
+            className={`${docked ? "px-3.5 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]" : ""} ${pending || (!embedded && cooperation.questions.length) ? "min-h-0 overflow-y-auto overscroll-contain" : ""}`}
+          >
+            <div className="relative mx-auto grid w-full min-w-0 max-w-[800px] grid-cols-1 gap-2">
+              {!docked && !loading && (
+                <div className="mb-4 text-center select-none">
+                  <h1 className="text-2xl font-semibold">
+                    {t("Welcome to AM")}
+                  </h1>
+                </div>
+              )}
+              {displayedError && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-2 rounded-md bg-destructive-muted px-3 py-2 text-sm text-destructive"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span>{displayedError}</span>
+                    {threadId && !loadedId && !loading && (
+                      <Button variant="link" size="sm" onClick={() => void loadThread(threadId)}>{t("Retry")}</Button>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("Close")}
+                    className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={dismissError}
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
+              {!embedded && cooperation.currentId && (
+                <CooperationQuestions key={cooperation.currentId} tree={cooperation} showQuestion={!pending}
+                  onOpen={(id) => {
+                    setSidebarOpen(false);
+                    cooperation.open(id);
+                  }} />
+              )}
+              {!loading && pending && connected && (
+                <AskUser
+                  key={pending.created_by_run_id}
+                  interaction={pending}
+                  disabled={runState.resuming}
+                  submit={(answers) => void submitResume(answers)}
+                />
+              )}
+              {runState.queuedRequests.length > 0 && (
+                <QueuedRequestList
+                  requests={runState.queuedRequests}
+                  queueState={runState.queueState}
+                  isActive={active}
+                  canSteerActiveRun={canSteerActiveRun}
+                  hasPendingInteraction={Boolean(pending)}
+                  isSubmitting={submitting}
+                  steeringRequestId={steeringRequestId}
+                  isContinuing={runState.continuingQueue}
+                  onSteer={(requestId) => void steerQueuedRequest(requestId)}
+                  onContinue={() => void handleContinueQueue()}
+                  onRemove={(requestId) => void removeQueuedRequest(requestId)}
+                />
+              )}
+              <AgentMessageComposer
+                messageLabel={session ? t("Message {{name}}", { name: session.name }) : undefined}
+                draft={draft}
+                setDraft={setDraft}
+                attachments={attachmentState.attachments}
+                uploading={attachmentState.uploadingCount}
+                running={active}
+                canSteer={canSteerActiveRun && !hasPendingSteer && !steeringRequestId && !pending}
+                disabled={inputDisabled}
+                modelId={selectedModelId}
+                models={models}
+                modelsLoading={modelsLoading}
+                placement={docked ? "top" : "bottom"}
+                threadId={threadState.thread?.thread_id}
+                agentId={threadState.thread?.agent_id ?? entryAgentId}
+                selectModel={selectModel}
+                upload={(files) => {
+                  setErrorState("");
+                  void attachments.uploadFiles(files);
                 }}
-              >
-                <ArrowDown size={17} />
-              </Button>
-            )}
-            {!embedded && cooperation.currentId && (
-              <CooperationQuestions key={cooperation.currentId} tree={cooperation} showQuestion={!pending}
-                onOpen={(id) => {
-                  setSidebarOpen(false);
-                  cooperation.open(id);
-                }} />
-            )}
-            {!loading && pending && connected && (
-              <AskUser
-                key={pending.created_by_run_id}
-                interaction={pending}
-                disabled={runState.resuming}
-                submit={(answers) => void submitResume(answers)}
+                removeAttachment={attachments.removeAttachment}
+                submit={(policy) => void submit(policy)}
+                cancel={() => void cancel()}
               />
-            )}
-            {runState.queuedRequests.length > 0 && (
-              <QueuedRequestList
-                requests={runState.queuedRequests}
-                queueState={runState.queueState}
-                isActive={active}
-                canSteerActiveRun={canSteerActiveRun}
-                hasPendingInteraction={Boolean(pending)}
-                isSubmitting={submitting}
-                steeringRequestId={steeringRequestId}
-                isContinuing={runState.continuingQueue}
-                onSteer={(requestId) => void steerQueuedRequest(requestId)}
-                onContinue={() => void handleContinueQueue()}
-                onRemove={(requestId) => void removeQueuedRequest(requestId)}
-              />
-            )}
-            <AgentMessageComposer
-              messageLabel={session ? t("Message {{name}}", { name: session.name }) : undefined}
-              draft={draft}
-              setDraft={setDraft}
-              attachments={attachmentState.attachments}
-              uploading={attachmentState.uploadingCount}
-              running={active}
-              canSteer={canSteerActiveRun && !hasPendingSteer && !steeringRequestId && !pending}
-              disabled={inputDisabled}
-              modelId={selectedModelId}
-              models={models}
-              modelsLoading={modelsLoading}
-              placement={docked ? "top" : "bottom"}
-              threadId={threadState.thread?.thread_id}
-              agentId={threadState.thread?.agent_id ?? entryAgentId}
-              selectModel={selectModel}
-              upload={(files) => void attachments.uploadFiles(files)}
-              removeAttachment={attachments.removeAttachment}
-              submit={(policy) => void submit(policy)}
-              cancel={() => void cancel()}
-            />
+            </div>
           </div>
         </footer>
       </div>

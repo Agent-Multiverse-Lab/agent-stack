@@ -51,3 +51,89 @@ it("cancels the in-flight lookup on Escape and restores the current directory", 
   expect(signal?.aborted).toBe(true)
   expect(await screen.findByText("This folder is empty")).toBeTruthy()
 })
+
+it("clears a revoked image Blob URL when closing the sidebar so reopening never flashes it", async () => {
+  vi.spyOn(apiClient, "apiGet").mockResolvedValue({
+    entries: [{ name: "chart.png", path: "/workspace/chart.png", kind: "file", size: 12 }],
+  })
+  let resolveSecondDownload!: (response: Response) => void
+  vi.spyOn(apiClient, "apiFetch")
+    .mockResolvedValueOnce(new Response(new Blob(["img-1"], { type: "image/png" })))
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      resolveSecondDownload = resolve
+    }))
+
+  let objectUrlSeq = 0
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:img-${++objectUrlSeq}`)
+  const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+
+  const props = {
+    tab: "files" as const,
+    threadId: "chat",
+    onTabChange: vi.fn(),
+    onClose: vi.fn(),
+    runId: null,
+    runStatus: null,
+    statusLabel: "",
+    statusDotClass: "",
+    active: false,
+    messages: [],
+  }
+
+  const { rerender } = render(<ChatWorkspaceSidebar open {...props} />)
+  fireEvent.click(await screen.findByText("chart.png"))
+
+  const firstImage = await screen.findByRole("img", { name: "chart.png" })
+  expect(firstImage.getAttribute("src")).toBe("blob:img-1")
+
+  rerender(<ChatWorkspaceSidebar open={false} {...props} />)
+  expect(revokeUrl).toHaveBeenCalledWith("blob:img-1")
+
+  rerender(<ChatWorkspaceSidebar open {...props} />)
+  expect(screen.queryByRole("img", { name: "chart.png" })).toBeNull()
+  expect(screen.getByText("Loading file content…")).toBeTruthy()
+
+  resolveSecondDownload(new Response(new Blob(["img-2"], { type: "image/png" })))
+  const secondImage = await screen.findByRole("img", { name: "chart.png" })
+  expect(secondImage.getAttribute("src")).toBe("blob:img-2")
+  expect(createUrl).toHaveBeenCalledTimes(2)
+})
+
+it("labels the task progressbar and displays Run ID in agent state", () => {
+  render(
+    <ChatWorkspaceSidebar
+      open
+      tab="state"
+      threadId="chat"
+      onTabChange={vi.fn()}
+      onClose={vi.fn()}
+      runId="run-42"
+      runStatus="running"
+      statusLabel="In progress"
+      statusDotClass="bg-primary"
+      active
+      messages={[
+        {
+          type: "ai",
+          payload: {
+            type: "tool",
+            event: {
+              name: "agent_state",
+              agent_state: {
+                agent_todo: [
+                  { content: "Collect files", status: "completed" },
+                  { content: "Summarize", status: "in_progress" },
+                ],
+              },
+            },
+          },
+        },
+      ]}
+    />,
+  )
+
+  expect(screen.getByText("Run ID")).toBeTruthy()
+  expect(screen.getByText("run-42")).toBeTruthy()
+  const progressbar = screen.getByRole("progressbar", { name: "Task progress" })
+  expect(progressbar.getAttribute("aria-valuenow")).toBe("50")
+})

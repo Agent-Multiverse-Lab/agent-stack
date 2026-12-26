@@ -55,7 +55,7 @@ export function AskUser({ interaction, disabled = false, submit }: AskUserProps)
   return (
     <article
       aria-label={t("Agent questions")}
-      className="w-full overflow-hidden rounded-[1.4rem] border border-border bg-card shadow-[0_2px_8px_rgb(0_0_0/0.05)]"
+      className="w-full overflow-hidden rounded-[1.4rem] border border-border bg-card shadow-sm"
     >
       <Questionnaire
         className="relative gap-3 px-4 pt-4 pb-3"
