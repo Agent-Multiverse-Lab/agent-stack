@@ -73,6 +73,7 @@ class Config(BaseSettings):
     model_location: str = Field(default="./model", description="本地模型存放目录")
 
     # ---------- 模型 ----------
+    default_chat_model: str = Field(default="", description="新对话的默认聊天模型，格式为 provider_id:model_id")
     model_credential_key: SecretStr = Field(default=SecretStr(""), repr=False, description="模型凭据加密密钥，独立于 JWT")
     image_model: str = Field(default="dashscope:qwen-image-2.0-pro-2026-04-22", description="图片生成模型名称")
 

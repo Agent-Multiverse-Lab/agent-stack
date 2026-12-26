@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.configs import config
 from backend.database.models import ModelProvider
 from backend.storage import get_async_redis_client
 from backend.utils import logger
@@ -137,6 +138,15 @@ def _filter_catalog(
                 "display_name": entry["display_name"],
                 "models": models,
             }
+    # 新对话选择聊天目录的第一项。仅调整返回副本，保留用户的其他选项和原缓存。
+    if category == "chat" and config.default_chat_model:
+        provider, _, model_id = config.default_chat_model.partition(":")
+        if provider in filtered:
+            candidates = filtered[provider]["models"]
+            for index, item in enumerate(candidates):
+                if item["model_id"] == model_id:
+                    candidates.insert(0, candidates.pop(index))
+                    return {provider: filtered.pop(provider), **filtered}
     return filtered
 
 
