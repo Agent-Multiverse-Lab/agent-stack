@@ -24,10 +24,20 @@ const capabilityDetails: Record<ChatCapability, { icon: LucideIcon; label: strin
   video: { icon: Video, label: "Video" },
 };
 
+function isKnownCapability(capability: unknown): capability is ChatCapability {
+  return (
+    typeof capability === "string" &&
+    Object.prototype.hasOwnProperty.call(capabilityDetails, capability)
+  );
+}
+
 export function ModelCapabilities({ capabilities }: { capabilities: ChatCapability[] }) {
   const { t } = useTranslation();
+  const knownCapabilities = Array.from(
+    new Set((capabilities ?? []).filter(isKnownCapability)),
+  );
 
-  if (!capabilities.length) {
+  if (!knownCapabilities.length) {
     return (
       <span className="inline-flex items-center gap-1 text-[11px] font-normal text-muted-foreground">
         <CircleHelp aria-hidden="true" className="size-3 shrink-0" />
@@ -38,7 +48,7 @@ export function ModelCapabilities({ capabilities }: { capabilities: ChatCapabili
 
   return (
     <ul aria-label={t("Model capabilities")} className="flex flex-wrap items-center gap-1">
-      {capabilities.map((capability) => {
+      {knownCapabilities.map((capability) => {
         const { icon: Icon, label } = capabilityDetails[capability];
         return (
           <li key={capability} className="flex">

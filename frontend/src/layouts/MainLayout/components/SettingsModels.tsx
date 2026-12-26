@@ -50,6 +50,7 @@ import {
 } from "@/api/model";
 import type { ModelSettingsRequest } from "@/api/model";
 import { useAuth } from "@/context/AuthContext";
+import { useOptionalModel } from "@/context/ModelContext";
 import { useTranslation } from "@/i18n";
 import type {
   ModelProvider,
@@ -106,6 +107,7 @@ const providerDraft = (value: ModelProvider): Draft => ({
 export default function SettingsModels() {
   const { t, i18n } = useTranslation();
   const { accessToken } = useAuth();
+  const modelContext = useOptionalModel();
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [selected, setSelected] = useState<ModelProviderId>("");
   const [drafts, setDrafts] = useState<Partial<Record<string, Draft>>>(
@@ -233,6 +235,7 @@ export default function SettingsModels() {
         } catch {
           if (current !== version.current) return;
           edit({ key: "", keyEdited: false });
+          void modelContext?.refreshModels();
           toast.warning(t("Saved, but reloading the provider failed"));
           return;
         }
@@ -246,6 +249,7 @@ export default function SettingsModels() {
             item.provider_id === selected ? saved : item,
           ),
         );
+        void modelContext?.refreshModels();
         if (result.cache_refreshed) toast.success(t("Saved"));
         else toast.warning(t("Saved, but refreshing the model cache failed"));
       } else if (action === "discover") {

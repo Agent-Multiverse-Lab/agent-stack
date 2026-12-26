@@ -71,7 +71,7 @@ export const listModelProviders = () =>
 export const getModelProvider = (id: ModelProviderId) =>
   unwrapModelResponse(
     apiClient.apiGet<ModelApiResponse<ModelProvider>>(
-      `/api/models/providers/${id}`,
+      `/api/models/providers/${encodeURIComponent(id)}`,
       modelRequestOptions()
     )
   )
@@ -100,7 +100,7 @@ export const saveModelProvider = (id: ModelProviderId, body: ModelSettingsReques
     apiClient.apiPost<
       ModelApiResponse<{ provider_id: string; cache_refreshed: boolean }>,
       ModelSettingsRequest
-    >(`/api/models/providers/${id}`, body, modelRequestOptions())
+    >(`/api/models/providers/${encodeURIComponent(id)}`, body, modelRequestOptions())
   )
 
 /**
@@ -112,7 +112,7 @@ export const deleteModelProvider = (id: ModelProviderId) =>
   unwrapModelResponse(
     apiClient.apiDelete<
       ModelApiResponse<{ provider_id: string; cache_refreshed: boolean }>
-    >(`/api/models/providers/${id}`, modelRequestOptions())
+    >(`/api/models/providers/${encodeURIComponent(id)}`, modelRequestOptions())
   )
 
 /**
@@ -124,7 +124,7 @@ export const deleteModelProvider = (id: ModelProviderId) =>
 export const discoverProviderModels = (id: ModelProviderId, body: ModelSettingsRequest) =>
   unwrapModelResponse(
     apiClient.apiPost<ModelApiResponse<SettingsModel[]>, ModelSettingsRequest>(
-      `/api/models/providers/${id}/discover`,
+      `/api/models/providers/${encodeURIComponent(id)}/discover`,
       body,
       modelRequestOptions()
     )
@@ -139,7 +139,7 @@ export const discoverProviderModels = (id: ModelProviderId, body: ModelSettingsR
 export const testProviderConnection = (id: ModelProviderId, body: ModelSettingsRequest) =>
   unwrapModelResponse(
     apiClient.apiPost<ModelApiResponse<ConnectionTestResult>, ModelSettingsRequest>(
-      `/api/models/providers/${id}/test`,
+      `/api/models/providers/${encodeURIComponent(id)}/test`,
       body,
       modelRequestOptions()
     )

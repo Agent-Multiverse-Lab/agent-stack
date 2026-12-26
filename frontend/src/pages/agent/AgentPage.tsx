@@ -18,6 +18,8 @@ export default function AgentPage() {
   const { t } = useTranslation()
   const [activeTab, setActiveTab] = useState<AgentPageTab>("agents")
   const [createProviderOpen, setCreateProviderOpen] = useState(false)
+  const [modelsRefreshVersion, setModelsRefreshVersion] = useState(0)
+  const [modelsLoading, setModelsLoading] = useState(false)
   const [allAgents, setAllAgents] = useState<Agent[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -44,6 +46,7 @@ export default function AgentPage() {
 
   const hasAgents = allAgents.length > 0
   const refresh = () => setRefreshVersion((version) => version + 1)
+  const refreshModels = () => setModelsRefreshVersion((version) => version + 1)
 
   const handleAgentUpdated = (updated: Agent) => {
     setAllAgents((current) =>
@@ -52,7 +55,7 @@ export default function AgentPage() {
   }
 
   return (
-    <main className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground" aria-label={t("Agent")}>
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border bg-card px-[14px] sm:px-(--page-padding)">
         <div className="flex min-w-0 items-center gap-3">
           <h1 className="truncate text-sm font-medium">{t("Agent")}</h1>
@@ -96,10 +99,23 @@ export default function AgentPage() {
             <RefreshCw className={loading ? "size-4 animate-spin motion-reduce:animate-none" : "size-4"} aria-hidden />
           </Button>
         ) : (
-          <Button type="button" size="sm" onClick={() => setCreateProviderOpen(true)}>
-            <Plus className="size-3.5" aria-hidden />
-            {t("Add provider")}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="rounded-md"
+              onClick={refreshModels}
+              disabled={modelsLoading}
+              aria-label={t("Refresh model providers")}
+            >
+              <RefreshCw className={modelsLoading ? "size-4 animate-spin motion-reduce:animate-none" : "size-4"} aria-hidden />
+            </Button>
+            <Button type="button" size="sm" onClick={() => setCreateProviderOpen(true)}>
+              <Plus className="size-3.5" aria-hidden />
+              {t("Add provider")}
+            </Button>
+          </div>
         )}
       </header>
 
@@ -109,6 +125,8 @@ export default function AgentPage() {
             <ModelProviderCards
               createOpen={createProviderOpen}
               onCreateOpenChange={setCreateProviderOpen}
+              reloadTrigger={modelsRefreshVersion}
+              onLoadingChange={setModelsLoading}
             />
           ) : loading ? (
             <div className="flex min-h-60 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
@@ -145,6 +163,6 @@ export default function AgentPage() {
           )}
         </div>
       </div>
-    </main>
+    </div>
   )
 }

@@ -22,6 +22,50 @@ from .utils import resolve_provider_api_key
 MODEL_CATALOG_CACHE_KEY = "model:catalog:v1"
 MODEL_LIST_CACHE_TTL_SECONDS = 3600
 
+SUPPORTED_CHAT_CAPABILITIES: tuple[str, ...] = (
+    "chat",
+    "vision",
+    "reasoning",
+    "tools",
+    "code",
+    "audio",
+    "video",
+)
+_SUPPORTED_CHAT_CAPABILITY_SET: frozenset[str] = frozenset(SUPPORTED_CHAT_CAPABILITIES)
+_CAPABILITY_ALIASES: dict[str, str] = {
+    "tool": "tools",
+    "tool_use": "tools",
+    "tool-use": "tools",
+    "tool_calling": "tools",
+    "tool-calling": "tools",
+    "function_calling": "tools",
+    "function-calling": "tools",
+    "functions": "tools",
+    "thinking": "reasoning",
+    "extended_thinking": "reasoning",
+    "extended-thinking": "reasoning",
+}
+
+
+def _normalize_capabilities(raw: Any) -> list[str]:
+    """将上游或配置中的能力声明归一化并过滤到受支持的聊天能力集合。"""
+    if isinstance(raw, dict):
+        items = [key for key, enabled in raw.items() if enabled is True]
+    elif isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    else:
+        return []
+
+    matched: set[str] = set()
+    for value in items:
+        if not isinstance(value, str):
+            continue
+        key = value.strip().lower()
+        canonical = _CAPABILITY_ALIASES.get(key, key)
+        if canonical in _SUPPORTED_CHAT_CAPABILITY_SET:
+            matched.add(canonical)
+    return [capability for capability in SUPPORTED_CHAT_CAPABILITIES if capability in matched]
+
 
 @dataclass(frozen=True, slots=True)
 class ResolvedModel:
@@ -82,7 +126,7 @@ def _filter_catalog(
             {
                 "model_id": item["model_id"],
                 "category": item["category"],
-                "capabilities": list(item["capabilities"]),
+                "capabilities": _normalize_capabilities(item["capabilities"]),
             }
             for item in entry["models"]
             if item["category"] == category
@@ -142,7 +186,7 @@ async def build_model_catalog(
                 {
                     "model_id": model_id,
                     "category": item_category,
-                    "capabilities": list(model.get("capabilities") or []),
+                    "capabilities": _normalize_capabilities(model.get("capabilities")),
                 }
             )
         if models:
@@ -536,11 +580,7 @@ async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]
                 raise ModelConnectionError("invalid_response")
             if _explicit_non_chat(item):
                 continue
-            metadata = item.get("capabilities", [])
-            if isinstance(metadata, dict):
-                metadata = [k for k, v in metadata.items() if v is True]
-            labels = {v for v in metadata if isinstance(v, str)} if isinstance(metadata, list) else set()
-            capabilities = list(labels)
+            capabilities = _normalize_capabilities(item.get("capabilities"))
 
         models[model_id] = {
             "model_id": model_id,

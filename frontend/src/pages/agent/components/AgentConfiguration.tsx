@@ -2,8 +2,10 @@ import { useEffect, useId, useState } from "react"
 
 import { getAgentContext } from "@/api/agent"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
@@ -13,6 +15,7 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
   const id = useId()
   const [configuration, setConfiguration] = useState<AgentContext | null>(null)
   const [error, setError] = useState("")
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -24,12 +27,42 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : t("Request failed"))
     })
     return () => controller.abort()
-  }, [agentId, t])
+  }, [agentId, reloadKey, t])
 
-  if (error) return <p role="alert" className="text-sm text-destructive">{error}</p>
-  if (!configuration) return <p role="status" className="text-sm text-muted-foreground">{t("Loading...")}</p>
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="flex items-center justify-between gap-3 rounded-lg border border-destructive-border bg-destructive-muted px-3.5 py-2.5 text-sm text-destructive"
+      >
+        <p className="min-w-0 flex-1 break-words">{error}</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setReloadKey((value) => value + 1)}
+        >
+          {t("Retry")}
+        </Button>
+      </div>
+    )
+  }
+
+  if (!configuration) {
+    return (
+      <div role="status" className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
+        <Spinner aria-hidden="true" className="size-4 motion-reduce:animate-none" />
+        <span>{t("Loading...")}</span>
+      </div>
+    )
+  }
 
   const empty = t("Not configured")
+  const modelDisplay = configuration.model
+    ? configuration.provider_id
+      ? `${configuration.provider_id}:${configuration.model}`
+      : configuration.model
+    : ""
   const toolNames = configuration.tools.filter((tool): tool is string => typeof tool === "string")
   const onlyStringTools = toolNames.length === configuration.tools.length
 
@@ -41,7 +74,7 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
           <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
           <Input
             id={`${id}-model`}
-            value={configuration.model ? `${configuration.provider_id}:${configuration.model}` : ""}
+            value={modelDisplay}
             readOnly
             placeholder={empty}
             className="h-8 bg-muted/30 font-mono text-xs"
@@ -63,15 +96,15 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
         <h3 id={`${id}-summary-heading`} className="text-xs font-medium text-muted-foreground">{t("Context summarization")}</h3>
         <dl className="grid grid-cols-3 gap-2">
           <div className="rounded-lg bg-muted/30 px-3 py-2">
-            <dt className="truncate text-[11px] text-muted-foreground">{t("Summary threshold")}</dt>
+            <dt className="truncate text-[11px] text-muted-foreground" title={t("Summary threshold")}>{t("Summary threshold")}</dt>
             <dd className="mt-0.5 font-mono text-xs font-medium tabular-nums">{configuration.summary_threshold} K tokens</dd>
           </div>
           <div className="rounded-lg bg-muted/30 px-3 py-2">
-            <dt className="truncate text-[11px] text-muted-foreground">{t("Recent messages retained")}</dt>
+            <dt className="truncate text-[11px] text-muted-foreground" title={t("Recent messages retained")}>{t("Recent messages retained")}</dt>
             <dd className="mt-0.5 font-mono text-xs font-medium tabular-nums">{configuration.summary_keep_messages}</dd>
           </div>
           <div className="rounded-lg bg-muted/30 px-3 py-2">
-            <dt className="truncate text-[11px] text-muted-foreground">{t("Tool result token limit")}</dt>
+            <dt className="truncate text-[11px] text-muted-foreground" title={t("Tool result token limit")}>{t("Tool result token limit")}</dt>
             <dd className="mt-0.5 font-mono text-xs font-medium tabular-nums">{configuration.summary_tool_result_token_limit} tokens</dd>
           </div>
         </dl>
