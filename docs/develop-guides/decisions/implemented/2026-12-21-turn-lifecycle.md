@@ -1,7 +1,7 @@
 # Turn 统一管理执行段与结果
 
-状态：implemented  
-类型：architecture  
+状态：implemented\
+类型：architecture\
 Owner：Agent 服务、Run 仓储与 Worker
 
 ## 问题
