@@ -1,6 +1,6 @@
 import { Link, useNavigate, useSearchParams } from "react-router"
 import { ProjectDirectory } from "@/components/project-directory"
-import { useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 
 import { createProject, deleteProject, updateProject, type ProjectResponse } from "@/api/project"
-import { NavProjects } from "@/components/nav-projects"
+import { NavProjects, type NavProjectsProps } from "@/components/nav-projects"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -83,10 +83,11 @@ export function ProjectActionMenu(props: ProjectActionMenuProps) {
   )
 }
 
-export function NavProjectList({ projects, revision, onChanged, expandedProject, onExpand, loading, error, onRetry }: {
+export function NavProjectList({ projects, revision, onChanged, movedThread, expandedProject, onExpand, loading, error, onRetry }: {
   projects: ProjectResponse[]
   revision: number
-  onChanged: () => void
+  onChanged: NonNullable<NavProjectsProps["onChanged"]>
+  movedThread?: NavProjectsProps["movedThread"]
   expandedProject: string | null
   onExpand: (projectId: string | null) => void
   loading: boolean
@@ -154,6 +155,10 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
     }
   }
 
+  useEffect(() => {
+    if (movedThread?.project_id) setExpanded(true)
+  }, [movedThread])
+
   const hasList = loading || Boolean(error) || (!dialog && Boolean(actionError)) || projects.length > 0
 
   return <>
@@ -193,7 +198,8 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
                 aria-label={t("New chat in {{project}}", { project: project.name })} title={project.workdir_path ?? undefined} className="text-[13px] text-muted-foreground">
                 <PlusIcon /><span>{t("New chat")}</span>
               </SidebarMenuButton>
-              <NavProjects projectId={project.project_id} revision={revision} onChanged={onChanged} />
+              <NavProjects projectId={project.project_id} projects={projects} revision={revision}
+                onChanged={onChanged} movedThread={movedThread} />
             </div>}
           </SidebarMenuItem>)}
         </SidebarMenu>
@@ -204,7 +210,7 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
         <DialogHeader>
           <DialogTitle>{t(dialog?.action === "delete" ? "Delete project" : dialog?.action === "rename" ? "Rename project" : "New project")}</DialogTitle>
           <DialogDescription className={dialog?.action === "delete" ? "" : "sr-only"}>
-            {dialog?.action === "delete" ? t(dialog.project?.workdir_path ? "Delete {{name}}? Its chats will be archived. Files will stay in your workspace." : "Delete {{name}}? Its sessions will remain in your history.", { name: dialog.project?.name }) : t("Project name")}
+            {dialog?.action === "delete" ? t(dialog.project?.workdir_path ? "Delete {{name}}? Chats using its folder will be archived. Other linked chats and all files will be kept." : "Delete {{name}}? Its sessions will remain in your history.", { name: dialog.project?.name }) : t("Project name")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); void submit() }}>

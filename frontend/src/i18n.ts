@@ -6,12 +6,11 @@ const supportedLanguages = ["en", "zh-CN"] as const;
 type Language = (typeof supportedLanguages)[number];
 
 const translations = {
-  "Start a new chat to use another project folder.": "要使用其他项目目录，请在目标项目中新建会话。",
   "New chat in {{project}}": "在 {{project}} 中新建会话",
   "Project folder": "项目目录",
   "Folder name": "文件夹名称",
   "Choose a folder or stay at the root to create a new project folder. All chats in this project share its files.": "选择已有文件夹，或停留在根目录自动新建项目目录。项目内所有会话共享文件。",
-  "Delete {{name}}? Its chats will be archived. Files will stay in your workspace.": "删除 {{name}}？项目会话将归档，文件仍保留在工作区中。",
+  "Delete {{name}}? Chats using its folder will be archived. Other linked chats and all files will be kept.": "删除 {{name}}？使用项目目录的会话将归档，其他关联会话和所有文件都会保留。",
   "Another project uses this folder. Changes will appear in both projects.": "其他项目也在使用这个文件夹，文件修改会同步显示在两个项目中。",
   "Response redirected to the next request": "已转向下一条请求",
   "Waiting requests": "等待区",

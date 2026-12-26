@@ -302,9 +302,8 @@ async def update_thread(
     organization = {}
     if "project_id" in fields:
         if project_id is not None:
-            target = await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
-            if target.workdir_path and target.workdir_path != agent_session.workdir_path:
-                raise ThreadConflictError("项目目录不同，请在目标项目中新建会话")
+            # 归属不改变已分配的目录。旧会话的空路径仍表示个人工作区。
+            await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
         members = await agent_sessions.list_tree_for_user(root_agent_session_id=agent_session.id, uid=uid, for_update=True)
         if not members:
             raise LookupError("当前会话不存在或已删除")
@@ -318,8 +317,8 @@ async def update_thread(
 
     agent_session = await agent_sessions.update_agent_session(
         agent_session,
-        title=title_text,
-        agent_session_metadata=thread_metadata,
+        title=title_text if "title" in fields else agent_session.title,
+        agent_session_metadata=thread_metadata if "metadata" in fields else agent_session.agent_session_metadata,
         organization=organization,
     )
     views = await AgentTurnRepository(db).list_current_views(session_ids=[agent_session.id], uid=uid)

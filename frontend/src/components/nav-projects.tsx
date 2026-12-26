@@ -13,7 +13,7 @@ import {
   FolderMinusIcon,
   Trash2Icon,
 } from "lucide-react"
-import { Link, useNavigate, useParams } from "react-router"
+import { Link, useMatch, useNavigate } from "react-router"
 
 import { deleteThread, listThreads, renameThread, updateThread } from "@/api/thread"
 import { createProject, type ProjectResponse } from "@/api/project"
@@ -55,15 +55,15 @@ export interface NavProjectsProps {
   pinnedOnly?: boolean
   projects?: ProjectResponse[]
   revision?: number
-  onChanged?: () => void
-  onOpenProject?: (projectId: string) => void
+  onChanged?: (moved?: ThreadMetadataResponse) => void
+  movedThread?: ThreadMetadataResponse
   leading?: ReactNode
   hasLeading?: boolean
 }
 
-export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = false, projects = [], revision = 0, onChanged, onOpenProject, leading, hasLeading = false }: NavProjectsProps) {
+export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = false, projects = [], revision = 0, onChanged, movedThread, leading, hasLeading = false }: NavProjectsProps) {
   const { t } = useTranslation()
-  const { threadId } = useParams()
+  const threadId = useMatch("/c/:threadId")?.params.threadId
   const navigate = useNavigate()
   const [threads, setThreads] = useState<ThreadMetadataResponse[]>([])
   const [expanded, setExpanded] = useState(true)
@@ -80,6 +80,8 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
   const version = useRef(0)
   const lastLoadMore = useRef(false)
 
+  const creation = useRef<{ name: string; key: string } | null>(null)
+  const projectNames = new Map(projects.map((project) => [project.project_id, project.name]))
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const visibleThreads = normalizedQuery
     ? threads.filter((thread) =>
@@ -100,10 +102,14 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
         limit: 50,
         cursor: next ?? undefined,
         project_id: projectId,
-        unassigned: !pinnedOnly && projectId === undefined,
+        unassigned: false,
         pinned: pinnedOnly ? true : undefined,
       })
       if (current !== version.current) return
+      // 归属变化不会更新最后一条消息的时间。保留从后续分页移入的会话，翻页时按 ID 去重。
+      const keepMoved = !more && result.next_cursor && movedThread && !pinnedOnly
+        && (projectId === undefined || projectId === movedThread.project_id)
+        && !result.items.some((row) => row.thread_id === movedThread.thread_id)
       setThreads((previous) =>
         more
           ? [
@@ -115,7 +121,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                   ),
               ),
             ]
-          : result.items,
+          : keepMoved ? [...result.items, movedThread] : result.items,
       )
       setCursor(result.has_more === false ? null : (result.next_cursor ?? null))
     } catch (cause) {
@@ -153,8 +159,8 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     setSaving(true)
     setError("")
     try {
-      await updateThread(item.thread_id, fields)
-      onChanged?.()
+      const updated = await updateThread(item.thread_id, fields)
+      onChanged?.(fields.project_id !== undefined ? updated : undefined)
       if (!onChanged) void load()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("Operation failed. Please try again."))
@@ -167,6 +173,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     thread: ThreadMetadataResponse,
     nextAction: "rename" | "delete" | "create-project",
   ) {
+    creation.current = null
     setSelected(thread)
     setAction(nextAction)
     setTitle(nextAction === "create-project" ? "" : thread.title)
@@ -178,6 +185,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     setSaving(true)
     setActionError("")
     try {
+      let moved: ThreadMetadataResponse | undefined
       if (action === "rename") {
         const updated = await renameThread(selected.thread_id, title.trim())
         setThreads((previous) =>
@@ -186,9 +194,10 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
           ),
         )
       } else if (action === "create-project") {
-        const created = await createProject(title.trim(), selected.workdir_path ?? undefined)
-        await updateThread(selected.thread_id, { project_id: created.project_id })
-        onOpenProject?.(created.project_id)
+        const name = title.trim()
+        if (creation.current?.name !== name) creation.current = { name, key: crypto.randomUUID() }
+        const created = await createProject(name, "", creation.current.key)
+        moved = await updateThread(selected.thread_id, { project_id: created.project_id })
       } else {
         await deleteThread(selected.thread_id)
         setThreads((previous) =>
@@ -197,7 +206,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
         if (threadId === selected.thread_id) navigate("/")
       }
       setSelected(null)
-      onChanged?.()
+      onChanged?.(moved)
       if (!onChanged && action === "create-project") void load()
     } catch (cause) {
       setActionError(
@@ -252,7 +261,14 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                   threadId === item.thread_id ? "page" : undefined
                 }
               >
-                <span>{item.title}</span>
+                <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                {!projectId && !pinnedOnly && item.project_id && projectNames.has(item.project_id) && (
+                  <span aria-hidden="true" title={projectNames.get(item.project_id)}
+                    className="flex max-w-[40%] items-center gap-1 text-xs text-muted-foreground">
+                    <FolderIcon className="size-3 shrink-0" />
+                    <span className="truncate">{projectNames.get(item.project_id)}</span>
+                  </span>
+                )}
               </SidebarMenuButton>
               {pinnedOnly && <SidebarMenuAction className="right-7" disabled={saving} aria-label={t("Unpin {{name}}", { name: item.title })} onClick={() => void organize(item, { pinned: false })}><PinOffIcon /></SidebarMenuAction>}
               <DropdownMenu>
@@ -295,8 +311,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent>
                       {projects.map((project) => (
-                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id || Boolean(project.workdir_path && project.workdir_path !== item.workdir_path)}
-                          title={project.workdir_path && project.workdir_path !== item.workdir_path ? t("Start a new chat to use another project folder.") : undefined}
+                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id}
                           onClick={() => void organize(item, { project_id: project.project_id })}>
                           <FolderIcon />
                           <span>{project.name}</span>

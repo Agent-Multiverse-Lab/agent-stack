@@ -94,12 +94,63 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
             await sandbox_service.download_workspace_file(
                 self.db, uid="user-1", thread_id=member.thread_id, path="/workspace/old.txt",
             )
-        with self.assertRaises(thread_service.ThreadConflictError):
-            await thread_service.update_thread(self.db, uid="user-1", thread_id=old.thread_id,
-                                               fields={"project_id"}, title=None, metadata=None, project_id=shared["project_id"])
+        result = await thread_service.update_thread(
+            self.db, uid="user-1", thread_id=old.thread_id, fields={"project_id"},
+            title=None, metadata=None, project_id=managed["project_id"],
+        )
+        self.assertEqual(result["project_id"], managed["project_id"])
+        self.assertIsNone(result["workdir_path"])
+        self.assertEqual(await sandbox_service.download_workspace_file(
+            self.db, uid="user-1", thread_id=old.thread_id, path="/workspace/old.txt",
+        ), legacy)
         await project_service.delete_project(self.db, uid="user-1", project_id=managed["project_id"])
         self.assertEqual((directory / "keep.txt").read_bytes(), b"linked")
+        self.assertIsNone(old.deleted_at)
+        self.assertIsNone(old.project_id)
         self.assertEqual((home / "old.txt").read_bytes(), b"legacy")
+
+    async def test_reassign_tree_keeps_messages_and_original_directory(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "save_dir", str(root)))
+        first, second = [await project_service.create_project(self.db, uid="user-1", name=name, managed=True)
+                         for name in ("First", "Second")]
+        parent, child = await self.agent_session(), await self.agent_session()
+        parent.workdir_path = child.workdir_path = "agents/tasks/original"
+        original = root / "workspaces/user-1" / parent.workdir_path
+        original.mkdir(parents=True)
+        (original / "result.txt").write_bytes(b"original")
+        await self.agent_sessions.create_session_relation(
+            uid="user-1", parent_agent_session=parent, child_agent_session=child, created_by_run_id="run-1",
+        )
+        message = Message(agent_session_id=parent.id, role="user", content="history")
+        self.db.add(message)
+        await self.db.flush()
+        ids = (parent.id, child.id, message.id)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
+            base = "/api/v1/agents/sessions"
+            for target in (first["project_id"], second["project_id"], None, first["project_id"]):
+                response = await client.post(f"{base}/{parent.thread_id}", json={"project_id": target})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["project_id"], target)
+                self.assertEqual((parent.project_id, child.project_id), (target, target))
+                self.assertEqual((parent.workdir_path, child.workdir_path), ("agents/tasks/original",) * 2)
+                for params, expected in [({}, True), ({"unassigned": True}, target is None),
+                                         ({"project_id": first["project_id"]}, target == first["project_id"]),
+                                         ({"project_id": second["project_id"]}, target == second["project_id"])]:
+                    page = await client.get(base, params=params)
+                    self.assertEqual([row["thread_id"] for row in page.json()["items"]], [parent.thread_id] if expected else [])
+            await project_service.delete_project(self.db, uid="user-1", project_id=first["project_id"])
+        self.session.expire_all()
+        self.assertEqual((parent.id, child.id, message.id), ids)
+        self.assertEqual(message.content, "history")
+        for item in (parent, child):
+            self.assertIsNone(item.project_id)
+            self.assertIsNone(item.deleted_at)
+        self.assertEqual(await sandbox_service.download_workspace_file(
+            self.db, uid="user-1", thread_id=parent.thread_id, path="/workspace/result.txt",
+        ), (b"original", "result.txt"))
+        for project in (first, second):
+            self.assertFalse((root / "workspaces/user-1" / project["workdir_path"] / "result.txt").exists())
 
     async def test_bound_project_waits_for_turn_then_archives_without_removing_files(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
 import { useTranslation } from "@/i18n"
 import { SettingsExtensions } from "../SettingsExtensions"
@@ -108,21 +109,21 @@ function BindingCard({ agent, servers, isAdmin }: { agent: McpBinding; servers: 
       <h3 className="truncate text-sm font-medium">{agent.name}</h3>
       {isAdmin ? (
         <>
-          <label className="flex items-center gap-2 text-sm">
+          <Label className="flex items-center gap-2 text-sm">
             <Checkbox checked={all} onCheckedChange={setAll} disabled={saving} />
             {t("All configured servers")}
-          </label>
+          </Label>
           {!all && (
             <div className="grid gap-2 border-t pt-3 sm:grid-cols-2">
               {[...servers, ...missing].map((name) => (
-                <label key={name} className="flex items-center gap-2 text-xs">
+                <Label key={name} className="flex items-center gap-2 text-xs">
                   <Checkbox disabled={saving} checked={selected.includes(name)}
                     onCheckedChange={(checked) => setSelected((items) =>
                       checked ? [...items, name] : items.filter((item) => item !== name)
                     )} />
                   <span className="break-all">{name}</span>
                   {missing.includes(name) && <Badge variant="outline">{t("Unavailable")}</Badge>}
-                </label>
+                </Label>
               ))}
             </div>
           )}

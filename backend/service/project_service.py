@@ -61,9 +61,10 @@ async def delete_project(db: AsyncSession, *, uid: str, project_id: str) -> None
     repository = ProjectRepository(db)
     project = await repository.require_for_user(uid, project_id, for_update=True)
     if project.workdir_path:
-        # 锁定已有会话后检查未结束的轮次和排队输入，再一次性归档整组。
+        # 只归档使用本项目目录的会话。跨目录关联的会话由 soft_delete 解除归属。
         members = (await db.execute(select(AgentSession).where(
             AgentSession.uid == uid, AgentSession.project_id == project_id, AgentSession.deleted_at.is_(None),
+            AgentSession.workdir_path == project.workdir_path,
         ).order_by(AgentSession.id).with_for_update())).scalars().all()
         if members:
             pending = await db.scalar(select(AgentTurn.id).where(

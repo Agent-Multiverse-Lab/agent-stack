@@ -47,7 +47,7 @@ export const updateProject = async (projectId: string, fields: { name?: string; 
 }
 
 /**
- * 删除项目时保留文件。绑定目录的会话归档，旧分组的会话解除归属。
+ * 删除项目时保留文件。使用项目目录的会话归档，其他会话解除归属。
  * @param projectId 项目的对外 UUID。
  * @returns 删除完成后的空响应。
  */

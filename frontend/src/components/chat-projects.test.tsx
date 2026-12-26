@@ -142,7 +142,15 @@ it("synchronizes project and session pins and keeps them after remount", async (
   await waitFor(() => expect(screen.queryByRole("button", { name: "Pinned" })).toBeNull())
 })
 
-it("moves sessions between the unassigned list and project list, and allows creating a project from Add to project when empty", async () => {
+function history() {
+  return within(screen.getByLabelText("Session history"))
+}
+
+function projectSessions() {
+  return within(screen.getByLabelText("Project sessions"))
+}
+
+it("creates a project from a session without moving its directory or removing it from history", async () => {
   projects = []
   mount()
   expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
@@ -154,13 +162,15 @@ it("moves sessions between the unassigned list and project list, and allows crea
   fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Research" } })
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
   expect(await screen.findByRole("button", { name: "Research", expanded: true })).toBeTruthy()
-  expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
+  expect(createProject).toHaveBeenCalledWith("Research", "", expect.any(String))
+  expect(await projectSessions().findByRole("link", { name: "Analysis" })).toBeTruthy()
+  expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
   expect(listThreads).toHaveBeenCalledWith(expect.objectContaining({ project_id: "proj-2", unassigned: false }))
-  await menu("Session actions: Analysis")
+  fireEvent.click(projectSessions().getByRole("button", { name: "Session actions: Analysis" }))
   fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from project" }))
   await waitFor(() => {
-    const history = screen.getByRole("button", { name: "Sessions" }).closest('[aria-label="Session history"]') as HTMLElement
-    expect(within(history).getByRole("link", { name: "Analysis" })).toBeTruthy()
+    expect(projectSessions().queryByRole("link", { name: "Analysis" })).toBeNull()
+    expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
   })
   await menu("Session actions: Analysis")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
@@ -170,6 +180,72 @@ it("moves sessions between the unassigned list and project list, and allows crea
     const projectThreads = document.getElementById("project-threads-proj-2") as HTMLElement
     expect(within(projectThreads).getByRole("link", { name: "Analysis" })).toBeTruthy()
   })
+})
+
+it.each([null, "agents/tasks/independent"])("links the active chat with folder %s across projects, keeping the same URL and history", async (folder) => {
+  projects[0].workdir_path = "projects/one"
+  projects.push({ ...projects[0], name: "Design", project_id: "proj-2", workdir_path: "projects/two" })
+  threads[0].workdir_path = folder
+  const view = render(
+    <MemoryRouter initialEntries={["/c/thread-1"]}>
+      <SidebarProvider><AppSidebar onSearch={vi.fn()} onProfile={vi.fn()} onSettings={vi.fn()} /></SidebarProvider>
+    </MemoryRouter>,
+  )
+  await screen.findByRole("button", { name: "Research" })
+  await menu("Projects")
+  await menu("Session actions: Analysis")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
+  expect(await screen.findByRole("button", { name: "Research", expanded: true })).toBeTruthy()
+  expect(await projectSessions().findByRole("link", { name: "Analysis", current: "page" })).toBeTruthy()
+  expect(history().getByTitle("Research")).toBeTruthy()
+  expect(updateThread).toHaveBeenCalledWith("thread-1", { project_id: "proj-1" })
+
+  fireEvent.click(projectSessions().getByRole("button", { name: "Session actions: Analysis" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Design" }))
+  expect(await screen.findByRole("button", { name: "Design", expanded: true })).toBeTruthy()
+  expect(document.getElementById("project-threads-proj-1")).toBeNull()
+  expect(await projectSessions().findByRole("link", { name: "Analysis", current: "page" })).toBeTruthy()
+  expect(history().getByRole("link", { name: "Analysis", current: "page" }).getAttribute("href")).toBe("/c/thread-1")
+  expect(threads[0]).toMatchObject({ thread_id: "thread-1", project_id: "proj-2", workdir_path: folder })
+  view.unmount()
+  mount()
+  expect(await history().findByRole("link", { name: "Analysis" })).toBeTruthy()
+  expect(await history().findByTitle("Design")).toBeTruthy()
+})
+
+it("keeps an older moved thread visible in both lists and deduplicates subsequent pages", async () => {
+  const newer = { ...threads[0], thread_id: "newer", project_id: "proj-1", title: "Newer" }
+  vi.mocked(listThreads).mockImplementation(async (options) => {
+    if (options?.pinned) return { items: [], next_cursor: null }
+    if (options?.cursor) return { items: [...threads], next_cursor: null }
+    return { items: [newer], next_cursor: "older" }
+  })
+  mount()
+  fireEvent.click(await history().findByRole("button", { name: "Load more" }))
+  await menu("Session actions: Analysis")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
+  await screen.findByRole("button", { name: "Research", expanded: true })
+  await projectSessions().findByRole("link", { name: "Newer" })
+  for (const scope of [history(), projectSessions()]) {
+    expect(scope.getByRole("link", { name: "Analysis" })).toBeTruthy()
+    fireEvent.click(scope.getByRole("button", { name: "Load more" }))
+    await waitFor(() => expect(scope.queryByRole("button", { name: "Load more" })).toBeNull())
+    expect(scope.getAllByRole("link", { name: "Analysis" })).toHaveLength(1)
+  }
+})
+
+it("keeps the source and selection on a rejected project change", async () => {
+  vi.mocked(updateThread).mockRejectedValueOnce(new Error("Project unavailable"))
+  mount()
+  await menu("Session actions: Analysis")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
+  expect(await history().findByRole("alert")).toHaveProperty("textContent", "Project unavailable")
+  expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Research", expanded: false })).toBeTruthy()
 })
 
 it("shows a failed pin in place and keeps the original session", async () => {
