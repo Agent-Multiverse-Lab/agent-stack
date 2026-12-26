@@ -287,7 +287,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         from backend.api.router.public_v1.agents import subscriptions
 
         async def frames(**kwargs):
-            yield "id: 52-1\nevent: end\ndata: {}\n\n"
+            yield "id: 52-1\nevent: agent.session.turn.completed\ndata: {}\n\n"
 
         sessions = Mock()
         sessions.get_top_level_for_user = AsyncMock(side_effect=[SimpleNamespace(id=1), SimpleNamespace(id=1), LookupError()])
@@ -309,7 +309,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         from backend.api.router.public_v1.agents import controllers, events
 
         with patch.object(controllers.SessionController, "require_run", AsyncMock()), patch.object(
-            events.run_service, "stream_agent_run_events", Mock(return_value=iter(["event: end\ndata: {}\n\n"])),
+            events.run_service, "stream_agent_run_events", Mock(return_value=iter(["event: agent.session.turn.completed\ndata: {}\n\n"])),
         ) as stream:
             response = await self.client.get("events?run_id=r", headers={"Last-Event-ID": "r:42-7"})
             self.assertEqual(response.status_code, 200)
@@ -536,8 +536,6 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
                     worker_job, "stream_agent_response", side_effect=lambda **kwargs: fake_stream(**kwargs)
                 ),
                 patch.object(worker_job, "cancellable_stream", new=passthrough),
-                patch.object(worker_job, "normalize_stream_agent_chunk", side_effect=lambda c: [c]),
-                patch.object(worker_job, "resolve_thread_id", side_effect=lambda _c, tid: tid),
                 patch.object(worker_job, "write_stream_event", AsyncMock()),
                 patch.object(worker_job, "write_end_stream_event", AsyncMock()),
                 patch.object(

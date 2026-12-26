@@ -13,6 +13,7 @@ from backend.agents.middlewares.image_validation_middleware import (
 from backend.agents.middlewares.model_retry_middleware import create_model_retry_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
+from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 from backend.extensions.skills.middleware import SkillsMiddleware
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
@@ -36,6 +37,7 @@ async def _create_tools(context: SubAgentContext):
 def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
     backend = create_composite_backend(context, include_memory=False)
     return [
+        ToolLifecycleMiddleware(),
         create_sandbox_middleware(),
         *([SteerStopMiddleware()] if context.request_id else []),
         CooperationMiddleware(),

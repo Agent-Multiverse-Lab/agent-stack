@@ -101,8 +101,8 @@ const isHumanQuestion = (value: unknown): value is HumanQuestion =>
 /** 识别携带父 Run ID 和有效问题列表的 ask_user 打断事件。 */
 const isInteractionRequiredEvent = (
   event: AgentRunStreamEvent,
-): event is AgentRunStreamEvent & InteractionRequired & { type: "interrupt" } =>
-  event.type === "interrupt" &&
+): event is AgentRunStreamEvent & InteractionRequired & { type: "agent.session.turn.interaction.required" } =>
+  event.type === "agent.session.turn.interaction.required" &&
   event.name === "ask_user" &&
   typeof event.created_by_run_id === "string" &&
   Array.isArray(event.questions) &&
@@ -265,7 +265,7 @@ export function useAgentRun() {
       signal,
       async (event) => {
         if (signal.aborted || getState().runId !== runId || event.run_id !== runId) return;
-        if (event.type === "status" && typeof event.status === "string") {
+        if (event.type === "agent.session.turn.started" && typeof event.status === "string") {
           const runStatus = event.status;
           update((previous) => ({
             ...previous,

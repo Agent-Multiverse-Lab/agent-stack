@@ -14,8 +14,7 @@ from backend.database.repositories.model_message_audit_repository import ModelMe
 from backend.utils import logger
 
 
-def _resolve_interrupt_state(interrupt_chunk: bytes) -> dict:
-    chunk = json.loads(interrupt_chunk)
+def _resolve_interrupt_state(chunk: dict[str, Any]) -> dict:
     if chunk.get("status") == "waiting_for_turns":
         groups = chunk["groups"]
         if not groups or len({group["id"] for group in groups}) != len(groups):
@@ -280,7 +279,7 @@ async def save_message_from_langgraph_state(
     context,
     checkpoint: StateSnapshot,
     db: AsyncSession,
-    interrupt_chunks: list[bytes] | None = None,
+    interrupt_chunks: list[dict[str, Any]] | None = None,
     partial_only: bool = False,
 ) -> TurnSettlement | None:
     """转换图消息。中途快照只保留已有内容，最终 checkpoint 交给 RunLifecycle 结算。"""

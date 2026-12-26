@@ -7,6 +7,7 @@ import { apiClient } from "@/api/client"
 import {
   cancelQueuedAgentRunRequest,
   consumeAgentRunRequestStream,
+  consumeAgentRunStream,
   continueThreadQueue,
   createAgentRun,
   getAgentRunRequest,
@@ -104,6 +105,34 @@ it("addresses queue commands and input reads in the selected session", async () 
   expect(apiClient.apiGet).toHaveBeenCalledWith(session + "/inputs/req-3", {
     requiresAuth: true, signal: requestController.signal,
   })
+})
+
+it("streams explicit session events across chunks and resumes at the given cursor", async () => {
+  const frame = (id: string, type: string, fields: Record<string, unknown>) =>
+    `id: ${id}\nevent: ${type}\ndata: ${JSON.stringify({ type, run_id: "r", ...fields })}\n\n`
+  const source = frame("2-0", "agent.session.turn.reasoning.delta", { message_id: "m", delta: "检查" })
+    + frame("3-0", "agent.session.turn.output_text.delta", { message_id: "m", delta: "答案" })
+    + frame("4-0", "agent.session.turn.completed", { status: "completed" })
+  const bytes = new TextEncoder().encode(source)
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let index = 0; index < bytes.length; index += 7) controller.enqueue(bytes.slice(index, index + 7))
+      controller.close()
+    },
+  })
+  vi.mocked(apiClient.apiFetch).mockResolvedValueOnce({ body } as Response)
+  const seen: unknown[] = []
+  const end = await consumeAgentRunStream("/events", new AbortController().signal, event => {
+    seen.push([event.type, event.delta, event.id])
+  }, "1-0")
+  expect(apiClient.apiFetch).toHaveBeenCalledWith("/events", expect.objectContaining({
+    headers: { "Last-Event-ID": "1-0" },
+  }))
+  expect(seen).toEqual([
+    ["agent.session.turn.reasoning.delta", "检查", "2-0"],
+    ["agent.session.turn.output_text.delta", "答案", "3-0"],
+  ])
+  expect(end).toMatchObject({ type: "agent.session.turn.completed", status: "completed", id: "4-0" })
 })
 
 it("parses Request SSE frames, skips heartbeat comments, and stops on terminal events", async () => {

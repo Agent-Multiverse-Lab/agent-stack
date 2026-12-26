@@ -38,17 +38,17 @@ vi.mock("@/api/agent-run", () => ({
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 it("keeps Run and AskHuman state while forwarding process and terminal events to the message consumer", async () => {
-  const event = (type: string, fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
+  const event = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
     id: type, scope: "agent_run", type, run_id: "run-1", thread_id: "thread-1",
     created_at: null, ...fields,
   });
-  const status = event("status", { status: "running" });
-  const tool = event("custom", { name: "agent_execute_event" });
-  const interaction = event("interrupt", {
+  const status = event("agent.session.turn.started", { status: "running" });
+  const tool = event("agent.session.turn.tool.started", { tool_call_id: "call-1" });
+  const interaction = event("agent.session.turn.interaction.required", {
     name: "ask_user", created_by_run_id: "run-1",
     questions: [{ question_id: "choice", question: "Continue?", options: [{ label: "Yes", value: "yes" }] }],
   });
-  const end = event("end", { status: "interrupted" }) as AgentRunEndEvent;
+  const end = event("agent.session.turn.interrupted", { status: "interrupted" }) as AgentRunEndEvent;
   mocks.createRun.mockResolvedValue({ run_id: "run-1", thread_id: "thread-1", status: "pending", stream_url: "/events" });
   mocks.consumeStream.mockImplementation(async (_url, _signal, callback) => {
     for (const item of [status, tool, interaction]) await callback(item);
@@ -67,19 +67,19 @@ it("keeps Run and AskHuman state while forwarding process and terminal events to
 });
 
 it("routes ask_user to pending interaction while preserving preceding text without a duplicate tool card", async () => {
-  const event = (type: string, fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
+  const event = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
     id: type, scope: "agent_run", type, run_id: "run-1", thread_id: "thread-1",
     created_at: null, ...fields,
   });
   const questions = [{ question_id: "choice", question: "Continue?", options: [{ label: "Yes", value: "yes" }] }];
-  const end = event("end", { status: "interrupted" }) as AgentRunEndEvent;
+  const end = event("agent.session.turn.interrupted", { status: "interrupted" }) as AgentRunEndEvent;
   mocks.createRun.mockResolvedValue({ run_id: "run-1", thread_id: "thread-1", status: "pending", stream_url: "/events" });
   mocks.consumeStream.mockImplementation(async (_url, _signal, callback) => {
     for (const item of [
-      event("messages", { items: [{ stream_event: [{ type: "message_delta", message_id: "before", content_delta: "Please confirm." }] }] }),
-      event("custom", { name: "agent_execute_event", event: { stream_data: { event: "tool-started", tool_call_id: "ask-1", tool_name: "ask_user", input: { questions } } } }),
-      event("custom", { name: "agent_execute_event", event: { stream_data: { event: "tool-error", tool_call_id: "ask-1", message: "GraphInterrupt" } } }),
-      event("interrupt", { name: "ask_user", created_by_run_id: "run-1", questions }),
+      event("agent.session.turn.output_text.delta", { message_id: "before", delta: "Please confirm." }),
+      event("agent.session.turn.tool.started", { tool_call_id: "ask-1", tool_name: "ask_user", input: { questions } }),
+      event("agent.session.turn.tool.error", { tool_call_id: "ask-1", message: "GraphInterrupt" }),
+      event("agent.session.turn.interaction.required", { name: "ask_user", created_by_run_id: "run-1", questions }),
     ]) await callback(item);
     return end;
   });
@@ -113,7 +113,7 @@ it("does not let a late cancel response overwrite an SSE terminal state", async 
   mocks.consumeStream.mockResolvedValue({
     id: "end",
     scope: "agent_run",
-    type: "end",
+    type: "agent.session.turn.completed",
     run_id: "run-1",
     thread_id: "thread-1",
     created_at: null,

@@ -9,6 +9,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.event_types import TERMINAL_EVENTS
+from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.agents.models.inputs import AgentInputReceipt
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
 from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
@@ -219,7 +221,7 @@ async def stream_agent_run_events(
         for event_id, envelope in events:
             after_id = event_id
             yield format_agent_run_sse(event_id, envelope)
-            if envelope.get("event_type") == "end":
+            if envelope.get("event_type") in TERMINAL_EVENTS.values():
                 return
 
         if events:
@@ -245,7 +247,7 @@ async def stream_agent_run_events(
                 yield format_agent_run_sse(
                     after_id,
                     build_agent_chunk_envolope(
-                        run_id=run_id, event_type="end", thread_id=thread_id,
+                        run_id=run_id, event_type=TERMINAL_EVENTS[status], thread_id=thread_id,
                         payload={"status": status, "next_run_id": (run.run_metadata or {}).get("next_run_id")},
                         created_at=datetime.now(UTC).isoformat(),
                     ),
@@ -261,14 +263,9 @@ async def stream_agent_run_events(
                         after_id,
                         build_agent_chunk_envolope(
                             run_id=run_id,
-                            event_type="messages",
+                            event_type=EventType.OUTPUT_TEXT_SNAPSHOT,
                             thread_id=thread_id,
-                            payload={
-                                "items": [{"stream_event": [{
-                                    "type": "message_snapshot", "message_id": str(message_id),
-                                    "thread_id": thread_id, "content": str(message.content),
-                                }]}],
-                            },
+                            payload={"message_id": str(message_id), "text": str(message.content)},
                             created_at=datetime.now(UTC).isoformat(),
                         ),
                     )
@@ -276,7 +273,7 @@ async def stream_agent_run_events(
                     after_id,
                     build_agent_chunk_envolope(
                         run_id=run_id,
-                        event_type="end",
+                        event_type=TERMINAL_EVENTS[status],
                         thread_id=thread_id,
                         payload={"status": "completed"},
                         created_at=datetime.now(UTC).isoformat(),
@@ -289,7 +286,7 @@ async def stream_agent_run_events(
                     after_id,
                     build_agent_chunk_envolope(
                         run_id=run_id,
-                        event_type="end",
+                        event_type=TERMINAL_EVENTS[status],
                         thread_id=thread_id,
                         payload={
                             "status": status,
@@ -307,7 +304,7 @@ async def stream_agent_run_events(
                         after_id,
                         build_agent_chunk_envolope(
                             run_id=run_id,
-                            event_type="interrupt",
+                            event_type=EventType.INTERACTION_REQUIRED,
                             thread_id=thread_id,
                             payload={
                                 **interrupt_payload,
@@ -320,7 +317,7 @@ async def stream_agent_run_events(
                     after_id,
                     build_agent_chunk_envolope(
                         run_id=run_id,
-                        event_type="end",
+                        event_type=TERMINAL_EVENTS[status],
                         thread_id=thread_id,
                         payload={"status": "interrupted"},
                         created_at=datetime.now(UTC).isoformat(),

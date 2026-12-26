@@ -1,3 +1,4 @@
+import { isAgentRunEndType } from "@/api/agent-session-events";
 import { useCallback, useRef } from "react";
 
 import type { AgentRunEndEvent } from "@/api/agent-run";
@@ -98,9 +99,9 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
             thread.applyRunMessageEvent(event, runId);
             cursor = event.id;
             delay = 1000;
-            if (reconnecting || event.type === "end") setError("");
+            if (reconnecting || isAgentRunEndType(event.type)) setError("");
             reconnecting = false;
-            if (event.type === "interrupt") onTurnChange?.();
+            if (event.type === "agent.session.turn.interaction.required") onTurnChange?.();
           }, cursor);
           if (!current() || !end) return;
           onTurnChange?.();

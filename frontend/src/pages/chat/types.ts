@@ -26,16 +26,6 @@ export type ToolExecutionStatus =
   | "interrupted"
   | "stopped"
 
-export interface AIMessageChunk {
-  type: "tool_call"
-  message_id: string
-  thread_id?: string | null
-  tool_call_id?: string | null
-  name?: string | null
-  args?: ToolCallArguments
-  index?: number | null
-}
-
 export interface ChatMessagePayload extends Record<string, unknown> {
   type: "text" | "tool"
   event: unknown

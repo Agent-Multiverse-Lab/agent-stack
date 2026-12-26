@@ -25,6 +25,7 @@ from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.summary_middleware import (
     create_summary_middleware_from_context,
 )
+from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.extensions.mcp.service import get_mcp_tools
 from backend.extensions.skills.middleware import SkillsMiddleware
 from backend.extensions.tools.builtin.ask_user import ask_user
@@ -47,6 +48,7 @@ class LeaderAgent(BaseAgent):
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):
         backend = create_composite_backend(context)
         return [
+            ToolLifecycleMiddleware(),
             SteerStopMiddleware(),
             CooperationMiddleware(),
             create_sandbox_middleware(),

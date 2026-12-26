@@ -1,15 +1,15 @@
 import asyncio
-import json
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.agents.event_types import DELTA_EVENTS, STREAM_UPDATES, TERMINAL_EVENTS
+from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.service.arq_queue_servcie import (
     RUN_REDIS_TTL_SECONDS,
     write_agent_run_stream_event,
 )
-from backend.utils import logger
 from backend.worker.lease import AgentRunController
 
 
@@ -23,40 +23,15 @@ class StreamEventBucket:
 _ALL_STREAM_THREADS = object()
 
 
-def resolve_thread_id(
-    stream_agent_chunk: object,
-    thread_id: str | None = None,
-) -> str | None:
-    """从流事件中提取有效的 thread_id，缺失时回退到默认值。"""
-    if not isinstance(stream_agent_chunk, Mapping):
-        return thread_id
-
-    default_thread_id = thread_id
-    for source in (
-        stream_agent_chunk,
-        stream_agent_chunk.get("configurable"),
-        stream_agent_chunk.get("metadata"),
-        stream_agent_chunk.get("agent_execute_state"),
-        stream_agent_chunk.get("meta"),
-    ):
-        if not isinstance(source, Mapping):
-            continue
-        thread_id = source.get("thread_id")
-        if isinstance(thread_id, str) and thread_id.strip():
-            return thread_id.strip()
-
-    return default_thread_id
-
-
-async def cancellable_stream(
-    stream: AsyncIterator[tuple[str, Any]],
+async def cancellable_stream[T](
+    stream: AsyncIterator[T],
     *,
     run_controller: AgentRunController,
-) -> AsyncIterator[tuple[str, Any]]:
+) -> AsyncIterator[T]:
     """逐条消费 Agent 流，并等待 Run Context 的取消信号。"""
     while True:
         cancel_task = asyncio.create_task(run_controller.wait_cancel_signal())
-        stream_task = asyncio.create_task(anext(stream))
+        stream_task = asyncio.ensure_future(anext(stream))
         try:
             done, _ = await asyncio.wait(
                 {stream_task, cancel_task},
@@ -104,36 +79,22 @@ async def write_end_stream_event(
 ) -> str:
     """写入 Agent Run Stream 终态事件。"""
 
-    return await write_stream_event(run_id, "end", payload, thread_id)
+    return await write_stream_event(run_id, TERMINAL_EVENTS[payload["status"]], payload, thread_id)
 
 
-def map_stream_event(chunk: dict[str, Any]) -> tuple[str, Any]:
-    # 映射具体的类型
-    status = chunk.get("status") or "some_event"
-    if status == "loading":
-        return "messages", chunk
-    if status == "agent_state":
-        return "custom", {
-            "name": "agent_state",
-            "chunk": chunk,
-            "agent_state": chunk.get("response"),
+def map_stream_event(chunk: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """将已提交的交互请求或公开的会话事件写入 Redis。"""
+    if chunk.get("status") == "ask_human":
+        pending = chunk["pending_interrupt"]
+        return EventType.INTERACTION_REQUIRED, {
+            **pending,
+            "created_by_run_id": chunk.get("run_id") or pending["run_id"],
         }
-    if status == "agent_execute_event":
-        return "custom", {
-            "name": "agent_execute_event",
-            "chunk": chunk,
-            "event": chunk.get("event"),
-        }
-    if status == "ask_human":
-        pending_interrupt = chunk["pending_interrupt"]
-        return "interrupt", {
-            **pending_interrupt,
-            "created_by_run_id": chunk.get("run_id") or pending_interrupt["run_id"],
-        }
-    if status == "finished":
-        return "end", {"status": "completed", "chunk": chunk}
 
-    raise ValueError(f"不支持的流事件状态：{status}")
+    event_type = chunk.get("type")
+    if event_type not in STREAM_UPDATES:
+        raise ValueError(f"不支持的会话事件类型：{event_type}")
+    return event_type, {key: value for key, value in chunk.items() if key not in {"type", "thread_id"}}
 
 
 class StreamEventSmoother:
@@ -158,101 +119,33 @@ class StreamEventSmoother:
         self.interval_seconds = interval_ms / 1000
         self.chunk_buckets: dict[str | None, StreamEventBucket] = {}
 
-    def calculate_character_count(self, chunk: dict[str, Any]) -> int:
-        response = chunk.get("response")
-        chunk_size = len(response) if isinstance(response, str) else 0
-        stream_event = chunk.get("stream_event")
-        events = (
-            [stream_event]
-            if isinstance(stream_event, dict)
-            else stream_event
-            if isinstance(stream_event, list)
-            else []
-        )
-        for event in events:
-            if not isinstance(event, dict):
-                continue
-            for key in (
-                "content",
-                "content_delta",
-                "reasoning_content",
-                "additional_reasoning_content",
-                "args_delta",
-            ):
-                value = event.get(key)
-                if isinstance(value, str):
-                    chunk_size += len(value)
-        return chunk_size
-
     @staticmethod
-    def should_release_immediately(chunk: dict[str, Any]) -> bool:
-        stream_event = chunk.get("stream_event")
-        events = (
-            [stream_event]
-            if isinstance(stream_event, dict)
-            else stream_event
-            if isinstance(stream_event, list)
-            else []
-        )
-        return any(
-            isinstance(event, dict) and event.get("type") == "tool_call"
-            for event in events
-        )
+    def _identity(chunk: dict[str, Any]) -> tuple:
+        return chunk["type"], chunk["message_id"], chunk.get("index"), chunk.get("namespace")
 
-    async def append(
-        self,
-        chunk: dict[str, Any],
-        thread_id: str | None = None,
-    ) -> None:
-        """把原始 chunk 保存到 thread_id 对应的 Bucket。"""
-
+    async def append(self, chunk: dict[str, Any], thread_id: str | None = None) -> None:
+        """合并同一内容块的相邻增量，切换类型或来源前先发送上一段。"""
+        if chunk["type"] not in DELTA_EVENTS:
+            raise ValueError("只有正文和推理增量可进入缓冲区")
         bucket = self.chunk_buckets.setdefault(thread_id, StreamEventBucket())
+        if bucket.chunks and self._identity(bucket.chunks[0]) != self._identity(chunk):
+            await self.release(thread_id)
         bucket.chunks.append(chunk)
-        bucket.char_counts += self.calculate_character_count(chunk)
-
-        if (
-            self.should_release_immediately(chunk)
-            or bucket.char_counts >= self.character_limit
-            or time.monotonic() - bucket.last_release >= self.interval_seconds
-        ):
+        bucket.char_counts += len(chunk["delta"])
+        if bucket.char_counts >= self.character_limit or time.monotonic() - bucket.last_release >= self.interval_seconds:
             await self.release(thread_id)
 
-    async def release(
-        self,
-        thread_id: str | None | object = _ALL_STREAM_THREADS,
-    ) -> None:
-        """写入并清空指定 thread，未指定时释放当前 Run 的全部 Bucket。"""
-
-        thread_ids = (
-            tuple(self.chunk_buckets)
-            if thread_id is _ALL_STREAM_THREADS
-            else (thread_id,)
-        )
-        for bucket_thread_id in thread_ids:
-            bucket = self.chunk_buckets.get(bucket_thread_id)
-            if bucket is None or not bucket.chunks:
+    async def release(self, thread_id: str | None | object = _ALL_STREAM_THREADS) -> None:
+        for target, bucket in self.chunk_buckets.items():
+            if thread_id is not _ALL_STREAM_THREADS and target != thread_id:
                 continue
-
-            await write_stream_event(
-                self.run_id,
-                "messages",
-                {"items": list(bucket.chunks)},
-                bucket_thread_id,
-            )
+            if not bucket.chunks:
+                continue
+            event_type, payload = map_stream_event(bucket.chunks[0])
+            payload["delta"] = "".join(chunk["delta"] for chunk in bucket.chunks)
+            if len(bucket.chunks) > 1 and "seq" in bucket.chunks[-1]:
+                payload["last_seq"] = bucket.chunks[-1]["seq"]
+            await write_stream_event(self.run_id, event_type, payload, target)
             bucket.chunks.clear()
             bucket.char_counts = 0
             bucket.last_release = time.monotonic()
-
-
-def normalize_stream_agent_chunk(stream_agent_chunk_bytes: bytes) -> list[dict]:
-    stream_agent_chunk_text = stream_agent_chunk_bytes.decode("utf-8")
-    stream_agent_chunks: list[dict] = []
-    for line in stream_agent_chunk_text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            stream_agent_chunks.append(json.loads(line))
-        except Exception:
-            logger.warning(f"解析输出流失败{line}")
-    return stream_agent_chunks

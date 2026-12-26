@@ -61,7 +61,10 @@ def _wait_for_event(client: httpx.Client, path: str, event_name: str) -> dict:
         for event in source.iter_sse():
             if event.event == event_name:
                 return json.loads(event.data)
-            if event.event in {"error", "cancelled", "rejected", "failed"}:
+            if event.event in {
+                "error", "cancelled", "rejected", "failed",
+                "agent.session.turn.failed", "agent.session.turn.cancelled", "agent.session.turn.interrupted",
+            }:
                 raise AssertionError(f"收到 {event.event} 事件：{event.data}")
     raise AssertionError(f"事件流在 {event_name} 之前关闭")
 
@@ -86,7 +89,7 @@ def run_smoke(
     if not run.get("run_id"):
         raise AssertionError(f"运行未成功派发：{run.get('status')}")
 
-    end = _wait_for_event(client, run["stream_url"], "end")
+    end = _wait_for_event(client, run["stream_url"], "agent.session.turn.completed")
     assert end["run_id"] == run["run_id"] and end["thread_id"] == thread_id, end
     assert end["status"] == "completed", end
     if collaboration:

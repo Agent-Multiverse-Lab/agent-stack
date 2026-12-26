@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 from arq.worker import RetryJob
@@ -9,6 +9,8 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
 from sqlalchemy.exc import DisconnectionError, OperationalError
 
+from backend.agents.event_types import DELTA_EVENTS
+from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.agents.repositories import AgentRunRepository
 from backend.agents.repositories.agent_run_repository import (
     AGENT_RUN_TERMINAL_STATUSES,
@@ -41,8 +43,6 @@ from backend.worker.stream import (
     StreamEventSmoother,
     cancellable_stream,
     map_stream_event,
-    normalize_stream_agent_chunk,
-    resolve_thread_id,
     write_end_stream_event,
     write_stream_event,
 )
@@ -272,7 +272,7 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
         try:
             await write_stream_event(
                 run_id,
-                "status",
+                EventType.STARTED,
                 {"status": "running"},
                 str(thread_id),
             )
@@ -289,7 +289,7 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
 
             if run_type == "resume" or turn_wait:
                 answers = {item["id"]: True for item in turn_wait["groups"]} if turn_wait else metadata["resume"]["answers"]
-                stream_thread_events: AsyncIterator = resume_agent_response(
+                stream_thread_events = resume_agent_response(
                     resume_input=answers,
                     thread_id=thread_id,
                     runtime_metadata=metadata,
@@ -309,41 +309,16 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
                 )
 
             agent_stream_started = True
-            async for steam_agent_chunk in cancellable_stream(
-                stream_thread_events,
-                run_controller=run_controller,
-            ):
-                for strem_agent_chunk in normalize_stream_agent_chunk(
-                    steam_agent_chunk
-                ):
-                    current_thread_id = resolve_thread_id(
-                        strem_agent_chunk,
-                        str(thread_id),
-                    ) or str(thread_id)
-
-                    status = strem_agent_chunk.get("status") or "some_event"
-
-                    if status == "loading":
-                        await stream_event_smoother.append(
-                            strem_agent_chunk,
-                            current_thread_id,
-                        )
+            async with aclosing(stream_thread_events):
+                async for chunk in cancellable_stream(stream_thread_events, run_controller=run_controller):
+                    # 每个协作会话独立执行。流内容不能改变当前 Run 的投递目标。
+                    if chunk.get("thread_id", str(thread_id)) != str(thread_id):
+                        continue
+                    status = chunk.get("status")
+                    if chunk.get("type") in DELTA_EVENTS:
+                        await stream_event_smoother.append(chunk, str(thread_id))
                     else:
-                        await stream_event_smoother.release(
-                            thread_id=current_thread_id
-                        )
-
-                        if current_thread_id != str(thread_id):
-                            event_type, payload = map_stream_event(
-                                strem_agent_chunk
-                            )
-                            if event_type != "end":
-                                await write_stream_event(
-                                    run_id,
-                                    event_type,
-                                    payload,
-                                    current_thread_id,
-                                )
+                        await stream_event_smoother.release(thread_id=str(thread_id))
 
                         # 已提交的终态会使 is_cancelled() 返回 True，以服务回执为准。
                         if settlement is None and status != "ask_human" and await run_controller.is_cancelled():
@@ -352,7 +327,7 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
                         elif status == "waiting_for_turns":
                             await stream_event_smoother.release()
                             if settlement is None:
-                                await suspend_for_turns(run_id, worker_id, strem_agent_chunk["groups"])
+                                await suspend_for_turns(run_id, worker_id, chunk["groups"])
                             elif settlement.status != "interrupted":
                                 await finalize_run(
                                     run_id, worker_id=worker_id, thread_id=str(thread_id),
@@ -364,7 +339,7 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
                                 await recover_cooperation_waits(waiting_turn_id=settlement.turn_id)
                             return {"run_id": run_id, "status": "waiting_for_turns"}
                         elif status == "ask_human":
-                            interrupt_payload = strem_agent_chunk.get("pending_interrupt")
+                            interrupt_payload = chunk.get("pending_interrupt")
                             if not isinstance(interrupt_payload, dict):
                                 raise ValueError(
                                     "ask_human chunk 缺少 pending_interrupt payload"
@@ -386,10 +361,10 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
                                 run_id,
                                 worker_id=worker_id,
                                 status="failed",
-                                payload={"chunk": strem_agent_chunk},
+                                payload={"chunk": chunk},
                                 thread_id=str(thread_id),
-                                error=strem_agent_chunk.get("error"),
-                                error_type=strem_agent_chunk.get("error_type"),
+                                error=chunk.get("error"),
+                                error_type=chunk.get("error_type"),
                             )
                             terminal_flag = (
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
@@ -400,7 +375,7 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
                                 worker_id=worker_id,
                                 status="completed",
                                 thread_id=str(thread_id),
-                                payload={**strem_agent_chunk, "chunk": strem_agent_chunk},
+                                payload={**chunk, "chunk": chunk},
                                 settlement=settlement,
                             )
                             dispatch_on_exit = changed and agent_status == "completed"
@@ -408,16 +383,8 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
                                 agent_status in AGENT_RUN_TERMINAL_STATUSES
                             )
                         else:
-                            event_type, payload = map_stream_event(
-                                strem_agent_chunk
-                            )
-                            if event_type != "end":
-                                await write_stream_event(
-                                    run_id,
-                                    event_type,
-                                    payload,
-                                    current_thread_id,
-                                )
+                            event_type, payload = map_stream_event(chunk)
+                            await write_stream_event(run_id, event_type, payload, str(thread_id))
             await stream_event_smoother.release()
             if terminal_flag:
                 if dispatch_on_exit:

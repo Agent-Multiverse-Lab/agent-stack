@@ -58,8 +58,6 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             "StreamEventSmoother": Mock(return_value=SimpleNamespace(release=AsyncMock(), append=AsyncMock())),
             "stream_agent_response": stream, "resume_agent_response": stream,
             "cancellable_stream": cancellable_stream,
-            "normalize_stream_agent_chunk": lambda chunk: [chunk],
-            "resolve_thread_id": lambda chunk, thread_id: thread_id,
             "map_stream_event": Mock(return_value=("status", {})),
             "finalize_run": AsyncMock(side_effect=finalize),
         }

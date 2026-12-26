@@ -209,9 +209,7 @@ function liveWorkspace() {
 }
 
 function delta(text: string) {
-  return { type: "messages", items: [{ stream_event: [
-    { type: "message_delta", message_id: "shared-id", content_delta: text },
-  ] }] };
+  return { type: "agent.session.turn.output_text.delta", message_id: "shared-id", delta: text };
 }
 
 it("isolates simultaneous member streams and reuses them across tab and queue changes", async () => {
@@ -227,8 +225,9 @@ it("isolates simultaneous member streams and reuses them across tab and queue ch
   await emit(0, "writer", "1-0", delta("Draft"));
   await emit(1, "research", "1-0", delta("Researching"));
   await emit(1, "writer", "1-1", delta("Wrong run"));
-  await emit(1, "research", "1-2", { type: "custom", name: "agent_execute_event",
-    event: { stream_data: { event: "tool-started", tool_call_id: "search-1", tool_name: "file_search" } } });
+  await emit(1, "research", "1-2", {
+    type: "agent.session.turn.tool.started", tool_call_id: "search-1", tool_name: "file_search",
+  });
   await waitFor(() => expect(screen.getByTestId("research").textContent).toContain("Researching"));
   expect(screen.getByTestId("research").textContent).toContain("file_search");
   expect(screen.getByTestId("research").textContent).not.toMatch(/Wrong run|Draft/);
@@ -261,12 +260,12 @@ it("resumes from the last applied frame, follows a successor with a fresh cursor
   await waitFor(() => expect(screen.getByTestId("writer").textContent).toContain("First part"));
   expect(screen.queryByRole("alert")).toBeNull();
   snapshot = { ...snapshot, sessions: [member("root"), { ...member("writer", "running"), run_id: "next" }] };
-  await emit(1, "writer", "12-5", { type: "end", status: "yielded", next_run_id: "next" });
+  await emit(1, "writer", "12-5", { type: "agent.session.turn.yielded", status: "yielded", next_run_id: "next" });
   await waitFor(() => expect(streams).toHaveLength(3));
   expect(api.apiFetch.mock.calls[2][0]).toBe(command("writer") + "?run_id=next");
   expect(api.apiFetch.mock.calls[2][1].headers).toBeUndefined();
   snapshot = { ...snapshot, sessions: [member("root"), { ...member("writer"), run_id: "next" }] };
-  await emit(2, "writer", "1-0", { type: "end", status: "completed", run_id: "next" });
+  await emit(2, "writer", "1-0", { type: "agent.session.turn.completed", status: "completed", run_id: "next" });
   await waitFor(() => expect(screen.getByTestId("writer").textContent).toContain("Saved answer"));
   expect(streams).toHaveLength(3);
 });

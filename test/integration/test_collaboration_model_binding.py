@@ -1,6 +1,5 @@
 """真实 SQL 会话分化和模型绑定，替换外部模型目录与 ARQ 投递。"""
 
-import json
 import unittest
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -297,7 +296,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         settlement = await save_message_from_langgraph_state(
             thread_id="caller", run_id="run-a", worker_id="owner", context=SimpleNamespace(uid="u"),
             checkpoint=SimpleNamespace(values={"messages": []}), db=self.session,
-            interrupt_chunks=[json.dumps({"status": "waiting_for_turns", "groups": groups}).encode()],
+            interrupt_chunks=[{"status": "waiting_for_turns", "groups": groups}],
         )
         self.assertEqual(settlement.status, "interrupted")
         self.assertEqual(await AgentTurnRepository(self.session).cooperation_waiters(first["turn_id"]), ["turn-a"])

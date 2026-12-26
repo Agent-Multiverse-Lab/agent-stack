@@ -1,3 +1,4 @@
+import { isAgentRunEndType, isAgentSessionEventType, type AgentRunEndType, type AgentSessionEventType } from "./agent-session-events"
 import { apiClient } from "@/api/client"
 import { sendSessionEvent, sessionPath } from "@/api/agent-session"
 import i18n from "@/i18n"
@@ -130,7 +131,7 @@ export interface AgentRunCancelResponse {
 export interface AgentRunStreamEvent extends Record<string, unknown> {
   id: string
   scope: "agent_run"
-  type: string
+  type: AgentSessionEventType
   run_id: string
   thread_id: string | null
   created_at: string | null
@@ -165,22 +166,8 @@ export type AgentRunRequestStreamEvent =
       message: string
     }
 
-export interface AgentRunMessagesItemResponse {
-  request_id?: string | null
-  response?: string | null
-  thread_id?: string | null
-  status?: "loading" | null
-  stream_event: unknown[]
-  metadata?: Record<string, unknown> | null
-}
-
-export interface AgentRunMessagesEvent extends AgentRunStreamEvent {
-  type: "messages"
-  items: AgentRunMessagesItemResponse[]
-}
-
 export interface AgentRunEndEvent extends AgentRunStreamEvent {
-  type: "end"
+  type: AgentRunEndType
   status: "completed" | "failed" | "cancelled" | "interrupted" | "yielded"
   next_run_id?: string | null
   error?: string
@@ -237,7 +224,7 @@ const readSSEBlock = (block: string): AgentRunStreamEvent | null => {
   if (
     typeof event !== "object" ||
     event === null ||
-    typeof (event as { type?: unknown }).type !== "string"
+    !isAgentSessionEventType((event as { type?: unknown }).type)
   ) {
     return null
   }
@@ -304,7 +291,7 @@ export const consumeAgentRunStream = async (
         const block = buffer.slice(0, separator.index)
         buffer = buffer.slice(separator.index + separator[0].length)
         const event = readSSEBlock(block)
-        if (event?.type === "end") return event as AgentRunEndEvent
+        if (event && isAgentRunEndType(event.type)) return event as AgentRunEndEvent
         if (event) await onEvent?.(event)
         separator = buffer.match(/\r?\n\r?\n/)
       }

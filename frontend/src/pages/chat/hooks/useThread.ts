@@ -4,28 +4,16 @@ import {
   useStreamSmoother,
   type StreamTextChunk,
 } from "@/pages/chat/hooks/useStreamSmoother";
-import type {
-  AgentRunMessagesEvent,
-  AgentRunMessagesItemResponse,
-  AgentRunStreamEvent,
-} from "@/api/agent-run";
+import type { AgentRunStreamEvent } from "@/api/agent-run";
+import { isAgentRunEndType } from "@/api/agent-session-events";
 import type {
   ThreadMessageResponse,
   ThreadMetadataResponse,
 } from "@/api/thread";
-import type {
-  AIMessageChunk,
-  ChatMessage,
-  ToolCallArguments,
-} from "@/pages/chat/types";
+import type { ChatMessage } from "@/pages/chat/types";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
-
-const isAgentRunMessagesEvent = (
-  event: AgentRunStreamEvent,
-): event is AgentRunMessagesEvent =>
-  event.type === "messages" && Array.isArray(event.items);
 
 const asWireString = (value: unknown) => {
   if (typeof value !== "string") return undefined;
@@ -33,75 +21,6 @@ const asWireString = (value: unknown) => {
   return normalized && !["None", "null", "undefined"].includes(normalized)
     ? normalized
     : undefined;
-};
-
-const isAgentRunMessagesItem = (
-  value: unknown,
-): value is AgentRunMessagesItemResponse =>
-  isRecord(value) && Array.isArray(value.stream_event);
-
-const toAIMessageChunk = (value: unknown): AIMessageChunk | null => {
-  if (
-    !isRecord(value) ||
-    value.type !== "tool_call" ||
-    typeof value.message_id !== "string"
-  )
-    return null;
-  return {
-    type: "tool_call",
-    message_id: value.message_id,
-    thread_id:
-      typeof value.thread_id === "string" || value.thread_id === null
-        ? value.thread_id
-        : undefined,
-    tool_call_id:
-      typeof value.tool_call_id === "string" || value.tool_call_id === null
-        ? value.tool_call_id
-        : undefined,
-    name:
-      typeof value.name === "string" || value.name === null
-        ? value.name
-        : undefined,
-    args: value.args as ToolCallArguments | undefined,
-    index:
-      typeof value.index === "number" || value.index === null
-        ? value.index
-        : undefined,
-  };
-};
-
-const messageChunks = (
-  items: unknown[],
-  previousCompoundSignature = "",
-): { chunks: unknown[]; compoundSignature: string } => {
-  const chunks: unknown[] = [];
-  let compoundSignature = previousCompoundSignature;
-  for (const item of items) {
-    if (!isAgentRunMessagesItem(item)) {
-      compoundSignature = "";
-      continue;
-    }
-    const signature =
-      item.stream_event.length > 1
-        ? JSON.stringify(item.stream_event)
-        : "";
-    if (signature && signature === compoundSignature) continue;
-    chunks.push(...item.stream_event);
-    compoundSignature = signature;
-  }
-  return { chunks, compoundSignature };
-};
-
-const parseJsonValue = (value: string): ToolCallArguments | undefined => {
-  let parsed: unknown = value;
-  for (let pass = 0; pass < 2 && typeof parsed === "string"; pass += 1) {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      return pass === 0 ? undefined : (parsed as string);
-    }
-  }
-  return parsed as ToolCallArguments;
 };
 
 const hasToolErrorStatus = (value: unknown): boolean => {
@@ -198,9 +117,6 @@ export function useThread() {
   const current = useRef(state);
   const nextOptimisticId = useRef(-1);
   const interactionToolCalls = useRef(new Map<string, Set<string>>());
-  const toolArgumentBuffers = useRef(new Map<string, string>());
-  const activeToolCalls = useRef(new Map<string, ToolCallIdentity>());
-  const compoundChunkSignatures = useRef(new Map<string, string>());
 
   // Async stream callbacks must always read the latest AgentSession snapshot.
   const getState = useCallback(() => current.current, []);
@@ -242,77 +158,10 @@ export function useThread() {
   function clearRunStreamMessages(runId: string) {
     streamSmoother.resetRun(runId);
     interactionToolCalls.current.delete(runId);
-    for (const storage of [
-      toolArgumentBuffers.current,
-      activeToolCalls.current,
-      compoundChunkSignatures.current,
-    ]) {
-      for (const key of storage.keys()) {
-        if (key.startsWith(`${runId}\u0000`)) storage.delete(key);
-      }
-    }
     updateMessages((messages) =>
       // 从 Stream 起点重放当前 Run，先移除它的历史投影，避免与重放内容重复。
       messages.filter((message) => message.type !== "ai" || chatMessageRunId(message) !== runId),
     );
-  }
-
-  function resolveToolCallIdentity(
-    event: AgentRunStreamEvent,
-    threadId: string | null,
-    chunk: AIMessageChunk,
-  ): ToolCallIdentity {
-    const index = typeof chunk.index === "number" ? chunk.index : 0;
-    const positionKey = [event.run_id, threadId ?? "", index].join("\u0000");
-    const previous = activeToolCalls.current.get(positionKey);
-    const toolCallId = asWireString(chunk.tool_call_id);
-    const messageId = asWireString(chunk.message_id);
-    const continuesPreviousMessage =
-      !messageId || messageId === previous?.messageId;
-    const identity: ToolCallIdentity = {
-      toolCallId:
-        toolCallId ??
-        (continuesPreviousMessage ? previous?.toolCallId : undefined),
-      messageId: messageId ?? previous?.messageId,
-      index,
-    };
-    if (toolCallId || messageId) activeToolCalls.current.set(positionKey, identity);
-    return identity;
-  }
-
-  function accumulateToolArguments(
-    event: AgentRunStreamEvent,
-    threadId: string | null,
-    identity: ToolCallIdentity,
-    chunk: AIMessageChunk,
-  ): ToolCallArguments | undefined {
-    if (chunk.args === undefined || chunk.args === null) return undefined;
-    if (typeof chunk.args !== "string") return chunk.args;
-
-    const key = [
-      event.run_id,
-      threadId ?? "",
-      identity.toolCallId ?? identity.messageId ?? "tool",
-      identity.index ?? 0,
-    ].join("\u0000");
-    let fragment = chunk.args;
-    try {
-      const decoded = JSON.parse(fragment) as unknown;
-      if (typeof decoded !== "string") {
-        toolArgumentBuffers.current.delete(key);
-        return decoded as ToolCallArguments;
-      }
-      fragment = decoded;
-    } catch {
-      // LC v3 may already provide an undecorated string fragment.
-    }
-
-    const accumulated = `${toolArgumentBuffers.current.get(key) ?? ""}${fragment}`;
-    toolArgumentBuffers.current.set(key, accumulated);
-    const parsed = parseJsonValue(accumulated);
-    if (parsed === undefined) return accumulated;
-    toolArgumentBuffers.current.delete(key);
-    return parsed;
   }
 
   const appendAiText = useCallback(
@@ -433,8 +282,7 @@ export function useThread() {
     };
     const callKey = JSON.stringify([
       threadId,
-      identity.toolCallId ?? identity.messageId,
-      identity.index ?? 0,
+      identity.toolCallId,
     ]);
     if (patch.name === "ask_user") {
       // Later tool events omit the name, so retain the call ID for interaction routing.
@@ -493,18 +341,9 @@ export function useThread() {
 
   function applyRunMessageEvent(event: AgentRunStreamEvent, runId: string) {
     if (event.run_id !== runId) return;
-    if (event.type === "end" || event.type === "interrupt") {
+    if (isAgentRunEndType(event.type) || event.type === "agent.session.turn.interaction.required") {
       streamSmoother.flushRun(runId);
-      for (const storage of [
-        toolArgumentBuffers.current,
-        activeToolCalls.current,
-        compoundChunkSignatures.current,
-      ]) {
-        for (const key of storage.keys()) {
-          if (key.startsWith(`${runId}\u0000`)) storage.delete(key);
-        }
-      }
-      if (event.type === "end") {
+      if (isAgentRunEndType(event.type)) {
         updateMessages((messages) =>
           messages.map((message) => {
             const item = chatMessageEvent(message);
@@ -527,108 +366,62 @@ export function useThread() {
       }
       return;
     }
-    if (isAgentRunMessagesEvent(event)) {
-      const signatureKey = [event.run_id, event.thread_id ?? ""].join("\u0000");
-      const flattened = messageChunks(
-        event.items,
-        compoundChunkSignatures.current.get(signatureKey),
-      );
-      if (flattened.compoundSignature)
-        compoundChunkSignatures.current.set(
-          signatureKey,
-          flattened.compoundSignature,
-        );
-      else compoundChunkSignatures.current.delete(signatureKey);
-      for (const delta of flattened.chunks) {
-        if (!isRecord(delta)) continue;
-        const threadId =
-          typeof delta.thread_id === "string"
-            ? delta.thread_id
-            : event.thread_id;
-        if (delta.type === "message_snapshot" && typeof delta.message_id === "string" &&
-            typeof delta.content === "string") {
-          streamSmoother.flushRun(runId);
-          appendAiText([{
-            messageId: delta.message_id, content: delta.content, threadId, runId, createdAt: event.created_at,
-          }], true);
-          continue;
-        }
-        const toolChunk = toAIMessageChunk(delta);
-        if (toolChunk) {
-          const identity = resolveToolCallIdentity(event, threadId, toolChunk);
-          const patch: Record<string, unknown> = {};
-          const name = asWireString(toolChunk.name);
-          if (name) patch.name = name;
-          const args = accumulateToolArguments(
-            event,
-            threadId,
-            identity,
-            toolChunk,
-          );
-          if (args !== undefined) patch.args = args;
-          upsertToolCall(event, threadId, identity, patch);
-          continue;
-        }
-        if (delta.type !== "message_delta" || typeof delta.message_id !== "string")
-          continue;
-        const reasoning = [
-          delta.reasoning_content_delta,
-          delta.additional_kwargs_reasoning_content,
-        ].find(
-          (value): value is string =>
-            typeof value === "string" && value.length > 0,
-        );
-        if (reasoning)
-          appendReasoning(event, delta.message_id, threadId, reasoning);
-        if (typeof delta.content_delta === "string" && delta.content_delta) {
-          streamSmoother.pushChunk({
-            messageId: delta.message_id,
-            content: delta.content_delta,
-            threadId,
-            runId,
-            createdAt: event.created_at,
-          });
-        }
+    const threadId = event.thread_id;
+    if (event.type === "agent.session.turn.output_text.snapshot") {
+      if (typeof event.message_id !== "string" || typeof event.text !== "string") return;
+      streamSmoother.flushRun(runId);
+      appendAiText([{
+        messageId: event.message_id, content: event.text, threadId, runId, createdAt: event.created_at,
+      }], true);
+      return;
+    }
+    if (event.type === "agent.session.turn.output_text.delta" ||
+        event.type === "agent.session.turn.reasoning.delta") {
+      if (typeof event.message_id !== "string" || typeof event.delta !== "string" || !event.delta) return;
+      if (event.type === "agent.session.turn.reasoning.delta") {
+        appendReasoning(event, event.message_id, threadId, event.delta);
+      } else {
+        streamSmoother.pushChunk({
+          messageId: event.message_id, content: event.delta, threadId, runId, createdAt: event.created_at,
+        });
       }
       return;
     }
-    if (event.type === "messages") return;
-    if (event.type === "custom" && event.name === "agent_execute_event") {
-      const execution = isRecord(event.event) ? event.event : null;
-      const data = isRecord(execution?.stream_data) ? execution.stream_data : null;
-      const toolCallId = asWireString(data?.tool_call_id);
-      if (!data || !toolCallId) return;
+    if (event.type !== "agent.session.state.updated") {
+      const toolCallId = asWireString(event.tool_call_id);
+      if (!toolCallId) return;
       const patch: Record<string, unknown> = {};
-      switch (data.event) {
-        case "tool-started":
+      const identity: ToolCallIdentity = { toolCallId };
+      switch (event.type) {
+        case "agent.session.turn.tool_call.added":
+          identity.messageId = asWireString(event.message_id);
+          identity.index = typeof event.index === "number" ? event.index : 0;
+          if (event.name) patch.name = event.name;
+          if (event.args !== undefined) patch.args = event.args;
+          break;
+        case "agent.session.turn.tool.started":
           patch.status = "running";
-          if (typeof data.tool_name === "string" && data.tool_name) patch.name = data.tool_name;
-          if (data.input !== undefined)
-            patch.args = data.input;
+          if (event.tool_name) patch.name = event.tool_name;
+          if (event.input !== undefined && event.input !== null) patch.args = event.input;
           break;
-        case "tool-output-delta":
-          patch.output_deltas = [data.delta];
+        case "agent.session.turn.tool.output.delta":
+          patch.output_deltas = [event.delta];
           break;
-        case "tool-finished":
-          patch.status = hasToolErrorStatus(data.output) ? "error" : "completed";
-          patch.output = data.output;
+        case "agent.session.turn.tool.finished":
+        case "agent.session.turn.tool.result":
+          patch.status = hasToolErrorStatus(event.output) ? "error" : "completed";
+          patch.output = event.output;
           break;
-        case "tool-error":
+        case "agent.session.turn.tool.error":
           patch.status = "error";
-          patch.error = data.message;
+          patch.error = event.message;
           break;
         default:
           return;
       }
-      upsertToolCall(
-        event,
-        event.thread_id,
-        { toolCallId },
-        patch,
-      );
+      upsertToolCall(event, threadId, identity, patch);
       return;
     }
-    if (event.type !== "custom" || event.name !== "agent_state") return;
     const messages = getMessages();
     const index = messages.findIndex((message) => {
       const item = chatMessageEvent(message);
@@ -647,7 +440,7 @@ export function useThread() {
     }
     const toolMessage: ChatMessage = {
       type: "ai",
-      payload: { type: "tool", event },
+      payload: { type: "tool", event: { ...event, name: "agent_state" } },
     };
     if (index === -1) updateMessages([...messages, toolMessage]);
     else {
@@ -660,9 +453,6 @@ export function useThread() {
   function resetMessageRuntime() {
     streamSmoother.reset();
     interactionToolCalls.current.clear();
-    toolArgumentBuffers.current.clear();
-    activeToolCalls.current.clear();
-    compoundChunkSignatures.current.clear();
   }
 
   function clearMessages() {

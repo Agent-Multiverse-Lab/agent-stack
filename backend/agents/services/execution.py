@@ -1,9 +1,8 @@
 """将聊天和恢复交给图执行，按持久化结果发布流事件。"""
 
 import asyncio
-import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from functools import partial
 from typing import Any
 
@@ -16,18 +15,18 @@ import backend.agents.buildin as agent
 from backend.agents import AgentStateDTO, BaseAgent
 from backend.agents.base_agent import build_agent_input_config
 from backend.agents.base_context import BaseContext
+from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.agents.repositories import AgentMessageRepository, AgentRepository, AgentRunRepository, AgentSessionRepository
 from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
 from backend.agents.services.checkpoint_messages import save_message_from_langgraph_state, save_partial_message
 from backend.agents.services.input_message_service import AgentInputMsg
+from backend.agents.services.message_audit import MessageAuditCollector
 from backend.agents.services.run_lifecycle import TurnSettlement
 from backend.agents.services.thread_access import dialog_run_type
 from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.database import Agent, AgentSession, User, postgres_manager
 from backend.extensions.skills.service import SkillService
 from backend.service.langfuse_service import with_langfuse_config
-from backend.service.model_message_audit_service import ModelMessageAuditCollector
-from backend.service.tool_message_audit_service import ToolMessageAuditCollector
 from backend.utils import logger
 
 
@@ -109,7 +108,7 @@ async def check_agent_interrupt_handler(
     runtime_metadata,
     chunk_iterator,
     context,
-) -> AsyncIterator[bytes]:
+) -> AsyncIterator[dict[str, Any]]:
     events = _pending_interrupts(checkpoint)
     waits = []
     previous = (runtime_metadata.get("cooperation_resume") or {}).get("groups", [])
@@ -166,14 +165,14 @@ def _require_audit_thread_owner(
         raise ValueError("消息审计只能处理属于当前用户的 thread_id")
 
 
-def _build_model_message_audit_collector(
+def _build_message_audit_collector(
     runtime_metadata: dict,
     *,
     thread_id: str,
     uid: str,
     agent_session: AgentSession,
-) -> ModelMessageAuditCollector | None:
-    """仅为具备完整 AgentRun 因果归属的 Worker 流创建 Model 审计器。"""
+) -> MessageAuditCollector | None:
+    """仅为具备完整 AgentRun 因果归属的 Worker 流创建消息审计器。"""
     _require_audit_thread_owner(
         agent_session=agent_session,
         runtime_metadata=runtime_metadata,
@@ -185,27 +184,12 @@ def _build_model_message_audit_collector(
     worker_id = str(runtime_metadata.get("worker_id") or "").strip()
     if not run_id or not request_id or not worker_id:
         return None
-    return ModelMessageAuditCollector(
+    return MessageAuditCollector(
         uid=uid,
         run_id=run_id,
         request_id=request_id,
         thread_id=thread_id,
         worker_id=worker_id,
-    )
-
-
-def _build_tool_message_audit_collector(
-    model_audit: ModelMessageAuditCollector | None,
-) -> ToolMessageAuditCollector | None:
-    """复用已校验的 AgentRun 因果归属创建 Tool 审计器。"""
-    if model_audit is None:
-        return None
-    return ToolMessageAuditCollector(
-        uid=model_audit.uid,
-        run_id=model_audit.run_id,
-        request_id=model_audit.request_id,
-        thread_id=model_audit.thread_id,
-        worker_id=model_audit.worker_id,
     )
 
 
@@ -253,28 +237,25 @@ async def _scoped_session(
             yield session
 
 
-def _encode_stream_event(
-    runtime: dict,
-    default_thread_id: str,
-    status: str | None = None,
-    content: Any = None,
-    **kwargs: Any,
-) -> bytes:
-    """为聊天和恢复添加统一的请求信息并编码传输。"""
-    event = {
-        "request_id": runtime.get("request_id"),
-        "response": content,
-        "thread_id": kwargs.pop("thread_id", None) or runtime.get("thread_id") or default_thread_id,
-        "status": status,
-        **kwargs,
-    }
-    return json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n"
+_CONTROL_TYPES = {
+    "ask_human": EventType.INTERACTION_REQUIRED,
+    "waiting_for_turns": EventType.WAITING,
+    "finished": EventType.COMPLETED,
+    "error": EventType.FAILED,
+}
+
+
+def _build_stream_event(runtime: dict, thread_id: str, **event: Any) -> dict[str, Any]:
+    """保留显式类型。检查点结算和异常信号额外带有 Worker 所需的状态。"""
+    if "type" not in event:
+        event["type"] = _CONTROL_TYPES[event["status"]]
+    return {**event, "request_id": runtime.get("request_id"), "thread_id": thread_id}
 
 
 async def _finish_checkpoint(
     *, db, checkpoint, thread_id, context, runtime_metadata, make_event,
     on_settled: Callable[[TurnSettlement], None] | None,
-) -> AsyncIterator[bytes]:
+) -> AsyncIterator[dict[str, Any]]:
     chunks = [
         chunk async for chunk in check_agent_interrupt_handler(
             checkpoint=checkpoint, runtime_metadata=runtime_metadata, chunk_iterator=make_event, context=context,
@@ -309,7 +290,7 @@ async def stream_agent_response(
     current_user: User,
     db: AsyncSession | None = None,
     on_settled: Callable[[TurnSettlement], None] | None = None,
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[dict[str, Any]]:
     """合并 SQL 配置与 Worker 的运行身份，使用一次性 Context 快照启动 Agent。
 
     消息进入 Graph State；runtime_metadata 仅显式选取身份、模型和父 Run 参数。
@@ -319,7 +300,7 @@ async def stream_agent_response(
     runtime_metadata = dict(runtime_metadata)
     run_id = runtime_metadata["run_id"]
 
-    make_event = partial(_encode_stream_event, runtime_metadata, thread_id)
+    make_event = partial(_build_stream_event, runtime_metadata, thread_id)
 
     query = thread_input_message.content
 
@@ -348,13 +329,12 @@ async def stream_agent_response(
         )
     result = AgentStreamResult()
     # 执行期间每条消息/lifecycle 边界独立提交审计短事务。
-    model_audit = _build_model_message_audit_collector(
+    audit = _build_message_audit_collector(
         runtime_metadata,
         thread_id=thread_id,
         uid=current_user.uid,
         agent_session=agent_session,
     )
-    tool_audit = _build_tool_message_audit_collector(model_audit)
 
     graph = None
     try:
@@ -384,15 +364,15 @@ async def stream_agent_response(
             graph=graph,
             **langfuse_config,
         )
-        async for chunk in process_agent_stream(
-            stream_events,
-            thread_id=thread_id,
-            result=result,
-            model_audit=model_audit,
-            tool_audit=tool_audit,
-            persist_state=partial(_persist_agent_state, run_id, runtime_metadata["worker_id"]),
-        ):
-            yield make_event(**chunk)
+        async with aclosing(stream_events):
+            async for chunk in process_agent_stream(
+                stream_events,
+                thread_id=thread_id,
+                result=result,
+                audit=audit,
+                persist_state=partial(_persist_agent_state, run_id, runtime_metadata["worker_id"]),
+            ):
+                yield make_event(**chunk)
 
         async for event in _finish_checkpoint(
             db=db, checkpoint=result.final_checkpoint(), thread_id=thread_id, context=agent_context,
@@ -414,7 +394,7 @@ async def stream_agent_response(
                 thread_id,
                 uid=current_user.uid,
                 full_msg=full_msg,
-                operation_id=model_audit.last_operation_id if model_audit else None,
+                operation_id=audit.last_model_operation_id if audit else None,
                 error_message="对话已中断",
                 error_type="interrupted",
                 run_id=run_id,
@@ -441,7 +421,7 @@ async def stream_agent_response(
                 thread_id,
                 uid=current_user.uid,
                 full_msg=full_msg,
-                operation_id=model_audit.last_operation_id if model_audit else None,
+                operation_id=audit.last_model_operation_id if audit else None,
                 error_message=error_msg,
                 error_type=error_type,
                 run_id=run_id,
@@ -465,13 +445,13 @@ async def resume_agent_response(
     current_user: User,
     db: AsyncSession | None = None,
     on_settled: Callable[[TurnSettlement], None] | None = None,
-) -> AsyncIterator[bytes]:
+) -> AsyncGenerator[dict[str, Any]]:
     runtime_metadata = dict(runtime_metadata or {})
     run_id = runtime_metadata.get("run_id")
     result = AgentStreamResult()
-    graph = agent_context = model_audit = None
+    graph = agent_context = audit = None
 
-    make_event = partial(_encode_stream_event, runtime_metadata, thread_id)
+    make_event = partial(_build_stream_event, runtime_metadata, thread_id)
 
     try:
         if not thread_id or not run_id or not runtime_metadata.get("request_id"):
@@ -490,13 +470,12 @@ async def resume_agent_response(
                 request_id=runtime_metadata["request_id"],
                 model_spec=runtime_metadata["model_spec"],
             )
-        model_audit = _build_model_message_audit_collector(
+        audit = _build_message_audit_collector(
             runtime_metadata,
             thread_id=thread_id,
             uid=current_user.uid,
             agent_session=agent_session,
         )
-        tool_audit = _build_tool_message_audit_collector(model_audit)
         runtime_metadata.update({"thread_id": thread_id, "uid": current_user.uid})
         graph = await agent_instance.get_agent(agent_context)
         checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
@@ -530,15 +509,15 @@ async def resume_agent_response(
             graph=graph,
             **langfuse_config,
         )
-        async for chunk in process_agent_stream(
-            stream_events,
-            thread_id=thread_id,
-            result=result,
-            model_audit=model_audit,
-            tool_audit=tool_audit,
-            persist_state=partial(_persist_agent_state, run_id, runtime_metadata["worker_id"]),
-        ):
-            yield make_event(**chunk)
+        async with aclosing(stream_events):
+            async for chunk in process_agent_stream(
+                stream_events,
+                thread_id=thread_id,
+                result=result,
+                audit=audit,
+                persist_state=partial(_persist_agent_state, run_id, runtime_metadata["worker_id"]),
+            ):
+                yield make_event(**chunk)
 
         async for event in _finish_checkpoint(
             db=db, checkpoint=result.final_checkpoint(), thread_id=thread_id, context=agent_context,
@@ -558,7 +537,7 @@ async def resume_agent_response(
                 thread_id,
                 uid=current_user.uid,
                 full_msg=result.partial_message(),
-                operation_id=model_audit.last_operation_id if model_audit else None,
+                operation_id=audit.last_model_operation_id if audit else None,
                 error_message="对话恢复已中断",
                 error_type="interrupted",
                 run_id=run_id,
@@ -581,7 +560,7 @@ async def resume_agent_response(
                 thread_id,
                 uid=current_user.uid,
                 full_msg=result.partial_message(),
-                operation_id=model_audit.last_operation_id if model_audit else None,
+                operation_id=audit.last_model_operation_id if audit else None,
                 error_message=f"Error during resume: {exc}",
                 error_type="resume_error",
                 run_id=run_id,

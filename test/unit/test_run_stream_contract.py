@@ -25,7 +25,7 @@ def test_run_stream_contract() -> None:
             )))
             expected_paths.append(queued["request_events_url"])
         responses.append(httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=(
-            'event: end\ndata: {"run_id":"r1","thread_id":"t1","status":"completed"}\n\n'
+            'event: agent.session.turn.completed\ndata: {"type":"agent.session.turn.completed","run_id":"r1","thread_id":"t1","status":"completed"}\n\n'
         )))
         expected_paths.append(run["stream_url"])
 

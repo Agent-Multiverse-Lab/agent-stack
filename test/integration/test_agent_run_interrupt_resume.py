@@ -14,10 +14,11 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import StateSnapshot
 
-from backend.agents.base_agent import AgentStreamEnd
 from backend.agents.base_context import BaseContext
+from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.agents.services import run_service as agent_run_service
 from backend.agents.services.waitpoints import build_agent_interrupt_message
+from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage, ModelEvent
 from backend.api.router.public_v1.agents.schemas import InteractionRequired, ResumeEvent
 from test.support.ask_user import ask_user
 
@@ -256,11 +257,10 @@ class FixtureAgent:
         self.command = command
         config = {"configurable": {"thread_id": runtime_context.thread_id, "uid": runtime_context.uid}}
         await self.graph.ainvoke(command, config)
-        yield {"method": "messages", "params": {"data": ({"event": "message-start", "id": "resume-output"}, {})}}
-        delta = {"event": "content-block-delta", "delta": {"type": "text-delta", "text": "已继续"}}
-        yield {"method": "messages", "params": {"data": (delta, {})}}
+        yield AgentStreamMessage(ModelEvent(EventType.MODEL_STARTED, message_id="resume-output"))
+        yield AgentStreamMessage(ModelEvent(EventType.OUTPUT_TEXT_DELTA, delta="已继续"))
         self.final_snapshot = await self.graph.aget_state(config)
-        yield AgentStreamEnd("agent_checkpoint", self.final_snapshot)
+        yield AgentStreamMessage(AgentCheckpoint(self.final_snapshot))
 
 
 class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
@@ -321,7 +321,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
             ) as get_agent,
             patch.object(thread_service.postgres_manager, "get_async_session_context", session),
         ):
-            chunks = [json.loads(chunk) async for chunk in thread_service.resume_agent_response(**values)]
+            chunks = [chunk async for chunk in thread_service.resume_agent_response(**values)]
         if agent is not None:
             self.assertEqual(get_agent.await_args.kwargs["run_type"], "resume")
             self.assertEqual(get_agent.await_args.kwargs["agent_slug"], "research")
@@ -348,7 +348,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks[-1]["status"], "ask_human")
         self.assertEqual(chunks[-1]["pending_interrupt"]["questions"], QUESTIONS)
         self.assertEqual(chunks[-1]["pending_interrupt"]["run_id"], "resume-run")
-        self.assertNotIn("finished", [chunk["status"] for chunk in chunks])
+        self.assertNotIn(EventType.COMPLETED, [chunk["type"] for chunk in chunks])
         self.saved.assert_awaited_once()
 
     async def test_missing_checkpoint_fails_without_replay(self):
@@ -361,7 +361,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_initialization_failure_uses_error_chunk(self):
         chunks = await self.consume(None, build_error=LookupError("thread missing"))
-        self.assertEqual(chunks, [dict(request_id="request-1", response=None, thread_id="thread-1",
+        self.assertEqual(chunks, [dict(request_id="request-1", type=EventType.FAILED, thread_id="thread-1",
                                       status="error",
                                       error="Error during resume: thread missing",
                                       error_type="resume_error")])
@@ -397,7 +397,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
         )
 
         async def events(*_args, **_kwargs):
-            yield AgentStreamEnd("agent_checkpoint", snapshot)
+            yield AgentStreamMessage(AgentCheckpoint(snapshot))
 
         async def handler(**kwargs):
             self.assertIs(kwargs["checkpoint"], snapshot)
@@ -442,7 +442,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
                 ),
                 current_user=SimpleNamespace(uid="user-1"), db=SimpleNamespace(),
             ):
-                chunks.append(json.loads(chunk))
+                chunks.append(chunk)
                 order.append(chunks[-1]["status"])
         saved.assert_awaited_once()
         self.assertIs(saved.await_args.kwargs["checkpoint"], snapshot)
@@ -483,7 +483,7 @@ class ResumeWorkerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(kwargs["resume_input"], ANSWERS)
             self.assertNotIn("agent_slug", kwargs)
             for chunk in chunks:
-                yield json.dumps({"thread_id": "thread-1", **chunk}).encode()
+                yield {"thread_id": "thread-1", **chunk}
         async def wait_cancel():
             await asyncio.Event().wait()
         controller = SimpleNamespace(start=Mock(), close=AsyncMock(), is_cancelled=AsyncMock(return_value=cancelled),

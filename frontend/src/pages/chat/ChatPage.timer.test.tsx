@@ -154,7 +154,7 @@ function detail(id: string, startedAt: string | null = start): ThreadDetailRespo
 }
 
 function event(extra: Partial<AgentRunStreamEvent>): AgentRunStreamEvent {
-  return { id: "1-0", scope: "agent_run", type: "status", status: "running", run_id: "run-A", thread_id: "A", created_at: start, ...extra };
+  return { id: "1-0", scope: "agent_run", type: "agent.session.turn.started", status: "running", run_id: "run-A", thread_id: "A", created_at: start, ...extra };
 }
 
 function Navigation() {
@@ -178,7 +178,7 @@ beforeEach(() => {
   mocks.consume.mockImplementation((url: string, signal: AbortSignal, emit: (event: AgentRunStreamEvent) => Promise<void>) => {
     const run_id = url.split("/")[2];
     return new Promise((resolve, reject) => {
-      streams.push({ signal, emit, finish: () => resolve(event({ run_id, type: "end", status: "completed" })) });
+      streams.push({ signal, emit, finish: () => resolve(event({ run_id, type: "agent.session.turn.completed", status: "completed" })) });
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     });
   });
@@ -277,10 +277,10 @@ it("maintains active status after A to B to A while reconnecting the same Run", 
 it("preserves active status as process activity appears and disappears", async () => {
   renderChat();
   await waitFor(() => expect(streams).toHaveLength(1));
-  await act(() => streams[0].emit(event({ type: "custom", name: "agent_state", agent_state: { agent_todo: [{ content: "Work", status: "in_progress" }] } })));
+  await act(() => streams[0].emit(event({ type: "agent.session.state.updated", agent_state: { agent_todo: [{ content: "Work", status: "in_progress" }] } })));
   expect(screen.getByText("Work")).toBeTruthy();
   expect(screen.getByRole("status").textContent).toMatch(/Thinking|Working/);
-  await act(() => streams[0].emit(event({ type: "custom", name: "agent_state", agent_state: { agent_todo: [] } })));
+  await act(() => streams[0].emit(event({ type: "agent.session.state.updated", agent_state: { agent_todo: [] } })));
   expect(screen.queryByText("Work")).toBeNull();
   expect(screen.getByRole("status").textContent).toMatch(/Thinking|Working/);
 });
@@ -535,7 +535,7 @@ it("handles 409 already-promoted conflicts, paused Continue queue, and Request S
     });
   mocks.consume.mockImplementationOnce((_url: string, signal: AbortSignal) =>
     new Promise((resolve, reject) => {
-      streams.push({ signal, emit: async () => {}, finish: () => resolve(event({ run_id: "run-fail", type: "end", status: "failed", error: "Boom" })) });
+      streams.push({ signal, emit: async () => {}, finish: () => resolve(event({ run_id: "run-fail", type: "agent.session.turn.failed", status: "failed", error: "Boom" })) });
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     }),
   );
@@ -574,7 +574,7 @@ it("handles 409 already-promoted conflicts, paused Continue queue, and Request S
 
   mocks.consume.mockImplementationOnce((_url: string, signal: AbortSignal, emit: (ev: AgentRunStreamEvent) => Promise<void>) =>
     new Promise((resolve, reject) => {
-      streams.push({ signal, emit, finish: () => resolve(event({ type: "end", status: "completed" })) });
+      streams.push({ signal, emit, finish: () => resolve(event({ type: "agent.session.turn.completed", status: "completed" })) });
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
     }),
   );

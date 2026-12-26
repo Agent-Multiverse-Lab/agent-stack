@@ -121,7 +121,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
                 thread_id="thread-1", run_id="run-1", worker_id="owner-1",
                 context=SimpleNamespace(uid="user-1"),
                 checkpoint=checkpoint,
-                db=db, interrupt_chunks=[json.dumps({"pending_interrupt": payload}).encode()],
+                db=db, interrupt_chunks=[{"pending_interrupt": payload}],
             )
         self.assertEqual(calls.mock_calls, [
             call.terminal("run-1", status="interrupted", worker_id="owner-1",

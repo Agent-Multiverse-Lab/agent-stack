@@ -1,22 +1,17 @@
 """隔离基础设施，验证 AskHuman 事件映射及持久化后的发布顺序。"""
 
-import ast
-import json
 import unittest
-from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from backend.agents.services.run_lifecycle import TurnSettlement
-from test import PROJECT_ROOT
+from backend.worker.jobs import agent_run
+from backend.worker.stream import map_stream_event
 
 
 class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.namespace = {
-            "Any": Any,
-            "TurnSettlement": TurnSettlement,
             "notify_run_terminal": AsyncMock(),
-            "json": json,
             "set_run_terminal": AsyncMock(),
             "dispatch_next_queued_request": AsyncMock(),
             "write_stream_event": AsyncMock(),
@@ -24,21 +19,9 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
             "clear_agent_run_cancel_signal": AsyncMock(),
             "logger": Mock(),
         }
-        worker_dir = PROJECT_ROOT / "backend" / "worker"
-        sources = (
-            (worker_dir / "stream.py", {"map_stream_event"}),
-            (worker_dir / "jobs" / "agent_run.py", {"_discard_cancel_signal", "finalize_run"}),
-        )
-        for path, names in sources:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            nodes = [
-                node for node in tree.body
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and node.name in names
-            ]
-            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
-        self.map_event = self.namespace["map_stream_event"]
-        self.finalize = self.namespace["finalize_run"]
+        self.enterContext(patch.multiple(agent_run, **self.namespace))
+        self.map_event = map_stream_event
+        self.finalize = agent_run.finalize_run
         self.questions = [{
             "question_id": "continue", "question": "Continue?",
             "options": [{"label": "Yes", "value": "yes"}],
@@ -73,7 +56,7 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
         event_type, payload = self.map_event({
             "status": "ask_human", "thread_id": "thread-1", "pending_interrupt": pending,
         })
-        self.assertEqual(event_type, "interrupt")
+        self.assertEqual(event_type, "agent.session.turn.interaction.required")
         self.assertEqual(payload, {**pending, "created_by_run_id": "run-1"})
         self.assertNotIn("created_by_run_id", pending)
 
@@ -99,9 +82,9 @@ class WorkerInteractionEventTest(unittest.IsolatedAsyncioTestCase):
             status="interrupted", payload=pending,
         )
         self.assertEqual(result, ("interrupted", True))
-        self.assertEqual(order, ["persist", "interrupt", "end"])
+        self.assertEqual(order, ["persist", "agent.session.turn.interaction.required", "end"])
         self.namespace["write_stream_event"].assert_awaited_once_with(
-            "run-1", "interrupt", {**pending, "created_by_run_id": "run-1"}, "thread-1",
+            "run-1", "agent.session.turn.interaction.required", {**pending, "created_by_run_id": "run-1"}, "thread-1",
         )
 
     async def test_previously_saved_interrupt_still_publishes_interaction(self):

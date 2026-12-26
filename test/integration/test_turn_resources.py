@@ -225,7 +225,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         stream = url + "?run_id=last"
 
         async def frames(*args, **kwargs):
-            yield 'id: 4-1\ndata: {"type":"end","run_id":"last"}\n\n'
+            yield 'id: 4-1\ndata: {"type":"agent.session.turn.completed","run_id":"last"}\n\n'
 
         self.enterContext(patch.object(AsyncSessionAdapter, "close", AsyncMock(), create=True))
         source = self.enterContext(patch(

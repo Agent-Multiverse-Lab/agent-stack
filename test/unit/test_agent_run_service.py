@@ -29,7 +29,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
     def test_format_sse_uses_queue_envelope(self):
         envelope = build_agent_chunk_envolope(
             run_id="r1",
-            event_type="end",
+            event_type="agent.session.turn.completed",
             thread_id="thread-1",
             payload={"status": "completed"},
             created_at="2026-08-16T00:00:00+00:00",
@@ -40,11 +40,31 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("id: 1-0\n", frame)
-        self.assertIn("event: end\n", frame)
+        self.assertIn("event: agent.session.turn.completed\n", frame)
         self.assertEqual("agent_run", data["scope"])
         self.assertEqual("r1", data["run_id"])
-        self.assertEqual("end", data["type"])
+        self.assertEqual("agent.session.turn.completed", data["type"])
         self.assertEqual("completed", data["status"])
+
+    async def test_expired_stream_replays_snapshot_and_explicit_terminal(self):
+        run = SimpleNamespace(agent_status="completed")
+        message = SimpleNamespace(msg_metadata={"langgraph_message_id": "m"}, content="完整答案")
+        with (
+            patch.object(agent_run_service, "session_context", return_value=AsyncMock()),
+            patch.object(agent_run_service.AgentRunRepository, "get_user_run", AsyncMock(return_value=run)),
+            patch.object(agent_run_service.AgentMessageRepository, "get_run_result_message", AsyncMock(return_value=message)),
+            patch.object(agent_run_service, "read_agent_run_events", AsyncMock(return_value=[])) as read,
+        ):
+            frames = [frame async for frame in agent_run_service.stream_agent_run_events(
+                run_id="r", current_uid="u", thread_id="t", after_id="3-1",
+            )]
+        read.assert_awaited_once_with("r", after_id="3-1")
+        snapshot, end = [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
+        self.assertEqual(snapshot["type"], "agent.session.turn.output_text.snapshot")
+        self.assertEqual((snapshot["message_id"], snapshot["text"]), ("m", "完整答案"))
+        self.assertEqual(end["type"], "agent.session.turn.completed")
+        for frame, event in zip(frames, (snapshot, end), strict=True):
+            self.assertIn(f"event: {event['type']}\n", frame)
 
     def test_decode_event_fields_from_redis_bytes(self):
         payload = agent_run_service._decode_event_fields(
@@ -56,7 +76,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
     async def test_subagent_progress_reads_nested_payload(self):
         envelope = build_agent_chunk_envolope(
             run_id="r1",
-            event_type="end",
+            event_type="agent.session.turn.failed",
             thread_id="thread-1",
             payload={"status": "failed", "error": "boom"},
             created_at="2026-08-16T00:00:00+00:00",
