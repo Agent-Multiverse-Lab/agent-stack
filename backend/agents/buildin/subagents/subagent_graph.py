@@ -12,10 +12,9 @@ from backend.agents.middlewares.image_validation_middleware import (
 )
 from backend.agents.middlewares.model_retry_middleware import create_model_retry_middleware
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
+from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
-
-from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
 from backend.extensions.tools.builtin.knowledge import knowledge_search, web_search
