@@ -113,6 +113,26 @@ class ModelDiscoveryCapabilitiesTest(unittest.IsolatedAsyncioTestCase):
             [{"model_id": "claude-test", "category": "chat", "capabilities": ["reasoning", "tools"]}],
         )
 
+    def test_default_chat_model_is_first_without_changing_cached_models(self) -> None:
+        catalog = {
+            provider: {
+                "provider_id": provider,
+                "display_name": provider,
+                "models": [
+                    {"model_id": name, "category": "chat", "capabilities": []}
+                    for name in ("first", "second")
+                ],
+            }
+            for provider in ("one", "two")
+        }
+        with patch.object(service.config, "default_chat_model", "two:second"):
+            result = service._filter_catalog(catalog, "chat")
+        self.assertEqual(list(result), ["two", "one"])
+        self.assertEqual([m["model_id"] for m in result["two"]["models"]], ["second", "first"])
+        self.assertEqual(catalog["two"]["models"][0]["model_id"], "first")
+        with patch.object(service.config, "default_chat_model", "two:missing"):
+            self.assertEqual(list(service._filter_catalog(catalog, "chat")), ["one", "two"])
+
     def test_filter_catalog_normalizes_legacy_cached_capabilities(self) -> None:
         catalog = {
             "custom": {
