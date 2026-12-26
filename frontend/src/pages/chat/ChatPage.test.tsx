@@ -5,6 +5,8 @@ import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { ModelProvider } from "@/context/ModelContext";
 import { ProjectProvider } from "@/context/ProjectProvider";
 import { useProjects } from "@/context/projects";
+import { NavMain } from "@/components/nav-main";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ChatPage from "@/pages/chat/ChatPage";
@@ -219,7 +221,7 @@ it("keeps an unsent draft when choosing a different project", async () => {
 it("inherits a directly opened session's project when submitting the next chat", async () => {
   function NewChatLink() {
     const { newChatUrl } = useProjects();
-    return newChatUrl ? <Link to={newChatUrl}>New chat</Link> : null;
+    return <SidebarProvider><NavMain items={[{ title: "New chat", url: newChatUrl }]} /></SidebarProvider>;
   }
   let resolveDetail!: (detail: unknown) => void;
   mocks.getThreadDetail.mockReturnValueOnce(new Promise((resolve) => { resolveDetail = resolve; }));
@@ -237,7 +239,7 @@ it("inherits a directly opened session's project when submitting the next chat",
     </ModelProvider>,
   );
   await waitFor(() => expect(mocks.getThreadDetail).toHaveBeenCalled());
-  expect(screen.queryByRole("link", { name: "New chat" })).toBeNull();
+  expect(screen.getByRole("button", { name: "New chat" })).toHaveProperty("disabled", true);
   resolveDetail({
     thread: { ...thread, project_id: "proj-1" }, messages: [], active_run: null, pending_interaction: null,
   });
