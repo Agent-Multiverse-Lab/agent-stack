@@ -29,14 +29,27 @@ class DockerRuntimeResponse(BaseModel):
 
 
 class ProjectRequest(BaseModel):
-    managed: bool = False
+    managed: Literal[False] = False
     name: ProjectName
-    workdir_path: str | None = Field(default=None, min_length=1, max_length=1024)
+    workdir_path: str = Field(min_length=1, max_length=1024)
 
 
 class ProjectUpdateRequest(BaseModel):
     name: ProjectName | None = None
     pinned: bool | None = None
+
+
+class HistoryCandidate(BaseModel):
+    thread_id: str
+    title: str
+    agent_id: str
+    workdir_path: str
+    updated_at: datetime
+
+
+class HistoryCandidates(BaseModel):
+    items: list[HistoryCandidate]
+    has_more: bool
 
 
 class ProjectResponse(BaseModel):

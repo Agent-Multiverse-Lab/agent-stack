@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { MemoryRouter, Route, Routes } from "react-router"
+import { MemoryRouter, Route, Routes, useSearchParams } from "react-router"
 
-import { createProject, deleteProject, listProjects, updateProject, type ProjectResponse } from "@/api/project"
+import { createProject, deleteProject, listProjectHistory, listProjects, updateProject, type ProjectResponse } from "@/api/project"
 import { listThreads, updateThread, type ThreadMetadataResponse } from "@/api/thread"
+import { ProjectProvider } from "@/context/ProjectProvider"
+import { NewChatProject } from "@/components/new-chat-project"
 import { AppSidebar } from "@/components/app-sidebar"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { installBrowserStubs } from "@/test/browserStubs"
@@ -14,7 +16,7 @@ vi.mock("@/api/sandbox", () => ({
     entries: path === "/workspace" ? [{ kind: "directory", name: "Demo", path: "/workspace/Demo" }] : [],
   }),
 }))
-vi.mock("@/api/project", () => ({ createProject: vi.fn(), deleteProject: vi.fn(), listProjects: vi.fn(), updateProject: vi.fn() }))
+vi.mock("@/api/project", () => ({ createProject: vi.fn(), listProjectHistory: vi.fn(), deleteProject: vi.fn(), listProjects: vi.fn(), updateProject: vi.fn() }))
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn(), updateThread: vi.fn(), renameThread: vi.fn(), deleteThread: vi.fn() }))
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "test-token", user: null, logout: vi.fn() }) }))
 
@@ -28,7 +30,7 @@ beforeEach(() => {
   threads = [{ thread_id: "thread-1", title: "Analysis", agent_id: "leader", metadata: {}, project_id: null, pinned: false, pinned_at: null, created_at: now, updated_at: now }]
   vi.mocked(listProjects).mockImplementation(async () => [...projects])
   vi.mocked(listThreads).mockImplementation(async (options) => ({
-    items: threads.filter((thread) => (!options?.pinned || thread.pinned) && (!options?.unassigned || thread.project_id === null) && (options?.project_id === undefined || thread.project_id === options.project_id)),
+    items: threads.filter((thread) => (!options?.pinned || thread.pinned) && (!options?.unassigned || !projects.some((item) => item.project_id === thread.project_id)) && (options?.project_id === undefined || thread.project_id === options.project_id)),
     has_more: false, next_cursor: null,
   }))
   vi.mocked(updateThread).mockImplementation(async (id, fields) => {
@@ -46,14 +48,22 @@ beforeEach(() => {
   })
   vi.mocked(deleteProject).mockImplementation(async (projectId) => {
     projects = projects.filter((project) => project.project_id !== projectId)
-    threads = threads.map((thread) => thread.project_id === projectId ? { ...thread, project_id: null } : thread)
+    threads = threads.filter((thread) => thread.project_id !== projectId)
   })
 })
 
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals() })
 
+function Picker() {
+  const [search] = useSearchParams()
+  return <NewChatProject projectId={search.get("project") || undefined} disabled={false} />
+}
+
 function mount() {
-  return render(<MemoryRouter><SidebarProvider><AppSidebar onSearch={vi.fn()} onProfile={vi.fn()} onSettings={vi.fn()} /></SidebarProvider></MemoryRouter>)
+  return render(<MemoryRouter><ProjectProvider><SidebarProvider>
+    <AppSidebar onSearch={vi.fn()} onProfile={vi.fn()} onSettings={vi.fn()} />
+    <Picker />
+  </SidebarProvider></ProjectProvider></MemoryRouter>)
 }
 
 async function menu(name: string) {
@@ -72,12 +82,13 @@ it("selects an existing folder and links directly to a chat in the new project",
   expect(createProject).toHaveBeenCalledWith("Linked", "Demo", expect.any(String))
 })
 
-it("creates and renames projects, then deletes a project without deleting its sessions", async () => {
+it("creates and renames projects, then archives its sessions when deleted", async () => {
   threads[0].project_id = "proj-1"
   mount()
   await menu("Project actions")
   fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
   fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Release" } })
+  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
   expect(await screen.findByRole("button", { name: "Release", expanded: true })).toBeTruthy()
   await menu("Project actions: Release")
@@ -89,8 +100,8 @@ it("creates and renames projects, then deletes a project without deleting its se
   fireEvent.click(await screen.findByRole("menuitem", { name: "Delete project" }))
   expect(deleteProject).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole("button", { name: "Delete" }))
-  expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
   await waitFor(() => expect(screen.queryByRole("button", { name: "Research" })).toBeNull())
+  expect(screen.queryByRole("link", { name: "Analysis" })).toBeNull()
 })
 
 it("hides the project list when empty and collapses or expands projects like sessions", async () => {
@@ -104,6 +115,7 @@ it("hides the project list when empty and collapses or expands projects like ses
   await menu("Project actions")
   fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
   fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Roadmap" } })
+  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
   expect(await screen.findByRole("button", { name: "Roadmap", expanded: true })).toBeTruthy()
 
@@ -116,10 +128,23 @@ it("hides the project list when empty and collapses or expands projects like ses
   expect(toggle.getAttribute("aria-expanded")).toBe("true")
   fireEvent.click(toggle)
   expect(toggle.getAttribute("aria-expanded")).toBe("false")
-  expect(screen.queryByRole("button", { name: "Roadmap" })).toBeNull()
+  expect(within(group).queryByRole("button", { name: "Roadmap" })).toBeNull()
+  expect(screen.getByRole("button", { name: "Roadmap" })).toBeTruthy()
   fireEvent.click(toggle)
   expect(toggle.getAttribute("aria-expanded")).toBe("true")
-  expect(screen.getByRole("button", { name: "Roadmap" })).toBeTruthy()
+  expect(within(group).getByRole("button", { name: "Roadmap" })).toBeTruthy()
+})
+
+it("expands more than one project and collapses them independently", async () => {
+  projects.push({ ...projects[0], name: "Design", project_id: "proj-2" })
+  mount()
+  await menu("Research")
+  await menu("Design")
+  expect(screen.getByRole("link", { name: "New chat in Research" })).toBeTruthy()
+  expect(screen.getByRole("link", { name: "New chat in Design" })).toBeTruthy()
+  await menu("Research")
+  expect(screen.queryByRole("link", { name: "New chat in Research" })).toBeNull()
+  expect(screen.getByRole("link", { name: "New chat in Design" })).toBeTruthy()
 })
 
 it("synchronizes project and session pins and keeps them after remount", async () => {
@@ -150,102 +175,51 @@ function projectSessions() {
   return within(screen.getByLabelText("Project sessions"))
 }
 
-it("creates a project from a session without moving its directory or removing it from history", async () => {
-  projects = []
-  mount()
-  expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
-  await menu("Session actions: Analysis")
-  const addTrigger = await screen.findByRole("menuitem", { name: "Add to project" })
-  expect(addTrigger.getAttribute("aria-disabled")).not.toBe("true")
-  fireEvent.click(addTrigger)
-  fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
-  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Research" } })
+it("reuses a history folder for a new project without mutating the original session", async () => {
+  const folder = "projects/20261226/abc123"
+  threads[0] = { ...threads[0], project_id: "implicit-1", workdir_path: folder }
+  vi.mocked(listProjectHistory).mockResolvedValue({ items: [{ ...threads[0], workdir_path: folder }], has_more: false })
+  const view = mount()
+  expect(await history().findByRole("link", { name: "Analysis" })).toBeTruthy()
+  await menu("No project")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Add from chat history" }))
+  fireEvent.click(await screen.findByRole("button", { name: /Analysis/ }))
+  expect(screen.getByRole("textbox", { name: "Project name" })).toHaveProperty("value", "Analysis")
+  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Linked" } })
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
-  expect(await screen.findByRole("button", { name: "Research", expanded: true })).toBeTruthy()
-  expect(createProject).toHaveBeenCalledWith("Research", "", expect.any(String))
-  expect(await projectSessions().findByRole("link", { name: "Analysis" })).toBeTruthy()
+  expect(await screen.findByRole("link", { name: "New chat in Linked" })).toBeTruthy()
+  expect(createProject).toHaveBeenCalledWith("Linked", folder, expect.any(String))
+  expect(updateThread).not.toHaveBeenCalled()
   expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
-  expect(listThreads).toHaveBeenCalledWith(expect.objectContaining({ project_id: "proj-2", unassigned: false }))
-  fireEvent.click(projectSessions().getByRole("button", { name: "Session actions: Analysis" }))
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from project" }))
-  await waitFor(() => {
-    expect(projectSessions().queryByRole("link", { name: "Analysis" })).toBeNull()
-    expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
-  })
-  await menu("Session actions: Analysis")
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
-  expect(await screen.findByRole("menuitem", { name: "New project" })).toBeTruthy()
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
-  await waitFor(() => {
-    const projectThreads = document.getElementById("project-threads-proj-2") as HTMLElement
-    expect(within(projectThreads).getByRole("link", { name: "Analysis" })).toBeTruthy()
-  })
-})
-
-it.each([null, "agents/tasks/independent"])("links the active chat with folder %s across projects, keeping the same URL and history", async (folder) => {
-  projects[0].workdir_path = "projects/one"
-  projects.push({ ...projects[0], name: "Design", project_id: "proj-2", workdir_path: "projects/two" })
-  threads[0].workdir_path = folder
-  const view = render(
-    <MemoryRouter initialEntries={["/c/thread-1"]}>
-      <SidebarProvider><AppSidebar onSearch={vi.fn()} onProfile={vi.fn()} onSettings={vi.fn()} /></SidebarProvider>
-    </MemoryRouter>,
-  )
-  await screen.findByRole("button", { name: "Research" })
-  await menu("Projects")
-  await menu("Session actions: Analysis")
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
-  expect(await screen.findByRole("button", { name: "Research", expanded: true })).toBeTruthy()
-  expect(await projectSessions().findByRole("link", { name: "Analysis", current: "page" })).toBeTruthy()
-  expect(history().getByTitle("Research")).toBeTruthy()
-  expect(updateThread).toHaveBeenCalledWith("thread-1", { project_id: "proj-1" })
-
-  fireEvent.click(projectSessions().getByRole("button", { name: "Session actions: Analysis" }))
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Design" }))
-  expect(await screen.findByRole("button", { name: "Design", expanded: true })).toBeTruthy()
-  expect(document.getElementById("project-threads-proj-1")).toBeNull()
-  expect(await projectSessions().findByRole("link", { name: "Analysis", current: "page" })).toBeTruthy()
-  expect(history().getByRole("link", { name: "Analysis", current: "page" }).getAttribute("href")).toBe("/c/thread-1")
-  expect(threads[0]).toMatchObject({ thread_id: "thread-1", project_id: "proj-2", workdir_path: folder })
+  expect(projectSessions().queryByRole("link", { name: "Analysis" })).toBeNull()
   view.unmount()
   mount()
   expect(await history().findByRole("link", { name: "Analysis" })).toBeTruthy()
-  expect(await history().findByTitle("Design")).toBeTruthy()
 })
 
-it("keeps an older moved thread visible in both lists and deduplicates subsequent pages", async () => {
-  const newer = { ...threads[0], thread_id: "newer", project_id: "proj-1", title: "Newer" }
-  vi.mocked(listThreads).mockImplementation(async (options) => {
-    if (options?.pinned) return { items: [], next_cursor: null }
-    if (options?.cursor) return { items: [...threads], next_cursor: null }
-    return { items: [newer], next_cursor: "older" }
-  })
+it("selects existing projects only for new chats and separates project sessions from history", async () => {
+  threads.push({ ...threads[0], thread_id: "member", project_id: "proj-1", title: "Project chat" })
   mount()
-  fireEvent.click(await history().findByRole("button", { name: "Load more" }))
-  await menu("Session actions: Analysis")
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
+  await history().findByRole("link", { name: "Analysis" })
+  await menu("No project")
   fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
-  await screen.findByRole("button", { name: "Research", expanded: true })
-  await projectSessions().findByRole("link", { name: "Newer" })
-  for (const scope of [history(), projectSessions()]) {
-    expect(scope.getByRole("link", { name: "Analysis" })).toBeTruthy()
-    fireEvent.click(scope.getByRole("button", { name: "Load more" }))
-    await waitFor(() => expect(scope.queryByRole("button", { name: "Load more" })).toBeNull())
-    expect(scope.getAllByRole("link", { name: "Analysis" })).toHaveLength(1)
-  }
+  expect(await screen.findByRole("link", { name: "Project chat" })).toBeTruthy()
+  expect(history().queryByRole("link", { name: "Project chat" })).toBeNull()
+  expect(listThreads).toHaveBeenCalledWith(expect.objectContaining({ unassigned: true }))
+  expect(listThreads).toHaveBeenCalledWith(expect.objectContaining({ project_id: "proj-1", unassigned: false }))
+  await menu("Session actions: Analysis")
+  expect(screen.queryByRole("menuitem", { name: "Add to project" })).toBeNull()
+  expect(updateThread).not.toHaveBeenCalled()
 })
 
-it("keeps the source and selection on a rejected project change", async () => {
-  vi.mocked(updateThread).mockRejectedValueOnce(new Error("Project unavailable"))
+it("does not link a personal root or create a project on history lookup failure", async () => {
+  vi.mocked(listProjectHistory).mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue({ items: [], has_more: false })
   mount()
-  await menu("Session actions: Analysis")
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add to project" }))
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
-  expect(await history().findByRole("alert")).toHaveProperty("textContent", "Project unavailable")
-  expect(history().getByRole("link", { name: "Analysis" })).toBeTruthy()
-  expect(screen.getByRole("button", { name: "Research", expanded: false })).toBeTruthy()
+  await menu("Project actions")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Add from chat history" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }))
+  expect(await screen.findByText("No chats with a separate folder found.")).toBeTruthy()
+  expect(createProject).not.toHaveBeenCalled()
 })
 
 it("shows a failed pin in place and keeps the original session", async () => {
@@ -269,7 +243,7 @@ it("keeps sidebar session lists stable without redundant fetches when clicking b
   ]
   render(
     <MemoryRouter initialEntries={["/c/thread-1"]}>
-      <SidebarProvider>
+      <ProjectProvider><SidebarProvider>
         <Routes>
           <Route
             path="/c/:threadId"
@@ -282,7 +256,7 @@ it("keeps sidebar session lists stable without redundant fetches when clicking b
             }
           />
         </Routes>
-      </SidebarProvider>
+      </SidebarProvider></ProjectProvider>
     </MemoryRouter>,
   )
 

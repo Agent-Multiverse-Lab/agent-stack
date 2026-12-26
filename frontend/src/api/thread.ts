@@ -146,12 +146,12 @@ export const listThreads = (options?: {
 /**
  * 更新会话标题、所属项目或置顶状态。
  * @param threadId 会话 ID。
- * @param fields 需要更新的字段，project_id 传 null 表示移出项目。
+ * @param fields 需要更新的标题或置顶状态。
  * @returns 更新后的会话元数据。
  */
 export const updateThread = async (
   threadId: string,
-  fields: { title?: string; project_id?: string | null; pinned?: boolean },
+  fields: { title?: string; pinned?: boolean },
 ): Promise<ThreadMetadataResponse> => {
   const response = await apiClient.apiFetch(
     sessionPath(threadId),

@@ -323,8 +323,9 @@ class ThreadDetailResponse(BaseModel):
 class ThreadUpdateRequest(BaseModel):
     """更新当前用户拥有的对话。"""
 
+    model_config = {"extra": "forbid"}
+
     title: str | None = Field(default=None, max_length=255)
-    project_id: str | None = Field(default=None, min_length=1, max_length=64)
     pinned: bool | None = None
     metadata: dict[str, Any] | None = None
 

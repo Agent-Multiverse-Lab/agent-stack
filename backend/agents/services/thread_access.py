@@ -17,7 +17,7 @@ async def require_thread(sessions: AgentSessionRepository, uid: str, thread_id: 
 
 
 async def require_root_thread(sessions: AgentSessionRepository, uid: str, thread_id: str) -> AgentSession:
-    """目录中的独立会话才允许移动项目、归档整树等操作。"""
+    """目录中的独立会话才允许置顶、归档整树等操作。"""
     root = await sessions.get_top_level_for_user(uid=uid, thread_id=thread_id)
     if root is None:
         raise LookupError("当前会话不存在或已删除")

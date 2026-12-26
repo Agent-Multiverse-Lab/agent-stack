@@ -38,7 +38,7 @@ export function ProjectDirectory({ path, onChange, disabled }: {
   return (
     <fieldset disabled={disabled} className="mt-4 min-w-0">
       <legend className="text-sm font-medium">{t("Project folder")}</legend>
-      <p className="my-1 text-xs text-muted-foreground">{t("Choose a folder or stay at the root to create a new project folder. All chats in this project share its files.")}</p>
+      <p className="my-1 text-xs text-muted-foreground">{t("Choose or create a folder. All chats in this project share its files.")}</p>
       <div className="mt-2 overflow-hidden rounded-lg border">
         <div className="flex items-center gap-2 border-b bg-muted/40 px-2 py-1">
           <Button type="button" size="icon-sm" variant="ghost" disabled={!path} aria-label={t("Go to parent folder")}

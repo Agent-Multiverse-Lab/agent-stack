@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
 
 import { ModelProvider } from "@/context/ModelContext";
 import { Button } from "@/components/ui/button";
@@ -165,6 +165,7 @@ function renderChat(path: string) {
   return render(
     <ModelProvider>
       <MemoryRouter initialEntries={[path]}>
+        <Link to="/?project=proj-2">Select a project</Link>
         <Routes>
           <Route path="/" element={<ChatPage />} />
           <Route path="/c/:threadId" element={<ChatPage />} />
@@ -197,6 +198,16 @@ it("starts a session with the first public agent without requiring a specific sl
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
   expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, undefined);
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research" }));
+});
+
+it("keeps an unsent draft when choosing a different project", async () => {
+  renderChat("/?project=proj-1");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Draft" } });
+  fireEvent.click(screen.getByRole("link", { name: "Select a project" }));
+  expect(screen.getByLabelText("Question")).toHaveProperty("value", "Draft");
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", qwen, "proj-2"));
 });
 
 it("binds a new session to the project selected in the sidebar", async () => {

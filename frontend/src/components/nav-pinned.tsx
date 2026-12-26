@@ -30,7 +30,7 @@ export function NavPinned({ projects, revision, onChanged, onOpenProject }: {
     }
   }
 
-  return <NavProjects pinnedOnly projects={projects} revision={revision} onChanged={onChanged} hasLeading={pinned.length > 0 || Boolean(error)} leading={<>
+  return <NavProjects pinnedOnly revision={revision} onChanged={onChanged} hasLeading={pinned.length > 0 || Boolean(error)} leading={<>
     {pinned.map((project) => <SidebarMenuItem key={project.project_id}>
       <SidebarMenuButton onClick={() => onOpenProject(project.project_id)} title={project.name} className="px-2 text-[13px]">
         <FolderIcon /><span>{project.name}</span>

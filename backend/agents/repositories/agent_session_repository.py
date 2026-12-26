@@ -10,6 +10,7 @@ from backend.database.models import (
     AgentSession,
     AgentSessionRelation,
     Message,
+    Project,
 )
 
 
@@ -77,7 +78,11 @@ class AgentSessionRepository:
         if project_id is not None:
             statement = statement.where(AgentSession.project_id == project_id)
         if unassigned:
-            statement = statement.where(AgentSession.project_id.is_(None))
+            # 历史列表包含隐式项目和旧版无项目记录，显式项目下的会话不重复显示。
+            statement = statement.where(~exists().where(
+                Project.project_id == AgentSession.project_id, Project.uid == uid,
+                Project.deleted_at.is_(None), Project.selection_status == "selectable",
+            ))
         if pinned is not None:
             statement = statement.where(
                 AgentSession.pinned_at.is_not(None) if pinned else AgentSession.pinned_at.is_(None)
@@ -317,11 +322,8 @@ class AgentSessionRepository:
         """更新允许修改的对话字段。"""
         agent_session.title = title
         agent_session.agent_session_metadata = dict(agent_session_metadata)
-        if organization is not None:
-            if "project_id" in organization:
-                agent_session.project_id = organization["project_id"]
-            if "pinned" in organization:
-                agent_session.pinned_at = datetime.now(UTC) if organization["pinned"] else None
+        if organization is not None and "pinned" in organization:
+            agent_session.pinned_at = datetime.now(UTC) if organization["pinned"] else None
         agent_session.updated_at = datetime.now(UTC)
         await self.session.flush()
         return agent_session
