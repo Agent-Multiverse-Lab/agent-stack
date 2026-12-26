@@ -2,11 +2,12 @@
 
 import * as React from "react";
 import {
-  BotIcon,
-  BookOpenCheckIcon,
+  BoxIcon,
+  HardDriveIcon,
+  LibraryBigIcon,
+  MessageCircleIcon,
+  PanelLeftOpenIcon,
   SearchIcon,
-  SquarePenIcon,
-  SquareTerminalIcon,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 
@@ -25,7 +26,7 @@ import {
   SidebarFooter,
   SidebarHeader,
   SidebarRail,
-  SidebarSeparator,
+  useSidebar,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { useAuth } from "@/context/AuthContext";
@@ -49,78 +50,40 @@ export function AppSidebar({
   const navigate = useNavigate();
   const { projects, revision, refresh, expand } = useProjects();
 
-  const data = {
-    user: {
-      name: "AM User",
-      email: user?.email ?? "",
-      avatar: "",
-    },
-    teams: [
-      {
-        name: "Agent Multiverse",
-        logo: <img src={logoUrl} alt="" className="size-4" />,
-        url: "/",
-        isActive:
-          location.pathname === "/" || location.pathname.startsWith("/c/"),
-      },
-      {
-        name: "Knowledge",
-        logo: <BookOpenCheckIcon />,
-        url: "/knowledge",
-        isActive:
-          location.pathname === "/knowledge" ||
-          location.pathname.startsWith("/knowledge/"),
-      },
-      {
-        name: "Agent",
-        logo: <BotIcon />,
-        url: "/agent",
-        isActive:
-          location.pathname === "/agent" ||
-          location.pathname.startsWith("/agent/"),
-      },
-      {
-        name: "Sandbox",
-        logo: <SquareTerminalIcon />,
-        url: "/sandbox",
-        isActive:
-          location.pathname === "/sandbox" ||
-          location.pathname.startsWith("/sandbox/"),
-      },
-    ],
-    navMain: [
-      {
-        title: "New chat",
-        url: "/",
-        icon: <SquarePenIcon />,
-        isActive: false,
-      },
-      {
-        title: "Knowledge",
-        url: "/knowledge",
-        icon: <BookOpenCheckIcon />,
-        isActive: location.pathname.startsWith("/knowledge"),
-      },
-      {
-        title: "Agent",
-        url: "/agent",
-        icon: <BotIcon />,
-        isActive: location.pathname === "/agent",
-      },
-      {
-        title: "Sandbox",
-        url: "/sandbox",
-        icon: <SquareTerminalIcon />,
-        isActive: location.pathname === "/sandbox",
-      },
-    ],
-  };
+  const { open, compact, setOpen } = useSidebar();
+  const isChat = location.pathname === "/" || location.pathname.startsWith("/c/");
+  const [lastChat, setLastChat] = React.useState("/");
+  React.useEffect(() => {
+    if (isChat) setLastChat(location.pathname + location.search);
+  }, [isChat, location.pathname, location.search]);
+  const closeCompact = React.useEffectEvent(() => {
+    if (compact) setOpen(false);
+  });
+  React.useEffect(() => { closeCompact(); }, [location.key]);
+
+  const sections = [
+    { title: "Chat", url: lastChat, icon: <MessageCircleIcon />, isActive: isChat, newChat: true },
+    { title: "Agent", url: "/agent", icon: <BoxIcon />, isActive: location.pathname.startsWith("/agent") },
+    { title: "Sandbox", url: "/sandbox", icon: <HardDriveIcon />, isActive: location.pathname.startsWith("/sandbox") },
+    { title: "Knowledge", url: "/knowledge", icon: <LibraryBigIcon />, isActive: location.pathname.startsWith("/knowledge") },
+  ];
 
   return (
-    <Sidebar collapsible="icon" {...props}>
+    <Sidebar collapsible="icon" {...props} onKeyDown={(event) => {
+      if (compact && event.key === "Escape" && !event.defaultPrevented) setOpen(false);
+    }}>
+      {compact && open && (
+        <Button
+          variant="ghost"
+          aria-label={t("Toggle Sidebar")}
+          tabIndex={-1}
+          className="fixed inset-y-0 right-0 left-(--sidebar-width) h-dvh rounded-none border-0 bg-overlay/40 hover:bg-overlay/40"
+          onClick={() => setOpen(false)}
+        />
+      )}
       <SidebarHeader className="mt-1.5 h-8 flex-row items-center gap-0.5 px-2 py-0">
         <div className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
-          <TeamSwitcher teams={data.teams} onSettings={onSettings} />
+          <TeamSwitcher teams={sections} onSettings={onSettings} />
         </div>
         {accessToken && (
           <Button
@@ -135,13 +98,20 @@ export function AppSidebar({
             <SearchIcon className="size-4" />
           </Button>
         )}
-        <SidebarTrigger className="size-[30px] shrink-0 rounded-[7px] group-data-[collapsible=icon]:mx-auto" />
+        <SidebarTrigger
+          aria-expanded={open}
+          className="group/expand size-[30px] shrink-0 rounded-[7px] text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground group-data-[collapsible=icon]:mx-auto"
+        >
+          {!open ? (
+            <>
+              <img src={logoUrl} alt="" className="size-6 group-hover/expand:hidden group-focus-visible/expand:hidden" />
+              <PanelLeftOpenIcon className="hidden size-5 group-hover/expand:block group-focus-visible/expand:block" />
+            </>
+          ) : null}
+        </SidebarTrigger>
       </SidebarHeader>
-      <SidebarContent className="gap-2 py-0">
-        <NavMain items={data.navMain} />
-        {accessToken && (
-          <SidebarSeparator className="mx-2.5 my-1 group-data-[collapsible=icon]:hidden" />
-        )}
+      <NavMain items={sections} />
+      <SidebarContent className="mt-3 gap-1 scroll-pb-8 pt-0 pb-8">
         {accessToken && <>
           <NavPinned projects={projects} revision={revision} onChanged={refresh} onOpenProject={(id) => {
             expand(id);
@@ -152,9 +122,9 @@ export function AppSidebar({
           <NavProjects revision={revision} onChanged={refresh} />
         </>}
       </SidebarContent>
-      <SidebarFooter className="px-2 pt-0 pb-1.5">
+      <SidebarFooter className="relative px-2 pt-0 pb-1.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-8 before:bg-linear-to-t before:from-sidebar before:to-transparent">
         <NavUser
-          user={data.user}
+          user={{ name: user?.email.split("@")[0] || t("AM User"), email: user?.email ?? "", avatar: "" }}
           onProfile={onProfile}
           onSettings={onSettings}
           onLogout={() => {

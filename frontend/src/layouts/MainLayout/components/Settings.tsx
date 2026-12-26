@@ -1,24 +1,18 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { cn } from "cn";
+import { CircleUserIcon, SettingsIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
-import type { LucideIcon } from "lucide-react";
-import {
-  Settings2Icon,
-  UserRoundIcon,
-} from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
+import type { UserResponse } from "@/api/auth";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  FieldGroup,
-  FieldSeparator,
-} from "@/components/ui/field";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -26,16 +20,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { UserResponse } from "@/api/auth";
 import { useTranslation } from "@/i18n";
 import { SettingsCooperation } from "./SettingsCooperation";
-type Section = "general" | "account";
+import { SettingsFields, SettingsRow } from "./SettingsFields";
 
-type SectionOption = {
-  id: Section;
-  icon: LucideIcon;
-  name: string;
-};
+const sections = [
+  { id: "general", name: "General", icon: SettingsIcon },
+  { id: "account", name: "Account", icon: CircleUserIcon },
+] as const;
+type Section = (typeof sections)[number]["id"];
 
 type SettingsProps = {
   open: boolean;
@@ -44,31 +37,12 @@ type SettingsProps = {
 };
 
 export function Settings({ open, close, user }: SettingsProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [section, setSection] = useState<Section>("general");
-  const { theme = "light", setTheme } = useTheme();
 
   useEffect(() => {
     if (open) setSection("general");
   }, [open]);
-
-  const sections: SectionOption[] = [
-    { id: "general", name: t("General"), icon: Settings2Icon },
-    { id: "account", name: t("Account"), icon: UserRoundIcon },
-  ];
-  const currentSection =
-    sections.find((item) => item.id === section) ?? sections[0];
-
-  const setting = (label: string, control: ReactNode) => (
-    <div className="flex min-h-10 items-center gap-6 py-2">
-      <span className="w-28 shrink-0 text-[13px] font-medium text-foreground">
-        {label}
-      </span>
-      <div className="flex items-center">
-        {control}
-      </div>
-    </div>
-  );
 
   return (
     <Dialog
@@ -78,141 +52,179 @@ export function Settings({ open, close, user }: SettingsProps) {
       }}
     >
       <DialogContent
+        showCloseButton={false}
         overlayClassName="z-[100]"
-        className="z-[101] h-[520px] max-h-[85dvh] w-[840px] max-w-[92vw] overflow-hidden p-0 [&>[data-slot=dialog-close]]:top-3 [&>[data-slot=dialog-close]]:right-4 [&>[data-slot=dialog-close]]:size-7 [&_svg]:size-4"
+        className="top-[5dvh] z-[101] flex h-[min(84dvh,840px)] w-[90vw] max-w-[980px] translate-y-0 gap-0 overflow-hidden bg-background p-0 text-foreground max-[901px]:flex-col"
       >
+        <DialogTitle className="sr-only">{t("Settings")}</DialogTitle>
         <DialogDescription className="sr-only">
           {t("Application settings.")}
         </DialogDescription>
+        <DialogClose
+          aria-label={t("Close")}
+          render={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="absolute top-2.5 left-3.5 z-10 bg-secondary text-sidebar-foreground hover:bg-sidebar-primary"
+            />
+          }
+        >
+          <XIcon aria-hidden="true" />
+        </DialogClose>
 
-        <div className="flex h-full min-h-0 w-full items-stretch">
-          <aside className="flex w-44 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
-            <div className="flex h-13 shrink-0 items-center border-b border-border px-4 pt-3 pb-2">
-              <DialogTitle className="text-sm font-semibold text-sidebar-foreground">
-                {t("Settings")}
-              </DialogTitle>
-            </div>
+        <nav
+          aria-label={t("Settings sections")}
+          className={cn(
+            "w-44 shrink-0 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2.5 pt-13 pb-3 text-sidebar-foreground",
+            "max-[901px]:w-full max-[901px]:overflow-x-auto max-[901px]:border-r-0 max-[901px]:border-b",
+            "max-[901px]:bg-background max-[901px]:py-0 max-[901px]:pl-13",
+          )}
+        >
+          <ul className="flex flex-col gap-2 max-[901px]:flex-row max-[901px]:gap-0">
+            {sections.map(({ id, name, icon: Icon }) => (
+              <li key={id}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  data-active={section === id ? "" : undefined}
+                  aria-current={section === id ? "page" : undefined}
+                  onClick={() => setSection(id)}
+                  className={cn(
+                    "h-9 w-full justify-start gap-2.5 px-3 text-base text-sidebar-foreground",
+                    "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/50",
+                    "data-active:bg-sidebar-primary data-active:text-sidebar-primary-foreground",
+                    "data-active:hover:bg-sidebar-primary data-active:hover:text-sidebar-primary-foreground",
+                    "max-[901px]:h-13 max-[901px]:rounded-none max-[901px]:border-b-2 max-[901px]:text-sm max-[901px]:font-medium",
+                    "max-[901px]:focus-visible:ring-inset max-[901px]:data-active:border-b-primary",
+                    "max-[901px]:data-active:bg-transparent max-[901px]:data-active:hover:bg-transparent",
+                  )}
+                >
+                  <Icon aria-hidden="true" className="size-4.5 max-[901px]:hidden" />
+                  {t(name)}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </nav>
 
-            <nav
-              aria-label={t("Settings sections")}
-              className="flex-1 overflow-y-auto bg-sidebar p-2"
-            >
-              <ul className="flex w-full min-w-0 flex-col gap-0.5">
-                {sections.map((item) => {
-                  const Icon = item.icon;
-                  const active = section === item.id;
-                  return (
-                    <li key={item.id}>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        data-active={active ? "" : undefined}
-                        aria-current={active ? "page" : undefined}
-                        onClick={() => setSection(item.id)}
-                        className="h-8 w-full justify-start gap-2.5 rounded-lg px-2.5 py-1 text-[13px] font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/25 data-active:bg-sidebar-primary data-active:font-medium data-active:text-sidebar-primary-foreground data-active:hover:bg-sidebar-primary data-active:hover:text-sidebar-primary-foreground [&>svg]:size-4 [&>svg]:shrink-0"
-                      >
-                        <Icon aria-hidden="true" />
-                        <span className="truncate">{item.name}</span>
-                      </Button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </nav>
-          </aside>
-
-          <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background">
-            <div className="flex h-13 shrink-0 items-center px-5 pr-12 pt-3 pb-2">
-              <h2
-                id="settings-section-title"
-                className="text-sm font-semibold text-foreground"
-              >
-                {currentSection.name}
-              </h2>
-            </div>
-
-            <div className="min-h-0 flex-1 px-5 pb-5">
-              <div className="flex h-full flex-col overflow-hidden rounded-xl border border-border bg-secondary/40 shadow-2xs">
-                <ScrollArea className="h-full">
-                  <section
-                    className="p-4.5"
-                    aria-labelledby="settings-section-title"
-                  >
-                    {section === "general" ? (
-                      <FieldGroup className="max-w-2xl gap-0">
-                        {setting(
-                          t("Theme"),
-                          <Select
-                            value={theme}
-                            onValueChange={(value) => setTheme(value ?? "light")}
-                          >
-                            <SelectTrigger aria-label={t("Theme")} className="h-8 w-[140px] px-2.5 text-xs">
-                              <SelectValue>
-                                {t(theme === "dark" ? "Dark" : theme === "system" ? "System" : "Light")}
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="light">{t("Light")}</SelectItem>
-                              <SelectItem value="system">{t("System")}</SelectItem>
-                              <SelectItem value="dark">{t("Dark")}</SelectItem>
-                            </SelectContent>
-                          </Select>,
-                        )}
-                        <FieldSeparator />
-                        {setting(
-                          t("Language"),
-                          <Select
-                            value={
-                              i18n.resolvedLanguage === "zh-CN" ? "zh-CN" : "en"
-                            }
-                            onValueChange={(value) => {
-                              if (value) void i18n.changeLanguage(value);
-                            }}
-                          >
-                            <SelectTrigger aria-label={t("Language")} className="h-8 w-[140px] px-2.5 text-xs">
-                              <SelectValue>
-                                {i18n.resolvedLanguage === "zh-CN" ? "简体中文" : "English"}
-                              </SelectValue>
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="en">English</SelectItem>
-                              <SelectItem value="zh-CN">简体中文</SelectItem>
-                            </SelectContent>
-                          </Select>,
-                        )}
-                        {open && user?.is_admin && (
-                          <>
-                            <FieldSeparator />
-                            <SettingsCooperation key={user.uid} />
-                          </>
-                        )}
-                      </FieldGroup>
-                    ) : (
-                      <FieldGroup className="max-w-2xl gap-0">
-                        {setting(
-                          t("Status"),
-                          <Badge variant="outline" className="text-xs font-normal px-2.5 py-0.5">
-                            {user
-                              ? user.is_active
-                                ? t("Active")
-                                : t("Inactive")
-                              : t("Not logged in")}
-                          </Badge>,
-                        )}
-                        <FieldSeparator />
-                        {setting(
-                          t("Account"),
-                          <Badge variant="outline" className="text-xs font-normal px-2.5 py-0.5">{user?.email ?? "—"}</Badge>,
-                        )}
-                      </FieldGroup>
-                    )}
-                  </section>
-                </ScrollArea>
-              </div>
-            </div>
-          </div>
-        </div>
+        <section
+          key={section}
+          aria-labelledby="settings-section-title"
+          className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-[50px] pb-4 max-[901px]:p-5"
+        >
+          <h2 id="settings-section-title" className="mb-3 text-[16px] leading-snug font-semibold">
+            {section === "general" ? t("General") : t("Account")}
+          </h2>
+          {section === "general" ? (
+            <>
+              <Preferences />
+              {open && user?.is_admin && <SettingsCooperation key={user.uid} />}
+            </>
+          ) : (
+            <AccountSummary user={user} />
+          )}
+        </section>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function Preferences() {
+  const { t, i18n } = useTranslation();
+  const { theme = "light", setTheme } = useTheme();
+  const language = i18n.resolvedLanguage === "zh-CN" ? "zh-CN" : "en";
+
+  return (
+    <SettingsFields>
+      <SettingsRow
+        id="settings-theme"
+        label={t("Theme")}
+        description={t("Match your device or choose light or dark mode.")}
+      >
+        <Select value={theme} onValueChange={(value) => setTheme(value ?? "light")}>
+          <SelectTrigger
+            id="settings-theme"
+            aria-label={t("Theme")}
+            aria-describedby="settings-theme-help"
+            className="w-full max-w-[260px]"
+          >
+            <SelectValue>
+              {t(theme === "dark" ? "Dark" : theme === "system" ? "System" : "Light")}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="light">{t("Light")}</SelectItem>
+            <SelectItem value="system">{t("System")}</SelectItem>
+            <SelectItem value="dark">{t("Dark")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingsRow>
+      <SettingsRow
+        id="settings-language"
+        label={t("Language")}
+        description={t("Choose the language for the interface.")}
+      >
+        <Select
+          value={language}
+          onValueChange={(value) => {
+            if (value) void i18n.changeLanguage(value);
+          }}
+        >
+          <SelectTrigger
+            id="settings-language"
+            aria-label={t("Language")}
+            aria-describedby="settings-language-help"
+            className="w-full max-w-[260px]"
+          >
+            <SelectValue>{language === "zh-CN" ? "简体中文" : "English"}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="en">English</SelectItem>
+            <SelectItem value="zh-CN">简体中文</SelectItem>
+          </SelectContent>
+        </Select>
+      </SettingsRow>
+    </SettingsFields>
+  );
+}
+
+function AccountSummary({ user }: { user: UserResponse | null }) {
+  const { t } = useTranslation();
+
+  return (
+    <>
+      <p className="-mt-1.5 mb-4 text-xs text-muted-foreground">{t("Your account details.")}</p>
+      <div className="flex items-center gap-4 rounded-lg border border-border bg-muted p-4 @max-[521px]:flex-col @max-[521px]:items-start">
+        <Avatar aria-hidden="true" className="size-20 border-[3px] border-card">
+          <AvatarFallback className="bg-selection text-2xl font-semibold text-selection-foreground">
+            {user?.email.charAt(0).toUpperCase() || <CircleUserIcon className="size-8" />}
+          </AvatarFallback>
+        </Avatar>
+        <dl className={cn(
+          "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 text-sm font-medium wrap-anywhere",
+          "@max-[521px]:w-full [&>dt]:text-[13px] [&>dt]:font-normal [&>dt]:text-muted-foreground",
+        )}>
+          <dt>{t("Email")}</dt>
+          <dd>{user?.email ?? "—"}</dd>
+          {user && (
+            <>
+              <dt>{t("User ID")}</dt>
+              <dd className="font-mono text-[13px] font-normal select-text">{user.uid}</dd>
+              <dt>{t("Role")}</dt>
+              <dd>{t(user.is_admin ? "Administrator" : "Member")}</dd>
+            </>
+          )}
+          <dt>{t("Status")}</dt>
+          <dd className="flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className={user?.is_active ? "size-2 rounded-full bg-success" : "size-2 rounded-full bg-muted-foreground"}
+            />
+            {user ? t(user.is_active ? "Active" : "Inactive") : t("Not logged in")}
+          </dd>
+        </dl>
+      </div>
+    </>
   );
 }

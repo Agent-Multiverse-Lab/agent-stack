@@ -1,8 +1,7 @@
 import folderIcon from "@/assets/folder.svg";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronRight, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/i18n";
@@ -13,9 +12,8 @@ interface WorkspaceTreeProps {
   nodes: WorkspaceTreeNode[];
   currentPath: string;
   onSelect: (path: string) => void;
-  onUpload?: (files: File[]) => void;
-  isUploading?: boolean;
-  uploadError?: string;
+  onUpload: () => void;
+  isUploading: boolean;
 }
 
 function ancestorPaths(targetPath: string): string[] {
@@ -29,22 +27,14 @@ function ancestorPaths(targetPath: string): string[] {
   return paths;
 }
 
-function filterVisibleChildren(children?: WorkspaceTreeNode[]): WorkspaceTreeNode[] {
-  return (children ?? []).filter(
-    (folder) => !(folder.name === "outputs" && folder.path === "/workspace/outputs"),
-  );
-}
-
 export default function WorkspaceTree({
   nodes,
   currentPath,
   onSelect,
   onUpload,
-  isUploading = false,
-  uploadError,
+  isUploading,
 }: WorkspaceTreeProps) {
   const { t } = useTranslation();
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     () => new Set(ancestorPaths(currentPath)),
   );
@@ -74,49 +64,29 @@ export default function WorkspaceTree({
   }
 
   function renderNode(node: WorkspaceTreeNode, depth: number) {
-    const children = filterVisibleChildren(node.children);
+    const children = node.children ?? [];
     const hasChildren = children.length > 0;
     const isExpanded = expandedPaths.has(node.path);
     const isSelected = currentPath === node.path;
-    const displayName = node.path === "/workspace" ? t("Workspace") : node.name;
+    const displayName = node.path === "/workspace" ? t("All files") : node.name;
 
     return (
       <div key={node.path} className="flex flex-col gap-0.5">
         <div
-          className="flex items-center gap-0.5"
-          style={{ paddingLeft: `${depth * 12}px` }}
-        >
-          {hasChildren ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="size-6 shrink-0 rounded-sm text-muted-foreground hover:text-foreground"
-              aria-expanded={isExpanded}
-              aria-label={t(isExpanded ? "Collapse {{name}}" : "Expand {{name}}", {
-                name: displayName,
-              })}
-              onClick={() => toggleExpanded(node.path)}
-            >
-              <ChevronRight
-                aria-hidden="true"
-                className={cn(
-                  "size-3.5 transition-transform",
-                  isExpanded && "rotate-90",
-                )}
-              />
-            </Button>
-          ) : (
-            <span aria-hidden="true" className="size-6 shrink-0" />
+          className={cn(
+            "flex min-w-0 items-center rounded-md hover:bg-accent",
+            isSelected && "bg-border hover:bg-border",
           )}
+          style={{ paddingLeft: `${Math.max(0, Math.min(depth - 1, 6)) * 12}px` }}
+        >
           <Button
             type="button"
             variant="ghost"
             className={cn(
-              "h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-1.5 text-[13px] font-medium",
-              isSelected &&
-                "bg-selection text-selection-foreground hover:bg-selection",
+              "h-9 min-w-0 flex-1 justify-start gap-2.5 rounded-md px-2.5 text-[13px] hover:bg-transparent",
+              isSelected && "font-semibold",
             )}
+            title={displayName}
             aria-current={isSelected ? "page" : undefined}
             onClick={() => {
               if (hasChildren && !isExpanded) {
@@ -132,9 +102,28 @@ export default function WorkspaceTree({
             <img src={folderIcon} alt="" className="size-4 shrink-0" />
             <span className="truncate">{displayName}</span>
           </Button>
+          {hasChildren && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="mr-1 text-muted-foreground"
+              aria-expanded={isExpanded}
+              aria-label={t(isExpanded ? "Collapse {{name}}" : "Expand {{name}}", { name: displayName })}
+              onClick={() => toggleExpanded(node.path)}
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cn("size-3.5 transition-transform motion-reduce:transition-none", isExpanded && "rotate-90")}
+              />
+            </Button>
+          )}
         </div>
         {hasChildren && isExpanded && (
           <div className="flex flex-col gap-0.5">
+            {depth === 0 && (
+              <div className="mt-3 px-2.5 pb-1 text-xs font-semibold text-muted-foreground">{t("Folders")}</div>
+            )}
             {children.map((child) => renderNode(child, depth + 1))}
           </div>
         )}
@@ -143,51 +132,21 @@ export default function WorkspaceTree({
   }
 
   return (
-    <div className="flex h-full min-h-0 w-[200px] shrink-0 flex-col overflow-hidden bg-card">
-      {onUpload && (
-        <div className="border-b border-border p-2">
-          <Input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            aria-label={t("Add document")}
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? []);
-              if (files.length > 0) {
-                onUpload(files);
-              }
-              event.target.value = "";
-            }}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-8 w-full justify-center gap-1.5 text-xs font-medium"
-            disabled={isUploading}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {isUploading ? (
-              <Spinner className="size-3.5" />
-            ) : (
-              <Upload className="size-3.5" />
-            )}
-            <span>{t("Add document")}</span>
-          </Button>
-          {uploadError && (
-            <p
-              role="alert"
-              className="mt-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-xs leading-relaxed break-words whitespace-normal text-destructive"
-            >
-              {uploadError}
-            </p>
-          )}
-        </div>
-      )}
-
-      <ScrollArea className="h-full min-h-0 flex-1">
-        <nav aria-label={t("Workspace folders")} className="flex flex-col gap-0.5 p-2">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden border-r bg-muted/60 py-4">
+      <div className="px-3">
+        <Button
+          type="button"
+          variant="outline"
+          className="h-9 w-full justify-start gap-2.5 rounded-md px-2.5 text-[13px] font-medium"
+          disabled={isUploading}
+          onClick={onUpload}
+        >
+          {isUploading ? <Spinner /> : <Upload />}
+          <span>{t(isUploading ? "Uploading…" : "Upload files")}</span>
+        </Button>
+      </div>
+      <ScrollArea className="min-h-0 flex-1">
+        <nav aria-label={t("Workspace folders")} className="flex min-w-0 flex-col gap-0.5 px-3 py-0.5">
           {nodes.map((node) => renderNode(node, 0))}
         </nav>
       </ScrollArea>

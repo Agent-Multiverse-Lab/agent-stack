@@ -10,7 +10,12 @@ import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
 
-export function AgentConfiguration({ agentId }: { agentId: string }) {
+type AgentConfigurationProps = {
+  agentId: string
+  section: "basic" | "model" | "summary" | "tools" | "skills"
+}
+
+export function AgentConfiguration({ agentId, section }: AgentConfigurationProps) {
   const { t } = useTranslation()
   const id = useId()
   const [configuration, setConfiguration] = useState<AgentContext | null>(null)
@@ -28,6 +33,8 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
     })
     return () => controller.abort()
   }, [agentId, reloadKey, t])
+
+  if (section === "basic") return null
 
   if (error) {
     return (
@@ -58,18 +65,12 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
   }
 
   const empty = t("Not configured")
-  const modelDisplay = configuration.model
-    ? configuration.provider_id
-      ? `${configuration.provider_id}:${configuration.model}`
-      : configuration.model
-    : ""
-  const toolNames = configuration.tools.filter((tool): tool is string => typeof tool === "string")
-  const onlyStringTools = toolNames.length === configuration.tools.length
-
-  return (
-    <div className="space-y-4">
-      <section className="space-y-3" aria-labelledby={`${id}-model-heading`}>
-        <h3 id={`${id}-model-heading`} className="text-xs font-medium text-muted-foreground">{t("Model and prompt")}</h3>
+  if (section === "model") {
+    const modelDisplay = configuration.model
+      ? [configuration.provider_id, configuration.model].filter(Boolean).join(":")
+      : ""
+    return (
+      <section className="space-y-4" aria-label={t("Model and prompt")}>
         <Field>
           <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
           <Input
@@ -77,7 +78,7 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
             value={modelDisplay}
             readOnly
             placeholder={empty}
-            className="h-8 bg-muted/30 font-mono text-xs"
+            className="bg-muted font-mono text-xs"
           />
         </Field>
         <Field>
@@ -87,26 +88,28 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
             value={configuration.system_prompt}
             readOnly
             placeholder={empty}
-            className="h-24 min-h-0 resize-none overflow-y-auto bg-muted/30 font-mono text-xs leading-relaxed field-sizing-fixed"
+            className="h-[min(42dvh,400px)] field-sizing-fixed resize-y overflow-y-auto bg-muted font-mono text-xs leading-relaxed"
           />
         </Field>
       </section>
+    )
+  }
 
-      <section className="space-y-3" aria-labelledby={`${id}-summary-heading`}>
-        <h3 id={`${id}-summary-heading`} className="text-xs font-medium text-muted-foreground">{t("Context summarization")}</h3>
-        <dl className="grid grid-cols-3 gap-2">
-          <div className="rounded-lg bg-muted/30 px-3 py-2">
-            <dt className="truncate text-[11px] text-muted-foreground" title={t("Summary threshold")}>{t("Summary threshold")}</dt>
-            <dd className="mt-0.5 font-mono text-xs font-medium tabular-nums">{configuration.summary_threshold} K tokens</dd>
-          </div>
-          <div className="rounded-lg bg-muted/30 px-3 py-2">
-            <dt className="truncate text-[11px] text-muted-foreground" title={t("Recent messages retained")}>{t("Recent messages retained")}</dt>
-            <dd className="mt-0.5 font-mono text-xs font-medium tabular-nums">{configuration.summary_keep_messages}</dd>
-          </div>
-          <div className="rounded-lg bg-muted/30 px-3 py-2">
-            <dt className="truncate text-[11px] text-muted-foreground" title={t("Tool result token limit")}>{t("Tool result token limit")}</dt>
-            <dd className="mt-0.5 font-mono text-xs font-medium tabular-nums">{configuration.summary_tool_result_token_limit} tokens</dd>
-          </div>
+  if (section === "summary") {
+    const limits = [
+      { label: "Summary threshold", value: `${configuration.summary_threshold} K tokens` },
+      { label: "Recent messages retained", value: configuration.summary_keep_messages },
+      { label: "Tool result token limit", value: `${configuration.summary_tool_result_token_limit} tokens` },
+    ]
+    return (
+      <section className="space-y-4" aria-label={t("Context summarization")}>
+        <dl className="grid gap-3 sm:grid-cols-3">
+          {limits.map(({ label, value }) => (
+            <div key={label} className="space-y-1 rounded-lg bg-muted px-3 py-2">
+              <dt className="text-xs text-muted-foreground" title={t(label)}>{t(label)}</dt>
+              <dd className="font-mono text-sm font-medium tabular-nums">{value}</dd>
+            </div>
+          ))}
         </dl>
         <Field>
           <FieldLabel htmlFor={`${id}-summary`}>{t("Summary prompt")}</FieldLabel>
@@ -115,60 +118,51 @@ export function AgentConfiguration({ agentId }: { agentId: string }) {
             value={configuration.summary_prompt}
             readOnly
             placeholder={t("Default summary prompt")}
-            className="h-20 min-h-0 resize-none overflow-y-auto bg-muted/30 font-mono text-xs leading-relaxed field-sizing-fixed"
+            className="h-[min(38dvh,340px)] field-sizing-fixed resize-y overflow-y-auto bg-muted font-mono text-xs leading-relaxed"
           />
         </Field>
       </section>
+    )
+  }
 
-      <section className="space-y-3" aria-labelledby={`${id}-tools-heading`}>
-        <h3 id={`${id}-tools-heading`} className="text-xs font-medium text-muted-foreground">{t("Tools and skills")}</h3>
-        <div className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">{t("Configured tools")}</p>
-          {configuration.tools.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{empty}</p>
-          ) : onlyStringTools ? (
-            <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-              {toolNames.map((tool, index) => (
-                <Badge key={`${tool}-${index}`} variant="secondary" className="rounded-md font-mono text-[11px] font-normal">
-                  {tool}
-                </Badge>
-              ))}
-            </div>
-          ) : (
-            <div className="max-h-28 overflow-y-auto rounded-lg bg-muted/30 p-3">
-              <pre className="whitespace-pre-wrap break-all font-mono text-xs">{JSON.stringify(configuration.tools, null, 2)}</pre>
-            </div>
-          )}
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">{t("Assigned skills")}</p>
-          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-            {configuration.skills.length ? configuration.skills.map((slug) => (
-              <Badge key={slug} variant="secondary" className="rounded-md font-mono text-[11px] font-normal">
-                {slug}
-              </Badge>
-            )) : <span className="text-xs text-muted-foreground">{empty}</span>}
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">{t("MCP servers")}</p>
-          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-            {configuration.mcps.length ? (
-              configuration.mcps.map((server, index) => (
-                <Badge
-                  key={`${server}-${index}`}
-                  variant="outline"
-                  className="h-auto max-w-full whitespace-normal break-all rounded-md font-mono text-[11px] font-normal"
-                >
-                  {server}
-                </Badge>
-              ))
-            ) : (
-              <p className="text-xs text-muted-foreground">{t("All configured servers")}</p>
-            )}
-          </div>
-        </div>
-      </section>
+  if (section === "skills") {
+    return <ResourceList title={t("Assigned skills")} items={configuration.skills} empty={empty} />
+  }
+
+  return (
+    <div className="space-y-5">
+      {configuration.tools.every((tool): tool is string => typeof tool === "string") ? (
+        <ResourceList title={t("Configured tools")} items={configuration.tools} empty={empty} />
+      ) : (
+        <section className="space-y-2">
+          <h3 className="font-medium">{t("Configured tools")}</h3>
+          <pre className="rounded-lg bg-muted p-3 font-mono text-xs break-all whitespace-pre-wrap">
+            {JSON.stringify(configuration.tools, null, 2)}
+          </pre>
+        </section>
+      )}
+      <ResourceList title={t("MCP servers")} items={configuration.mcps} empty={t("All configured servers")} />
     </div>
+  )
+}
+
+function ResourceList({ title, items, empty }: { title: string; items: string[]; empty: string }) {
+  return (
+    <section className="space-y-2">
+      <h3 className="font-medium">{title}</h3>
+      {items.length ? (
+        <ul className="flex flex-wrap gap-2">
+          {items.map((item, index) => (
+            <li key={`${item}-${index}`} className="min-w-0">
+              <Badge variant="secondary" className="h-auto max-w-full rounded-md px-2 py-1 font-mono text-xs font-normal break-all whitespace-normal">
+                {item}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted-foreground">{empty}</p>
+      )}
+    </section>
   )
 }

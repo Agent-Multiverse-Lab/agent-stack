@@ -16,7 +16,7 @@ export default function ChatPage() {
 
   return (
     <CooperationToolProvider sessions={cooperation.sessions} onOpen={cooperation.navigateToSession}>
-      <section className="relative flex h-full min-h-0 min-w-0 flex-row bg-card text-foreground">
+      <section className="@container/workspace relative flex h-full min-h-0 min-w-0 flex-row bg-card text-foreground">
         <SessionWorkspace
           projectId={projectId}
           threadId={threadId}

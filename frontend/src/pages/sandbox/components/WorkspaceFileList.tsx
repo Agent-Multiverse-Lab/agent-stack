@@ -23,7 +23,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Item, ItemActions, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useTranslation } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { isBinaryPath } from "@/pages/sandbox/components/WorkspacePreview";
@@ -32,7 +32,7 @@ import type { WorkspaceEntry, WorkspaceFileAction } from "@/pages/sandbox/types"
 interface WorkspaceFileListProps {
   entries: WorkspaceEntry[];
   selectedPath: string | null;
-  query: string;
+  isFiltered: boolean;
   onSelect: (entry: WorkspaceEntry) => void;
   onOpenFolder: (path: string) => void;
   onAction: (entry: WorkspaceEntry, action: WorkspaceFileAction) => void;
@@ -53,99 +53,75 @@ function formatModifiedAt(value: string, locale: string): string {
   if (Number.isNaN(date.getTime())) return "";
   return new Intl.DateTimeFormat(locale, {
     year: "numeric",
-    month: "short",
+    month: "2-digit",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
   }).format(date);
 }
 
 export default function WorkspaceFileList({
   entries,
   selectedPath,
-  query,
+  isFiltered,
   onSelect,
   onOpenFolder,
   onAction,
   onDownload,
 }: WorkspaceFileListProps) {
   const { t, i18n } = useTranslation();
-  const normalized = query.trim().toLocaleLowerCase();
-  const visibleEntries = entries
-    .filter((entry) => entry.name.toLocaleLowerCase().includes(normalized))
-    .filter((entry) => !(entry.name === "outputs" && entry.path === "/workspace/outputs"))
-    .sort((left, right) => {
-      if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
-      return left.name.localeCompare(right.name, undefined, { numeric: true });
-    });
-
   return (
-    <ItemGroup aria-label={t("Workspace files")} className="gap-1 p-3">
-      {visibleEntries.length ? (
-        visibleEntries.map((entry) => {
-          const selected = entry.path === selectedPath;
-          const isDir = entry.kind === "directory";
-          const nonEditable =
-            entry.fileType === "image" ||
-            isImagePath(entry.path) ||
-            isBinaryPath(entry.path);
-          const formattedSize = isDir ? "" : formatFileSize(entry.size);
-          const formattedModified = isDir
-            ? ""
-            : formatModifiedAt(entry.modifiedAt, i18n.language);
-          return (
-            <div key={entry.path} role="listitem">
-              <Item
+    <div className="@container">
+      <Table aria-label={t("Workspace files")} className="table-fixed text-[13px]">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="px-3 text-muted-foreground">{t("Name")}</TableHead>
+            <TableHead className="hidden w-[86px] px-3 text-muted-foreground @min-[320px]:table-cell">{t("Size")}</TableHead>
+            <TableHead className="hidden w-40 px-3 text-muted-foreground @min-[520px]:table-cell">{t("Updated")}</TableHead>
+            <TableHead className="w-16 px-1 text-center text-muted-foreground">{t("Actions")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {entries.map((entry) => {
+            const selected = entry.path === selectedPath;
+            const isDir = entry.kind === "directory";
+            const nonEditable = entry.fileType === "image" || isImagePath(entry.path) || isBinaryPath(entry.path);
+            const modified = formatModifiedAt(entry.modifiedAt, i18n.language);
+            return (
+              <TableRow
+                key={entry.path}
                 className={cn(
-                  "h-12 flex-nowrap gap-0 rounded-md border-0 p-0 hover:bg-muted",
-                  selected &&
-                    "bg-selection text-selection-foreground hover:bg-selection",
+                  "group/row relative hover:bg-accent motion-reduce:transition-none",
+                  selected && "bg-selection text-selection-foreground hover:bg-selection",
                 )}
               >
-                <Button
-                  type="button"
-                  variant="ghost"
-                  aria-label={entry.name}
-                  className="h-full min-w-0 flex-1 justify-start gap-2.5 rounded-md px-3 text-left font-normal hover:bg-transparent aria-[current=true]:text-selection-foreground aria-[current=true]:hover:text-selection-foreground"
-                  aria-current={selected ? "true" : undefined}
-                  onClick={() =>
-                    isDir ? onOpenFolder(entry.path) : onSelect(entry)
-                  }
-                >
-                  <ItemMedia className="text-muted-foreground">
+                <TableCell className="p-0">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-label={entry.name}
+                    title={entry.name}
+                    aria-current={selected ? "true" : undefined}
+                    className="h-12 w-full min-w-0 justify-start gap-2 rounded-none px-3 text-[13px] font-normal text-inherit after:absolute after:inset-0 hover:bg-transparent hover:text-inherit focus-visible:ring-inset"
+                    onClick={() => isDir ? onOpenFolder(entry.path) : onSelect(entry)}
+                  >
                     {isDir ? (
-                      <img src={folderIcon} alt="" className="size-5 shrink-0" />
+                      <img src={folderIcon} alt="" className="size-[17px] shrink-0" />
                     ) : (
-                      <FileTypeIcon name={entry.name} />
+                      <FileTypeIcon name={entry.name} className="size-[17px]" />
                     )}
-                  </ItemMedia>
-                  <ItemTitle className="min-w-0 flex-1 truncate font-normal">
-                    {entry.name}
-                  </ItemTitle>
-                  {!isDir && (formattedSize || formattedModified) && (
-                    <span
-                      className={cn(
-                        "ml-auto flex shrink-0 items-center gap-4 text-xs tabular-nums",
-                        selected
-                          ? "text-selection-foreground/75"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      {formattedSize && (
-                        <span className="whitespace-nowrap">
-                          {formattedSize}
-                        </span>
-                      )}
-                      {formattedModified && (
-                        <span className="hidden whitespace-nowrap sm:inline">
-                          {formattedModified}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </Button>
-                {entry.kind === "file" && (
-                  <ItemActions className="pr-3">
+                    <span className="truncate">{entry.name}</span>
+                  </Button>
+                </TableCell>
+                <TableCell className="hidden px-3 py-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums @min-[320px]:table-cell">
+                  {isDir ? "–" : formatFileSize(entry.size)}
+                </TableCell>
+                <TableCell className="hidden px-3 py-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums @min-[520px]:table-cell">
+                  {modified && <time dateTime={entry.modifiedAt}>{modified}</time>}
+                </TableCell>
+                <TableCell className="p-0 text-center">
+                  {!isDir && (
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         render={
@@ -153,7 +129,7 @@ export default function WorkspaceFileList({
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            className="rounded-md"
+                            className="relative text-muted-foreground group-hover/row:text-foreground"
                           />
                         }
                         aria-label={t("File actions: {{name}}", {
@@ -194,24 +170,25 @@ export default function WorkspaceFileList({
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
-                  </ItemActions>
-                )}
-              </Item>
-            </div>
-          );
-        })
-      ) : (
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+      {!entries.length && (
         <Empty className="min-h-48 py-12">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <FolderOpen aria-hidden="true" />
             </EmptyMedia>
             <EmptyTitle>
-              {t(normalized ? "No matching files" : "This folder is empty")}
+              {t(isFiltered ? "No matching files" : "This folder is empty")}
             </EmptyTitle>
           </EmptyHeader>
         </Empty>
       )}
-    </ItemGroup>
+    </div>
   );
 }

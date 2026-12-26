@@ -115,9 +115,28 @@ it.each([true, false])("displays the real account email and is_active=%s", (isAc
 
   fireEvent.click(screen.getByRole("button", { name: "Account" }));
 
-  expect(screen.getByText("user@example.com")).toBeTruthy();
+  const account = within(screen.getByRole("region", { name: "Account" }));
+  expect(account.getByText("user@example.com")).toBeTruthy();
+  expect(account.getByText("user-1")).toBeTruthy();
+  expect(account.getByText("Member")).toBeTruthy();
   expect(screen.getByText(isActive ? "Active" : "Inactive")).toBeTruthy();
   expect(screen.queryByText("Not logged in")).toBeNull();
+});
+
+it("shows translated preference descriptions and the signed-in administrator’s identity", async () => {
+  installBrowserStubs();
+  vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
+  await i18n.changeLanguage("zh-CN");
+  render(<Settings open close={() => {}} user={admin} />);
+
+  const general = within(screen.getByRole("region", { name: "通用" }));
+  expect(general.getByRole("combobox", { name: "主题", description: "跟随系统，或选择浅色或深色模式。" })).toBeTruthy();
+  expect(general.getByRole("combobox", { name: "语言", description: "选择界面显示语言。" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "账户" }));
+  const account = within(screen.getByRole("region", { name: "账户" }));
+  expect(account.getByText(admin.uid)).toBeTruthy();
+  expect(account.getByText("管理员")).toBeTruthy();
+  expect(screen.queryByRole("form")).toBeNull();
 });
 
 it("reopens General after closing Account", async () => {

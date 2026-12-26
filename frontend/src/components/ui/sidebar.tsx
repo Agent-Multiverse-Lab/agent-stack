@@ -26,6 +26,7 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
+  compact: boolean;
   open: boolean;
   setOpen: (open: boolean) => void;
   toggleSidebar: () => void;
@@ -74,10 +75,29 @@ function SidebarProvider({
   const [_open, _setOpen] = React.useState(
     () => readSidebarCookie() ?? defaultOpen,
   );
-  const open = openProp ?? _open;
+  const [compact, setCompact] = React.useState(
+    () => typeof window !== "undefined" && !!window.matchMedia?.("(max-width: 767px)").matches,
+  );
+  const [compactOpen, setCompactOpen] = React.useState(false);
+  React.useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 767px)");
+    if (!media) return;
+    const resize = () => {
+      setCompact(media.matches);
+      setCompactOpen(false);
+    };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+
+  const open = openProp ?? (compact ? compactOpen : _open);
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
       const openState = typeof value === "function" ? value(open) : value;
+      if (compact && !setOpenProp) {
+        setCompactOpen(openState);
+        return;
+      }
       if (setOpenProp) {
         setOpenProp(openState);
       } else {
@@ -89,7 +109,7 @@ function SidebarProvider({
         document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`;
       }
     },
-    [setOpenProp, open],
+    [setOpenProp, open, compact],
   );
 
   // Helper to toggle the sidebar.
@@ -120,11 +140,12 @@ function SidebarProvider({
   const contextValue = React.useMemo<SidebarContextProps>(
     () => ({
       state,
+      compact,
       open,
       setOpen,
       toggleSidebar,
     }),
-    [state, open, setOpen, toggleSidebar],
+    [state, compact, open, setOpen, toggleSidebar],
   );
 
   return (
@@ -181,7 +202,7 @@ function Sidebar({
 
   return (
     <div
-      className="group peer block text-sidebar-foreground"
+      className="group peer block shrink-0 text-sidebar-foreground"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
       data-variant={variant}
@@ -192,7 +213,7 @@ function Sidebar({
       <div
         data-slot="sidebar-gap"
         className={cn(
-          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear",
+          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear motion-reduce:transition-none max-md:w-(--sidebar-width-icon)",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180",
           variant === "floating" || variant === "inset"
@@ -204,7 +225,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "fixed inset-y-0 z-10 flex h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
+          "fixed inset-y-0 z-30 flex h-dvh motion-reduce:transition-none w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
           // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
             ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
@@ -226,6 +247,7 @@ function Sidebar({
 }
 
 function SidebarTrigger({
+  children,
   className,
   onClick,
   ...props
@@ -246,7 +268,7 @@ function SidebarTrigger({
       }}
       {...props}
     >
-      <PanelLeftIcon />
+      {children ?? <PanelLeftIcon />}
       <span className="sr-only">{t("Toggle Sidebar")}</span>
     </Button>
   );

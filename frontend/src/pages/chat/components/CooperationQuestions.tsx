@@ -63,7 +63,7 @@ export function CooperationQuestions({ tree, showQuestion, onOpen }: {
     <div className="grid min-w-0 gap-1.5">
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {(otherSessions.length > 0 || stopped) && (
-          <Button size="sm" variant="ghost" className="shrink-0 gap-1.5 text-xs max-lg:fixed max-lg:top-2 max-lg:right-2 max-lg:z-20 max-lg:h-8 max-lg:border max-lg:bg-card" aria-expanded={visible}
+          <Button size="sm" variant="ghost" className="shrink-0 gap-1.5 text-xs" aria-expanded={visible}
             onClick={() => onOpen()}>
             <Network className="size-4 text-primary" />
             {t("Collaboration")} · {otherSessions.length}

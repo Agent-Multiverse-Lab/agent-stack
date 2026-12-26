@@ -3,7 +3,7 @@ import { useProjects } from "@/context/projects"
 import { useEffect, useId, useState } from "react"
 import {
   ChevronDownIcon,
-  ChevronRightIcon,
+  FolderOpenIcon,
   FolderIcon,
   HistoryIcon,
   MoreHorizontalIcon,
@@ -148,28 +148,29 @@ export function NavProjectList() {
 
   return <>
     <SidebarGroup className="min-h-0 shrink-0 pt-1 group-data-[collapsible=icon]:hidden" aria-label={t("Projects")}>
-      <SidebarGroupLabel className="group/menu-item relative mb-1 px-0 font-medium">
+      <SidebarGroupLabel className="group/menu-item relative h-7 px-0">
         <Button
           type="button"
           variant="ghost"
           aria-expanded={expanded}
           aria-controls={hasList ? listId : undefined}
           onClick={() => setExpanded((value) => !value)}
-          className="h-full w-full justify-start gap-1.5 rounded-md px-2 pr-8 text-left text-xs font-medium text-sidebar-foreground/70 group-hover/menu-item:bg-sidebar-accent group-hover/menu-item:text-sidebar-foreground has-[+[aria-expanded=true]]:bg-sidebar-accent has-[+[aria-expanded=true]]:text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          className="h-full w-full justify-start gap-1 rounded-sm px-2 pr-8 text-left text-sm font-semibold text-muted-foreground hover:bg-transparent hover:text-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
         >
-          <ChevronDownIcon className={`size-4 shrink-0 transition-transform ${expanded ? "" : "-rotate-90"}`} />
+          <ChevronDownIcon className={`order-last size-3.5 shrink-0 opacity-0 transition-[opacity,transform] group-hover/button:opacity-100 group-focus-visible/button:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none ${expanded ? "" : "-rotate-90"}`} />
           <span>{t("Projects")}</span>
         </Button>
         <ProjectActionMenu onCreate={() => create("folder")} onHistory={() => create("history")} />
       </SidebarGroupLabel>
       {hasList && (
-        <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 overflow-y-auto gap-1">
+        <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 gap-0.5">
           {loading && <SidebarMenuItem><p role="status" className="px-2 py-1 text-xs text-muted-foreground">{t("Loading…")}</p></SidebarMenuItem>}
           {error && <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-destructive">{error}</p><Button variant="ghost" size="sm" onClick={refresh}>{t("Retry")}</Button></SidebarMenuItem>}
           {!dialog && actionError && <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-destructive">{actionError}</p></SidebarMenuItem>}
           {projects.map((project) => <SidebarMenuItem key={project.project_id}>
             <SidebarMenuButton id={`project-${project.project_id}`} aria-expanded={opened.has(project.project_id)} aria-controls={`project-threads-${project.project_id}`} onClick={() => expand(project.project_id, !opened.has(project.project_id))} title={project.name} className="px-2 text-[13px]">
-              <ChevronRightIcon className={opened.has(project.project_id) ? "rotate-90" : ""} /><FolderIcon /><span>{project.name}</span>
+              {opened.has(project.project_id) ? <FolderOpenIcon /> : <FolderIcon />}
+              <span>{project.name}</span>
             </SidebarMenuButton>
             <ProjectActionMenu
               project={project}

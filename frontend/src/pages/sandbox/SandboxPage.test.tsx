@@ -210,10 +210,13 @@ it("opens a workspace folder from the real sandbox response and hides outputs in
 it("uploads a document from the left sidebar", async () => {
   render(<SandboxPage />);
   await screen.findByText("README.md");
-  const uploadButton = screen.getByRole("button", { name: /Add document|添加文档/ });
-  expect(uploadButton).toBeTruthy();
+  const sidebar = screen.getByRole("complementary", { name: "Workspace sidebar" });
+  const uploadButton = within(sidebar).getByRole("button", { name: "Upload files" });
 
   const fileInput = screen.getByLabelText(/Add document|添加文档/) as HTMLInputElement;
+  const picker = vi.spyOn(fileInput, "click");
+  fireEvent.click(uploadButton);
+  expect(picker).toHaveBeenCalledOnce();
   const file = new File(["test file content"], "uploaded.txt", { type: "text/plain" });
   fireEvent.change(fileInput, { target: { files: [file] } });
 
@@ -222,7 +225,39 @@ it("uploads a document from the left sidebar", async () => {
   });
 });
 
-it("filters the flat file list", async () => {
+it("keeps uploads and file actions available when the folder navigator is collapsed", async () => {
+  render(<SandboxPage />);
+  await screen.findByText("README.md");
+  const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("navigation", { name: "Workspace folders" })).toBeNull();
+  const table = screen.getByRole("table", { name: "Workspace files" });
+  expect(within(table).getAllByRole("columnheader").map((header) => header.textContent))
+    .toEqual(["Name", "Size", "Updated", "Actions"]);
+  expect(within(table).getByRole("button", { name: "File actions: README.md" })).toBeTruthy();
+  const picker = vi.spyOn(screen.getByLabelText("Add document"), "click");
+  fireEvent.click(screen.getByRole("button", { name: "Upload files" }));
+  expect(picker).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+  expect(screen.getByRole("navigation", { name: "Workspace folders" })).toBeTruthy();
+});
+
+it("uses a separate preview on narrow screens and allows returning to the same folder", async () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 390, 720));
+  render(<SandboxPage />);
+  await screen.findByText("README.md");
+  fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+  const nav = screen.getByRole("navigation", { name: "Workspace folders" });
+  fireEvent.click(within(nav).getByRole("button", { name: "docs" }));
+  fireEvent.click(await screen.findByRole("button", { name: "guide.md" }));
+  const preview = await screen.findByRole("dialog", { name: "guide.md" });
+  expect(document.getElementById("sandbox-preview")!.contains(preview)).toBe(false);
+  fireEvent.click(within(preview).getByRole("button", { name: "Close preview" }));
+  expect(await screen.findByRole("button", { name: "guide.md" })).toBeTruthy();
+});
+
+it("filters the file table and restores focus when Escape clears the search", async () => {
   render(<SandboxPage />);
   await screen.findByText("README.md");
   expect(screen.getByRole("heading", { name: "Workspace", level: 1 })).toBeTruthy();
@@ -230,10 +265,15 @@ it("filters the flat file list", async () => {
   expect(screen.queryByRole("combobox", { name: "Session" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Filter this folder" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Filter this folder" }), { target: { value: "readme" } });
-  const files = within(screen.getByRole("list", { name: "Workspace files" }));
+  const files = within(screen.getByRole("table", { name: "Workspace files" }));
   expect(files.getByText("README.md")).toBeTruthy();
   expect(files.queryByText("scripts")).toBeNull();
+  expect(screen.getByText("1 item")).toBeTruthy();
   expect(files.queryByText("notes.txt")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter this folder" }), { key: "Escape" });
+  expect(files.getByText("notes.txt")).toBeTruthy();
+  expect(screen.getByText("6 items")).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filter this folder" }));
 });
 
 it("switches files inside the same non-modal drawer and closes it", async () => {
@@ -247,7 +287,7 @@ it("switches files inside the same non-modal drawer and closes it", async () => 
   expect(screen.getByRole("dialog", { name: "notes.txt" })).toBe(drawer);
   fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(screen.getByRole("list", { name: "Workspace files" })).toBeTruthy();
+  expect(screen.getByRole("table", { name: "Workspace files" })).toBeTruthy();
 });
 
 it("previews markdown and its source", async () => {
@@ -549,12 +589,12 @@ it("navigates multi-level folders via tree and clickable breadcrumbs", async () 
   expect(await screen.findByText("deep.txt")).toBeTruthy();
 
   const breadcrumb = screen.getByRole("navigation", { name: "Workspace path" });
-  expect(within(breadcrumb).getByRole("button", { name: "Workspace" })).toBeTruthy();
+  expect(within(breadcrumb).getByRole("button", { name: "All files" })).toBeTruthy();
   expect(within(breadcrumb).getByRole("button", { name: "docs" })).toBeTruthy();
   expect(within(breadcrumb).getByText("nested").getAttribute("aria-current")).toBe("page");
 
   const treeNav = screen.getByRole("navigation", { name: "Workspace folders" });
-  expect(within(treeNav).getByRole("button", { name: "Workspace" })).toBeTruthy();
+  expect(within(treeNav).getByRole("button", { name: "All files" })).toBeTruthy();
   expect(within(treeNav).getByRole("button", { name: "nested" }).getAttribute("aria-current")).toBe("page");
   fireEvent.click(within(treeNav).getByRole("button", { name: "Collapse docs" }));
   expect(within(treeNav).queryByRole("button", { name: "nested" })).toBeNull();
@@ -564,7 +604,7 @@ it("navigates multi-level folders via tree and clickable breadcrumbs", async () 
   fireEvent.click(within(breadcrumb).getByRole("button", { name: "docs" }));
   expect(await screen.findByText("guide.md")).toBeTruthy();
 
-  fireEvent.click(within(breadcrumb).getByRole("button", { name: "Workspace" }));
+  fireEvent.click(within(breadcrumb).getByRole("button", { name: "All files" }));
   expect(await screen.findByText("README.md")).toBeTruthy();
 });
 
@@ -689,7 +729,7 @@ it("displays file sizes on file rows, shows inline validation in rename dialog, 
 
   render(<SandboxPage />);
   await screen.findByText("chart.png");
-  const files = within(screen.getByRole("list", { name: "Workspace files" }));
+  const files = within(screen.getByRole("table", { name: "Workspace files" }));
   expect(files.getByText("2.0 KB")).toBeTruthy();
   expect(files.getByText("4.0 KB")).toBeTruthy();
 

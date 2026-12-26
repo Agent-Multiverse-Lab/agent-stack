@@ -290,6 +290,7 @@ it("restores the draft and attachments when creating the first session fails", a
 });
 
 it("opens the right workspace sidebar with Agent state and Workspace files tabs", async () => {
+  mocks.listSandboxWorkspace.mockResolvedValue({ entries: [] });
   renderChat("/c/thread-1");
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
 
@@ -299,7 +300,14 @@ it("opens the right workspace sidebar with Agent state and Workspace files tabs"
   const sidebar = screen.getByRole("complementary", { name: "Workspace sidebar" });
   expect(sidebar).toBeTruthy();
   expect(screen.getByRole("tab", { name: "Agent state" })).toBeTruthy();
-  expect(screen.getByRole("tab", { name: "Workspace files" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Workspace files" }).getAttribute("aria-selected")).toBe("true");
+  const status = screen.getByRole("button", { name: "Status" });
+  fireEvent.click(status);
+  expect(status.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("tab", { name: "Agent state" }).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(status);
+  expect(screen.queryByRole("complementary", { name: "Workspace sidebar" })).toBeNull();
+  fireEvent.click(status);
 
   fireEvent.click(screen.getByRole("button", { name: "Close workspace" }));
   expect(screen.queryByRole("complementary", { name: "Workspace sidebar" })).toBeNull();
@@ -443,11 +451,13 @@ it("restores visible keyboard focus rings on collapsible chat triggers", () => {
   }
 });
 
-it("disables the header rename trigger on new chat and caps rename input at 255 characters", async () => {
+it("shows session actions only on existing chats and caps rename input at 255 characters", async () => {
   const { unmount } = renderChat("/");
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
-  const newChatTitleButton = screen.getByRole("button", { name: "New chat" }) as HTMLButtonElement;
-  expect(newChatTitleButton.disabled).toBe(true);
+  expect(screen.getByRole("heading", { name: "Welcome to AM" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "New chat" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open workspace" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Status" })).toBeNull();
   unmount();
 
   renderChat("/c/thread-1");

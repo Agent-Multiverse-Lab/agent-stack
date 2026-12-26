@@ -1,8 +1,9 @@
 "use client"
 
-import * as React from "react"
+import type { ReactNode } from "react"
+import logoUrl from "@/assets/logo.svg"
 import { ChevronDownIcon, Settings2Icon } from "lucide-react"
-import { useLocation, useNavigate } from "react-router"
+import { useNavigate } from "react-router"
 
 import {
   DropdownMenu,
@@ -21,15 +22,10 @@ import {
 import { useTranslation } from "@/i18n"
 
 type Team = {
-  name: string
-  logo: React.ReactNode
+  title: string
+  icon: ReactNode
   url: string
   isActive: boolean
-}
-
-function matchesTeamRoute(pathname: string, url: string) {
-  if (url === "/") return pathname === "/" || pathname.startsWith("/c/")
-  return pathname === url || pathname.startsWith(`${url}/`)
 }
 
 export function TeamSwitcher({
@@ -40,16 +36,7 @@ export function TeamSwitcher({
   onSettings: () => void
 }) {
   const { t } = useTranslation()
-  const location = useLocation()
   const navigate = useNavigate()
-  const activeTeam =
-    teams.find((team) => team.isActive) ??
-    teams.find((team) => matchesTeamRoute(location.pathname, team.url)) ??
-    teams[0]
-
-  if (!activeTeam) {
-    return null
-  }
 
   return (
     <SidebarMenu>
@@ -63,11 +50,9 @@ export function TeamSwitcher({
               />
             }
           >
-            <div className="flex size-6 shrink-0 items-center justify-center rounded-md [&_svg]:size-6 [&_img]:size-6">
-              {activeTeam.logo}
-            </div>
-            <span className="min-w-0 flex-1 truncate text-left text-[15px] leading-5 font-[650]">
-              {t(activeTeam.name)}
+            <img src={logoUrl} alt="" className="size-6 shrink-0 rounded-md" />
+            <span className="min-w-0 flex-1 truncate text-left text-[15px] leading-5 font-[650] text-foreground">
+              AM
             </span>
             <ChevronDownIcon className="ml-auto size-4" />
           </DropdownMenuTrigger>
@@ -83,14 +68,15 @@ export function TeamSwitcher({
               </DropdownMenuLabel>
               {teams.map((team) => (
                 <DropdownMenuItem
-                  key={team.name}
+                  key={team.title}
+                  aria-current={team.isActive ? "page" : undefined}
                   onClick={() => navigate(team.url)}
                   className="gap-2 p-2"
                 >
                   <div className="flex size-6 items-center justify-center rounded-md border">
-                    {team.logo}
+                    {team.icon}
                   </div>
-                  {t(team.name)}
+                  {t(team.title)}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>

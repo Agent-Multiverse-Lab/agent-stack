@@ -1,6 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, PanelRight, Square, X } from "lucide-react";
+import { cn } from "cn";
+import { ArrowDown, Gauge, PanelRight, Square, X } from "lucide-react";
+import type { Agent } from "@/types/agent";
 import type { CooperationSession } from "@/api/cooperation";
 
 import {
@@ -132,19 +134,25 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("state");
 
-  const [entryAgentId, setEntryAgentId] = useState<string>();
+  const [entryAgents, setEntryAgents] = useState<Agent[]>([]);
+  const [chosenAgentId, setChosenAgentId] = useState<string>();
+  const entryAgentId = entryAgents.find((agent) => agent.id === chosenAgentId)?.id ?? entryAgents[0]?.id;
 
-  // 首次输入时的 Skill 清单和首次提交使用同一个公开 Agent。
+  // 仅新对话可选择公开智能体，技能候选和首次提交共用这一选择。
   useEffect(() => {
-    if (threadId) return;
+    if (threadId) {
+      setEntryAgents([]);
+      setChosenAgentId(undefined);
+      return;
+    }
     let current = true;
     async function loadEntryAgent() {
       try {
         const agents = await listChatAgents();
-        if (current) setEntryAgentId(agents[0]?.id);
+        if (current) setEntryAgents(agents);
       } catch {
         // 预加载失败时在提交阶段重试，由发送流程展示错误。
-        if (current) setEntryAgentId(undefined);
+        if (current) setEntryAgents([]);
       }
     }
     void loadEntryAgent();
@@ -964,6 +972,16 @@ export function SessionWorkspace(props: WorkspaceProps) {
   useEffect(() => {
     if (queuePaused !== undefined) syncPageQueue();
   }, [queuePaused]);
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [threadId]);
+
+  function togglePanel(tab: ChatSidebarTab) {
+    cooperation.close();
+    setSidebarOpen(!sidebarOpen || sidebarTab !== tab);
+    setSidebarTab(tab);
+  }
+
   const canSteerActiveRun = run.isSteerable();
   const hasPendingSteer = runState.queuedRequests.some(
     (item) => item.dispatch_policy === "steer",
@@ -976,11 +994,10 @@ export function SessionWorkspace(props: WorkspaceProps) {
     runState.resuming ||
     Boolean(pending) ||
     submitting;
-  const docked = embedded || active || threadState.messages.length > 0 || Boolean(pending);
+  const docked = embedded || Boolean(threadId) || active || threadState.messages.length > 0 || Boolean(pending);
   const displayedError = attachmentState.uploadError || error;
-  const agentSessionTitle =
-    threadState.thread?.title ||
-    (threadId ? t("Untitled Session") : t("New chat"));
+  const agentSessionTitle = threadState.thread?.title || t("Untitled Session");
+  const stateMargin = !embedded && sidebarOpen && sidebarTab === "state" && "@min-[1060px]/workspace:mr-[356px]";
   const statusLabel = active
     ? t("In progress")
     : pending
@@ -989,7 +1006,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         ? t("Failed")
         : runState.runStatus === "cancelled"
           ? t("Cancelled")
-          : t("Active");
+          : pageSession ? t(sessionStatus(pageSession)) : t("Active");
   const statusDotClass = active
     ? "bg-primary animate-pulse motion-reduce:animate-none"
     : pending
@@ -1013,10 +1030,9 @@ export function SessionWorkspace(props: WorkspaceProps) {
               </Button>
             )}
           </header>
-        ) : (
-          <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-(--page-padding)">
+        ) : threadId ? (
+          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-card pr-2 pl-4">
             <div className="flex min-w-0 items-center gap-2">
-              {!threadId && !embedded && <NewChatProject projectId={projectId} disabled={submitting} />}
               {editingTitle ? (
                 <Input
                   value={titleDraft}
@@ -1035,12 +1051,12 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   className="h-7 w-[min(42vw,360px)] text-sm"
                 />
               ) : (
-                <h2 className="min-w-0 truncate text-sm font-medium">
+                <h2 className="min-w-0 max-w-[200px] truncate text-sm font-normal">
                   <Button
                     type="button"
                     variant="ghost"
                     disabled={!threadState.thread}
-                    className="h-auto max-w-full truncate rounded-sm p-0 text-left text-sm font-medium hover:bg-transparent hover:text-foreground/80 disabled:cursor-default disabled:opacity-100"
+                    className="h-auto max-w-full truncate rounded-sm p-0 text-left text-sm font-normal hover:bg-transparent hover:text-foreground/80 disabled:cursor-default disabled:opacity-100"
                     title={
                       threadState.thread
                         ? t("Rename session")
@@ -1053,34 +1069,43 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 </h2>
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="sm"
+                className="h-8 gap-1.5 rounded-lg text-[13px] text-muted-foreground aria-expanded:bg-selection aria-expanded:text-selection-foreground"
+                aria-expanded={sidebarOpen && sidebarTab === "state"}
+                aria-controls={sidebarOpen ? "chat-workspace-panel" : undefined}
+                onClick={() => togglePanel("state")}
+              >
+                <Gauge className="size-4" />
+                {t("Status")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
                 type="button"
                 aria-label={t("Open workspace")}
                 title={t("Open workspace")}
-                aria-expanded={sidebarOpen}
-                onClick={() => {
-                  cooperation.close();
-                  setSidebarOpen((current) => !current);
-                }}
+                aria-expanded={sidebarOpen && sidebarTab === "files"}
+                aria-controls={sidebarOpen ? "chat-workspace-panel" : undefined}
+                onClick={() => togglePanel("files")}
               >
                 <PanelRight />
               </Button>
             </div>
           </header>
-        )}
+        ) : null}
         <div
           ref={scroller}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain", stateMargin)}
           onScroll={(event) => {
             const element = event.currentTarget;
             follow.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
             setShowScroll(!follow.current);
           }}
         >
-          <div className={`mx-auto grid w-full max-w-[800px] grid-cols-1 content-start py-4 ${embedded ? "gap-4 px-4" : "gap-6 px-8"}`}>
+          <div className={`mx-auto grid w-full max-w-[800px] grid-cols-1 content-start py-4 ${embedded ? "gap-4 px-4" : "gap-6 px-4 md:px-8"}`}>
             {loading ? (
               <Thinking label="Loading session" />
             ) : (
@@ -1113,10 +1138,14 @@ export function SessionWorkspace(props: WorkspaceProps) {
         </div>
 
         <footer
-          className={`inset-x-0 ${docked
+          className={cn(
+            "inset-x-0",
+            docked
               ? "relative flex shrink-0 flex-col bg-card"
-              : "absolute top-[45%] mx-auto w-[90%] max-w-[800px] -translate-y-1/2 px-0"
-            } ${pending || (!embedded && cooperation.questions.length) ? "max-h-full" : ""}`}
+              : "absolute top-[45%] mx-auto w-[90%] max-w-[800px] -translate-y-1/2 px-0",
+            (pending || (!embedded && cooperation.questions.length > 0)) && "max-h-full",
+            stateMargin,
+          )}
         >
           {docked && showScroll && (
             <Button
@@ -1143,8 +1172,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
           >
             <div className="relative mx-auto grid w-full min-w-0 max-w-[800px] grid-cols-1 gap-2">
               {!docked && !loading && (
-                <div className="mb-4 text-center select-none">
-                  <h1 className="text-2xl font-semibold">
+                <div className="mb-[clamp(12px,7dvh,84px)] py-2.5 text-center select-none">
+                  <h1 className="text-[1.4rem] leading-snug font-semibold">
                     {t("Welcome to AM")}
                   </h1>
                 </div>
@@ -1202,38 +1231,44 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   onRemove={(requestId) => void removeQueuedRequest(requestId)}
                 />
               )}
-              <AgentMessageComposer
-                messageLabel={session ? t("Message {{name}}", { name: session.name }) : undefined}
-                draft={draft}
-                setDraft={setDraft}
-                attachments={attachmentState.attachments}
-                uploading={attachmentState.uploadingCount}
-                running={active}
-                canSteer={canSteerActiveRun && !hasPendingSteer && !steeringRequestId && !pending}
-                disabled={inputDisabled}
-                modelId={selectedModelId}
-                models={models}
-                modelsLoading={modelsLoading}
-                placement={docked ? "top" : "bottom"}
-                projectId={projectId}
-                threadId={threadState.thread?.thread_id}
-                agentId={threadState.thread?.agent_id ?? entryAgentId}
-                selectModel={selectModel}
-                upload={(files) => {
-                  setErrorState("");
-                  void attachments.uploadFiles(files);
-                }}
-                removeAttachment={attachments.removeAttachment}
-                submit={(policy) => void submit(policy)}
-                cancel={() => void cancel()}
-              />
+              <div className="min-w-0">
+                {!embedded && !threadId && <NewChatProject projectId={projectId} disabled={submitting} />}
+                <AgentMessageComposer
+                  agents={threadId ? undefined : entryAgents}
+                  selectAgent={setChosenAgentId}
+                  messageLabel={session ? t("Message {{name}}", { name: session.name }) : undefined}
+                  draft={draft}
+                  setDraft={setDraft}
+                  attachments={attachmentState.attachments}
+                  uploading={attachmentState.uploadingCount}
+                  running={active}
+                  canSteer={canSteerActiveRun && !hasPendingSteer && !steeringRequestId && !pending}
+                  disabled={inputDisabled}
+                  modelId={selectedModelId}
+                  models={models}
+                  modelsLoading={modelsLoading}
+                  placement={docked ? "top" : "bottom"}
+                  projectId={projectId}
+                  threadId={threadState.thread?.thread_id}
+                  agentId={threadState.thread?.agent_id ?? entryAgentId}
+                  selectModel={selectModel}
+                  upload={(files) => {
+                    setErrorState("");
+                    void attachments.uploadFiles(files);
+                  }}
+                  removeAttachment={attachments.removeAttachment}
+                  submit={(policy) => void submit(policy)}
+                  cancel={() => void cancel()}
+                />
+              </div>
             </div>
           </div>
         </footer>
       </div>
 
       {!embedded && <ChatWorkspaceSidebar
-        open={sidebarOpen}
+        open={sidebarOpen && Boolean(threadId)}
+        cooperation={cooperation}
         tab={sidebarTab}
         onTabChange={setSidebarTab}
         onClose={() => setSidebarOpen(false)}

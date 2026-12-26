@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { cn } from "cn";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import {
-  Activity,
+  Gauge,
+  ChevronDown,
   ArrowLeft,
   CheckCircle2,
   Circle,
@@ -34,7 +36,8 @@ import {
   FileContentViewer,
   isImagePath,
 } from "@/components/common/file-content-viewer";
-import { Badge } from "@/components/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { sessionStatus, type Cooperation } from "@/pages/chat/hooks/useCooperation";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -85,6 +88,7 @@ interface ChatWorkspaceSidebarProps {
   statusDotClass: string;
   active: boolean;
   messages: ChatMessage[];
+  cooperation?: Cooperation;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -109,9 +113,7 @@ function extractLatestTodos(messages: ChatMessage[]): TodoItem[] {
           item.status === "in_progress" ||
           item.status === "completed"),
     );
-    if (parsed.length > 0) {
-      latest = parsed;
-    }
+    latest = parsed;
   }
   return latest;
 }
@@ -133,6 +135,26 @@ function extractAgentSessionAttachments(
   return list;
 }
 
+function StateSection({ title, count, children }: {
+  title: string;
+  count?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Collapsible defaultOpen className="shrink-0">
+      <CollapsibleTrigger
+        render={<Button variant="ghost" size="sm" />}
+        className="group/section h-7 w-full justify-start gap-1 p-0 text-[13px] font-medium hover:bg-transparent hover:text-primary aria-expanded:bg-transparent"
+      >
+        {title}
+        <ChevronDown className="size-3.5 text-muted-foreground transition-transform group-aria-[expanded=false]/section:-rotate-90 motion-reduce:transition-none" />
+        <span className="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{count}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-1">{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 export function ChatWorkspaceSidebar({
   open,
   tab,
@@ -146,6 +168,7 @@ export function ChatWorkspaceSidebar({
   statusDotClass,
   active,
   messages,
+  cooperation,
 }: ChatWorkspaceSidebarProps) {
   const { t } = useTranslation();
   const [maximized, setMaximized] = useState(false);
@@ -168,6 +191,7 @@ export function ChatWorkspaceSidebar({
   } | null>(null);
 
   useEffect(() => {
+    setMaximized(false);
     setCurrentPath("/workspace");
     setEntries([]);
     setFilesError("");
@@ -217,8 +241,8 @@ export function ChatWorkspaceSidebar({
   }, [currentPath, open, revision, search, tab, threadId, t]);
 
   useEffect(() => {
-    if (!open || !previewFile?.path || !threadId) {
-      if (!open) {
+    if (!open || tab !== "files" || !previewFile?.path || !threadId) {
+      if (!open || tab !== "files") {
         setPreviewFile((current) =>
           current && (current.imageUrl !== undefined || !current.loading || current.error)
             ? { ...current, imageUrl: undefined, loading: true, error: "" }
@@ -315,7 +339,7 @@ export function ChatWorkspaceSidebar({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [open, previewFile?.path, threadId, t]);
+  }, [open, tab, previewFile?.path, threadId, t]);
 
   const todos = useMemo(() => extractLatestTodos(messages), [messages]);
   const completedTodos = useMemo(
@@ -366,30 +390,48 @@ export function ChatWorkspaceSidebar({
   return (
     <aside
       aria-label={t("Workspace sidebar")}
-      className={`flex h-full min-h-0 shrink-0 flex-col border-l border-border bg-card text-card-foreground transition-[width] duration-200 motion-reduce:transition-none ${
-        maximized ? "w-full" : "w-[380px]"
-      }`}
+      id="chat-workspace-panel"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (searchOpen && tab === "files" && !previewFile) {
+          setQuery("");
+          setSearchOpen(false);
+        } else {
+          onClose();
+        }
+      }}
+      className={cn(
+        "z-20 flex min-h-0 min-w-0 shrink-0 flex-col bg-card text-card-foreground",
+        maximized
+          ? "absolute inset-0"
+          : tab === "state"
+            ? "absolute top-14 right-2 max-h-[calc(100%-4rem)] w-[min(340px,calc(100%-1rem))] overflow-hidden rounded-[10px] border shadow-lg @min-[1060px]/workspace:shadow-none"
+            : "h-full w-[min(44%,480px)] border-l @max-[800px]/workspace:absolute @max-[800px]/workspace:inset-0 @max-[800px]/workspace:w-full",
+      )}
     >
       <Tabs
         value={tab}
         onValueChange={(value) => onTabChange(value as ChatSidebarTab)}
-        className="flex h-full min-h-0 flex-1 flex-col gap-0"
+        className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-          <TabsList className="h-8 gap-1 bg-muted/60 p-0.5">
+        <div className={cn(
+          "flex shrink-0 items-center justify-between gap-2 px-3",
+          tab === "state" ? "pt-2.5" : "h-12 border-b bg-muted",
+        )}>
+          <TabsList className="h-8 min-w-0 gap-1">
             <TabsTrigger
               value="state"
               className="h-7 gap-1.5 rounded-md px-2.5 text-xs font-medium"
             >
-              <Activity className="size-3.5" />
+              <Gauge className="size-4" />
               <span>{t("Agent state")}</span>
             </TabsTrigger>
             <TabsTrigger
               value="files"
               className="h-7 gap-1.5 rounded-md px-2.5 text-xs font-medium"
             >
-              <Folders className="size-3.5" />
-              <span>{t("Workspace files")}</span>
+              <Folders className="size-4" />
+              <span className="max-sm:sr-only">{t("Workspace files")}</span>
             </TabsTrigger>
           </TabsList>
 
@@ -425,185 +467,114 @@ export function ChatWorkspaceSidebar({
 
         <TabsContent
           value="state"
-          className="m-0 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-muted/20 p-3"
+          className="flex min-h-0 flex-auto flex-col gap-3 overflow-y-auto overscroll-contain px-3.5 pt-2 pb-3.5"
         >
-          <Card size="sm" className="[--card-spacing:--spacing(3)]">
-            <CardHeader>
-              <div className="flex min-w-0 items-center gap-2.5">
-                <AgentAvatar seed={agentId || t("Agent")} />
-                <div className="min-w-0">
-                  <CardTitle className="truncate text-xs">
-                    {agentId || t("Agent")}
-                  </CardTitle>
-                  <CardDescription className="truncate text-[11px]">
-                    {modelId || t("Models")}
-                  </CardDescription>
-                </div>
-              </div>
-              <CardAction>
-                <Badge variant="outline" className="gap-1.5 text-[11px]">
-                  <span
-                    aria-hidden="true"
-                    className={`size-1.5 rounded-full ${statusDotClass}`}
-                  />
-                  <span>{statusLabel}</span>
-                </Badge>
-              </CardAction>
-            </CardHeader>
-            {runId && (
-              <CardContent className="border-t border-border/60 pt-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="shrink-0 text-muted-foreground">{t("Run ID")}</span>
-                  <span className="truncate font-mono text-[11px] text-muted-foreground">
-                    {runId}
-                  </span>
-                </div>
-              </CardContent>
-            )}
-          </Card>
-
-          <Card size="sm" className="[--card-spacing:--spacing(3)]">
-            <CardHeader>
-              <CardTitle className="text-xs">
-                {t("Execution process")}
-              </CardTitle>
-              <CardDescription className="text-[11px]">
-                {todos.length > 0
-                  ? t("{{completed}} completed", { completed: completedTodos })
-                  : active
-                    ? t("Working")
-                    : t("No active tasks")}
-              </CardDescription>
-              {todos.length > 0 && (
-                <CardAction>
-                  <Badge variant="outline" className="tabular-nums text-[11px]">
-                    {completedTodos}/{todos.length}
-                  </Badge>
-                </CardAction>
-              )}
-            </CardHeader>
-            {todos.length > 0 && (
-              <CardContent className="flex flex-col gap-2">
-                <div
-                  role="progressbar"
-                  aria-label={t("Task progress")}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={todoProgressPercent}
-                  className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-                >
-                  <div
-                    className="h-full rounded-full bg-primary transition-[width] duration-200"
-                    style={{ width: `${todoProgressPercent}%` }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  {todos.map((todo, index) => (
-                    <Card
-                      key={`${todo.content}-${index}`}
-                      size="sm"
-                      className="flex-row items-start justify-between gap-2 bg-muted/20 py-2 [--card-spacing:--spacing(2.5)]"
-                    >
-                      <div className="flex min-w-0 items-start gap-2 px-2.5 text-xs">
-                        {todo.status === "completed" ? (
-                          <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-success" />
-                        ) : todo.status === "in_progress" ? (
-                          <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
-                        ) : (
-                          <Circle className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        <span
-                          className={
-                            todo.status === "completed"
-                              ? "text-muted-foreground line-through"
-                              : "font-medium text-foreground"
-                          }
-                        >
-                          {todo.content}
-                        </span>
-                      </div>
-                    </Card>
-                  ))}
-                </div>
-              </CardContent>
-            )}
-          </Card>
-
-          {artifacts.length > 0 && (
-            <Card size="sm" className="[--card-spacing:--spacing(3)]">
-              <CardHeader>
-                <CardTitle className="text-xs">{t("Generated")}</CardTitle>
-                <CardAction>
-                  <Badge variant="outline" className="tabular-nums text-[11px]">
-                    {artifacts.length}
-                  </Badge>
-                </CardAction>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-2">
-                {artifacts.map((artifact) => (
-                  <Card
-                    key={artifact.path}
-                    size="sm"
-                    className="py-2 [--card-spacing:--spacing(2.5)] hover:bg-muted/40"
-                  >
-                    <CardContent className="flex items-center justify-between gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        disabled={artifact.status !== "generated"}
-                        onClick={() => handleArtifactClick(artifact)}
-                        className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2.5 p-0 text-left text-xs font-normal hover:bg-transparent"
-                      >
-                        <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-secondary/60" aria-hidden="true">
-                          <FileTypeIcon name={artifact.name} className="size-4" />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium text-foreground">
-                            {artifact.name}
-                          </span>
-                          <span className="block truncate font-mono text-[11px] text-muted-foreground">
-                            {artifact.path}
-                          </span>
-                        </span>
-                      </Button>
-                      <Badge variant="outline" className="shrink-0 text-[11px]">
-                        {artifact.status === "generated"
-                          ? t("Completed")
-                          : artifact.status === "failed"
-                            ? t("Failed")
-                            : t("In progress")}
-                      </Badge>
-                    </CardContent>
-                  </Card>
-                ))}
-              </CardContent>
-            </Card>
+          <div className="flex shrink-0 items-center gap-2.5">
+            <AgentAvatar seed={agentId || t("Agent")} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium" title={agentId}>{agentId || t("Agent")}</div>
+              {modelId && <div className="truncate text-xs text-muted-foreground" title={modelId}>{modelId}</div>}
+            </div>
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+              <span aria-hidden className={cn("size-1.5 rounded-full", statusDotClass)} />
+              {statusLabel}
+            </span>
+          </div>
+          {runId && (
+            <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">{t("Run ID")}</span>
+              <span className="truncate font-mono" title={runId}>{runId}</span>
+            </div>
           )}
-
+          {todos.length ? (
+            <StateSection title={t("Execution process")} count={completedTodos + "/" + todos.length}>
+              <div
+                role="progressbar"
+                aria-label={t("Task progress")}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={todoProgressPercent}
+                className="mb-2 h-1 overflow-hidden rounded-full bg-secondary"
+              >
+                <div className="h-full rounded-full bg-primary motion-safe:transition-[width]" style={{ width: todoProgressPercent + "%" }} />
+              </div>
+              <ul className="grid gap-1.5">
+                {todos.map((todo, index) => (
+                  <li key={index} className="flex items-start gap-2 text-[13px]">
+                    {todo.status === "completed" ? (
+                      <CheckCircle2 className="mt-1 size-3.5 shrink-0 text-success" />
+                    ) : todo.status === "in_progress" ? (
+                      <Loader2 className="mt-1 size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
+                    ) : (
+                      <Circle className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className={cn("wrap-anywhere", todo.status === "completed" && "text-muted-foreground line-through")}>
+                      {todo.content}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </StateSection>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t(active ? "Working" : "No active tasks")}</p>
+          )}
           {agentSessionAttachments.length > 0 && (
-            <Card size="sm" className="[--card-spacing:--spacing(3)]">
-              <CardHeader>
-                <CardTitle className="text-xs">{t("Files")}</CardTitle>
-                <CardAction>
-                  <Badge variant="outline" className="tabular-nums text-[11px]">
-                    {agentSessionAttachments.length}
-                  </Badge>
-                </CardAction>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-2">
-                <ul className="grid gap-2">
-                  {agentSessionAttachments.map((file) => (
-                    <Attachment key={file.file_id} attachment={file} fullWidth />
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
+            <StateSection title={t("Attachments and files")} count={agentSessionAttachments.length}>
+              <ul className="grid gap-1.5">
+                {agentSessionAttachments.map((file) => (
+                  <Attachment key={file.file_id} attachment={file} fullWidth />
+                ))}
+              </ul>
+            </StateSection>
+          )}
+          {artifacts.length > 0 && (
+            <StateSection title={t("Artifacts")} count={artifacts.length}>
+              {artifacts.map((artifact) => (
+                <Button
+                  key={artifact.path}
+                  variant="ghost"
+                  disabled={artifact.status !== "generated"}
+                  onClick={() => handleArtifactClick(artifact)}
+                  title={artifact.path}
+                  className="w-full justify-start gap-2 px-1.5 text-[13px]"
+                >
+                  <FileTypeIcon name={artifact.name} className="size-4" />
+                  <span className="min-w-0 flex-1 truncate text-left">{artifact.name}</span>
+                  {artifact.status !== "generated" && (
+                    <span className="text-xs text-muted-foreground">{t(artifact.status === "failed" ? "Failed" : "In progress")}</span>
+                  )}
+                </Button>
+              ))}
+            </StateSection>
+          )}
+          {cooperation && (cooperation.otherSessions.length > 0 || cooperation.error) && (
+            <StateSection title={t("Collaboration")} count={cooperation.otherSessions.length}>
+              {cooperation.error && (
+                <p role="alert" className="text-xs text-destructive">
+                  {cooperation.error}
+                  <Button variant="link" size="sm" onClick={cooperation.refresh}>{t("Retry")}</Button>
+                </p>
+              )}
+              {cooperation.otherSessions.map((child) => (
+                <Button
+                  key={child.thread_id}
+                  variant="ghost"
+                  title={child.path}
+                  className="w-full justify-start px-1.5 text-[13px]"
+                  onClick={() => { onClose(); cooperation.open(child.thread_id); }}
+                >
+                  <AgentAvatar seed={child.name} className="size-5 rounded-md" />
+                  <span className="min-w-0 flex-1 truncate text-left">{child.name}</span>
+                  <span className="max-w-1/2 truncate text-xs text-muted-foreground">{t(sessionStatus(child))}</span>
+                </Button>
+              ))}
+            </StateSection>
           )}
         </TabsContent>
 
         <TabsContent
           value="files"
-          className="m-0 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden bg-muted/20 p-3"
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden px-2 pb-2 [&_[data-slot=card]]:border-0"
         >
           {previewFile ? (
             <Card
@@ -745,12 +716,6 @@ export function ChatWorkspaceSidebar({
                       placeholder={t("Search workspace files")}
                       aria-label={t("Search workspace files")}
                       maxLength={256}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                          setQuery("");
-                          setSearchOpen(false);
-                        }
-                      }}
                       className="h-7 text-xs"
                     />
                   )}
@@ -792,12 +757,12 @@ export function ChatWorkspaceSidebar({
                     </CardContent>
                   </Card>
                 ) : (
-                  <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-0.5">
                     {entries.map((entry) => (
                       <Card
                         key={entry.path}
                         size="sm"
-                        className="group py-2 [--card-spacing:--spacing(2.5)] hover:border-input hover:bg-muted/40"
+                        className="group py-1.5 [--card-spacing:--spacing(2)] hover:bg-accent"
                       >
                         <CardContent className="flex items-center justify-between gap-2">
                           <Button
@@ -813,7 +778,7 @@ export function ChatWorkspaceSidebar({
                             }}
                             className="flex h-auto min-w-0 flex-1 items-center justify-start gap-2.5 p-0 text-left text-xs font-normal hover:bg-transparent"
                           >
-                            <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-secondary/50" aria-hidden="true">
+                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden="true">
                               {entry.kind === "directory" ? (
                                 <img src={folderIcon} alt="" className="size-4 shrink-0" />
                               ) : (

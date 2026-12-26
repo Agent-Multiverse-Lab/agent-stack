@@ -9,9 +9,10 @@ import {
 } from "@/api/cooperation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useTranslation } from "@/i18n";
+import { SettingsFields, SettingsRow } from "./SettingsFields";
 
 const fields = [
   {
@@ -84,7 +85,7 @@ export function SettingsCooperation() {
 
   return (
     <form
-      className="flex flex-col gap-3 pt-3"
+      className="mt-6 flex flex-col gap-3"
       aria-label={t("Session cooperation")}
       onSubmit={(event) => {
         event.preventDefault();
@@ -92,7 +93,7 @@ export function SettingsCooperation() {
       }}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-medium">{t("Session cooperation")}</h3>
+        <h3 className="text-[16px] leading-snug font-semibold">{t("Session cooperation")}</h3>
         {settings && (
           <Badge variant="outline" className="font-normal">
             {t(settings.overridden ? "Admin override" : "Deployment defaults")}
@@ -115,43 +116,52 @@ export function SettingsCooperation() {
       )}
       {settings && (
         <>
-          {fields.map(({ key, label, min, help }) => {
-            const invalid = !valid(draft[key], min);
-            return (
-              <Field key={key} orientation="horizontal" data-invalid={invalid}>
-                <FieldContent>
-                  <FieldLabel htmlFor={key}>{t(label)}</FieldLabel>
-                  <FieldDescription id={key + "-help"}>{t(help)}</FieldDescription>
-                  {invalid && <FieldError id={key + "-error"}>{t("Enter a whole number from {{min}} to {{max}}.", { min, max })}</FieldError>}
-                </FieldContent>
-                <Input
+          <SettingsFields>
+            {fields.map(({ key, label, min, help }) => {
+              const invalid = !valid(draft[key], min);
+              return (
+                <SettingsRow
+                  key={key}
                   id={key}
-                  type="number"
-                  className="w-24 shrink-0 tabular-nums"
-                  aria-describedby={key + (invalid ? "-error" : "-help")}
-                  aria-invalid={invalid}
-                  min={min}
-                  max={max}
-                  step={1}
-                  disabled={saving}
-                  value={draft[key]}
-                  onChange={(event) => {
-                    setDraft({ ...draft, [key]: event.target.value });
-                    setStatus("ready");
-                  }}
-                />
-              </Field>
-            );
-          })}
+                  label={t(label)}
+                  description={t(help)}
+                  error={invalid ? t("Enter a whole number from {{min}} to {{max}}.", { min, max }) : undefined}
+                >
+                  <Input
+                    id={key}
+                    type="number"
+                    className="w-22 shrink-0 tabular-nums"
+                    aria-describedby={key + (invalid ? "-error" : "-help")}
+                    aria-invalid={invalid}
+                    min={min}
+                    max={max}
+                    step={1}
+                    disabled={saving}
+                    value={draft[key]}
+                    onChange={(event) => {
+                      setDraft({ ...draft, [key]: event.target.value });
+                      setStatus("ready");
+                    }}
+                  />
+                </SettingsRow>
+              );
+            })}
+          </SettingsFields>
           <FieldDescription>{t("Applies to all users. Active runs continue.")}</FieldDescription>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {status === "saved" && <span role="status" className="text-xs text-muted-foreground">{t("Saved")}</span>}
             {settings.overridden && (
-              <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void apply(true)}>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-auto min-h-8 max-w-full whitespace-normal"
+                disabled={saving}
+                onClick={() => void apply(true)}
+              >
                 {t("Restore deployment defaults")}
               </Button>
             )}
-            <Button type="submit" size="sm" disabled={!canSave}>
+            <Button type="submit" disabled={!canSave}>
               {t(saving ? "Saving..." : "Save changes")}
             </Button>
           </div>

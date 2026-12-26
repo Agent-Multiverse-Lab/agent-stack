@@ -204,20 +204,20 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
         className="min-h-0 shrink-0 pt-1 group-data-[collapsible=icon]:hidden"
         aria-label={t(pinnedOnly ? "Pinned" : projectId === undefined ? "Session history" : "Project sessions")}
       >
-        {projectId === undefined && <SidebarGroupLabel className="mb-1 px-0 font-medium">
+        {projectId === undefined && <SidebarGroupLabel className="h-7 px-0">
           <Button
             type="button"
             variant="ghost"
             aria-expanded={expanded}
             aria-controls={listId}
             onClick={() => setExpanded((value) => !value)}
-            className="h-full w-full justify-start gap-1.5 rounded-md px-2 text-left text-xs font-medium text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+            className="h-full w-full justify-start gap-1 rounded-sm px-2 text-left text-sm font-semibold text-muted-foreground hover:bg-transparent hover:text-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
           >
-            <ChevronDownIcon className={`size-4 shrink-0 transition-transform ${expanded ? "" : "-rotate-90"}`} />
+            <ChevronDownIcon className={`order-last size-3.5 shrink-0 opacity-0 transition-[opacity,transform] group-hover/button:opacity-100 group-focus-visible/button:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none ${expanded ? "" : "-rotate-90"}`} />
             <span>{t(pinnedOnly ? "Pinned" : "Sessions")}</span>
           </Button>
         </SidebarGroupLabel>}
-        <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 overflow-y-auto gap-1">
+        <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 gap-0.5">
           {leading}
           {visibleThreads.map((item) => (
             <SidebarMenuItem key={item.thread_id}>

@@ -226,11 +226,13 @@ export function ModelProviderCards({
   createOpen,
   onCreateOpenChange,
   reloadTrigger = 0,
+  searchQuery = "",
   onLoadingChange,
 }: {
   createOpen: boolean
   onCreateOpenChange: (open: boolean) => void
   reloadTrigger?: number
+  searchQuery?: string
   onLoadingChange?: (loading: boolean) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -724,7 +726,12 @@ export function ModelProviderCards({
     )
   }
 
-  if (!providers.length) {
+  const query = searchQuery.trim().toLowerCase()
+  const visibleProviders = providers.filter((item) =>
+    item.name.toLowerCase().includes(query) || item.provider_id.toLowerCase().includes(query)
+  )
+
+  if (!visibleProviders.length) {
     return (
       <>
         {createProviderDialog}
@@ -732,7 +739,7 @@ export function ModelProviderCards({
           <EmptyMedia>
             <Bot aria-hidden="true" />
           </EmptyMedia>
-          <EmptyTitle>{t("No models available")}</EmptyTitle>
+          <EmptyTitle>{t(query ? "No matching providers" : "No models available")}</EmptyTitle>
         </Empty>
       </>
     )
@@ -748,14 +755,14 @@ export function ModelProviderCards({
         >
           <span>{t("Model providers")}</span>
           <Badge variant="secondary" className="rounded-md px-1.5 font-normal tabular-nums">
-            {providers.length}
+            {visibleProviders.length}
           </Badge>
         </h2>
         <ul
           aria-label={t("Model providers")}
-          className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4"
         >
-          {providers.map((item) => {
+          {visibleProviders.map((item) => {
             const isEnabled = item.is_enabled
             const hasKey = item.has_api_key
             const models = item.models ?? []
@@ -765,7 +772,7 @@ export function ModelProviderCards({
             return (
               <li key={item.provider_id} className="h-full">
                 <article aria-label={item.name} className="h-full">
-                  <Card className="relative h-full cursor-pointer gap-3 rounded-xl border border-border bg-card p-4 transition-colors hover:border-input hover:bg-muted/35">
+                  <Card className="relative h-full cursor-pointer p-4 hover:border-input hover:bg-muted">
                     <div className={cn("flex flex-1 flex-col gap-3", !isEnabled && "opacity-75")}>
                       <div className="flex min-w-0 items-center justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-3">
@@ -811,7 +818,7 @@ export function ModelProviderCards({
                       variant="ghost"
                       aria-label={item.name}
                       onClick={() => handleOpenProvider(item.provider_id)}
-                      className="absolute inset-0 z-10 h-full w-full rounded-xl border-0 p-0 hover:bg-transparent focus-visible:ring-inset"
+                      className="absolute inset-0 z-10 h-full w-full border-0 p-0 hover:bg-transparent focus-visible:ring-inset"
                     />
                   </Card>
                 </article>
@@ -830,7 +837,7 @@ export function ModelProviderCards({
         <SheetContent
           side="right"
           showCloseButton={false}
-          className="gap-0 rounded-none data-[side=right]:w-[30rem] data-[side=right]:max-w-[30rem]"
+          className="gap-0 rounded-none data-[side=right]:w-full data-[side=right]:max-w-[30rem]"
         >
           <SheetHeader className="shrink-0 flex-row items-center justify-between gap-3 border-b border-border px-6 py-4">
             <div className="flex min-w-0 items-center gap-3">

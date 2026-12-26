@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, RefreshCw, Search, X } from "lucide-react";
+import { type ReactNode, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { FolderOpen, PanelLeft, RefreshCw, Search, Upload, X } from "lucide-react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { toast } from "sonner";
 
@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Spinner } from "@/components/ui/spinner";
 import i18n, { useTranslation } from "@/i18n";
+import { cn } from "@/lib/utils";
 import DockerRuntime from "@/pages/sandbox/components/DockerRuntime";
 import WorkspaceFileList from "@/pages/sandbox/components/WorkspaceFileList";
 import WorkspaceFileDialog from "@/pages/sandbox/components/WorkspaceFileDialog";
@@ -44,11 +45,35 @@ function buildTree(entriesByPath: Record<string, WorkspaceEntry[]>): WorkspaceTr
   const buildNode = (name: string, path: string): WorkspaceTreeNode => ({
     name, path,
     children: (entriesByPath[path] ?? [])
-      .filter((entry) => entry.kind === "directory" && !(path === "/workspace" && entry.name === "outputs"))
+      .filter((entry) => entry.kind === "directory")
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
       .map((entry) => buildNode(entry.name, entry.path)),
   });
   return [buildNode("workspace", "/workspace")];
+}
+
+function WorkspaceHeader({ children }: { children?: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card px-(--page-padding) py-2">
+      <h1 className="text-[16px] font-semibold">{t("Workspace")}</h1>
+      {children}
+    </header>
+  );
+}
+
+// The app sidebar and the folder tree can each change the available width.
+function useWidthBelow(threshold: number) {
+  const container = useRef<HTMLDivElement>(null);
+  const [below, setBelow] = useState(false);
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => setBelow(entry.contentRect.width < threshold));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [threshold]);
+  return [container, below] as const;
 }
 
 export default function SandboxPage() {
@@ -71,23 +96,20 @@ export default function SandboxPage() {
     return () => { active = false; };
   }, [revision]);
 
-  if (loading) {
-    return (
-      <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-(--page-padding)">
-          <h1 className="text-sm font-medium">{t("Workspace")}</h1>
-        </header>
+  if (!loading && !error && threadId) return <SandboxWorkspace key={threadId} threadId={threadId} />;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+      <WorkspaceHeader>
+        {!loading && (
+          <Button variant="outline" size="icon-sm" aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}>
+            <RefreshCw />
+          </Button>
+        )}
+      </WorkspaceHeader>
+      {loading ? (
         <div className="grid min-h-0 flex-1 place-items-center" role="status" aria-label={t("Loading...")}><Spinner /></div>
-      </div>
-    );
-  }
-  if (error) {
-    return (
-      <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-(--page-padding)">
-          <h1 className="text-sm font-medium">{t("Workspace")}</h1>
-          <Button variant="ghost" size="icon-sm" aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}><RefreshCw /></Button>
-        </header>
+      ) : error ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center" role="alert">
           <p className="text-sm font-medium">{t("Load failed")}</p>
           <p className="max-w-lg text-sm text-muted-foreground">{error}</p>
@@ -95,16 +117,7 @@ export default function SandboxPage() {
             {t("Retry")}
           </Button>
         </div>
-      </div>
-    );
-  }
-  if (!threadId) {
-    return (
-      <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-(--page-padding)">
-          <h1 className="text-sm font-medium">{t("Workspace")}</h1>
-          <Button variant="ghost" size="icon-sm" aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}><RefreshCw /></Button>
-        </header>
+      ) : (
         <Empty className="min-h-0 flex-1">
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -114,10 +127,9 @@ export default function SandboxPage() {
             <EmptyDescription>{t("Start a session to view workspace files")}</EmptyDescription>
           </EmptyHeader>
         </Empty>
-      </div>
-    );
-  }
-  return <SandboxWorkspace key={threadId} threadId={threadId} />;
+      )}
+    </div>
+  );
 }
 
 function SandboxWorkspace({ threadId }: { threadId: string }) {
@@ -141,7 +153,15 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   const previewContainer = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement>(null);
   const [dockerEnabled, setDockerEnabled] = useState(false);
-  const previewOpen = selectedEntry !== null;
+  const [workspace, narrow] = useWidthBelow(640);
+  const [browser, modalPreview] = useWidthBelow(960);
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const navOpen = narrow ? mobileNavOpen : !collapsed;
+  const previewOpen = selectedEntry !== null && !modalPreview;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const navButtonLabel = t(navOpen ? "Collapse sidebar" : "Expand sidebar");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -170,20 +190,20 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   useEffect(() => {
     // Wait for the panel group to register the updated size constraints.
     const frame = requestAnimationFrame(() => {
-      if (previewOpen) previewPanel.current?.resize(expanded ? "100%" : "44%");
+      if (previewOpen) previewPanel.current?.resize(expanded ? "100%" : "50%");
       else previewPanel.current?.collapse();
     });
     return () => cancelAnimationFrame(frame);
   }, [previewOpen, expanded]);
 
   const nodes = useMemo(() => buildTree(entriesByPath), [entriesByPath]);
-  const pathSegments = useMemo(
-    () =>
-      currentPath.startsWith("/workspace/")
-        ? currentPath.slice("/workspace/".length).split("/").filter(Boolean)
-        : [],
-    [currentPath],
-  );
+  const filter = query.trim().toLocaleLowerCase();
+  const entries = useMemo(() => (entriesByPath[currentPath] ?? [])
+    .filter((entry) => entry.name.toLocaleLowerCase().includes(filter))
+    .sort((left, right) => {
+      if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
+      return left.name.localeCompare(right.name, undefined, { numeric: true });
+    }), [currentPath, entriesByPath, filter]);
 
   function closePreviewImmediate() {
     setSelectedEntry(null);
@@ -202,6 +222,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
 
   function openFolderImmediate(path: string) {
     closePreviewImmediate();
+    setMobileNavOpen(false);
     setQuery("");
     setUploadError("");
     if (path === currentPath) setRevision((value) => value + 1);
@@ -242,19 +263,49 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     }
   }
 
-  const tree = (
-    <WorkspaceTree
-      nodes={nodes}
-      currentPath={currentPath}
-      onSelect={openFolder}
-      onUpload={handleUpload}
-      isUploading={uploading}
-      uploadError={uploadError}
-    />
-  );
-
+  const segments = currentPath.split("/").filter(Boolean);
   const files = (
-    <section inert={expanded} aria-label={t("Workspace files")} className="flex h-full min-w-0 flex-col overflow-hidden bg-card">
+    <section inert={previewOpen && expanded} aria-label={t("Workspace files")} className="flex h-full min-w-0 flex-col overflow-hidden bg-card">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+        <Breadcrumb aria-label={t("Workspace path")} className="min-w-0 flex-1 overflow-x-auto">
+          <BreadcrumbList className="w-max flex-nowrap gap-1">
+            {segments.map((segment, index) => {
+              const path = "/" + segments.slice(0, index + 1).join("/");
+              const label = index === 0 ? t("All files") : segment;
+              return (
+                <Fragment key={path}>
+                  {index > 0 && <BreadcrumbSeparator className="text-muted-foreground/60">/</BreadcrumbSeparator>}
+                  <BreadcrumbItem className="max-w-52">
+                    {index === segments.length - 1 ? (
+                      <BreadcrumbPage title={label} className="truncate font-medium">{label}</BreadcrumbPage>
+                    ) : (
+                      <BreadcrumbLink render={
+                        <Button type="button" variant="ghost" title={label} className="min-w-0 shrink px-1 text-muted-foreground"
+                          onClick={() => openFolder(path)} />
+                      }>
+                        <span className="truncate">{label}</span>
+                      </BreadcrumbLink>
+                    )}
+                  </BreadcrumbItem>
+                </Fragment>
+              );
+            })}
+          </BreadcrumbList>
+        </Breadcrumb>
+        {!loading && !error && (
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            {t("{{count}} items", { count: entries.length, defaultValue_one: "{{count}} item" })}
+          </span>
+        )}
+        <Button variant="outline" size="icon-xs" title={t("Upload files")} aria-label={t("Upload files")}
+          disabled={uploading} onClick={() => fileInput.current?.click()}>
+          {uploading ? <Spinner /> : <Upload className="size-3.5" />}
+        </Button>
+        <Button variant="outline" size="icon-xs" title={t("Refresh workspace")} disabled={loading}
+          aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}>
+          <RefreshCw className={cn("size-3.5", loading && "animate-spin motion-reduce:animate-none")} />
+        </Button>
+      </div>
       <div className="min-h-0 flex-1 overflow-auto" aria-busy={loading}>
         {loading ? <div role="status" aria-label={t("Loading...")} className="grid h-40 place-items-center"><Spinner /></div>
           : error ? (
@@ -267,9 +318,9 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
             </div>
           )
           : <WorkspaceFileList
-              entries={entriesByPath[currentPath] ?? []}
+              entries={entries}
               selectedPath={selectedEntry?.path ?? null}
-              query={query}
+              isFiltered={Boolean(filter)}
               onOpenFolder={openFolder}
               onDownload={(entry) => void handleDownload(entry)}
               onSelect={(entry) => {
@@ -298,103 +349,105 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   );
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border bg-card px-(--page-padding)">
-        <div className="flex min-w-0 items-center gap-2">
-          <Breadcrumb aria-label={t("Workspace path")} className="min-w-0">
-            <BreadcrumbList className="flex-nowrap">
-              <BreadcrumbItem className="shrink-0">
-                {pathSegments.length === 0 ? (
-                  <h1 className="text-sm font-medium text-foreground">{t("Workspace")}</h1>
-                ) : (
-                  <h1 className="text-sm font-medium">
-                    <BreadcrumbLink
-                      render={
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="-ml-2 h-7 px-2 text-sm font-medium text-muted-foreground hover:text-foreground"
-                          onClick={() => openFolder("/workspace")}
-                        />
-                      }
-                    >
-                      {t("Workspace")}
-                    </BreadcrumbLink>
-                  </h1>
-                )}
-              </BreadcrumbItem>
-              {pathSegments.map((segment, index) => {
-                const segmentPath = `/workspace/${pathSegments.slice(0, index + 1).join("/")}`;
-                const isLast = index === pathSegments.length - 1;
-                return (
-                  <Fragment key={segmentPath}>
-                    <BreadcrumbSeparator />
-                    <BreadcrumbItem className="min-w-0">
-                      {isLast ? (
-                        <BreadcrumbPage className="truncate font-medium">
-                          {segment}
-                        </BreadcrumbPage>
-                      ) : (
-                        <BreadcrumbLink
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 max-w-40 truncate px-1.5 text-sm font-normal text-muted-foreground hover:text-foreground"
-                              onClick={() => openFolder(segmentPath)}
-                            />
-                          }
-                        >
-                          {segment}
-                        </BreadcrumbLink>
-                      )}
-                    </BreadcrumbItem>
-                  </Fragment>
-                );
-              })}
-            </BreadcrumbList>
-          </Breadcrumb>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+    <div ref={workspace} className="@container flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      <WorkspaceHeader>
+        <div className="ml-auto flex items-center gap-2">
           {dockerEnabled && <DockerRuntime />}
-          {searchOpen && (
-            <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("Filter this folder")}
-              className="h-8 w-52 rounded-md bg-background shadow-none"
-              onKeyDown={(event) => { if (event.key === "Escape") { setQuery(""); setSearchOpen(false); } }} />
-          )}
-          <Button variant="ghost" size="icon-sm" className="rounded-md" aria-label={t(searchOpen ? "Close search" : "Filter this folder")}
-            aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); setQuery(""); }}>
-            {searchOpen ? <X /> : <Search />}
+          <Button
+            variant="outline"
+            aria-controls="workspace-navigation"
+            aria-expanded={navOpen}
+            aria-label={navButtonLabel}
+            title={navButtonLabel}
+            className="rounded-md px-2 @min-[560px]:px-3"
+            onClick={() => narrow ? setMobileNavOpen(!mobileNavOpen) : setCollapsed(!collapsed)}
+          >
+            <PanelLeft />
+            <span className="hidden @min-[560px]:inline">{navButtonLabel}</span>
           </Button>
-          <Button variant="ghost" size="icon-sm" className="rounded-md" disabled={loading}
-            aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}>
-            <RefreshCw className={loading ? "animate-spin motion-reduce:animate-none" : undefined} />
+          <Button
+            ref={searchButton}
+            variant="outline"
+            className="rounded-md px-2 @min-[560px]:px-3"
+            aria-label={t(searchOpen ? "Close search" : "Filter this folder")}
+            title={t(searchOpen ? "Close search" : "Filter this folder")}
+            aria-expanded={searchOpen}
+            onClick={() => { setSearchOpen(!searchOpen); setMobileNavOpen(false); setQuery(""); }}
+          >
+            {searchOpen ? <X /> : <Search />}
+            <span className="hidden @min-[560px]:inline">{t(searchOpen ? "Close search" : "Search")}</span>
           </Button>
         </div>
-      </header>
-
-      <section aria-label={t("Workspace")} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <aside className="flex shrink-0 flex-col border-r border-border bg-card">
-          <div className="min-h-0 flex-1 overflow-hidden">
-            {tree}
-          </div>
+        {searchOpen && (
+          <Input
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label={t("Filter this folder")}
+            placeholder={t("Filter this folder")}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setQuery("");
+                setSearchOpen(false);
+                searchButton.current?.focus();
+              }
+            }}
+          />
+        )}
+      </WorkspaceHeader>
+      <Input
+        ref={fileInput}
+        type="file"
+        multiple
+        className="hidden"
+        aria-label={t("Add document")}
+        onChange={(event) => {
+          void handleUpload(Array.from(event.target.files ?? []));
+          event.target.value = "";
+          setMobileNavOpen(false);
+        }}
+      />
+      {uploadError && (
+        <p role="alert" className="m-3 rounded-md bg-destructive-muted px-3 py-2 text-sm wrap-anywhere text-destructive">
+          {uploadError}
+        </p>
+      )}
+      <section aria-label={t("Workspace")} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <aside
+          id="workspace-navigation"
+          aria-label={t("Workspace sidebar")}
+          aria-hidden={!navOpen}
+          inert={!navOpen}
+          className={cn(
+            "shrink-0 overflow-hidden bg-card transition-[width] duration-200 motion-reduce:transition-none",
+            narrow ? "absolute inset-y-0 left-0 z-10 w-full" : "w-[216px] lg:w-[clamp(240px,15vw,280px)]",
+            !navOpen && "w-0 lg:w-0",
+          )}
+        >
+          <WorkspaceTree
+            nodes={nodes}
+            currentPath={currentPath}
+            onSelect={openFolder}
+            onUpload={() => fileInput.current?.click()}
+            isUploading={uploading}
+          />
         </aside>
-        <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-          <ResizablePanel id="sandbox-files" defaultSize="100%" minSize={expanded ? "0%" : "240px"}>
-            {files}
-          </ResizablePanel>
-          <ResizableHandle aria-label={t("Resize preview")} disabled={!previewOpen || expanded}
-            className={previewOpen && !expanded
-              ? "w-1 bg-transparent after:bg-transparent before:h-8 before:w-0.5 before:rounded-full before:bg-border"
-              : "hidden"} />
-          <ResizablePanel id="sandbox-preview" panelRef={previewPanel} defaultSize="0%" collapsedSize="0%"
-            minSize="280px" maxSize={expanded ? "100%" : "70%"} collapsible={!previewOpen}>
-            <div ref={previewContainer} className="relative h-full min-w-0 overflow-hidden bg-card" />
-          </ResizablePanel>
-        </ResizablePanelGroup>
+        <div ref={browser} inert={narrow && navOpen} className="min-h-0 min-w-0 flex-1">
+          <ResizablePanelGroup orientation="horizontal">
+            <ResizablePanel id="sandbox-files" defaultSize="100%" minSize={modalPreview || expanded ? "0%" : "320px"}>
+              {files}
+            </ResizablePanel>
+            <ResizableHandle aria-label={t("Resize preview")} disabled={!previewOpen || expanded}
+              className={previewOpen && !expanded ? "hover:bg-primary focus-visible:bg-primary" : "hidden"} />
+            <ResizablePanel id="sandbox-preview" panelRef={previewPanel} defaultSize="0%" collapsedSize="0%"
+              minSize={modalPreview ? "0%" : "280px"} maxSize={expanded ? "100%" : "70%"} collapsible={!previewOpen}>
+              <div ref={previewContainer} className="relative h-full min-w-0 overflow-hidden bg-card" />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </div>
         <WorkspacePreview
+          modal={modalPreview}
           threadId={threadId}
           entry={selectedEntry}
           container={previewContainer}

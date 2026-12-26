@@ -42,6 +42,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -63,6 +65,7 @@ import {
   type MentionItem,
   type MentionSources,
 } from "@/pages/chat/mentions";
+import type { Agent } from "@/types/agent";
 import type { ChatModelOption } from "@/types/model";
 
 type AgentMessageComposerProps = {
@@ -81,6 +84,8 @@ type AgentMessageComposerProps = {
   threadId?: string;
   projectId?: string;
   agentId?: string;
+  agents?: Agent[];
+  selectAgent?: (id: string) => void;
   mention?: MentionSources;
   selectModel: (id: string) => void;
   upload: (files: File[]) => void;
@@ -181,6 +186,8 @@ export function AgentMessageComposer({
   threadId,
   projectId,
   agentId,
+  agents,
+  selectAgent,
   mention,
   selectModel,
   upload,
@@ -189,6 +196,7 @@ export function AgentMessageComposer({
   cancel,
 }: AgentMessageComposerProps) {
   const { t, i18n } = useTranslation();
+  const selectedAgent = agents?.find((item) => item.id === agentId);
   const composer = useRef<HTMLFormElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -644,7 +652,7 @@ export function AgentMessageComposer({
       aria-label={t("Agent message composer")}
       aria-busy={uploading > 0}
       data-expanded={expanded}
-      className="@container relative isolate flex w-full min-w-0 flex-col rounded-2xl border border-input bg-card p-3 shadow-xs transition-shadow duration-200 focus-within:border-ring/30 focus-within:ring-2 focus-within:ring-ring/10"
+      className="@container relative isolate flex w-full min-w-0 flex-col rounded-[1.4rem] border border-border bg-card px-3 pt-3 pb-2.5 shadow-sm transition-shadow duration-200 focus-within:border-ring/30 focus-within:ring-2 focus-within:ring-ring/10"
       onSubmit={onSubmit}
       onDragOver={(event) => event.preventDefault()}
       onDrop={onDrop}
@@ -779,13 +787,13 @@ export function AgentMessageComposer({
           }}
           disabled={disabled}
           aria-label={messageLabel ?? t("Message")}
-          placeholder={listening ? t("Listening…") : t("Ask anything")}
+          placeholder={listening ? t("Listening…") : t("Ask anything. Use @ to reference chats, files, skills or agents.")}
           rows={1}
-          className="field-sizing-fixed max-h-[200px] min-h-11 min-w-0 resize-none rounded-none border-0 bg-transparent px-1 pt-0.5 pb-1 text-[15px] leading-[1.5] shadow-none focus-visible:ring-0 disabled:bg-transparent disabled:opacity-60 placeholder:text-muted-foreground/60"
+          className="field-sizing-fixed max-h-[200px] min-h-11 @max-[28rem]:min-h-[54px] @max-[19rem]:min-h-[76px] min-w-0 resize-none rounded-none border-0 bg-transparent px-1 pt-0.5 pb-1 text-[15px] leading-[1.5] shadow-none focus-visible:ring-0 disabled:bg-transparent disabled:opacity-60 placeholder:text-muted-foreground"
         />
 
         <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 shrink-0 items-center gap-0.5">
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={<Button variant="ghost" size="icon" />}
@@ -827,6 +835,40 @@ export function AgentMessageComposer({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+            {selectedAgent && agents && selectAgent ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={<Button variant="ghost" size="sm" />}
+                  type="button"
+                  disabled={disabled || running}
+                  aria-label={t("Select agent")}
+                  aria-description={selectedAgent.name}
+                  title={selectedAgent.name}
+                  className="h-8 max-w-36 gap-1.5 rounded-lg px-1.5 text-[13px] text-muted-foreground"
+                >
+                  <AgentAvatar seed={selectedAgent.id} className="size-5 rounded-md" />
+                  <span className="truncate @max-[30rem]:sr-only">{selectedAgent.name}</span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="w-64 max-w-[calc(100vw-2rem)]">
+                  <DropdownMenuRadioGroup value={agentId} onValueChange={(id) => selectAgent(id)}>
+                    {agents.map((agent) => (
+                      <DropdownMenuRadioItem key={agent.id} value={agent.id} closeOnClick className="gap-2 py-2">
+                        <AgentAvatar seed={agent.id} className="size-6 rounded-md" />
+                        <span className="grid min-w-0">
+                          <span className="truncate">{agent.name}</span>
+                          {agent.description && <span className="truncate text-xs text-muted-foreground">{agent.description}</span>}
+                        </span>
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : threadId && agentId ? (
+              <span className="flex max-w-36 items-center gap-1.5 px-1.5 text-[13px] text-muted-foreground" title={agentId}>
+                <AgentAvatar seed={agentId} className="size-5 rounded-md" />
+                <span className="truncate @max-[30rem]:sr-only">{agentId}</span>
+              </span>
+            ) : null}
           </div>
 
           <div className="flex min-w-0 items-center justify-end gap-1.5">

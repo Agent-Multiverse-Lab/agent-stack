@@ -66,6 +66,7 @@ interface WorkspacePreviewProps {
   entry: WorkspaceEntry | null;
   container: RefObject<HTMLDivElement | null>;
   expanded: boolean;
+  modal: boolean;
   onExpand: () => void;
   onClose: () => void;
   returnFocus: RefObject<HTMLElement | null>;
@@ -76,7 +77,7 @@ interface WorkspacePreviewProps {
 }
 
 export default function WorkspacePreview({
-  threadId, entry, container, expanded, onExpand, onClose, returnFocus,
+  threadId, entry, container, expanded, modal, onExpand, onClose, returnFocus,
   editing, onEditingChange, onSaved, onDirtyChange,
 }: WorkspacePreviewProps) {
   const { t } = useTranslation();
@@ -292,18 +293,23 @@ export default function WorkspacePreview({
   }
 
   return (
-    <Sheet open={entry !== null} modal={false} disablePointerDismissal
+    <Sheet open={entry !== null} modal={modal} disablePointerDismissal={!modal}
       onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
       <SheetContent
-        container={container}
+        container={modal ? undefined : container}
         side="right"
-        showOverlay={false}
+        showOverlay={modal}
         showCloseButton={false}
-        initialFocus={false}
+        initialFocus={modal}
         finalFocus={() => returnFocus.current?.isConnected ? returnFocus.current : false}
-        className="absolute! inset-0! z-10 h-full! w-full! max-w-none! gap-0 rounded-none border-0 bg-card p-0 shadow-none motion-reduce:transition-none"
+        className={modal
+          ? expanded
+            ? "inset-0! h-full! w-full! max-w-none! gap-0 border-0 bg-card p-0 motion-reduce:transition-none"
+            : "inset-0! m-auto h-[82dvh]! w-[92vw]! max-w-[880px]! gap-0 overflow-hidden rounded-xl border bg-card p-0 motion-reduce:transition-none"
+          : "absolute! inset-0! z-10 h-full! w-full! max-w-none! gap-0 rounded-none border-0 bg-card p-0 shadow-none motion-reduce:transition-none"
+        }
       >
-        <SheetHeader className="flex h-12 shrink-0 flex-row items-center gap-2 px-5 py-2">
+        <SheetHeader className="flex h-12 shrink-0 flex-row items-center gap-1 border-b px-3 py-2">
           {isImage ? (
             <FileImage className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
           ) : isBinary ? (
@@ -340,7 +346,7 @@ export default function WorkspacePreview({
         </SheetHeader>
         {!editing && !isBinary && isMarkdownPath(path) && (
           <Tabs value={viewMode} onValueChange={(value) => setViewMode(value as "preview" | "source")}
-            className="shrink-0 px-5 pb-2">
+            className="shrink-0 px-4 py-2">
             <TabsList className="gap-1">
               <TabsTrigger value="preview" className="rounded-sm border-b-2 border-transparent px-3 py-1.5 text-xs hover:bg-accent data-active:border-primary data-active:bg-selection data-active:text-selection-foreground data-active:hover:bg-selection">
                 {t("Preview file")}

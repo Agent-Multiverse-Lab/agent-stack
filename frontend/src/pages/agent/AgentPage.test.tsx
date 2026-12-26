@@ -131,6 +131,48 @@ it("shows database names and descriptions in one list with independent visibilit
   expect(within(agents.getByRole("article", { name: "DB specialist" })).getByText("Enabled")).toBeTruthy()
 })
 
+it("combines visibility and search without changing counts or refetching the list", async () => {
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB specialist" })
+  expect(screen.getByText("4 agents")).toBeTruthy()
+  expect(screen.getByText("3 enabled")).toBeTruthy()
+  const filters = within(screen.getByRole("group", { name: "Visibility" }))
+  const internal = filters.getByRole("button", { name: "Internal 1" })
+  const search = screen.getByRole("textbox", { name: "Search agents" })
+
+  fireEvent.click(internal)
+  expect(internal.getAttribute("aria-pressed")).toBe("true")
+  expect(screen.getAllByRole("article")).toHaveLength(1)
+  fireEvent.change(search, { target: { value: "  LEADERagent " } })
+  expect(screen.getByText("No matching agents")).toBeTruthy()
+  expect(screen.queryByRole("article")).toBeNull()
+  fireEvent.click(filters.getByRole("button", { name: "Public 3" }))
+  expect(screen.getByRole("article", { name: "DB coordinator" })).toBeTruthy()
+  expect(screen.getAllByRole("article")).toHaveLength(1)
+
+  fireEvent.change(search, { target: { value: "specialist description" } })
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+  expect(screen.getAllByRole("article")).toHaveLength(4)
+  expect((search as HTMLInputElement).value).toBe("")
+  expect(filters.getByRole("button", { name: "All 4" }).getAttribute("aria-pressed")).toBe("true")
+  expect(listAgents).toHaveBeenCalledTimes(1)
+})
+
+it("keeps the provider and agent searches separate across tabs", async () => {
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB specialist" })
+  fireEvent.change(screen.getByRole("textbox", { name: "Search agents" }), { target: { value: "DB offline" } })
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+  expect(await screen.findByRole("article", { name: "DeepSeek" })).toBeTruthy()
+  fireEvent.change(screen.getByRole("textbox", { name: "Search providers" }), { target: { value: "missing" } })
+  expect(screen.getByText("No matching providers")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }))
+  expect(screen.getByRole("article", { name: "DeepSeek" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Agents" }))
+  expect(screen.getByRole("article", { name: "DB offline" })).toBeTruthy()
+  expect(screen.getAllByRole("article")).toHaveLength(1)
+})
+
 it("shows a failed request and retries to load the agents", async () => {
   vi.mocked(listAgents)
     .mockRejectedValueOnce(new Error("Agent service unavailable"))
@@ -195,12 +237,24 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   expect(mainDetails.getByText("Public")).toBeTruthy()
   expect(mainDetails.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked"))
     .toBe("true")
+  const menu = within(mainDetails.getByRole("complementary", { name: "Runtime configuration" }))
+  const basic = menu.getByRole("button", { name: "Basic information" })
+  expect(basic.getAttribute("aria-pressed")).toBe("true")
+  fireEvent.change(mainDetails.getByRole("textbox", { name: "Agent name" }), { target: { value: "Draft" } })
+  fireEvent.click(menu.getByRole("button", { name: "Model settings" }))
+  expect(basic.getAttribute("aria-pressed")).toBe("false")
   const prompt = await mainDetails.findByRole("textbox", { name: "System prompt" }) as HTMLTextAreaElement
   expect(prompt.value).toBe("Persisted system prompt")
   expect(prompt.readOnly).toBe(true)
+  fireEvent.click(menu.getByRole("button", { name: "Summary settings" }))
   expect(mainDetails.getByText("64 K tokens")).toBeTruthy()
+  fireEvent.click(menu.getByRole("button", { name: "Tool settings" }))
   expect(mainDetails.getByText("documents")).toBeTruthy()
+  fireEvent.click(menu.getByRole("button", { name: "Assigned skills" }))
   expect(mainDetails.getByText("research-brief")).toBeTruthy()
+  fireEvent.click(basic)
+  expect((mainDetails.getByRole("textbox", { name: "Agent name" }) as HTMLInputElement).value).toBe("Draft")
+  expect(getAgentContext).toHaveBeenCalledTimes(1)
   expect(getAgentContext).toHaveBeenCalledWith("LeaderAgent", expect.any(AbortSignal))
 
   fireEvent.keyDown(mainDialog, { key: "Escape", code: "Escape" })
@@ -409,10 +463,10 @@ it("rejects a whitespace-only name and lets a disabled agent be enabled and save
     .toBeTruthy()
 })
 
-it("renders the top header with the Agent title, switches between Agents and Models tabs, and refreshes agents", async () => {
+it("renders the management header, switches between Agents and Models tabs, and refreshes agents", async () => {
   render(<AgentPage />)
   await screen.findByRole("article", { name: "DB coordinator" })
-  expect(screen.getByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
   expect(screen.queryByRole("main")).toBeNull()
 
   const agentsButton = screen.getByRole("button", { name: "Agents" })
@@ -663,12 +717,14 @@ it("retries agent configuration errors, formats model without empty provider pre
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB coordinator details" }))
   const dialog = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(dialog.getByRole("button", { name: "Model settings" }))
   const alert = await dialog.findByRole("alert")
   expect(within(alert).getByText("Context unavailable")).toBeTruthy()
 
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
   const modelInput = await dialog.findByRole("textbox", { name: "Agent model" }) as HTMLInputElement
   expect(modelInput.value).toBe("gpt-4o")
+  fireEvent.click(dialog.getByRole("button", { name: "Summary settings" }))
   expect(dialog.getByText("Summary threshold").getAttribute("title")).toBe("Summary threshold")
   expect(dialog.getByText("Recent messages retained").getAttribute("title")).toBe("Recent messages retained")
   expect(dialog.getByText("Tool result token limit").getAttribute("title")).toBe("Tool result token limit")

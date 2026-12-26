@@ -97,9 +97,11 @@ export default function ModelSelector({
         disabled={disabled || loading || available.length === 0}
         aria-label={t("Select model")}
         title={triggerLabel}
+        aria-description={triggerLabel}
         className="flex h-8 w-auto min-w-0 max-w-[168px] shrink-0 items-center gap-1 rounded-lg px-2 text-[13px] leading-none font-normal text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
       >
-        <span className="truncate">{triggerLabel}</span>
+        <CpuIcon className="hidden size-4 @max-[16rem]:block" aria-hidden />
+        <span className="truncate @max-[16rem]:sr-only">{triggerLabel}</span>
         <ChevronDownIcon
           className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-aria-expanded/button:rotate-180 motion-reduce:transition-none"
           aria-hidden="true"

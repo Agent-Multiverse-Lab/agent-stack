@@ -36,6 +36,23 @@ afterEach(() => {
 });
 
 describe("AgentMessageComposer", () => {
+  it("offers public agents for a draft and shows a fixed identity in a session", () => {
+    const selectAgent = vi.fn();
+    const agents = ["Writer", "Reviewer"].map((name) => ({
+      id: name.toLowerCase(), name, description: "", internal_only: false, enabled: true,
+    }));
+    const { rerender } = render(
+      <AgentMessageComposer {...baseProps} agentId="writer" agents={agents} selectAgent={selectAgent} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select agent" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Reviewer" }));
+    expect(selectAgent).toHaveBeenCalledWith("reviewer");
+    expect(screen.queryByRole("menu")).toBeNull();
+    rerender(<AgentMessageComposer {...baseProps} threadId="session" agentId="reviewer" />);
+    expect(screen.queryByRole("button", { name: "Select agent" })).toBeNull();
+    expect(screen.getByText("reviewer")).toBeTruthy();
+  });
+
   it("opens the file picker from the action menu and uploads selected files", () => {
     const upload = vi.fn();
     const { container } = render(<AgentMessageComposer {...baseProps} upload={upload} />);

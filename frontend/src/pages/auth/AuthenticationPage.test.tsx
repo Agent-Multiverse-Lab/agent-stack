@@ -76,7 +76,7 @@ describe("authentication routes", () => {
   it("restores a session before rendering a protected page", async () => {
     localStorage.setItem("au.access_token", "test-token")
     renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
     expect(getCurrentUser).toHaveBeenCalledOnce()
   })
 
@@ -169,13 +169,15 @@ describe("authentication routes", () => {
   it("uses the shadcn sidebar for navigation and account actions", async () => {
     localStorage.setItem("au.access_token", "test-token")
     const { container } = renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
     const navigation = screen.getByRole("navigation", {
       name: "Primary navigation",
     })
     expect(navigation).toBeTruthy()
     expect(within(navigation).getByRole("link", { name: "Agent" }).getAttribute("href")).toBe("/agent")
     expect(within(navigation).queryByRole("link", { name: "Library" })).toBeNull()
+    expect(within(navigation).getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("/")
+    expect(within(navigation).getByRole("link", { name: "New chat" }).getAttribute("href")).toBe("/")
 
     const sidebar = container.querySelector('[data-slot="sidebar"][data-state]')
     expect(sidebar?.getAttribute("data-state")).toBe("expanded")
@@ -226,7 +228,7 @@ describe("authentication routes", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Sign In" }))
 
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
     expect(screen.getByTestId("location").textContent).toBe("/agent?tab=tools#overview")
   })
 
@@ -252,7 +254,7 @@ describe("authentication routes", () => {
       pathname: "/login",
       state: { from: { pathname: "/agent", search: "?view=list", hash: "#top" } }
     })
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
     expect(screen.getByTestId("location").textContent).toBe("/agent?view=list#top")
   })
 
@@ -264,7 +266,7 @@ describe("authentication routes", () => {
       user
     })
     renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "Open AM User account menu" }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Log out" }))
@@ -287,12 +289,13 @@ describe("authentication routes", () => {
   it("shows the active Agent workspace in the team switcher without fake shortcut hints", async () => {
     localStorage.setItem("au.access_token", "test-token")
     renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
 
-    const switcher = screen.getByRole("button", { name: "Agent" })
+    const switcher = screen.getByRole("button", { name: "AM" })
     expect(switcher).toBeTruthy()
     fireEvent.click(switcher)
     expect(await screen.findByRole("menuitem", { name: "Sandbox" })).toBeTruthy()
+    expect(screen.getByRole("menuitem", { name: "Agent" }).getAttribute("aria-current")).toBe("page")
     expect(screen.queryByText("⌘1")).toBeNull()
     expect(screen.queryByText("⌘2")).toBeNull()
     expect(screen.queryByText("⌘3")).toBeNull()
@@ -308,21 +311,21 @@ describe("authentication routes", () => {
   it("persists collapsed sidebar state across reloads via sidebar_state cookie", async () => {
     localStorage.setItem("au.access_token", "test-token")
     const first = renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
     const trigger = first.container.querySelector('[data-sidebar="trigger"]') as HTMLButtonElement
     fireEvent.click(trigger)
     expect(first.container.querySelector('[data-slot="sidebar"][data-state]')?.getAttribute("data-state")).toBe("collapsed")
     first.unmount()
 
     const second = renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
     expect(second.container.querySelector('[data-slot="sidebar"][data-state]')?.getAttribute("data-state")).toBe("collapsed")
   })
 
   it("does not create nested main landmarks or duplicate Cmd+B listeners when Settings is open", async () => {
     localStorage.setItem("au.access_token", "test-token")
     const { container } = renderRoute("/agent")
-    expect(await screen.findByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "Open AM User account menu" }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Settings" }))
