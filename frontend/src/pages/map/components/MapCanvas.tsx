@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react"
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react"
 import mapboxgl from "mapbox-gl"
 import { useTheme } from "next-themes"
 import "mapbox-gl/dist/mapbox-gl.css"
@@ -26,6 +26,8 @@ export interface MapCanvasProps {
 }
 
 const center: [number, number] = [120.148, 30.247]
+const LOAD_TIMEOUT_MS = 15000
+
 function duration(ms: number) {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : ms
 }
@@ -46,12 +48,34 @@ const LiveMapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function LiveM
   const callbacks = useRef({ onSelect, onStatus })
   callbacks.current = { onSelect, onStatus }
   const loading = useRef(false)
+  const loadTimeout = useRef<number | null>(null)
   const labels = useRef(showLabels)
   labels.current = showLabels
   const style = layer === "img" ? "mapbox://styles/mapbox/satellite-streets-v12" : resolvedTheme === "dark" ? "mapbox://styles/mapbox/dark-v11" : "mapbox://styles/mapbox/streets-v12"
   const currentStyle = useRef(style)
   currentStyle.current = style
+  const appliedStyle = useRef<string | null>(null)
   const retainedView = useRef<{ center: [number, number]; zoom: number; bearing: number; pitch: number } | null>(null)
+
+  const clearLoadTimeout = useCallback(() => {
+    if (loadTimeout.current !== null) {
+      window.clearTimeout(loadTimeout.current)
+      loadTimeout.current = null
+    }
+  }, [])
+
+  const startLoading = useCallback(() => {
+    clearLoadTimeout()
+    loading.current = true
+    callbacks.current.onStatus("loading")
+    loadTimeout.current = window.setTimeout(() => {
+      loadTimeout.current = null
+      if (loading.current) {
+        loading.current = false
+        callbacks.current.onStatus("error")
+      }
+    }, LOAD_TIMEOUT_MS)
+  }, [clearLoadTimeout])
 
   useImperativeHandle(ref, () => ({
     zoom: (amount) => { const map = mapRef.current; if (map) map.easeTo({ zoom: map.getZoom() + amount, duration: duration(220) }) },
@@ -60,35 +84,52 @@ const LiveMapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function LiveM
   }), [])
 
   useEffect(() => {
-    if (!element.current || !apiKey) { callbacks.current.onStatus("unconfigured"); return }
-    loading.current = true
-    callbacks.current.onStatus("loading")
+    if (!element.current || !apiKey) {
+      clearLoadTimeout()
+      loading.current = false
+      appliedStyle.current = null
+      callbacks.current.onStatus("unconfigured")
+      return
+    }
+    const initialStyle = currentStyle.current
+    startLoading()
     let map: mapboxgl.Map
     try {
       map = new mapboxgl.Map({
-        container: element.current, accessToken: apiKey, style: currentStyle.current,
+        container: element.current, accessToken: apiKey, style: initialStyle,
         center, zoom: 14, ...retainedView.current, minZoom: 2, maxZoom: 20,
         attributionControl: false,
       })
     } catch {
+      clearLoadTimeout()
+      loading.current = false
+      appliedStyle.current = null
       callbacks.current.onStatus("error")
       return
     }
+    appliedStyle.current = initialStyle
     mapRef.current = map
     map.addControl(new mapboxgl.AttributionControl({ compact: true }), "bottom-right")
     map.on("style.load", () => applyLabels(map, labels.current))
-    const timeout = window.setTimeout(() => { if (loading.current) callbacks.current.onStatus("error") }, 15000)
     map.on("idle", () => {
-      window.clearTimeout(timeout)
+      clearLoadTimeout()
       if (loading.current) { loading.current = false; callbacks.current.onStatus("ready") }
     })
-    map.on("error", () => { if (loading.current) callbacks.current.onStatus("error") })
+    map.on("error", () => {
+      if (loading.current) {
+        clearLoadTimeout()
+        loading.current = false
+        callbacks.current.onStatus("error")
+      }
+    })
     map.on("click", () => callbacks.current.onSelect(null))
     const resize = new ResizeObserver(() => map.resize())
     resize.observe(element.current)
     const activeMarkers = markers.current
     return () => {
-      window.clearTimeout(timeout)
+      clearLoadTimeout()
+      loading.current = false
+      appliedStyle.current = null
       resize.disconnect()
       retainedView.current = { center: map.getCenter().toArray(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() }
       activeMarkers.forEach((marker) => marker.remove())
@@ -96,12 +137,15 @@ const LiveMapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function LiveM
       mapRef.current = null
       map.remove()
     }
-  }, [apiKey, reload])
+  }, [apiKey, reload, clearLoadTimeout, startLoading])
 
   useEffect(() => {
     const map = mapRef.current
-    if (map) { loading.current = true; callbacks.current.onStatus("loading"); map.setStyle(style) }
-  }, [style])
+    if (!map || appliedStyle.current === style) return
+    appliedStyle.current = style
+    startLoading()
+    map.setStyle(style)
+  }, [style, startLoading])
 
   useEffect(() => {
     const map = mapRef.current
