@@ -18,6 +18,9 @@ class AsyncSessionAdapter:
     def __init__(self, session: Session):
         self.session = session
 
+    def get_bind(self):
+        return self.session.get_bind()
+
     def add(self, value) -> None:
         self.session.add(value)
 

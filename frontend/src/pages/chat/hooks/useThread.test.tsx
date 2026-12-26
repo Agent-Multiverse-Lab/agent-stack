@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { act, cleanup, renderHook } from "@testing-library/react"
 
+import * as threadApi from "@/api/thread"
 import { useThread } from "@/pages/chat/hooks/useThread"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
 import type { AgentRunStreamEvent } from "@/api/agent-run"
@@ -9,7 +10,7 @@ import type {
   ThreadMessageResponse,
 } from "@/api/thread"
 
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 it("restores tasks, reasoning, failed tools and artifacts with no in-memory stream", () => {
   const { result } = renderHook(() => useThread())
@@ -56,37 +57,38 @@ const optimisticMessage = (
   updated_at: "2026-10-20T00:00:00Z",
 })
 
-const streamEvent = (type: string, fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
+const streamEvent = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
   id: "event-1", scope: "agent_run", type, run_id: "run-1",
   thread_id: "thread-1", created_at: "2026-10-20T00:00:00Z", ...fields,
 })
 
-const toolEvent = (event: string, fields: Record<string, unknown> = {}, threadId = "thread-1") =>
-  streamEvent("custom", {
-    name: "agent_execute_event", thread_id: threadId,
-    event: { stream_methods: "tools", stream_namesapce: [], stream_data: {
-      event, tool_call_id: "call-1", ...fields,
-    } },
+const toolEvent = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}, threadId = "thread-1") =>
+  streamEvent(type, { thread_id: threadId, tool_call_id: "call-1", ...fields })
+
+const textEvent = (messageId: string, delta: string, fields: Record<string, unknown> = {}) =>
+  streamEvent("agent.session.turn.output_text.delta", { message_id: messageId, delta, ...fields })
+
+const callEvent = (fields: Record<string, unknown>) =>
+  streamEvent("agent.session.turn.tool_call.added", { message_id: "assistant-1", tool_call_id: "call-1", ...fields })
+
+it("replaces partial text with a database snapshot exactly once", () => {
+  const { result } = renderHook(() => useThread())
+  const snapshot = streamEvent("agent.session.turn.output_text.snapshot", { message_id: "assistant-1", text: "Hello world" })
+  act(() => {
+    result.current.applyRunMessageEvent(textEvent("assistant-1", "Hello"), "run-1")
+    result.current.applyRunMessageEvent(snapshot, "run-1")
+    result.current.applyRunMessageEvent(snapshot, "run-1")
   })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { content: "Hello world" },
+  ])
+})
 
 it("merges streamed text and assigns distinct optimistic message ids", () => {
   const { result } = renderHook(() => useThread())
-  const event: AgentRunStreamEvent = {
-    id: "1",
-    scope: "agent_run",
-    type: "messages",
-    run_id: "run-1",
-    thread_id: "thread-1",
-    created_at: new Date().toISOString(),
-    items: [{
-      stream_event: [
-        { type: "message_delta", message_id: "assistant-1", content_delta: "Hello" },
-        { type: "message_delta", message_id: "assistant-1", content_delta: " world" },
-      ],
-    }],
-  }
   act(() => {
-    result.current.applyRunMessageEvent(event, "run-1")
+    result.current.applyRunMessageEvent(textEvent("assistant-1", "Hello"), "run-1")
+    result.current.applyRunMessageEvent(textEvent("assistant-1", " world"), "run-1")
     result.current.flushStream("thread-1")
   })
   const assistant = result.current.state.messages[0]
@@ -138,26 +140,19 @@ it("updates thread and messages independently through a retained getter", () => 
   act(() => result.current.clearMessages())
   expect(getState().messages).toEqual([])
   act(() => result.current.resetThread())
-  expect(getState()).toEqual({ thread: null, messages: [] })
+  expect(getState()).toEqual({
+    thread: null,
+    messages: [],
+    nextBeforeMessageId: null,
+    loadingEarlier: false,
+  })
 })
 
 it("smooths a burst before flushing the complete text", () => {
   vi.useFakeTimers()
   const { result } = renderHook(() => useThread())
   const content = "a".repeat(200)
-  const event: AgentRunStreamEvent = {
-    id: "1",
-    scope: "agent_run",
-    type: "messages",
-    run_id: "run-1",
-    thread_id: "thread-1",
-    created_at: new Date().toISOString(),
-    items: [{
-      stream_event: [
-        { type: "message_delta", message_id: "assistant-1", content_delta: content },
-      ],
-    }],
-  }
+  const event = textEvent("assistant-1", content)
 
   act(() => result.current.applyRunMessageEvent(event, "run-1"))
   expect((result.current.state.messages[0].payload.event as { content: string }).content).toBe("")
@@ -174,16 +169,7 @@ it("smooths a burst before flushing the complete text", () => {
 it("cancels buffered child-thread text when clearing a Run for reconnect", () => {
   vi.useFakeTimers()
   const { result } = renderHook(() => useThread())
-  const event = streamEvent("messages", {
-    items: [{
-      stream_event: [{
-        type: "message_delta",
-        message_id: "child-message",
-        thread_id: "child-thread",
-        content_delta: "stale child output",
-      }],
-    }],
-  })
+  const event = textEvent("child-message", "stale child output", { thread_id: "child-thread" })
 
   act(() => result.current.applyRunMessageEvent(event, "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
@@ -197,28 +183,24 @@ it("cancels buffered child-thread text when clearing a Run for reconnect", () =>
 
 it("keeps ask_user out of ordinary tool cards throughout its lifecycle", () => {
   const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-    { type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1", name: "ask_user", args: { questions: [] } },
-  ] }] }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(callEvent({ name: "ask_user", args: { questions: [] } }), "run-1"))
   expect(result.current.state.messages).toHaveLength(0)
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "ask_user" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-output-delta", { delta: "waiting" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-error", { message: "GraphInterrupt" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-finished", { output: { answer: "yes" } }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "ask_user" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.output.delta", { delta: "waiting" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.error", { message: "GraphInterrupt" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", { output: { answer: "yes" } }), "run-1")
   })
   expect(result.current.state.messages).toHaveLength(0)
 })
 
 it("removes an unnamed placeholder when ask_user is identified without hiding another thread's tool", () => {
   const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-    { type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1", args: {} },
-  ] }] }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(callEvent({ args: {} }), "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "ask_user" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "calculator" }, "child-1"), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "ask_user" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }, "child-1"), "run-1")
   })
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({ name: "calculator", thread_id: "child-1" })
@@ -226,7 +208,7 @@ it("removes an unnamed placeholder when ask_user is identified without hiding an
 
 it("shows tool execution immediately and merges start, progress and result into one activity", () => {
   const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(toolEvent("tool-started", {
+  act(() => result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", {
     tool_name: "calculator", input: { expression: "1 + 2" },
   }), "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
@@ -234,9 +216,9 @@ it("shows tool execution immediately and merges start, progress and result into 
     type: "tool_call", name: "calculator", status: "running", args: { expression: "1 + 2" },
   })
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-output-delta", { delta: "working " }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-output-delta", { delta: "on it" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-finished", { output: { content: "3", status: "success" } }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.output.delta", { delta: "working " }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.output.delta", { delta: "on it" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", { output: { content: "3", status: "success" } }), "run-1")
   })
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({
@@ -247,117 +229,56 @@ it("shows tool execution immediately and merges start, progress and result into 
 
 it("merges tool_call messages with their matching execution events", () => {
   const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-    { type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1", name: "calculator", args: { a: 1, b: 2 } },
-  ] }] }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(callEvent({ name: "calculator", args: { a: 1, b: 2 } }), "run-1"))
   expect(result.current.state.messages[0].payload.event).toMatchObject({ status: "pending" })
-  act(() => result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "calculator" }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }), "run-1"))
   expect(result.current.state.messages[0].payload.event).toMatchObject({ status: "running" })
-  act(() => result.current.applyRunMessageEvent(toolEvent("tool-finished", { output: "3" }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", { output: "3" }), "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({
     status: "completed", name: "calculator", args: { a: 1, b: 2 }, output: "3",
   })
 })
 
-it("accumulates LC v2 argument fragments by message index and decodes them", () => {
-  const { result } = renderHook(() => useThread())
-  act(() => {
-    result.current.applyRunMessageEvent(streamEvent("messages", {
-      items: [{ stream_event: [{
-        type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1",
-        name: "calculator", args: JSON.stringify('{"a":'), index: 0,
-      }] }],
-    }), "run-1")
-    result.current.applyRunMessageEvent(streamEvent("messages", {
-      items: [{ stream_event: [{
-        type: "tool_call", message_id: "None", tool_call_id: "None",
-        name: "None", args: JSON.stringify("1}"), index: 0,
-      }] }],
-    }), "run-1")
-  })
-
-  expect(result.current.state.messages).toHaveLength(1)
-  expect(result.current.state.messages[0].payload.event).toMatchObject({
-    tool_call_id: "call-1",
-    name: "calculator",
-    index: 0,
-    args: { a: 1 },
-  })
-})
-
-it("adapts an LC v3 tool item to AIMessageChunk with structured arguments", () => {
-  const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", {
-    items: [{ status: "loading", stream_event: [{
-      type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1",
-      name: "search", args: { query: "agent events" }, index: 0,
-    }] }],
-  }), "run-1"))
-
-  expect(result.current.state.messages).toHaveLength(1)
-  expect(result.current.state.messages[0].payload.event).toMatchObject({
-    name: "search",
-    status: "pending",
-    args: { query: "agent events" },
-  })
-})
-
-it("does not reinterpret a direct tool item as the LC v2 loading envelope", () => {
-  const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", {
-    items: [{
-      type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1",
-      name: "search", args: { query: "direct" }, index: 0,
-    }],
-  }), "run-1"))
-
-  expect(result.current.state.messages).toHaveLength(0)
-})
-
 it("keeps consecutive index-zero tool calls in separate activities", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(streamEvent("messages", {
-      items: [{ stream_event: [{
-        type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1",
-        name: "first", args: {}, index: 0,
-      }] }],
-    }), "run-1")
-    result.current.applyRunMessageEvent(streamEvent("messages", {
-      items: [{ stream_event: [
-        { type: "future_chunk", message_id: "ignored" },
-        {
-          type: "tool_call", message_id: "assistant-2", tool_call_id: "None",
-          name: "second", args: {}, index: 0,
-        },
-      ] }],
+    result.current.applyRunMessageEvent(callEvent({ name: "first", args: { query: "agent" }, index: 0 }), "run-1")
+    result.current.applyRunMessageEvent(callEvent({
+      message_id: "assistant-2", tool_call_id: "call-2", name: "second", args: {}, index: 0,
     }), "run-1")
   })
-
-  expect(result.current.state.messages).toHaveLength(2)
   expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
-    { name: "first", tool_call_id: "call-1" },
+    { name: "first", tool_call_id: "call-1", args: { query: "agent" } },
     { name: "second", message_id: "assistant-2" },
+  ])
+})
+
+it("closes a short-circuited tool from its result without a start", () => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.applyRunMessageEvent(callEvent({ name: "search", args: {} }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.result", {
+      output: { status: "error", content: "denied" },
+    }), "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { name: "search", tool_call_id: "call-1", status: "error" },
   ])
 })
 
 it("keeps a tool activity identity stable when execution arrives before its message", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", {
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", {
       tool_name: "search",
     }), "run-1")
   })
   const activityId = (result.current.state.messages[0].payload.event as Record<string, unknown>)
     .activity_id
 
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", {
-    items: [{ stream_event: [{
-      type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1",
-      name: "search", args: { query: "agent" }, index: 0,
-    }] }],
-  }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(callEvent({ tool_call_id: "call-1",
+      name: "search", args: { query: "agent" }, index: 0 }), "run-1"))
 
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({
@@ -367,37 +288,23 @@ it("keeps a tool activity identity stable when execution arrives before its mess
   })
 })
 
-it("deduplicates repeated compound envelopes across v2 dispatcher frames", () => {
-  vi.useFakeTimers()
+it("preserves identical consecutive text deltas", () => {
   const { result } = renderHook(() => useThread())
-  const stream_event = [
-    { type: "message_delta", message_id: "assistant-1", content_delta: "Checking" },
-    { type: "tool_call", message_id: "assistant-1", tool_call_id: "call-1", name: "search", args: {}, index: 0 },
-  ]
   act(() => {
-    result.current.applyRunMessageEvent(streamEvent("messages", {
-      items: [{ response: "Checking", stream_event }],
-    }), "run-1")
-    result.current.applyRunMessageEvent(streamEvent("messages", {
-      items: [{ response: "", stream_event }],
-    }), "run-1")
+    result.current.applyRunMessageEvent(textEvent("m", "ha"), "run-1")
+    result.current.applyRunMessageEvent(textEvent("m", "ha"), "run-1")
     result.current.flushStream("thread-1")
   })
-
-  expect(result.current.state.messages).toHaveLength(2)
-  expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
-    { content: "Checking" },
-    { tool_call_id: "call-1", name: "search" },
-  ])
+  expect(result.current.state.messages[0].payload.event).toMatchObject({ content: "haha" })
 })
 
 it("preserves a string tool input and detects nested ToolMessage failures", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", {
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", {
       tool_name: "subagent", input: "{}",
     }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-finished", {
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", {
       output: { update: { messages: [{ status: "error", content: "failed" }] } },
     }), "run-1")
   })
@@ -408,14 +315,14 @@ it("preserves a string tool input and detects nested ToolMessage failures", () =
   })
 })
 
-it("flushes preceding text at a tool boundary and preserves the order inside one messages batch", () => {
+it("flushes preceding text at a tool boundary and preserves stream order", () => {
   vi.useFakeTimers()
   const { result } = renderHook(() => useThread())
-  act(() => result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-    { type: "message_delta", message_id: "before", content_delta: "Before the tool" },
-    { type: "tool_call", message_id: "before", tool_call_id: "call-1", name: "calculator", args: { a: 1, b: 2 } },
-    { type: "message_delta", message_id: "after", content_delta: "After the tool" },
-  ] }] }), "run-1"))
+  act(() => {
+    result.current.applyRunMessageEvent(textEvent("before", "Before the tool"), "run-1")
+    result.current.applyRunMessageEvent(callEvent({ message_id: "before", name: "calculator", args: { a: 1, b: 2 } }), "run-1")
+    result.current.applyRunMessageEvent(textEvent("after", "After the tool"), "run-1")
+  })
   expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
     { message_id: "before", content: "Before the tool" },
     { tool_call_id: "call-1", name: "calculator", status: "pending" },
@@ -429,10 +336,8 @@ it("also flushes text before an execution event when no tool_call message was em
   vi.useFakeTimers()
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-      { type: "message_delta", message_id: "before", content_delta: "Checking now" },
-    ] }] }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "web_search" }), "run-1")
+    result.current.applyRunMessageEvent(textEvent("before", "Checking now"), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "web_search" }), "run-1")
   })
   expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
     { content: "Checking now" }, { name: "web_search", status: "running" },
@@ -440,26 +345,26 @@ it("also flushes text before an execution event when no tool_call message was em
 })
 
 it.each([
-  ["tool-error", { message: "Command failed" }, "Command failed"],
-  ["tool-finished", { output: { status: "error", content: "Permission denied" } }, undefined],
+  ["agent.session.turn.tool.error", { message: "Command failed" }, "Command failed"],
+  ["agent.session.turn.tool.finished", { output: { status: "error", content: "Permission denied" } }, undefined],
 ])("handles %s as a failed tool", (event, fields, error) => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "execute" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent(event, fields), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "execute" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent(event as AgentRunStreamEvent["type"], fields), "run-1")
   })
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({ name: "execute", status: "error" })
   if (error) expect(result.current.state.messages[0].payload.event).toHaveProperty("error", error)
 })
 
-it("keeps reasoning separate from body text without duplicating the additional_kwargs copy", () => {
+it("keeps streamed reasoning separate from body text", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-      { type: "message_delta", message_id: "assistant-1", reasoning_content_delta: "Let me ", additional_kwargs_reasoning_content: "Let me " },
-      { type: "message_delta", message_id: "assistant-1", additional_kwargs_reasoning_content: "check.", content_delta: "The answer is 3." },
-    ] }] }), "run-1")
+    for (const delta of ["Let me ", "check."]) {
+      result.current.applyRunMessageEvent(streamEvent("agent.session.turn.reasoning.delta", { message_id: "assistant-1", delta }), "run-1")
+    }
+    result.current.applyRunMessageEvent(textEvent("assistant-1", "The answer is 3."), "run-1")
     result.current.flushStream("thread-1")
   })
   expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
@@ -470,11 +375,11 @@ it("keeps reasoning separate from body text without duplicating the additional_k
 it("isolates identical tool ids by Run and thread and ignores events from an unrelated Run", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "root" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "child" }, "child-1"), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-finished", { output: "root result" }), "run-1")
-    result.current.applyRunMessageEvent({ ...toolEvent("tool-started", { tool_name: "other" }), run_id: "run-2" }, "run-2")
-    result.current.applyRunMessageEvent({ ...toolEvent("tool-error", { message: "wrong Run" }), run_id: "run-3" }, "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "root" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "child" }, "child-1"), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", { output: "root result" }), "run-1")
+    result.current.applyRunMessageEvent({ ...toolEvent("agent.session.turn.tool.started", { tool_name: "other" }), run_id: "run-2" }, "run-2")
+    result.current.applyRunMessageEvent({ ...toolEvent("agent.session.turn.tool.error", { message: "wrong Run" }), run_id: "run-3" }, "run-1")
   })
   expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
     { name: "root", status: "completed", thread_id: "thread-1" },
@@ -490,13 +395,11 @@ it.each([
   vi.useFakeTimers()
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "execute" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "execute" }), "run-1")
     for (const runId of ["run-1", "run-2"]) {
-      result.current.applyRunMessageEvent(streamEvent("messages", { run_id: runId, items: [{ stream_event: [
-        { type: "message_delta", message_id: `assistant-${runId}`, content_delta: runId },
-      ] }] }), runId)
+      result.current.applyRunMessageEvent(textEvent(`assistant-${runId}`, runId, { run_id: runId }), runId)
     }
-    result.current.applyRunMessageEvent(streamEvent("end", { status }), "run-1")
+    result.current.applyRunMessageEvent(streamEvent(`agent.session.turn.${status}` as AgentRunStreamEvent["type"], { status }), "run-1")
   })
   expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
     { status: toolStatus }, { run_id: "run-1", content: "run-1" }, { run_id: "run-2", content: "" },
@@ -506,11 +409,9 @@ it.each([
 it("replaces streamed tools and reasoning with persisted history without duplicates", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "calculator" }), "run-1")
-    result.current.applyRunMessageEvent(toolEvent("tool-finished", { output: "3" }), "run-1")
-    result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-      { type: "message_delta", message_id: "assistant-1", reasoning_content_delta: "Checked." },
-    ] }] }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", { output: "3" }), "run-1")
+    result.current.applyRunMessageEvent(streamEvent("agent.session.turn.reasoning.delta", { message_id: "assistant-1", delta: "Checked." }), "run-1")
     result.current.setThread({
       thread_id: "thread-1",
       title: "Session",
@@ -533,13 +434,13 @@ it("restores multiple streamed activities of one Run in their original order aft
   const { result } = renderHook(() => useThread())
   act(() => {
     result.current.applyRunMessageEvent(
-      toolEvent("tool-started", { tool_call_id: "call-1", tool_name: "calculator" }), "run-1")
+      toolEvent("agent.session.turn.tool.started", { tool_call_id: "call-1", tool_name: "calculator" }), "run-1")
     result.current.applyRunMessageEvent(
-      toolEvent("tool-finished", { tool_call_id: "call-1", output: "3" }), "run-1")
+      toolEvent("agent.session.turn.tool.finished", { tool_call_id: "call-1", output: "3" }), "run-1")
     result.current.applyRunMessageEvent(
-      toolEvent("tool-started", { tool_call_id: "call-2", tool_name: "search" }), "run-1")
+      toolEvent("agent.session.turn.tool.started", { tool_call_id: "call-2", tool_name: "search" }), "run-1")
     result.current.applyRunMessageEvent(
-      toolEvent("tool-finished", { tool_call_id: "call-2", output: "found" }), "run-1")
+      toolEvent("agent.session.turn.tool.finished", { tool_call_id: "call-2", output: "found" }), "run-1")
     result.current.setMessages([
       { message_id: 8, role: "tool", content: "3", run: { run_id: "run-1" }, tool_calls: [
         { tool_call_id: "call-1", name: "calculator", args: {}, status: "completed", output: "3", error: null },
@@ -557,16 +458,16 @@ it("restores multiple streamed activities of one Run in their original order aft
   expect(events[2]).toMatchObject({ message_id: 10, content: "done" })
 })
 
-it("updates Todo per thread and tolerates unknown custom events without adding empty cards", () => {
+it("updates Todo per thread and tolerates unrelated task events without adding empty cards", () => {
   const { result } = renderHook(() => useThread())
-  const todo = (threadId: string, todos: unknown[]) => streamEvent("custom", {
-    thread_id: threadId, name: "agent_state", agent_state: { agent_todo: todos },
+  const todo = (threadId: string, todos: unknown[]) => streamEvent("agent.session.state.updated", {
+    thread_id: threadId, agent_state: { agent_todo: todos },
   })
   act(() => {
     result.current.applyRunMessageEvent(todo("thread-1", [{ content: "Search", status: "pending" }]), "run-1")
     result.current.applyRunMessageEvent(todo("child-1", [{ content: "Read", status: "in_progress" }]), "run-1")
     result.current.applyRunMessageEvent(todo("thread-1", []), "run-1")
-    result.current.applyRunMessageEvent(streamEvent("custom", { name: "unknown" }), "run-1")
+    result.current.applyRunMessageEvent(streamEvent("agent.session.turn.task.updated"), "run-1")
   })
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({
@@ -578,15 +479,152 @@ it("clears buffered text and interaction routing before reusing a call id", () =
   vi.useFakeTimers()
   const { result } = renderHook(() => useThread())
   act(() => {
-    result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "ask_user" }), "run-1")
-    result.current.applyRunMessageEvent(streamEvent("messages", { items: [{ stream_event: [
-      { type: "message_delta", message_id: "assistant-1", content_delta: "Previous thread" },
-    ] }] }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "ask_user" }), "run-1")
+    result.current.applyRunMessageEvent(textEvent("assistant-1", "Previous thread"), "run-1")
     result.current.clearMessages()
     vi.advanceTimersByTime(1000)
   })
   expect(result.current.state.messages).toEqual([])
-  act(() => result.current.applyRunMessageEvent(toolEvent("tool-started", { tool_name: "calculator" }), "run-1"))
+  act(() => result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }), "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({ name: "calculator", status: "running" })
+})
+
+it("loads earlier messages with ID deduplication without disturbing active streamed messages", async () => {
+  const { result } = renderHook(() => useThread())
+  const threadMeta = {
+    thread_id: "thread-1",
+    title: "Session",
+    project_id: null,
+    pinned: false,
+    pinned_at: null,
+    agent_id: "LeaderAgent",
+    metadata: {},
+    created_at: "2026-10-20T00:00:00Z",
+    updated_at: "2026-10-20T00:00:00Z",
+  }
+
+  act(() => {
+    result.current.setThread(threadMeta)
+    result.current.setMessages(
+      [
+        { message_id: 20, role: "user", content: "Second question" },
+        { message_id: 21, role: "assistant", content: "Second answer" },
+      ] as ThreadMessageResponse[],
+      20,
+    )
+    result.current.applyRunMessageEvent(textEvent("live-1", "Streaming reply"), "run-1")
+    result.current.flushStream("thread-1")
+  })
+
+  expect(result.current.state.nextBeforeMessageId).toBe(20)
+
+  let resolvePage!: (detail: ThreadDetailResponse) => void
+  const detailSpy = vi.spyOn(threadApi, "getThreadDetail").mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolvePage = resolve
+    }),
+  )
+
+  const beforePrepend = vi.fn()
+  let loadPromise!: Promise<boolean>
+  act(() => {
+    loadPromise = result.current.loadEarlierMessages({
+      messageLimit: 50,
+      onBeforePrepend: beforePrepend,
+    })
+  })
+  expect(result.current.state.loadingEarlier).toBe(true)
+  expect(detailSpy).toHaveBeenCalledWith(
+    "thread-1",
+    expect.any(AbortSignal),
+    { before_message_id: 20, message_limit: 50 },
+  )
+
+  // Duplicate call while already loading is ignored.
+  await act(async () => {
+    expect(await result.current.loadEarlierMessages()).toBe(false)
+  })
+  expect(detailSpy).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    resolvePage({
+      thread: threadMeta,
+      messages: [
+        { message_id: 10, role: "user", content: "First question" },
+        { message_id: 11, role: "assistant", content: "First answer" },
+        { message_id: 20, role: "user", content: "Duplicate second question" },
+      ] as ThreadMessageResponse[],
+      next_before_message_id: null,
+      active_run: null,
+      pending_interaction: null,
+    })
+    expect(await loadPromise).toBe(true)
+  })
+
+  expect(beforePrepend).toHaveBeenCalledTimes(1)
+  expect(result.current.state.loadingEarlier).toBe(false)
+  expect(result.current.state.nextBeforeMessageId).toBeNull()
+  expect(result.current.state.messages.map((message) => message.payload.event)).toMatchObject([
+    { message_id: 10, content: "First question" },
+    { message_id: 11, content: "First answer" },
+    { message_id: 20, content: "Second question" },
+    { message_id: 21, content: "Second answer" },
+    { message_id: "live-1", content: "Streaming reply" },
+  ])
+})
+
+it("aborts an in-flight earlier-history request when the thread is reset", async () => {
+  const { result } = renderHook(() => useThread())
+  const threadMeta = {
+    thread_id: "thread-1",
+    title: "Session",
+    project_id: null,
+    pinned: false,
+    pinned_at: null,
+    agent_id: "LeaderAgent",
+    metadata: {},
+    created_at: "2026-10-20T00:00:00Z",
+    updated_at: "2026-10-20T00:00:00Z",
+  }
+
+  act(() => {
+    result.current.setThread(threadMeta)
+    result.current.setMessages(
+      [{ message_id: 20, role: "user", content: "Latest" }] as ThreadMessageResponse[],
+      20,
+    )
+  })
+
+  let capturedSignal: AbortSignal | undefined
+  let resolvePage!: (detail: ThreadDetailResponse) => void
+  vi.spyOn(threadApi, "getThreadDetail").mockImplementationOnce((_id, signal) => {
+    capturedSignal = signal
+    return new Promise((resolve) => {
+      resolvePage = resolve
+    })
+  })
+
+  let loadPromise!: Promise<boolean>
+  act(() => {
+    loadPromise = result.current.loadEarlierMessages()
+  })
+  expect(capturedSignal?.aborted).toBe(false)
+
+  act(() => {
+    result.current.resetThread()
+  })
+  expect(capturedSignal?.aborted).toBe(true)
+
+  await act(async () => {
+    resolvePage({
+      thread: threadMeta,
+      messages: [{ message_id: 10, role: "user", content: "Stale" }] as ThreadMessageResponse[],
+      next_before_message_id: null,
+      active_run: null,
+      pending_interaction: null,
+    })
+    expect(await loadPromise).toBe(false)
+  })
+  expect(result.current.state.messages).toEqual([])
 })

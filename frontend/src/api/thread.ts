@@ -1,3 +1,4 @@
+import { postSessionCommand, sessionPath } from "@/api/agent-session";
 import { apiClient } from "@/api/client";
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment";
 import type {
@@ -7,10 +8,25 @@ import type {
 } from "@/api/agent-run";
 import type { Agent } from "@/types/agent";
 
+export interface TurnSummaryResponse {
+  id: string;
+  status: "queued" | "in_progress" | "requires_action" | "completed" | "failed" | "cancelled";
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  current_run_id: string | null;
+  current_run: Omit<ThreadRunMetadataResponse, "metadata"> | null;
+  result_run_id: string | null;
+  waitpoint: { id: string | null; kind: string; run_id: string } | null;
+  cancellation_pending: boolean;
+}
+
 export interface ThreadMetadataResponse {
+  current_turn?: TurnSummaryResponse | null;
   thread_id: string;
   title: string;
   project_id: string | null;
+  workdir_path?: string | null;
   pinned: boolean;
   pinned_at: string | null;
   agent_id: string;
@@ -66,17 +82,22 @@ export interface QueuedRunRequestItem {
 export interface ThreadDetailResponse {
   thread: ThreadMetadataResponse;
   messages: ThreadMessageResponse[];
-  next_before_message_id: number | null;
+  next_before_message_id?: number | string | null;
   active_run: ThreadRunMetadataResponse | null;
   pending_interaction: InteractionRequiredResponse | null;
   queued_requests?: QueuedRunRequestItem[];
   queue_state?: QueueStateResponse;
 }
 
+export interface GetThreadDetailOptions {
+  before_message_id?: number | string;
+  message_limit?: number;
+}
+
 export interface ThreadListResponse {
   items: ThreadMetadataResponse[];
   next_cursor: string | null;
-  has_more: boolean;
+  has_more?: boolean;
 }
 
 interface CreateThreadRequest {
@@ -90,7 +111,7 @@ interface CreateThreadRequest {
  * @returns 可选 Agent 列表。
  */
 export const listChatAgents = () =>
-  apiClient.apiGet<Agent[]>("/api/chat/agents", {
+  apiClient.apiGet<Agent[]>("/api/v1/agents/", {
     requiresAuth: true,
   });
 
@@ -109,15 +130,14 @@ export const listThreads = (options?: {
 }) => {
   const params = new URLSearchParams();
   if (options?.query) params.set("q", options.query);
-  if (options?.cursor) params.set("cursor", options.cursor);
+  if (options?.cursor) params.set("after", options.cursor);
   if (options?.limit) params.set("limit", String(options.limit));
   if (options?.project_id !== undefined) params.set("project_id", options.project_id);
   if (options?.unassigned) params.set("unassigned", "true");
-  if (options?.pinned !== undefined) params.set("pinned", String(options.pinned));
+  if (options?.pinned !== undefined) params.set("is_pinned", String(options.pinned));
   const queryString = params.toString();
-  const path = queryString
-    ? `/api/chat/thread?${queryString}`
-    : "/api/chat/thread";
+  const base = options?.query ? "/api/v1/agents/sessions/search" : "/api/v1/agents/sessions";
+  const path = queryString ? `${base}?${queryString}` : base;
   return apiClient.apiGet<ThreadListResponse>(path, {
     requiresAuth: true,
   });
@@ -134,9 +154,9 @@ export const updateThread = async (
   fields: { title?: string; project_id?: string | null; pinned?: boolean },
 ): Promise<ThreadMetadataResponse> => {
   const response = await apiClient.apiFetch(
-    `/api/chat/thread/${encodeURIComponent(threadId)}`,
+    sessionPath(threadId),
     {
-      method: "PATCH",
+      method: "POST",
       requiresAuth: true,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields),
@@ -161,7 +181,7 @@ export const renameThread = (threadId: string, title: string) => updateThread(th
  */
 export const generateThreadTitle = (threadId: string, query: string) =>
   apiClient.apiPost<{ title: string }, { query: string }>(
-    `/api/chat/thread/${encodeURIComponent(threadId)}/title-suggestion`,
+    `${sessionPath(threadId)}/title-suggestion`,
     { query: query.replace(/\s+/g, " ").trim().slice(0, 2000) },
     { requiresAuth: true },
   );
@@ -172,9 +192,7 @@ export const generateThreadTitle = (threadId: string, query: string) =>
  * @returns 删除完成后的空响应。
  */
 export const deleteThread = (threadId: string) =>
-  apiClient.apiDelete(`/api/chat/thread/${encodeURIComponent(threadId)}`, {
-    requiresAuth: true,
-  });
+  apiClient.apiFetch(`${sessionPath(threadId)}/archive`, { requiresAuth: true, method: "POST" });
 
 /**
  * 创建新会话。
@@ -183,20 +201,38 @@ export const deleteThread = (threadId: string) =>
  * @param projectId 可选的归属项目 UUID。
  * @returns 新建会话的完整元数据。
  */
-export const createThread = (agentId: string, modelSpec?: string, projectId?: string) =>
-  apiClient.apiPost<ThreadResponse, CreateThreadRequest>(
-    "/api/chat/thread",
+export const createThread = (agentId: string, modelSpec?: string, projectId?: string, key?: string) =>
+  postSessionCommand<ThreadResponse, CreateThreadRequest>(
+    "/api/v1/agents/sessions",
     { agent_id: agentId, metadata: modelSpec ? { model_spec: modelSpec } : {}, project_id: projectId },
-    { requiresAuth: true },
+    key,
   );
 
 /**
  * 获取指定会话的详情、历史消息、活跃 Run 及待处理交互。
  * @param threadId 会话 ID。
+ * @param signal 可选的取消信号。
+ * @param options 可选的历史消息分页参数（before_message_id、message_limit）。
  * @returns 会话详情响应数据。
  */
-export const getThreadDetail = (threadId: string) =>
-  apiClient.apiGet<ThreadDetailResponse>(
-    `/api/chat/thread/${encodeURIComponent(threadId)}`,
-    { requiresAuth: true },
-  );
+export const getThreadDetail = (
+  threadId: string,
+  signal?: AbortSignal,
+  options?: GetThreadDetailOptions,
+) => {
+  const params = new URLSearchParams();
+  if (options?.before_message_id !== undefined) {
+    params.set("before_message_id", String(options.before_message_id));
+  }
+  if (options?.message_limit !== undefined) {
+    params.set("message_limit", String(options.message_limit));
+  }
+  const queryString = params.toString();
+  const path = queryString
+    ? `${sessionPath(threadId)}?${queryString}`
+    : sessionPath(threadId);
+  return apiClient.apiGet<ThreadDetailResponse>(path, {
+    requiresAuth: true,
+    signal,
+  });
+};

@@ -1,4 +1,4 @@
-import { BookOpen, Bot, FileText, Folder, Plug, WandSparkles } from "lucide-react"
+import { BookOpen, Bot, FileText, Folder, MessageSquare, Plug, WandSparkles } from "lucide-react"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
 import {
   getMentionDisplayLabel,
@@ -21,6 +21,7 @@ function MentionTokenIcon({
       <FileText className="size-3.5 shrink-0" />
     )
   }
+  if (type === "session") return <MessageSquare className="size-3.5 shrink-0" />
   if (type === "knowledge") return <BookOpen className="size-3.5 shrink-0" />
   if (type === "agent") return <Bot className="size-3.5 shrink-0" />
   if (type === "skill") return <WandSparkles className="size-3.5 shrink-0" />
@@ -40,7 +41,7 @@ export function HumanMessageSection({
 
   return (
     <article className="flex justify-end">
-      <div className="my-[0.8rem] max-w-[95%] rounded-lg bg-message px-4 py-2 text-sm leading-6 tracking-[0.25px] text-foreground">
+      <div className="max-w-[95%] rounded-lg bg-message px-4 py-2 text-sm leading-6 tracking-[0.25px] text-foreground">
         {content && (
           <p className="m-0 whitespace-pre-wrap leading-6">
             {segments.map((segment) =>

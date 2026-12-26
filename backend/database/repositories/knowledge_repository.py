@@ -10,8 +10,14 @@ from backend.database.models import (
     KnowledgeBase,
     KnowledgeEmbeddingBinding,
     KnowledgeFile,
+    KnowledgeIdentity,
     User,
 )
+
+
+def personal_access(uid):
+    role = select(KnowledgeIdentity.uid).where(KnowledgeIdentity.uid == uid, KnowledgeIdentity.role.in_(["admin", "superadmin"])).exists()
+    return (KnowledgeBase.uid == uid) & (KnowledgeBase.settings["_managed"].as_boolean().is_not(True) | role)
 
 
 class KnowledgeBaseRepository:
@@ -115,9 +121,7 @@ class KnowledgeBaseRepository:
 
     async def list_for_user(self, *, uid: str) -> list[KnowledgeBase]:
         """按创建时间倒序列出用户知识库。"""
-        result = await self.session.execute(
-            select(KnowledgeBase).where(KnowledgeBase.uid == uid).order_by(KnowledgeBase.created_at.desc())
-        )
+        result = await self.session.execute(select(KnowledgeBase).where(personal_access(uid)).order_by(KnowledgeBase.created_at.desc()))
         return list(result.scalars().all())
 
 
@@ -136,9 +140,14 @@ class KnowledgeFileRepository:
         original_object_name: str,
         content_type: str,
         file_size: int,
+        processing_params: dict | None = None,
+        content_hash: str | None = None,
         folder_id: str | None = None,
     ) -> KnowledgeFile:
         """创建已上传的知识文件记录。"""
+        from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+
+        original_file_name = await KnowledgeWorkspaceRepository(self.session).available_name(kb_id, folder_id, original_file_name)
         knowledge_file = KnowledgeFile(
             file_id=file_id,
             kb_id=kb_id,
@@ -146,6 +155,8 @@ class KnowledgeFileRepository:
             original_object_name=original_object_name,
             content_type=content_type,
             file_size=file_size,
+            content_hash=content_hash,
+            processing_params=processing_params or {},
             folder_id=folder_id,
             status="uploaded",
         )
@@ -200,7 +211,7 @@ class KnowledgeFileRepository:
         """按命中文件读取最新发布信息，不使用会话缓存中的 ORM 对象。"""
         if not file_ids:
             return {}
-        columns = (KnowledgeFile.file_id, KnowledgeFile.index_generation, KnowledgeFile.original_file_name)
+        columns = (KnowledgeFile.file_id, KnowledgeFile.index_generation, KnowledgeFile.original_file_name, KnowledgeFile.markdown_revision, KnowledgeFile.processing_params["_chunks"].as_string().label("chunk_generation"))
         query = (
             select(*columns)
             .join(KnowledgeBase, KnowledgeBase.kb_id == KnowledgeFile.kb_id)

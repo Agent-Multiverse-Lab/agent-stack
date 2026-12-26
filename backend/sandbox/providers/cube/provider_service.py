@@ -23,20 +23,26 @@ if TYPE_CHECKING:
     from .sandbox_backend import CubeSandboxBackend
 
 
-def scope_identity(uid: str, thread_id: str, skill_root: str | Path | None = None) -> dict[str, str]:
-    """用户工作区始终共享；Agent 专用挂载只在相同视图的 VM 间复用。"""
+def scope_identity(uid: str, thread_id: str, skill_root: str | Path | None = None, workdir: str | None = None) -> dict[str, str]:
+    """保持旧用户实例标识，绑定了目录的会话只复用相同挂载的 VM。"""
     validate_identity(uid, thread_id)
+    if workdir is not None:
+        view = Path(skill_root).name if skill_root and is_skill_view(Path(skill_root), uid) else ""
+        key = hashlib.sha256(f"{view}\0{workdir}".encode()).hexdigest()
+        return {"app": "agent-stack", "scope": "workdir", "uid": uid, "workdir_view": key}
     if skill_root and is_skill_view(Path(skill_root), uid):
         return {"app": "agent-stack", "scope": "user-agent", "uid": uid, "skill_view": Path(skill_root).name}
     return {"app": "agent-stack", "scope": "user", "uid": uid}
 
 
 def _scope_key(identity: dict[str, str]) -> str:
+    if "workdir_view" in identity:
+        return f"{identity['uid']}:workdir:{identity['workdir_view']}"
     return f"{identity['uid']}:{identity['skill_view']}" if "skill_view" in identity else identity["uid"]
 
 
-def _mounts(uid: str, thread_id: str, skill_root: str | Path | None) -> str:
-    workspace, skills = host_paths(config.cube_host_save_dir, uid, thread_id, skill_root)
+def _mounts(uid: str, thread_id: str, skill_root: str | Path | None, workdir: str | None = None) -> str:
+    workspace, skills = host_paths(config.cube_host_save_dir, uid, thread_id, skill_root, workdir=workdir)
     return json.dumps(
         [
             {"hostPath": workspace, "mountPath": "/workspace", "readOnly": False},
@@ -98,17 +104,17 @@ class SandboxProviderService:
             blocking_timeout=config.cube_request_timeout_seconds,
         )
 
-    def acquire(self, uid: str, thread_id: str, *, skill_root: str | Path | None = None) -> str:
+    def acquire(self, uid: str, thread_id: str, *, skill_root: str | Path | None = None, workdir: str | None = None) -> str:
         """重新发现并连接远端，返回一个必须 release 的本地引用。"""
         from .sandbox_backend import CubeSandboxBackend
 
-        identity = scope_identity(uid, thread_id, skill_root)
+        identity = scope_identity(uid, thread_id, skill_root, workdir)
         if not self._client.config.template_id:
             raise ValueError("CUBE_TEMPLATE_ID is required before using sandbox tools")
         if config.sandbox_idle_timeout_seconds <= config.sandbox_execute_timeout_seconds + 10:
             raise ValueError("Sandbox idle timeout must exceed the command deadline")
         key = _scope_key(identity)
-        mounts = _mounts(uid, thread_id, skill_root)
+        mounts = _mounts(uid, thread_id, skill_root, workdir)
         mounts_digest = hashlib.sha256(mounts.encode()).hexdigest()
         with self._scope_lock(key), self._creation_lock(identity) as lease:
             match = self._client.find(identity)
@@ -143,6 +149,7 @@ class SandboxProviderService:
                         uid=uid,
                         thread_id=thread_id,
                         skill_root=skill_root,
+                        workdir=workdir,
                         client=self._client.sandbox(data),
                         provider=self,
                     )
@@ -164,8 +171,8 @@ class SandboxProviderService:
             raise
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int):
-        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root)
+    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, workdir: str | None = None):
+        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root, workdir=workdir)
         try:
             backend = self.get(sid)
             if backend is None:
@@ -185,10 +192,10 @@ class SandboxProviderService:
             return state.backend if state else None
 
     @contextmanager
-    def borrow(self, uid: str, thread_id: str, *, skill_root=None, sandbox_id: str | None = None):
+    def borrow(self, uid: str, thread_id: str, *, skill_root=None, workdir: str | None = None, sandbox_id: str | None = None):
         """工具执行期间保留引用，避免另一调用 release 关闭正在使用的 SDK。"""
-        key = _scope_key(scope_identity(uid, thread_id, skill_root))
-        mounts = _mounts(uid, thread_id, skill_root)
+        key = _scope_key(scope_identity(uid, thread_id, skill_root, workdir))
+        mounts = _mounts(uid, thread_id, skill_root, workdir)
         with self._lock:
             if self._closed:
                 raise RuntimeError("Sandbox provider is shut down")
@@ -201,7 +208,7 @@ class SandboxProviderService:
         if sid is None or state is None:
             if sandbox_id:
                 raise RuntimeError("Sandbox connection was released")
-            sid = self.acquire(uid, thread_id, skill_root=skill_root)
+            sid = self.acquire(uid, thread_id, skill_root=skill_root, workdir=workdir)
         try:
             backend = self.get(sid)
             if backend is None:
@@ -233,7 +240,9 @@ class SandboxProviderService:
             return False
         metadata = info.get("metadata", {})
         identity = scope_identity(metadata.get("uid"), metadata.get("thread_id", "destroy"))
-        if metadata.get("scope") == "user-agent":
+        if metadata.get("scope") == "workdir":
+            identity.update(scope="workdir", workdir_view=metadata["workdir_view"])
+        elif metadata.get("scope") == "user-agent":
             identity.update(scope="user-agent", skill_view=metadata["skill_view"])
         elif metadata.get("scope") != "user":
             # 旧版会话实例仍可显式清理，不参与用户级实例发现。

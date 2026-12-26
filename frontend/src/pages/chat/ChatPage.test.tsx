@@ -6,6 +6,11 @@ import { ModelProvider } from "@/context/ModelContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ChatPage from "@/pages/chat/ChatPage";
+import { ArtifactCard } from "@/pages/chat/components/ArtifactCard";
+import { Thinking } from "@/pages/chat/components/Thinking";
+import { ToolCall } from "@/pages/chat/components/ToolCall";
+import { AgentReasoningSection } from "@/pages/chat/components/messages/AgentReasoningSection";
+import { AgentTasksSection } from "@/pages/chat/components/messages/AgentTasksSection";
 import type { UploadedAttachmentResponse } from "@/api/attachment";
 import type { ChatModelOption } from "@/types/model";
 
@@ -18,9 +23,16 @@ const mocks = vi.hoisted(() => ({
   listChatAgents: vi.fn(),
   createRun: vi.fn(),
   uploadAttachments: vi.fn(),
+  listSandboxWorkspace: vi.fn(),
 }));
 
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "token" }) }));
+vi.mock("@/api/cooperation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/cooperation")>()),
+  getCooperationTree: async (threadId: string) => ({
+    root_thread_id: threadId, sessions: [], stopped: false,
+  }),
+}));
 vi.mock("@/api/model", () => ({ listModels: mocks.listModels }));
 vi.mock("@/api/thread", () => ({
   createThread: mocks.createThread,
@@ -32,7 +44,14 @@ vi.mock("@/api/thread", () => ({
 vi.mock("@/api/attachment", () => ({
   uploadChatAttachments: mocks.uploadAttachments,
 }));
-vi.mock("@/i18n", () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
+vi.mock("@/api/sandbox", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/sandbox")>()),
+  listSandboxWorkspace: mocks.listSandboxWorkspace,
+}));
+vi.mock("@/i18n", () => ({
+  default: { t: (value: string) => value, language: "en" },
+  useTranslation: () => ({ t: (value: string) => value, i18n: { language: "en" } }),
+}));
 vi.mock("@/pages/chat/hooks/useAgentRun", () => ({
   useAgentRun: () => ({
     state: {
@@ -63,7 +82,10 @@ vi.mock("@/pages/chat/hooks/useAgentRun", () => ({
     createRun: mocks.createRun,
   }),
 }));
-vi.mock("@/pages/chat/components/ChatMessage", () => ({ ChatMessage: () => null }));
+vi.mock("@/pages/chat/components/ChatMessage", () => ({
+  ChatMessage: ({ item }: { item?: { kind: string; content?: string } }) =>
+    item?.kind === "human" && item.content ? <p>{item.content}</p> : null,
+}));
 vi.mock("@/pages/chat/components/AgentMessageComposer", () => ({
   AgentMessageComposer: (props: {
     draft: string;
@@ -159,7 +181,7 @@ it("binds the selected model while creating a session and its first Run", async 
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
-  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek);
+  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek, undefined);
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thread-1", modelSpec: deepseek }));
   await waitFor(() => expect(mocks.renameThread).toHaveBeenCalledWith("thread-1", "Greeting"));
   expect(mocks.generateThreadTitle).toHaveBeenCalledWith("thread-1", "Hello");
@@ -173,8 +195,16 @@ it("starts a session with the first public agent without requiring a specific sl
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Check the data" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
-  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen);
+  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, undefined);
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research" }));
+});
+
+it("binds a new session to the project selected in the sidebar", async () => {
+  renderChat("/?project=proj-1");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Hello" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", qwen, "proj-1"));
 });
 
 it("submits the Run without waiting for title generation", async () => {
@@ -219,7 +249,7 @@ it("restores the binding when the model catalog arrives after the session", asyn
   let resolveCatalog!: (value: typeof catalog) => void;
   mocks.listModels.mockReturnValueOnce(new Promise((resolve) => { resolveCatalog = resolve; }));
   renderChat("/c/thread-1");
-  await waitFor(() => expect(mocks.getThreadDetail).toHaveBeenCalledWith("thread-1"));
+  await waitFor(() => expect(mocks.getThreadDetail).toHaveBeenCalledWith("thread-1", expect.any(AbortSignal)));
   resolveCatalog(catalog);
   await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
 });
@@ -262,4 +292,156 @@ it("opens the right workspace sidebar with Agent state and Workspace files tabs"
 
   fireEvent.click(screen.getByRole("button", { name: "Close workspace" }));
   expect(screen.queryByRole("complementary", { name: "Workspace sidebar" })).toBeNull();
+});
+
+it("loads earlier messages when next_before_message_id is present and preserves scroll position", async () => {
+  mocks.getThreadDetail
+    .mockResolvedValueOnce({
+      thread,
+      messages: [
+        {
+          message_id: 20, role: "user", content: "Recent question", image_content: null,
+          message_type: "text", status: "completed", request_id: null, run: null,
+          attachments: [], created_at: thread.created_at, updated_at: thread.updated_at,
+        },
+      ],
+      active_run: null,
+      pending_interaction: null,
+      next_before_message_id: 20,
+    })
+    .mockResolvedValueOnce({
+      thread,
+      messages: [
+        {
+          message_id: 10, role: "user", content: "Earlier question", image_content: null,
+          message_type: "text", status: "completed", request_id: null, run: null,
+          attachments: [], created_at: thread.created_at, updated_at: thread.updated_at,
+        },
+      ],
+      active_run: null,
+      pending_interaction: null,
+      next_before_message_id: null,
+    });
+
+  const { container } = renderChat("/c/thread-1");
+  const loadMoreButton = await screen.findByRole("button", { name: "Load more" });
+  expect(screen.getByText("Recent question")).toBeTruthy();
+
+  const scroller = container.querySelector(".overflow-y-auto") as HTMLElement;
+  Object.defineProperty(scroller, "scrollHeight", {
+    configurable: true,
+    get: () => scroller.querySelectorAll("p").length * 300 + 100,
+  });
+  scroller.scrollTop = 50;
+
+  fireEvent.click(loadMoreButton);
+  await screen.findByText("Earlier question");
+  expect(mocks.getThreadDetail).toHaveBeenCalledWith(
+    "thread-1",
+    expect.any(AbortSignal),
+    { before_message_id: 20 },
+  );
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  expect(scroller.scrollTop).toBe(350);
+});
+
+it("dispatches thread-title-updated immediately after createThread even for attachment-only first messages", async () => {
+  const onTitleUpdated = vi.fn();
+  window.addEventListener("thread-title-updated", onTitleUpdated);
+  try {
+    renderChat("/");
+    await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Attachments").textContent).toBe("draft.txt"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
+    expect(mocks.generateThreadTitle).not.toHaveBeenCalled();
+    expect(onTitleUpdated).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("thread-title-updated", onTitleUpdated);
+  }
+});
+
+it("lets users dismiss the error banner and ensures runtime errors override stale upload errors", async () => {
+  mocks.uploadAttachments.mockRejectedValueOnce(new Error("Upload too large"));
+  mocks.renameThread.mockRejectedValueOnce(new Error("Rename failed"));
+  renderChat("/c/thread-1");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
+
+  fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Upload too large"));
+
+  // A newer runtime error (outside beginSubmission) must not be shadowed by the stale uploadError.
+  fireEvent.click(screen.getByRole("button", { name: "Session" }));
+  const titleInput = screen.getByLabelText("Session title");
+  fireEvent.change(titleInput, { target: { value: "Renamed" } });
+  fireEvent.blur(titleInput);
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Rename failed"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // Dismissing also clears a standalone uploadError.
+  mocks.uploadAttachments.mockRejectedValueOnce(new Error("Upload blocked"));
+  fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Upload blocked"));
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("fetches ArtifactCard file size once streamed artifact status becomes generated", async () => {
+  mocks.listSandboxWorkspace.mockResolvedValue({
+    entries: [{ name: "report.md", path: "/workspace/report.md", kind: "file", size: 2048 }],
+  });
+  const { rerender } = render(
+    <ArtifactCard
+      threadId="thread-1"
+      artifact={{ path: "/workspace/report.md", name: "report.md", status: "generating" }}
+    />,
+  );
+  expect(mocks.listSandboxWorkspace).not.toHaveBeenCalled();
+
+  rerender(
+    <ArtifactCard
+      threadId="thread-1"
+      artifact={{ path: "/workspace/report.md", name: "report.md", status: "generated" }}
+    />,
+  );
+  await screen.findByText(/2\.0 KB/);
+  expect(mocks.listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace");
+});
+
+it("restores visible keyboard focus rings on collapsible chat triggers", () => {
+  const { container } = render(
+    <>
+      <Thinking active={false} label="Execution process"><div>Body</div></Thinking>
+      <ToolCall event={{ type: "tool_call", name: "calculator", status: "completed" }} />
+      <AgentReasoningSection content="Step 1" />
+      <AgentTasksSection todos={[{ content: "Inspect", status: "pending" }]} />
+    </>,
+  );
+  const buttons = Array.from(container.querySelectorAll("button"));
+  expect(buttons).toHaveLength(4);
+  for (const btn of buttons) {
+    expect(btn.className).toContain("focus-visible:ring-2");
+    expect(btn.className).toContain("focus-visible:ring-ring/25");
+    expect(btn.className).not.toContain("focus-visible:ring-0");
+    expect(btn.className).not.toContain("focus-visible:outline-none");
+  }
+});
+
+it("disables the header rename trigger on new chat and caps rename input at 255 characters", async () => {
+  const { unmount } = renderChat("/");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  const newChatTitleButton = screen.getByRole("button", { name: "New chat" }) as HTMLButtonElement;
+  expect(newChatTitleButton.disabled).toBe(true);
+  unmount();
+
+  renderChat("/c/thread-1");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(deepseek));
+  fireEvent.click(screen.getByRole("button", { name: "Session" }));
+  const titleInput = screen.getByLabelText("Session title") as HTMLInputElement;
+  expect(titleInput.maxLength).toBe(255);
 });

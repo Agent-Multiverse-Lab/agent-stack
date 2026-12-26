@@ -1,6 +1,8 @@
+import json
 from typing import Any
 
 from pymilvus import (
+    AnnSearchRequest,
     AsyncMilvusClient,
     CollectionSchema,
     DataType,
@@ -8,6 +10,7 @@ from pymilvus import (
     Function,
     FunctionType,
     MilvusClient,
+    WeightedRanker,
 )
 
 from backend.configs.config import config
@@ -60,37 +63,68 @@ class MilvusKnowledge(BaseKnowledge):
             "upsert_count": result.get("upsert_count", len(rows)),
         }
 
+    async def capabilities(self, collection_name: str) -> dict[str, bool]:
+        """只读探测旧集合，避免查询触发建表或重置。"""
+        client = self.milvus_client
+        description = await client.describe_collection(collection_name)
+        fields = {field["name"]: field for field in description["fields"]}
+        params = fields.get("chunk", {}).get("params", {})
+        sparse = False
+        if "chunk_sparse" in fields:
+            for name in await client.list_indexes(collection_name, field_name="chunk_sparse"):
+                index = await client.describe_index(collection_name, name)
+                if index.get("metric_type") == "BM25":
+                    sparse = True
+                    break
+        return {"bm25": sparse, "text_match": str(params.get("enable_match", False)).lower() == "true"}
+
     async def search(
         self,
         *,
         collection_name: str,
-        vector: list[float],
+        vector: list[float] | None,
         limit: int,
+        mode: str = "vector",
+        query: str = "",
+        expression: str = "",
+        bm25_top_k: int = 50,
+        drop_ratio: float = 0,
+        weights: tuple[float, float] = (0.7, 0.3),
     ) -> list[dict[str, Any]]:
-        """使用稠密向量检索知识分块。"""
-        if not await self.milvus_client.has_collection(
-            collection_name=collection_name
-        ):
-            return []
-
-        result = await self.milvus_client.search(
-            collection_name=collection_name,
-            data=[vector],
-            anns_field="chunk_embeding",
-            limit=limit,
-            output_fields=[
-                "chunk",
-                "chunk_id",
-                "chunk_index",
-                "file_id",
-                "metadata",
-            ],
-            search_params={
-                "metric_type": "COSINE",
-                "params": {},
-            },
-        )
+        fields = ["chunk", "chunk_id", "chunk_index", "file_id", "metadata"]
+        dense = {"metric_type": "COSINE", "params": {}}
+        sparse = {"metric_type": "BM25", "params": {"drop_ratio_search": drop_ratio}}
+        if mode == "hybrid":
+            result = await self.milvus_client.hybrid_search(
+                collection_name=collection_name,
+                reqs=[
+                    AnnSearchRequest([vector], "chunk_embeding", dense, limit, expr=expression or None),
+                    AnnSearchRequest([query], "chunk_sparse", sparse, bm25_top_k, expr=expression or None),
+                ],
+                ranker=WeightedRanker(*weights),
+                limit=limit,
+                output_fields=fields,
+            )
+        elif mode in {"vector", "keyword"}:
+            result = await self.milvus_client.search(
+                collection_name=collection_name,
+                data=[query] if mode == "keyword" else [vector],
+                anns_field="chunk_sparse" if mode == "keyword" else "chunk_embeding",
+                limit=limit,
+                filter=expression,
+                output_fields=fields,
+                search_params=sparse if mode == "keyword" else dense,
+            )
+        else:
+            raise ValueError("不支持的检索模式")
         return result[0] if result else []
+
+    async def matching_chunks(self, collection_name, expression, hits):
+        if not hits:
+            return set()
+        ids = [f"{h['source']['generation']}:{h['entity']['chunk_index']}" for h in hits]
+        rows = await self.milvus_client.query(collection_name=collection_name, filter=f"id in {json.dumps(ids)} and ({expression})", output_fields=["chunk_id"], limit=len(ids))
+        return {row["chunk_id"] for row in rows}
 
     async def list_chunks(
         self,
@@ -113,7 +147,10 @@ class MilvusKnowledge(BaseKnowledge):
 
         rows = await self.milvus_client.query(
             collection_name=collection_name,
-            filter=f'file_id == "{file_id}" and id like "{generation}:%"',
+            filter=(
+                f'file_id == "{file_id}" and id like "{generation}:%" '
+                f"and chunk_index >= {offset} and chunk_index < {offset + limit}"
+            ),
             output_fields=[
                 "chunk",
                 "chunk_id",
@@ -122,7 +159,7 @@ class MilvusKnowledge(BaseKnowledge):
                 "metadata",
             ],
             limit=limit,
-            offset=max(offset, 0),
+
         )
         return sorted(
             rows or [],
@@ -354,6 +391,7 @@ class MilvusKnowledge(BaseKnowledge):
                 dtype=DataType.VARCHAR,
                 max_length=65535,
                 enable_analyzer=True,
+                enable_match=True,
                 analyzer_params={"type": "chinese"},
                 description="分块文本",
             ),

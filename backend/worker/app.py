@@ -33,7 +33,8 @@ class WorkerSettings:
     queue_name = ARQ_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(config.redis_url)
     max_jobs = config.arq_max_jobs
-    job_timeout = ARQ_JOB_TIMEOUT_SECONDS
+    # 业务计时器先触发，预留落库和取消流的时间，避免把 ARQ 关停误判为超时。
+    job_timeout = ARQ_JOB_TIMEOUT_SECONDS + 30
     keep_result = ARQ_KEEP_RESULT_SECONDS
     retry_jobs = True
     max_tries = WORKER_MAX_TRIES

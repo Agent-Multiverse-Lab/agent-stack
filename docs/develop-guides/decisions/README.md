@@ -2,7 +2,19 @@
 
 决策记录保存非平凡工程变更的背景、决定、真实替代方案、后果与验证入口。它补充代码与 `ARCHITECTURE.md`，不替代源码或测试作为运行时事实来源。
 
-当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。
+当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。 执行段接续、等待点与结果归属见 [Turn 统一管理执行段与结果](implemented/2026-12-21-turn-lifecycle.md)。会话、轮次、输入与命令边界见[轮次与输入回执](implemented/2026-12-22-turn-resources.md)。创建子会话、委派输入和恢复方式见[协作会话与检查点恢复](implemented/2026-12-22-cooperation-sessions.md)。路由和客户端迁移见 [Agent 会话 API](implemented/2026-12-22-agent-session-api.md)。
+
+知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)和[工作台的导入、发布和共享](implemented/2026-12-21-knowledge-workbench.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
+
+聊天资源的访问范围与证据关联见[聊天资源提及、文件副本与回答引用](implemented/2026-12-23-chat-resources.md)。
+
+HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
+
+成员间通信、用户接管和整树控制见[协作会话的访问、通信与停止](implemented/2026-12-23-session-cooperation.md)。
+
+取消收尾、任务补投和定时触发恢复见[Agent 取消、故障收尾与重启恢复](implemented/2026-12-24-run-recovery.md)。
+
+项目目录、容器挂载和旧库兼容见[项目工作目录与运行容器](implemented/2026-12-26-project-workdir.md)。
 
 ## 生命周期目录
 

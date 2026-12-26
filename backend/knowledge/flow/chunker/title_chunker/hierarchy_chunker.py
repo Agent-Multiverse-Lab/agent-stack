@@ -5,8 +5,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from backend.knowledge.flow.chunker.common import (
+    block_details,
     count_tokens,
     join_texts,
+    line_span,
     normalize_text,
     split_blocks_fixed,
 )
@@ -151,7 +153,7 @@ class HierarchyTitleChunker(BaseTitleChunker):
                 DocumentChunk(
                     text=join_texts(path),
                     kind="text",
-                    metadata=metadata,
+                    metadata={**metadata, **line_span([node.title])},
                 )
             )
 
@@ -173,7 +175,7 @@ def _path_chunks(
 
     chunks: list[DocumentChunk] = []
     for part in split_blocks_fixed(blocks, body_chunk_size):
-        if not part.text:
+        if not part.text.strip():
             continue
         chunks.append(
             DocumentChunk(
@@ -206,7 +208,8 @@ def _content_metadata(
         path=path,
         heading_level=heading_level,
     )
-    block_metadata = [dict(block.metadata) for block in blocks if block.metadata]
+    metadata.update(line_span(blocks))
+    block_metadata = block_details(blocks)
     if block_metadata:
         metadata["block_metadata"] = block_metadata
     return metadata

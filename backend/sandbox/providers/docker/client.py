@@ -21,8 +21,9 @@ def _docker_id(payload: dict) -> str:
     return value
 
 
-async def _read_logs(chunks: AsyncIterator[bytes]) -> tuple[str, bool]:
+async def _read_logs(chunks: AsyncIterator[bytes], acknowledgement: bytes = b"") -> tuple[str, bool]:
     # 非 TTY 输出由 stdout/stderr 共享，8 字节帧头和 UTF-8 字符都可能跨 HTTP 分块。
+    limit = MAX_OUTPUT_BYTES + 1 + len(acknowledgement)
     output = bytearray()
     header = bytearray()
     remaining = 0
@@ -40,11 +41,14 @@ async def _read_logs(chunks: AsyncIterator[bytes]) -> tuple[str, bool]:
                 if stream not in (1, 2):
                     raise ValueError("Invalid Docker log stream")
             n = min(remaining, len(view))
-            output.extend(view[: min(n, MAX_OUTPUT_BYTES + 1 - len(output))])
+            output.extend(view[: min(n, limit - len(output))])
             remaining -= n
             view = view[n:]
     if remaining or header:
         raise ValueError("Incomplete Docker log frame")
+    if not output.startswith(acknowledgement):
+        raise RuntimeError("Missing Docker command cleanup acknowledgement")
+    del output[: len(acknowledgement)]
     if len(output) > MAX_OUTPUT_BYTES:
         return output[:MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore"), True
     return output.decode("utf-8", errors="replace"), False
@@ -86,8 +90,8 @@ class DockerClient:
         if response.status_code != 304:  # 另一个调用已启动同一实例。
             response.raise_for_status()
 
-    async def execute(self, cid: str, args: list[str], timeout: int, *, guard: LaunchGuard) -> ExecuteResponse:
-        # 容器内 timeout 约束命令。即使连接断开也不重放可能已经启动的 exec。
+    async def execute(self, cid: str, args: list[str], timeout: int, *, guard: LaunchGuard, acknowledgement: bytes = b"") -> ExecuteResponse:
+        # 容器内监督器约束命令执行时间。即使连接断开也不重放可能已经启动的 exec。
         async with asyncio.timeout(timeout + 8):
             spec = {"AttachStdout": True, "AttachStderr": True, "Tty": False, "WorkingDir": "/workspace", "Cmd": args}
             response = await self.http.post(f"containers/{cid}/exec", json=spec)
@@ -97,7 +101,7 @@ class DockerClient:
                 async with asyncio.timeout(5), guard:
                     stream = await stack.enter_async_context(self.http.stream("POST", f"exec/{exec_id}/start", json={"Detach": False, "Tty": False}, timeout=timeout + 7))
                     stream.raise_for_status()
-                output, truncated = await _read_logs(stream.aiter_bytes())
+                output, truncated = await _read_logs(stream.aiter_bytes(), acknowledgement)
             while True:
                 response = await self.http.get(f"exec/{exec_id}/json")
                 status = response.raise_for_status().json()

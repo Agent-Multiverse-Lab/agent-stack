@@ -1,4 +1,6 @@
-import { useId, useState } from "react"
+import { Link, useNavigate, useSearchParams } from "react-router"
+import { ProjectDirectory } from "@/components/project-directory"
+import { useId, useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -94,12 +96,18 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(true)
   const listId = useId()
+  const navigate = useNavigate()
+  const [search] = useSearchParams()
+  const [path, setPath] = useState("")
+  const creation = useRef<{ intent: string; key: string } | null>(null)
   const [dialog, setDialog] = useState<{ action: "create" | "rename" | "delete"; project?: ProjectResponse } | null>(null)
   const [name, setName] = useState("")
   const [saving, setSaving] = useState(false)
   const [actionError, setActionError] = useState("")
 
   function open(action: "create" | "rename" | "delete", project?: ProjectResponse) {
+    creation.current = null
+    setPath("")
     setName(project?.name ?? "")
     setActionError("")
     setDialog({ action, project })
@@ -111,13 +119,16 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
     setActionError("")
     try {
       if (dialog.action === "create") {
-        const created = await createProject(name.trim())
+        const intent = JSON.stringify([name.trim(), path])
+        if (creation.current?.intent !== intent) creation.current = { intent, key: crypto.randomUUID() }
+        const created = await createProject(name.trim(), path, creation.current.key)
         setExpanded(true)
         onExpand(created.project_id)
       } else if (dialog.project) {
         if (dialog.action === "rename") await updateProject(dialog.project.project_id, { name: name.trim() })
         else {
           await deleteProject(dialog.project.project_id)
+          if (search.get("project") === dialog.project.project_id) navigate("/", { replace: true })
           if (expandedProject === dialog.project.project_id) onExpand(null)
         }
       }
@@ -178,10 +189,11 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
               onDelete={() => open("delete", project)}
             />
             {expandedProject === project.project_id && <div id={`project-threads-${project.project_id}`} className="ml-3">
-              <NavProjects projectId={project.project_id} projects={projects} revision={revision} onChanged={onChanged} onOpenProject={(id) => {
-                setExpanded(true)
-                onExpand(id)
-              }} />
+              <SidebarMenuButton render={<Link to={`/?project=${encodeURIComponent(project.project_id)}`} state={{ projectName: project.name }} />}
+                aria-label={t("New chat in {{project}}", { project: project.name })} title={project.workdir_path ?? undefined} className="text-[13px] text-muted-foreground">
+                <PlusIcon /><span>{t("New chat")}</span>
+              </SidebarMenuButton>
+              <NavProjects projectId={project.project_id} revision={revision} onChanged={onChanged} />
             </div>}
           </SidebarMenuItem>)}
         </SidebarMenu>
@@ -192,11 +204,17 @@ export function NavProjectList({ projects, revision, onChanged, expandedProject,
         <DialogHeader>
           <DialogTitle>{t(dialog?.action === "delete" ? "Delete project" : dialog?.action === "rename" ? "Rename project" : "New project")}</DialogTitle>
           <DialogDescription className={dialog?.action === "delete" ? "" : "sr-only"}>
-            {dialog?.action === "delete" ? t("Delete {{name}}? Its sessions will remain in your history.", { name: dialog.project?.name }) : t("Project name")}
+            {dialog?.action === "delete" ? t(dialog.project?.workdir_path ? "Delete {{name}}? Its chats will be archived. Files will stay in your workspace." : "Delete {{name}}? Its sessions will remain in your history.", { name: dialog.project?.name }) : t("Project name")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => { event.preventDefault(); void submit() }}>
-          {dialog?.action !== "delete" && <Input autoFocus maxLength={255} aria-label={t("Project name")} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />}
+          {dialog?.action !== "delete" && <Input autoFocus placeholder={t("Project name")} maxLength={255} aria-label={t("Project name")} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />}
+          {dialog?.action === "create" && <>
+            <ProjectDirectory path={path} onChange={setPath} disabled={saving} />
+            {projects.some((project) => project.workdir_path === path) && (
+              <p role="status" className="mt-2 text-sm text-muted-foreground">{t("Another project uses this folder. Changes will appear in both projects.")}</p>
+            )}
+          </>}
           {actionError && <p role="alert" className="mt-2 text-sm text-destructive">{actionError}</p>}
           <DialogFooter className="mt-4">
             <Button type="button" variant="ghost" disabled={saving} onClick={() => setDialog(null)}>{t("Cancel")}</Button>

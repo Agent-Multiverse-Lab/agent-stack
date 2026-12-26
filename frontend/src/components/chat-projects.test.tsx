@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { MemoryRouter } from "react-router"
+import { MemoryRouter, Route, Routes } from "react-router"
 
 import { createProject, deleteProject, listProjects, updateProject, type ProjectResponse } from "@/api/project"
 import { listThreads, updateThread, type ThreadMetadataResponse } from "@/api/thread"
@@ -8,6 +8,12 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { installBrowserStubs } from "@/test/browserStubs"
 
+vi.mock("@/api/sandbox", () => ({
+  WORKSPACE_ROOT: "/workspace",
+  listSandboxWorkspace: async (_thread: string, path: string) => ({
+    entries: path === "/workspace" ? [{ kind: "directory", name: "Demo", path: "/workspace/Demo" }] : [],
+  }),
+}))
 vi.mock("@/api/project", () => ({ createProject: vi.fn(), deleteProject: vi.fn(), listProjects: vi.fn(), updateProject: vi.fn() }))
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn(), updateThread: vi.fn(), renameThread: vi.fn(), deleteThread: vi.fn() }))
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "test-token", user: null, logout: vi.fn() }) }))
@@ -53,6 +59,18 @@ function mount() {
 async function menu(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }))
 }
+
+it("selects an existing folder and links directly to a chat in the new project", async () => {
+  mount()
+  await menu("Project actions")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
+  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Linked" } })
+  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  const link = await screen.findByRole("link", { name: "New chat in Linked" })
+  expect(link.getAttribute("href")).toBe("/?project=proj-2")
+  expect(createProject).toHaveBeenCalledWith("Linked", "Demo", expect.any(String))
+})
 
 it("creates and renames projects, then deletes a project without deleting its sessions", async () => {
   threads[0].project_id = "proj-1"
@@ -162,4 +180,42 @@ it("shows a failed pin in place and keeps the original session", async () => {
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Save failed")
   expect(screen.getByRole("link", { name: "Analysis" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Unpin Analysis" })).toBeNull()
+})
+
+it("keeps sidebar session lists stable without redundant fetches when clicking between chats", async () => {
+  threads = [
+    threads[0],
+    {
+      ...threads[0],
+      thread_id: "thread-2",
+      title: "Follow-up",
+    },
+  ]
+  render(
+    <MemoryRouter initialEntries={["/c/thread-1"]}>
+      <SidebarProvider>
+        <Routes>
+          <Route
+            path="/c/:threadId"
+            element={
+              <AppSidebar
+                onSearch={vi.fn()}
+                onProfile={vi.fn()}
+                onSettings={vi.fn()}
+              />
+            }
+          />
+        </Routes>
+      </SidebarProvider>
+    </MemoryRouter>,
+  )
+
+  expect(await screen.findByRole("link", { name: "Analysis" })).toBeTruthy()
+  const followUp = screen.getByRole("link", { name: "Follow-up" })
+  const callsBeforeClick = vi.mocked(listThreads).mock.calls.length
+
+  fireEvent.click(followUp)
+  expect(followUp.getAttribute("aria-current")).toBe("page")
+  expect(vi.mocked(listThreads).mock.calls.length).toBe(callsBeforeClick)
+  expect(screen.queryByText("Loading…")).toBeNull()
 })

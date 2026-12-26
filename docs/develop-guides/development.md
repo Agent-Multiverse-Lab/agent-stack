@@ -20,6 +20,14 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
+已有 0050 至 0056 数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0057_workspace_binding` 后启动新版服务。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+
+管理员可在“设置 → 通用 → 会话协作”调整最大深度和每棵树的并发上限。保存后，新建子会话和下一次任务认领会读取最新设置，无需重启。恢复部署默认值时，API 和 Worker 分别读取启动时加载的 `MAX_COOPERATION_DEPTH` 和 `MAX_COOPERATION_CONCURRENCY`，请保持两端一致。详见[协作限制和模型上下文](decisions/implemented/2026-12-23-session-cooperation.md#协作限制和模型上下文)。
+
+在 Worker 所在容器内运行 `python -m backend.worker.health`，退出码 0 表示当前主机和队列在最近 90 秒内完成过整轮巡检。失效时按日志中的 `phase` 分阶段检查数据库、Redis、沙箱服务和等待点。清理长期不结束时，先查沙箱服务日志和容器状态，避免手工清空标记导致旧容器与新执行并存。
+
+重启后，`queued` 输入仍需等待会话可派发，未认领的 `pending` 按原 ID 补投。已运行的任务按租约处理。遇到 `LeaseExpired` 或 `WorkerShutdownError` 先核对工具产生的外部结果再决定是否重新提交。详见[故障收尾与重启恢复](decisions/implemented/2026-12-24-run-recovery.md)。
+
 ## 知识任务和定时计划
 
 已有数据库升级时先暂停知识库写入，等在途任务结束后停止旧 Worker。检查同一用户下的库名、同目录下的文件名和文件夹名是否各自唯一。[迁移 0040](../../migrate/versions/0040_knowledge_publication.py) 遇到重名会停止并提示表和分组字段，确认要保留的名称并改名后再升级。回退前须处理已发布的新代次索引并等待外部清理完成。
@@ -33,17 +41,72 @@ uv run --no-sync python -m backend.worker.task_worker
 - 上传到 `POST /api/knowledge/bases/{kb_id}/files` 后保存响应的 `task_id`。表单传入 `auto_parse=false` 可只保存原文件。默认解析完成后需要显式确认入库。
 - 以下路径相对 `/api/knowledge/bases/{kb_id}`。向 `files/{file_id}/parse`、`files/{file_id}/index` 或 `files/{file_id}/extract` 提交 POST 请求时，返回 202 和任务详情。向 `tasks/pending/parse` 或 `tasks/pending/index` 提交 POST 请求可处理登记时未被占用的待办。具体复用条件见[任务与发布边界](decisions/implemented/2026-12-14-knowledge-publication.md)。
 - 从 `GET files/{file_id}/markdown` 取得 `revision`。编辑时向同一路径 PUT 提交 `markdown` 和 `expected_revision`。从原文件重新生成时向 `POST files/{file_id}/reparse` 提交 `expected_revision`。仅允许状态为 `parsed` 或 `indexed` 且无活动任务的文件。收到 409 后重新读取文档和任务状态。成功后需重新入库。
-- 使用内置 `knowledge_search` 时，在 `POST /api/chat/thread` 或 `PATCH /api/chat/thread/{thread_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
+- 从 `GET /settings` 读取集合能力、模型和 `settings_revision`。保存时带回同名修订，409 表示需要重新读取配置。新集合启用文本匹配。旧集合缺少相应索引时，改用支持的条件或另行迁移集合。查询不会触发迁移。
+- 向 `POST /search` 提交 `{"query":"GX-17","limit":8,"options":{"search_mode":"hybrid","required_terms":"采购","excluded_terms":"草案","rerank":false}}` 可单次测试混合检索。向量和 BM25 默认权重分别为 0.7 和 0.3。切换为 `keyword` 可跳过查询嵌入。测试选项不写入库配置。
+- 已发布旧分块缺少行号时，引用可打开文件。新分块在入库时记录行号，正文修订或代次变化后请重新检索。抽取图谱会对每个分块调用模型，长文件请先核对配额和任务超时。详见[检索与引用规则](decisions/implemented/2026-12-21-knowledge-retrieval.md)。
+- 使用内置 `knowledge_search` 时，在 `POST /api/v1/agents/sessions`（创建时需提供 `Idempotency-Key` 请求头）或 `POST /api/v1/agents/sessions/{session_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
-- API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/agent/schedules` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
-- `GET /api/agent/schedules` 查看计划，向 `/api/agent/schedules/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据 `last_request_id` 访问 `GET /api/agent/runs/requests/{request_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
+- API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
+- `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
+- `GET /api/scheduled-tasks/{schedule_id}/occurrences` 按原定时刻倒序查询自己的计划，可按 `limit` 和 `offset` 分页。`submitted` 表示输入已提交，可用 `request_id` 和 `turn_id` 继续查询。停机错过的周期合并触发一次，上一轮尚未结束时本次记为 `skipped`。停用会取消未提交的触发，删除计划会删除触发历史。
 
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
 
 ```bash
-uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge_storage.py test/test_knowledge_workspace.py
+uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge* test/unit/test_chunker* test/integration/test_knowledge_workspace.py
 ```
+
+## 知识库工作台验证
+
+[工作台决策](decisions/implemented/2026-12-21-knowledge-workbench.md)列出业务边界。
+先备份并排空旧写任务，按上节升级至 `0045_knowledge_workbench`，让 API 和任务进程使用相同版本。
+在可信数据库管理通道为已核验的用户维护 `knowledge_identity(uid, role, department_id)`。
+无记录默认 `user`。工作台要求 `admin` 或 `superadmin`，再按库校验读取或管理权限。
+`GET /api/knowledge/knowledge-bases/accessible` 对已登录成员返回授权库简表。
+
+1. 向 `POST /api/knowledge/knowledge-bases` 提交库名和已启用的 `embedding_model_spec`。使用显式 `share_config` 开放读取或管理范围。
+2. 向 `POST /api/knowledge/files/upload?kb_id={kb_id}` 上传 `file`。以返回的 `stage_id` 作为下步的条目。暂存标识只可由上传者领取。
+3. 向 `POST /api/knowledge/knowledge-bases/{kb_id}/documents` 提交
+   `{"items":["<stage_id>"],"import_id":"example-1","params":{"source_path":"手册/说明.md","chunk_preset_id":"general","auto_index":true}}`。
+   同一意图重放沿用原回执。仅登记使用 `/documents/add`。
+4. 通过同库的 `GET /jobs/{job_id}` 查看阶段和失败项。共享管理员可用 `POST /jobs/{job_id}/cancel` 取消任务，用 `POST /jobs/{job_id}/retry` 重试失败或取消的解析任务。使用 `GET /documents/{doc_id}/content` 核对正文和行号。
+   `POST /query-test` 的 `meta` 只影响当次检索。图谱先用 `POST /graph-build/config` 配置 `extractor_options.model_spec`，
+   再调用 `POST /graph-build/index`，完成后用 `use_graph_retrieval` 检查融合来源。
+5. 在 `/api/evaluation/knowledge-bases/{kb_id}` 下上传 `datasets/upload` 或提交 `datasets/generate`，
+   再用 `POST /runs` 提交数据集标识和检索参数，按运行标识读取逐题结果。
+
+URL 导入读取逗号分隔的 `KNOWLEDGE_URL_WHITELIST`。外部库凭据使用 `MODEL_CREDENTIAL_KEY` 加密。
+Office 预览需要 LibreOffice。RapidOCR 使用锁文件中的 ONNX 模型包。其他引擎按需配置
+`MINERU_SERVER_URL`、`MINERU_API_KEY`、`DEEPSEEK_OCR_API_KEY` 或 `PADDLEOCR_API_TOKEN`，
+具体服务地址与密钥见[解析适配](../../backend/knowledge/parsing/hosted.py)。
+
+### 可重复验证
+
+将 `TASK_TEST_POSTGRES_URL` 指向允许创建独立 schema 的测试实例。存储验证仅接受本机地址，
+创建随机桶、图标识和集合并在测试结束时清理。接口到存储的完整链路使用固定模型响应。
+路由测试使用本地契约清单，核对 67 个方法和路径是否出现在本项目的 OpenAPI 中。
+
+```bash
+uv sync --locked
+uv run --no-sync alembic heads
+uv run --no-sync python -m pytest -q test/unit/knowledge_contracts test/unit/test_knowledge_workbench.py test/unit/test_entity_schema_boundaries.py
+: "${TASK_TEST_POSTGRES_URL:?请指定独立测试数据库}"
+uv run --no-sync python -m pytest -q test/integration/test_knowledge_workspace.py test/integration/services/test_knowledge_workbench.py test/integration/services/test_knowledge_publication.py -k 'not agent and not resuming and not tool and not selected_for_run'
+RUN_KNOWLEDGE_OCR_TEST=1 uv run --no-sync python -m pytest -q test/unit/test_knowledge_workbench.py::test_rapidocr_onnx
+RUN_KNOWLEDGE_STORAGE_TEST=1 uv run --no-sync python -m pytest -q test/integration/services/test_knowledge_storage.py test/integration/services/test_knowledge_workbench.py::WorkbenchTests::test_local_storage_roundtrip
+```
+
+### 已复现故障与回归入口
+
+| 现象 | 定位依据和修复 | 验证用例 |
+| --- | --- | --- |
+| 上传后返回响应触发 `MissingGreenlet` | 堆栈指向 `serialize_knowledge_file` 读取 `updated_at`。首次 flush 后再写处理参数和摘要会追加 UPDATE，导致自动更新时间过期。两个字段随 INSERT 写入。 | `test_same_file_name_and_concurrent_moves` |
+| Dify 构造缺少 `work_dir` | 工厂创建只读连接器时仍使用原执行器构造签名。连接器改为无状态，配置在请求内解密。 | `test_external_connector_and_redaction` |
+| RapidOCR 无法选择 PP-OCRv6 | 检查 `OCRVersion` 与 `ModelType` 枚举，3.8.1 缺少模型所需的值。锁定 3.9.2，用合成文字图跑真实识别。 | `test_rapidocr_onnx` |
+| 清图结束后仍有两块抽取结果 | 日志显示租约丢失。清图先设置 `indexed` 触发自动刷新，最后一次 `TaskLease.file` 仍要求 `extracting`。把状态切换移到最终租约检查之后，与任务结果同事务提交。 | `test_graph_resume_and_fusion` |
+| 实体分层检查失败 | AST 检查禁止在 API 实体内定义命令式校验器。分块参数改用 TypedDict 和 Field 范围约束。 | `test_entity_schema_boundaries.py` |
+| SQLite 取消和重试报缺少身份表 | 任务可见性查询增加身份判断，测试库只创建显式列出的表。将 `KnowledgeIdentity` 加入建表列表。 | `test_knowledge_workspace.py` |
 
 ## Sandbox Service
 
@@ -66,9 +129,9 @@ uv run --no-sync python -m backend.sandbox.main
 
 ### Docker 执行后端
 
-本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像。默认镜像带有 Bash 和 GNU coreutils，自定义镜像也需提供 `/bin/sleep infinity`、`/usr/bin/timeout`、`/bin/bash`、`head` 和 `cat`。
+本机 Linux Docker Engine 需支持 API v1.45。提前拉取镜像。默认镜像为 `python:3.13-slim`。自定义镜像需要 `/bin/sleep infinity`、`/bin/bash`、可用的 `python3 -I` 和 Linux `/proc`。命令监督脚本依赖标准库的 `os.waitid` 和 `os.killpg`。
 
-源码启动时为 Agent Worker 和沙箱服务设置 `SANDBOX_PROVIDER=docker`。沙箱服务默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
+源码启动时为 API、Agent Worker 和沙箱服务设置 `SANDBOX_PROVIDER=docker`。沙箱服务默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
 
 Compose 默认使用 Cube。使用支持 `!override` 的 Compose，显式加载 [Docker 覆盖文件](../../docker-compose.sandbox-docker.yml) 切换后端。先在 `.env` 填写共享密钥，再执行以下命令。
 
@@ -80,7 +143,12 @@ docker compose -f docker-compose.yml -f docker-compose.sandbox-docker.yml up -d 
 - 生产部署使用 `docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.sandbox-docker.yml up -d --build api agent-worker task-worker sandbox-service`。切换前待原队列任务结束，同一队列只运行一个沙箱服务进程。
 - 覆盖文件默认沿用 `CUBE_HOST_SAVE_DIR` 共享目录。配置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 时三个应用进程一起切换目录。保持原路径可直接使用已有文件。请提前准备使用到的 `skills` 子目录，Compose 将其只读挂载。自定义 `SANDBOX_DOCKER_IMAGE` 时预先拉取对应镜像。
 - 只有沙箱服务连接 Docker 套接字，此权限可控制宿主机的 Docker Engine。请将服务部署在可信执行节点上。命令容器禁网、根文件系统只读，`/tmp` 为临时目录，`/skill` 只读，`/workspace` 的修改跨命令保留。容器使用沙箱服务的 UID 和 GID，请确认共享目录权限。
+- `SANDBOX_CONTAINER_MAX_CONTAINERS` 默认 32，统计此 Docker Engine 上带有本服务标签且尚未回收的容器。达到上限后仍可复用已有容器。`SANDBOX_CONTAINER_MAX_EXECS` 默认 8，限制单个容器的活动命令，包含取消尚未确认的命令。
+- `SANDBOX_MAX_JOBS` 限制每个沙箱服务进程同时处理的作业数。Docker Compose 覆盖文件未收到该值时使用 8，源码和 `.env.template` 默认 4。要在同一进程同时跑 8 条命令，请显式设为 8，并给其他 Run 和回收作业预留所需余量。
+- 同一用户的多个 Run 和同一 Run 的多条命令均可并行。`/workspace` 仍由同一用户共享。同一 Run 还共享 `/tmp`。请为并行任务选择不同的产物路径，同一文件的写入由调用方排序。
 - 在同一 Run 的两次 `execute` 中，先写入 `/tmp/data.csv`，再读回或复制到 `/workspace/outputs`。下一次 Run 拥有独立的 `/tmp`，仍能读取已经保存的产物。
+- 沙箱页的“Docker 实例”只展示当前用户有权访问的执行。可以逐条查看命令编号和回收期限，点击“取消命令”只停止对应的进程组。显示“取消中”时仍占用名额。每条命令启动独立的 shell，退出时会清理同进程组的后台进程，主动脱离进程组的进程由容器回收兜底。重建仅限空闲实例，确认后异步删除此容器，下一次命令按需创建新实例。`/tmp` 和后台进程随原容器清除。在所属会话取消整个 Run 会停止该 Run 的全部命令。
+- 沙箱服务启动时和每轮间隔 2 秒检查登记表。单条命令取消、断流或到期时只清理这条命令。Run 结束、租约失效或请求重建时才回收整个实例。长时间停在“回收中”时，检查沙箱服务、数据库和 Docker Engine 连通性，核对容器名称、执行标签和 ID。不要手工删除登记或清理标记。
 - Run 提交终态后，Worker 经沙箱队列发出回收通知。遗漏通知时，沙箱服务在启动时和之后每 30 秒巡检一次，核对数据库终态后回收容器。可使用 `docker ps -a --filter label=agent-stack.run_id=<run_id>` 查询对应容器。升级前已有的旧容器可以用 `docker ps -a --filter label=agent-stack.sandbox=command` 单独检查。
 
 本机已准备默认镜像且 Docker Engine 可访问测试临时目录时，可运行下面的实机测试。将 `SANDBOX_TEST_POSTGRES_URL` 设为测试 PostgreSQL 的 SQLAlchemy asyncpg 连接串后，还会运行 Worker 在提交终态后崩溃的测试。该测试在独立的临时 schema 中运行。
@@ -118,7 +186,7 @@ description: 检查表格列名与缺失值
 ```
 
 上传包最多 8 MiB，解压后最多 8 MiB 和 128 个文件，正文最多 256 KiB。脚本由用户审阅后再决定是否交给沙箱执行。
-共享安装需要 `ADMIN_EMAILS` 中的管理员。读取和修改统一通过 [Skill 路由](../../backend/api/router/skill_router.py)。
+共享安装需要 `ADMIN_EMAILS` 中的管理员。读取和修改统一通过 [Skill 路由](../../backend/api/router/extensions/skills.py)。
 更新请求把读取到的 `revision` 作为 `expected_revision` 提交，删除使用同名查询参数。收到 409 时重新读取并核对差异。
 发布与撤权时序见 [Skill 安装、授权与 Agent 读取](decisions/implemented/2026-12-14-agent-skills.md)。
 
@@ -138,7 +206,7 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 
 ## 数据库迁移
 
-已有数据库升级前，先停用旧版 API 和 Worker 并备份。迁移 [0042](../../migrate/versions/0042_session_skills.py) 汇合会话与 Skill 迁移。[0043](../../migrate/versions/0043_peer_agents.py) 原地将关系表重命名为 `agent_session_relation`，旧角色列仅用于降级。[0044](../../migrate/versions/0044_session_tasks.py) 汇合会话与知识任务两条迁移链，保留已部署版本号。已有 0043 或知识库 0040 的实例执行升级后都应只有一个版本 `0044_session_tasks`。运行下方升级命令后再启动相同版本的服务。运行规则见 [Agent 扩展与跨会话协作](decisions/implemented/2026-12-15-agent-extensions.md)。
+已有数据库升级前，先停用旧版 API 和 Worker 并备份。迁移 [0042](../../migrate/versions/0042_session_skills.py) 汇合会话与 Skill 迁移。[0043](../../migrate/versions/0043_peer_agents.py) 原地将关系表重命名为 `agent_session_relation`，旧角色列仅用于降级。[0044](../../migrate/versions/0044_session_tasks.py) 汇合会话与知识任务两条迁移链，保留已部署版本号。[0045](../../migrate/versions/0045_knowledge_workbench.py) 在汇合点后增加工作台表，升级后的单一版本为 `0045_knowledge_workbench`。运行下方升级命令后再启动相同版本的服务。运行规则见 [Agent 扩展与跨会话协作](decisions/implemented/2026-12-15-agent-extensions.md)。
 
 已有 0039 或 0040 数据库启动新版服务前，先备份数据库并执行下方升级命令。[0040](../../migrate/versions/0040_agent_turn.py) 新增 `agent_turn` 和可空的 `agent_run.turn_id`。[0041](../../migrate/versions/0041_drop_turn_parent.py) 移除 Turn 的父轮次列及对应约束、索引，保留会话分支和 Run 的调用来源。回退至 0040 只恢复旧列的结构，原值无法自动恢复。回退至 0039 会移除轮次和 Run 的轮次绑定。详见 [Session 分支与 Turn 的生命周期](decisions/proposed/2026-12-14-agent-turn.md)。
 
@@ -217,8 +285,10 @@ E2E 使用测试账号和已启用的模型，可能发生真实模型调用。�
 | --- | --- |
 | Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
 | Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。仅检查 E2E 能否被 pytest 收集，不调用真实模型。 |
-| Sandbox Integration | 真实 Docker、PostgreSQL、Redis 和 ARQ。验证 Run 结构迁移、派发、取消、容器复用、终态通知与崩溃巡检。任一测试跳过时检查失败。 |
+| Sandbox Integration | 使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
 | Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
+
+本机运行 `integration` 或 `services` 时需安装 LibreOffice Writer。配置好本机 Milvus、Neo4j 和 RustFS 后，设置 `RUN_KNOWLEDGE_STORAGE_TEST=1` 可同时运行真实存储测试。
 
 在仓库根目录安装锁定的依赖并运行离线测试。
 

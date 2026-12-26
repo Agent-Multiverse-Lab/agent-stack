@@ -1,53 +1,31 @@
-from test import PROJECT_ROOT
-import ast
 import json
 import unittest
 from datetime import UTC, datetime
-from types import ModuleType, SimpleNamespace
-from typing import Any
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import configure_mappers
 
+from backend.agents.repositories.agent_message_repository import (
+    AgentMessageRepository,
+)
 from backend.agents.repositories.agent_run_repository import (
     AgentRunRepository,
     RunTerminalResult,
 )
-from backend.agents.repositories.agent_session_repository import (
-    AgentSessionRepository,
-)
-from backend.api.entities.thread import ThreadMessageResponse
+from backend.agents.services import checkpoint_messages as thread_service
+from backend.agents.services.public_items import _message_process_response
+from backend.agents.services.run_lifecycle import RunLifecycle
+from backend.api.router.public_v1.agents.schemas import ThreadMessageResponse
 from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall, User
-
-
-def load_message_persistence():
-    """直接加载消息保存函数，隔离 Agent 注册和基础设施启动。"""
-    path = PROJECT_ROOT / "backend/agents/services/session_service.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    module = ModuleType("isolated_message_persistence")
-    module.__dict__.update(
-        Any=Any, AsyncSession=Any, StateSnapshot=Any, Message=Message, AgentRun=AgentRun,
-        AIMessage=AIMessage, ToolMessage=ToolMessage, json=json, logger=Mock(),
-        AgentRunRepository=AgentRunRepository, AgentSessionRepository=AgentSessionRepository,
-        AgentRunRequestQueueRepository=Mock(return_value=SimpleNamespace(has_queued_steer_for_thread=AsyncMock(return_value=False))),
-    )
-    nodes = [node for node in tree.body if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef, ast.ClassDef)) and node.name in {
-        "_reslove_interrupt_state", "_message_process_response",
-        "save_ai_message", "save_tool_message", "save_message_from_langgraph_state", "save_partial_message",
-    }]
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), module.__dict__)
-    return module
-
-
-thread_service = load_message_persistence()
 
 
 class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
     async def test_tool_error_is_not_persisted_as_success(self):
         repository = SimpleNamespace(update_tool_call=AsyncMock())
-        with patch.object(thread_service, "AgentSessionRepository", return_value=repository):
+        with patch.object(thread_service, "AgentMessageRepository", return_value=repository):
             await thread_service.save_tool_message(db=object(), message=ToolMessage(
                 content="denied", tool_call_id="call-1", status="error",
             ))
@@ -60,7 +38,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             add_message_by_thread_id=AsyncMock(return_value=SimpleNamespace(id=7)),
             add_tool_call=AsyncMock(),
         )
-        with patch.object(thread_service, "AgentSessionRepository", return_value=repository):
+        with patch.object(thread_service, "AgentMessageRepository", return_value=repository):
             await thread_service.save_ai_message(
                 db=object(), thread_id="thread-1", user_id="user-1", agent_run_id="run-1",
                 message=AIMessage(content=[
@@ -82,11 +60,11 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             tool_calls=[SimpleNamespace(tool_call_id="call-1", tool_name="read_file",
                 tool_arguments={"path": "a"}, status="error", tool_result="denied")],
         )
-        projection = thread_service._message_process_response(message, set())
+        projection = _message_process_response(message, set())
         self.assertEqual(projection["reasoning_content"], "检查")
         self.assertEqual(projection["tool_calls"][0]["status"], "error")
         self.assertEqual(projection["tool_calls"][0]["error"], "denied")
-        self.assertEqual(thread_service._message_process_response(message, {"call-1"})["tool_calls"], [])
+        self.assertEqual(_message_process_response(message, {"call-1"})["tool_calls"], [])
         response = ThreadMessageResponse(
             message_id=1, role="ai", content="", image_content=None, message_type="text",
             status="completed", request_id=None, run=None,
@@ -95,6 +73,38 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         ).model_dump()
         self.assertEqual(response["reasoning_content"], "检查")
         self.assertEqual(response["tool_calls"][0]["error"], "denied")
+
+    def checkpoint_service(self, db, runs, *, status="completed"):
+        service = RunLifecycle(db)
+        service.sessions.get_agent_session_by_thread_id_for_user = AsyncMock(return_value=SimpleNamespace(id=7))
+        service.runs = runs
+        if runs.lock_for_output_update.side_effect is None:
+            run = SimpleNamespace(
+                id="run-1", uid="user-1", thread_id="thread-1", agent_session_id=7, turn_id=None,
+                run_type="resume", agent_status="running",
+            )
+            runs.lock_for_output_update.return_value = run
+            runs.set_agent_terminal.return_value = RunTerminalResult(SimpleNamespace(agent_status=status), True)
+        return patch.object(thread_service, "RunLifecycle", return_value=service)
+
+    async def test_partial_checkpoint_cannot_complete_or_yield(self):
+        db = SimpleNamespace(commit=AsyncMock())
+        runs = SimpleNamespace(lock_for_output_update=AsyncMock(), set_output_message=AsyncMock())
+        output = SimpleNamespace(id=4, agent_run_id="run-1")
+        with (
+            patch.object(thread_service, "AgentRunRepository", return_value=runs),
+            patch.object(thread_service, "save_ai_message", AsyncMock(return_value=output)),
+            patch.object(thread_service, "RunLifecycle") as service,
+        ):
+            result = await thread_service.save_message_from_langgraph_state(
+                thread_id="thread-1", run_id="run-1", worker_id="owner",
+                context=SimpleNamespace(uid="user-1"), db=db, partial_only=True,
+                checkpoint=SimpleNamespace(values={"messages": [AIMessage(content="part")]}),
+            )
+        self.assertIsNone(result)
+        service.assert_not_called()
+        runs.set_output_message.assert_awaited_once_with(run_id="run-1", worker_id="owner", output_message_id=4)
+        db.commit.assert_awaited_once()
 
     async def test_interrupt_terminal_is_saved_before_commit(self):
         checkpoint = SimpleNamespace(values={"messages": []})
@@ -106,12 +116,12 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         calls.attach_mock(repository.set_agent_terminal, "terminal")
         calls.attach_mock(db.commit, "commit")
         payload = {"name": "ask_user", "questions": [{"question": "继续？"}]}
-        with patch.object(thread_service, "AgentRunRepository", return_value=repository):
+        with self.checkpoint_service(db, repository, status="interrupted"):
             await thread_service.save_message_from_langgraph_state(
                 thread_id="thread-1", run_id="run-1", worker_id="owner-1",
                 context=SimpleNamespace(uid="user-1"),
                 checkpoint=checkpoint,
-                db=db, interrupt_chunks=[json.dumps({"pending_interrupt": payload}).encode()],
+                db=db, interrupt_chunks=[{"pending_interrupt": payload}],
             )
         self.assertEqual(calls.mock_calls, [
             call.terminal("run-1", status="interrupted", worker_id="owner-1",
@@ -124,9 +134,9 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         repository = SimpleNamespace(lock_for_output_update=AsyncMock(
             side_effect=RuntimeError("owner mismatch"),
         ))
-        db = SimpleNamespace(commit=AsyncMock())
+        db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
         with (
-            patch.object(thread_service, "AgentRunRepository", return_value=repository),
+            self.checkpoint_service(db, repository),
             patch.object(thread_service, "save_ai_message", new_callable=AsyncMock) as save_ai,
             patch.object(thread_service, "save_tool_message", new_callable=AsyncMock) as save_tool,
         ):
@@ -139,6 +149,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         save_ai.assert_not_awaited()
         save_tool.assert_not_awaited()
         db.commit.assert_not_awaited()
+        db.rollback.assert_awaited_once()
 
     def _partial_repository(
         self,
@@ -292,8 +303,8 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             get_message_by_langgraph_id=AsyncMock(return_value=None),
             add_message_by_thread_id=AsyncMock(
                 side_effect=[
-                    SimpleNamespace(id=1, agent_run_id="run-1"),
-                    SimpleNamespace(id=2, agent_run_id="run-1"),
+                    SimpleNamespace(id=1, agent_run_id="run-1", agent_session_id=7),
+                    SimpleNamespace(id=2, agent_run_id="run-1", agent_session_id=7),
                 ]
             ),
             add_tool_call=AsyncMock(),
@@ -302,6 +313,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         runs = SimpleNamespace(
             lock_for_output_update=AsyncMock(return_value=SimpleNamespace(id="run-1")),
             set_output_message=AsyncMock(),
+            set_agent_terminal=AsyncMock(),
         )
         db = SimpleNamespace(commit=AsyncMock())
         context = SimpleNamespace(uid="user-1", thread_id="thread-1")
@@ -309,14 +321,10 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 thread_service,
-                "AgentSessionRepository",
+                "AgentMessageRepository",
                 return_value=agent_sessions,
             ),
-            patch.object(
-                thread_service,
-                "AgentRunRepository",
-                return_value=runs,
-            ),
+            self.checkpoint_service(db, runs),
         ):
             await thread_service.save_message_from_langgraph_state(
                 checkpoint=checkpoint,
@@ -361,6 +369,9 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
             status="pending",
         )
         agent_sessions.update_tool_call.assert_not_awaited()
+        runs.set_agent_terminal.assert_awaited_once_with(
+            "run-1", status="completed", worker_id="owner-1", error=None, error_type=None,
+        )
         db.commit.assert_awaited_once_with()
 
     async def test_repository_methods_write_tool_and_output_fields(self) -> None:
@@ -373,7 +384,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         )
-        agent_sessions = AgentSessionRepository(session)
+        agent_sessions = AgentMessageRepository(session)
 
         tool_call = await agent_sessions.add_tool_call(
             message_id=3,
@@ -413,7 +424,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         )
-        output_message = await AgentSessionRepository(
+        output_message = await AgentMessageRepository(
             output_session
         ).add_message_by_thread_id(
             thread_id="thread-1",
@@ -430,7 +441,7 @@ class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):
         result_message = SimpleNamespace(id=9, content="42")
         session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: result_message)))
 
-        result = await AgentSessionRepository(session).get_run_result_message("run-1")
+        result = await AgentMessageRepository(session).get_run_result_message("run-1")
 
         self.assertIs(result_message, result)
         statement = session.execute.await_args.args[0]

@@ -2,10 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import { listAgents, getAgentContext, updateAgent } from "@/api/agent"
-import { createModelProvider, discoverProviderModels, getModelProvider, listModelProviders, saveModelProvider, testProviderConnection } from "@/api/model"
+import { createModelProvider, deleteModelProvider, discoverProviderModels, getModelProvider, listModelProviders, saveModelProvider, testProviderConnection } from "@/api/model"
+import chatgptLogo from "@/assets/models/chatgpt-color.svg"
 import AgentPage from "@/pages/agent/AgentPage"
 import { installBrowserStubs } from "@/test/browserStubs"
 import type { Agent } from "@/types/agent"
+
+const refreshModelsMock = vi.fn().mockResolvedValue(undefined)
 
 vi.mock("@/api/agent", () => ({ listAgents: vi.fn(), getAgentContext: vi.fn(), updateAgent: vi.fn() }))
 vi.mock("@/api/model", () => ({
@@ -19,6 +22,15 @@ vi.mock("@/api/model", () => ({
 }))
 vi.mock("@/context/AuthContext", () => ({
   useAuth: () => ({ accessToken: "test-token" }),
+}))
+vi.mock("@/context/ModelContext", () => ({
+  useOptionalModel: () => ({
+    models: [],
+    selectedModelId: "",
+    loading: false,
+    selectModel: vi.fn(),
+    refreshModels: refreshModelsMock,
+  }),
 }))
 
 const agentList: Agent[] = [
@@ -54,7 +66,12 @@ const agentList: Agent[] = [
 
 beforeEach(() => {
   installBrowserStubs()
+  refreshModelsMock.mockResolvedValue(undefined)
   vi.mocked(listAgents).mockResolvedValue(agentList)
+  vi.mocked(deleteModelProvider).mockResolvedValue({
+    provider_id: "custom",
+    cache_refreshed: true,
+  })
   vi.mocked(getAgentContext).mockResolvedValue({
     provider_id: "provider", model: "model", system_prompt: "Persisted system prompt", summary_threshold: 64,
     summary_keep_messages: 8, summary_tool_result_token_limit: 250, summary_prompt: "Summarize findings",
@@ -106,9 +123,12 @@ it("shows database names and descriptions in one list with independent visibilit
     .toEqual(agentList.map((agent) => agent.name))
   expect(agents.getByText("Research description from the database")).toBeTruthy()
   expect(within(agents.getByRole("article", { name: "DB offline" })).getByText("offline-agent")).toBeTruthy()
+  expect(within(agents.getByRole("article", { name: "DB offline" })).getByText("Disabled")).toBeTruthy()
   expect(within(agents.getByRole("article", { name: "DB research" })).getByText("Public")).toBeTruthy()
+  expect(within(agents.getByRole("article", { name: "DB research" })).getByText("Enabled")).toBeTruthy()
   expect(agents.getByText("Specialist description from the database")).toBeTruthy()
   expect(within(agents.getByRole("article", { name: "DB specialist" })).getByText("Internal")).toBeTruthy()
+  expect(within(agents.getByRole("article", { name: "DB specialist" })).getByText("Enabled")).toBeTruthy()
 })
 
 it("shows a failed request and retries to load the agents", async () => {
@@ -171,8 +191,8 @@ it("opens the main agent details, closes with Escape, and opens a different agen
     .toBe("Coordinator description from the database")
   expect(mainDetails.getByText("Agent ID")).toBeTruthy()
   expect(mainDetails.getByText("LeaderAgent")).toBeTruthy()
-  expect(mainDetails.getByText("Agent type")).toBeTruthy()
-  expect(mainDetails.getByText("Agent")).toBeTruthy()
+  expect(mainDetails.getByText("Visibility")).toBeTruthy()
+  expect(mainDetails.getByText("Public")).toBeTruthy()
   expect(mainDetails.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked"))
     .toBe("true")
   const prompt = await mainDetails.findByRole("textbox", { name: "System prompt" }) as HTMLTextAreaElement
@@ -192,7 +212,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   expect((researchDetails.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
     .toBe("Research description from the database")
   expect(researchDetails.getByText("research-agent")).toBeTruthy()
-  expect(researchDetails.getByText("Agent")).toBeTruthy()
+  expect(researchDetails.getByText("Public")).toBeTruthy()
   expect(researchDetails.queryByText("Coordinator description from the database")).toBeNull()
 
   fireEvent.click(researchDetails.getByRole("button", { name: "Close" }))
@@ -210,7 +230,7 @@ it("allows inspecting disabled agents and separately opens subagent details", as
   expect((disabledDetails.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
     .toBe("Disabled description from the database")
   expect(disabledDetails.getByText("offline-agent")).toBeTruthy()
-  expect(disabledDetails.getByText("Agent")).toBeTruthy()
+  expect(disabledDetails.getByText("Public")).toBeTruthy()
   expect(disabledDetails.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked"))
     .toBe("false")
 
@@ -223,7 +243,7 @@ it("allows inspecting disabled agents and separately opens subagent details", as
   expect((subagentDetails.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
     .toBe("Specialist description from the database")
   expect(subagentDetails.getByText("specialist-agent")).toBeTruthy()
-  expect(subagentDetails.getByText("Agent")).toBeTruthy()
+  expect(subagentDetails.getByText("Internal")).toBeTruthy()
   expect(subagentDetails.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked"))
     .toBe("true")
   expect(subagentDetails.queryByText("offline-agent")).toBeNull()
@@ -337,7 +357,9 @@ it("keeps the draft after a failed save and retries it successfully", async () =
   })
   fireEvent.click(details.getByRole("button", { name: "Save changes" }))
 
-  expect(await details.findByRole("alert")).toBeTruthy()
+  const alert = await details.findByRole("alert")
+  expect(alert).toBeTruthy()
+  expect(alert.closest("form")).toBeNull()
   expect(details.getByText("Agent update unavailable")).toBeTruthy()
   expect((details.getByRole("textbox", { name: "Agent name" }) as HTMLInputElement).value)
     .toBe(updated.name)
@@ -365,6 +387,7 @@ it("rejects a whitespace-only name and lets a disabled agent be enabled and save
   const details = within(await screen.findByRole("dialog", { name: "DB offline" }))
   const nameInput = details.getByRole("textbox", { name: "Agent name" })
   fireEvent.change(nameInput, { target: { value: "   " } })
+  expect(details.getByRole("alert").textContent).toBe("Agent name cannot be empty")
   const save = details.getByRole("button", { name: "Save changes" })
   expect(save.hasAttribute("disabled")).toBe(true)
   fireEvent.click(save)
@@ -390,7 +413,7 @@ it("renders the top header with the Agent title, switches between Agents and Mod
   render(<AgentPage />)
   await screen.findByRole("article", { name: "DB coordinator" })
   expect(screen.getByRole("heading", { name: "Agent", level: 1 })).toBeTruthy()
-  expect(screen.getByRole("main", { name: "Agent" })).toBeTruthy()
+  expect(screen.queryByRole("main")).toBeNull()
 
   const agentsButton = screen.getByRole("button", { name: "Agents" })
   const modelsButton = screen.getByRole("button", { name: "Models" })
@@ -411,6 +434,11 @@ it("renders the top header with the Agent title, switches between Agents and Mod
   expect(screen.queryByRole("button", { name: "Refresh agents" })).toBeNull()
   const providerCard = await screen.findByRole("article", { name: "DeepSeek" })
   expect(within(providerCard).getByText("Enabled")).toBeTruthy()
+  const refreshProviders = screen.getByRole("button", { name: "Refresh model providers" })
+  await waitFor(() => expect(refreshProviders.hasAttribute("disabled")).toBe(false))
+  fireEvent.click(refreshProviders)
+  await waitFor(() => expect(listModelProviders).toHaveBeenCalledTimes(2))
+  await screen.findByRole("article", { name: "DeepSeek" })
   fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
   const providerDialog = await screen.findByRole("dialog", { name: "DeepSeek" })
   expect(within(providerDialog).getByLabelText("API Key")).toBeTruthy()
@@ -493,4 +521,202 @@ it("keeps builtin environment metadata out of provider save, test and discovery 
   fireEvent.click(selection.getByRole("button", { name: "Cancel" }))
   fireEvent.click(dialog.getByRole("button", { name: "Save" }))
   await waitFor(() => expect(saveModelProvider).toHaveBeenCalledWith("deepseek", expected))
+  expect(refreshModelsMock).toHaveBeenCalledTimes(1)
+})
+
+it("keeps unsaved provider edits off cards, discards drafts on cancel, and disables Save until dirty", async () => {
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB coordinator" })
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+  const card = await screen.findByRole("article", { name: "DeepSeek" })
+  expect(within(card).getByText("Enabled")).toBeTruthy()
+
+  fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
+  const dialog = within(await screen.findByRole("dialog", { name: "DeepSeek" }))
+  expect(dialog.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true)
+
+  fireEvent.click(dialog.getByRole("switch", { name: "Enable provider" }))
+  fireEvent.change(dialog.getByLabelText("Base URL"), {
+    target: { value: "https://unsaved.example.com/v1" },
+  })
+  expect(dialog.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false)
+  // Card continues reflecting committed provider state, not the open draft.
+  expect(within(card).getByText("Enabled")).toBeTruthy()
+  expect(within(card).queryByText("Disabled")).toBeNull()
+
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(within(card).getByText("Enabled")).toBeTruthy()
+
+  // Reopening clones a fresh committed draft.
+  fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
+  const reopened = within(await screen.findByRole("dialog", { name: "DeepSeek" }))
+  expect(reopened.getByRole("switch", { name: "Enable provider" }).getAttribute("aria-checked")).toBe("true")
+  expect((reopened.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://api.deepseek.com/v1")
+  expect(reopened.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true)
+})
+
+it("maps OpenAI to chatgpt-color logo, hides delete for built-in providers, and deletes custom providers after confirmation", async () => {
+  vi.mocked(listModelProviders).mockResolvedValue([
+    {
+      provider_id: "openai",
+      name: "OpenAI",
+      base_url: "https://api.openai.com/v1",
+      embedding_base_url: "",
+      rerank_base_url: "",
+      is_enabled: true,
+      api_key_env: "OPENAI_API_KEY",
+      has_api_key: true,
+      models: [],
+    },
+    {
+      provider_id: "custom-llm",
+      name: "Custom LLM",
+      base_url: "https://llm.example.com/v1",
+      embedding_base_url: "",
+      rerank_base_url: "",
+      is_enabled: false,
+      api_key_env: "",
+      has_api_key: false,
+      models: [],
+    },
+  ])
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB coordinator" })
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+
+  const openaiCard = await screen.findByRole("article", { name: "OpenAI" })
+  const logoImg = openaiCard.querySelector("img")
+  expect(logoImg?.getAttribute("src")).toBe(chatgptLogo)
+
+  // Built-in provider cannot be deleted.
+  fireEvent.click(screen.getByRole("button", { name: "OpenAI" }))
+  const openaiDialog = within(await screen.findByRole("dialog", { name: "OpenAI" }))
+  expect(openaiDialog.queryByRole("button", { name: "Delete provider" })).toBeNull()
+  fireEvent.click(openaiDialog.getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+  // Custom provider can be deleted after confirmation.
+  fireEvent.click(screen.getByRole("button", { name: "Custom LLM" }))
+  const customDialog = within(await screen.findByRole("dialog", { name: "Custom LLM" }))
+  fireEvent.click(customDialog.getByRole("button", { name: "Delete provider" }))
+  expect(deleteModelProvider).not.toHaveBeenCalled()
+
+  const confirmDialog = within(await screen.findByRole("dialog", { name: "Delete provider" }))
+  fireEvent.click(confirmDialog.getByRole("button", { name: "Delete" }))
+
+  await waitFor(() => expect(deleteModelProvider).toHaveBeenCalledWith("custom-llm"))
+  await waitFor(() => expect(screen.queryByRole("article", { name: "Custom LLM" })).toBeNull())
+  expect(refreshModelsMock).toHaveBeenCalled()
+})
+
+it("validates provider_id format and length inline and enforces maxLength on create provider form", async () => {
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB coordinator" })
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+  await screen.findByRole("article", { name: "DeepSeek" })
+
+  fireEvent.click(screen.getByRole("button", { name: "Add provider" }))
+  const createDialog = within(await screen.findByRole("dialog", { name: "Add provider" }))
+  const idInput = createDialog.getByLabelText("Provider ID") as HTMLInputElement
+  const nameInput = createDialog.getByLabelText("Display name") as HTMLInputElement
+  expect(idInput.maxLength).toBe(64)
+  expect(nameInput.maxLength).toBe(255)
+
+  fireEvent.change(idInput, { target: { value: "bad/id?x#1" } })
+  expect(createDialog.getByRole("alert")).toBeTruthy()
+  expect(createDialog.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(true)
+
+  fireEvent.change(idInput, { target: { value: "a".repeat(65) } })
+  expect(createDialog.getByText("Provider ID must be 64 characters or fewer")).toBeTruthy()
+  expect(createDialog.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(true)
+
+  fireEvent.change(idInput, { target: { value: "valid_provider-1.0" } })
+  expect(createDialog.queryByRole("alert")).toBeNull()
+  fireEvent.change(nameInput, { target: { value: "Valid Provider" } })
+  fireEvent.change(createDialog.getByLabelText("Base URL"), {
+    target: { value: "https://api.example.com/v1" },
+  })
+  fireEvent.click(createDialog.getByRole("button", { name: "Create" }))
+
+  await waitFor(() => expect(createModelProvider).toHaveBeenCalledTimes(1))
+  expect(refreshModelsMock).toHaveBeenCalled()
+})
+
+it("retries agent configuration errors, formats model without empty provider prefix, and adds title tooltips on summary metrics", async () => {
+  vi.mocked(getAgentContext)
+    .mockRejectedValueOnce(new Error("Context unavailable"))
+    .mockResolvedValueOnce({
+      provider_id: "",
+      model: "gpt-4o",
+      system_prompt: "Prompt",
+      summary_threshold: 64,
+      summary_keep_messages: 8,
+      summary_tool_result_token_limit: 250,
+      summary_prompt: "",
+      tools: [],
+      mcps: [],
+      skill_root: "",
+      skills: [],
+    })
+  render(<AgentPage />)
+
+  fireEvent.click(await screen.findByRole("button", { name: "View DB coordinator details" }))
+  const dialog = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  const alert = await dialog.findByRole("alert")
+  expect(within(alert).getByText("Context unavailable")).toBeTruthy()
+
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
+  const modelInput = await dialog.findByRole("textbox", { name: "Agent model" }) as HTMLInputElement
+  expect(modelInput.value).toBe("gpt-4o")
+  expect(dialog.getByText("Summary threshold").getAttribute("title")).toBe("Summary threshold")
+  expect(dialog.getByText("Recent messages retained").getAttribute("title")).toBe("Recent messages retained")
+  expect(dialog.getByText("Tool result token limit").getAttribute("title")).toBe("Tool result token limit")
+})
+
+it("mounts create-provider dialog on list error, supports form Enter submit, readable protocol labels, and URL change API key hint", async () => {
+  vi.mocked(listModelProviders)
+    .mockRejectedValueOnce(new Error("Providers unavailable"))
+    .mockResolvedValueOnce([
+      {
+        provider_id: "deepseek",
+        name: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        embedding_base_url: "",
+        rerank_base_url: "",
+        is_enabled: true,
+        api_key_env: "DEEPSEEK_API_KEY",
+        has_api_key: true,
+        models: [],
+      },
+    ])
+  render(<AgentPage />)
+  await screen.findByRole("article", { name: "DB coordinator" })
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+  await screen.findByRole("alert")
+
+  fireEvent.click(screen.getByRole("button", { name: "Add provider" }))
+  const createDialog = within(await screen.findByRole("dialog", { name: "Add provider" }))
+  const idInput = createDialog.getByLabelText("Provider ID") as HTMLInputElement
+  expect(idInput.placeholder).toBe("custom-provider")
+  expect(createDialog.getByText("OpenAI Compatible")).toBeTruthy()
+  fireEvent.change(idInput, { target: { value: "custom-enter" } })
+  fireEvent.change(createDialog.getByLabelText("Display name"), { target: { value: "Custom Enter" } })
+  fireEvent.change(createDialog.getByLabelText("Base URL"), { target: { value: "https://api.example.com/v1" } })
+  fireEvent.submit(idInput.closest("form")!)
+
+  await waitFor(() => expect(createModelProvider).toHaveBeenCalledTimes(1))
+  await screen.findByRole("article", { name: "DeepSeek" })
+
+  fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
+  const editDialog = within(await screen.findByRole("dialog", { name: "DeepSeek" }))
+  expect(editDialog.queryByText("Changing the service URL requires re-entering the API key.")).toBeNull()
+  fireEvent.change(editDialog.getByLabelText("Base URL"), {
+    target: { value: "https://proxy.deepseek.com/v1" },
+  })
+  expect(editDialog.getByText("Changing the service URL requires re-entering the API key.")).toBeTruthy()
+  fireEvent.change(editDialog.getByLabelText("API Key"), {
+    target: { value: "sk-new-key" },
+  })
+  expect(editDialog.queryByText("Changing the service URL requires re-entering the API key.")).toBeNull()
 })

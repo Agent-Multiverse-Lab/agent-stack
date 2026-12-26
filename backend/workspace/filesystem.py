@@ -6,7 +6,8 @@ import errno
 import io
 import os
 import stat
-from collections.abc import Generator
+from collections import deque
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -21,13 +22,13 @@ MAX_FILE_PREVIEW_CHARS = 200_000
 
 def normalize_workspace_path(path: str) -> str:
     virtual = PurePosixPath("/" + path.lstrip("/"))
-    if "\x00" in path or ".." in virtual.parts or not virtual.is_relative_to(WORKSPACE_PATH):
+    if not path.startswith("/") or "\\" in path or any(ord(c) < 32 for c in path) or ".." in virtual.parts or not virtual.is_relative_to(WORKSPACE_PATH):
         raise ValueError("path must be inside /workspace")
     return str(virtual)
 
 
 def _filename(name: str) -> str:
-    if not name or name in {".", ".."} or any(char in name for char in "/\\\x00"):
+    if not name or name in {".", ".."} or any(char in "/\\" or ord(char) < 32 for char in name):
         raise ValueError("Enter a valid file name without path separators")
     return name
 
@@ -92,6 +93,18 @@ def _replace(parent: int, name: str, data: bytes, previous: os.stat_result | Non
 class WorkspaceFiles:
     root: Path
 
+    def require_directory(self, path: str) -> None:
+        with self._directory(path):
+            pass
+
+    def mkdir(self, path: str, *, parents: bool = False) -> None:
+        with self._file(path, parents=parents) as (parent, name):
+            os.mkdir(name, dir_fd=parent)
+
+    def ensure_directory(self, path: str) -> None:
+        with self._directory(path, create=True):
+            pass
+
     @contextmanager
     def _directory(self, path: str, *, create: bool = False) -> Generator[int]:
         """逐层打开目录，后续操作只使用相对目录描述符，避免校验后被替换成链接。"""
@@ -99,8 +112,17 @@ class WorkspaceFiles:
             raise RuntimeError("Workspace access requires Linux or WSL")
         relative = PurePosixPath(normalize_workspace_path(path)).relative_to(WORKSPACE_PATH)
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(self.root, flags)
+        # O_NOFOLLOW 只保护最后一段，用户目录的每个祖先也必须逐层打开。
+        root = self.root.absolute()
+        parts = root.parts[1:]
+        # 上级目录可以只允许穿过，只有工作区本身需要可枚举的描述符。
+        search_flags = flags | getattr(os, "O_PATH", 0)
+        directory = os.open(root.anchor, search_flags if parts else flags)
         try:
+            for depth, component in enumerate(parts, start=1):
+                child = os.open(component, flags if depth == len(parts) else search_flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
             for part in relative.parts:
                 if create:
                     try:
@@ -119,11 +141,11 @@ class WorkspaceFiles:
             os.close(directory)
 
     @contextmanager
-    def _file(self, path: str) -> Generator[tuple[int, str]]:
+    def _file(self, path: str, *, parents: bool = False) -> Generator[tuple[int, str]]:
         virtual = PurePosixPath(normalize_workspace_path(path))
         if str(virtual) == WORKSPACE_PATH:
             raise ValueError("path must point to a file inside /workspace")
-        with self._directory(str(virtual.parent)) as parent:
+        with self._directory(str(virtual.parent), create=parents) as parent:
             yield parent, virtual.name
 
     def list_dir(self, path: str) -> list[tuple[str, os.stat_result]]:
@@ -138,11 +160,48 @@ class WorkspaceFiles:
                     entries.append((name, info))
         return entries
 
+    def walk_visible(self, *, exclude_dirs: frozenset[str], max_entries: int, max_depth: int) -> Iterator[tuple[str, str, bool]]:
+        """按层枚举虚拟路径。预算包含跳过的条目，避免一个大目录耗尽搜索资源。"""
+        pending = deque([(WORKSPACE_PATH, 1)])
+        while pending and max_entries > 0:
+            directory, depth = pending.popleft()
+            try:
+                with self._directory(directory) as parent, os.scandir(parent) as entries:
+                    for entry in entries:
+                        max_entries -= 1
+                        if max_entries < 0:
+                            return
+                        name = entry.name
+                        if name.startswith(".") or not name.isprintable():
+                            continue
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                        if is_dir and name in exclude_dirs:
+                            continue
+                        if not is_dir and not entry.is_file(follow_symlinks=False):
+                            continue
+                        path = f"{directory}/{name}"
+                        if len(path) > 4096:
+                            continue
+                        if is_dir and depth < max_depth:
+                            pending.append((path, depth + 1))
+                        yield name, path, is_dir
+            except (FileNotFoundError, PermissionError, ValueError):
+                # 子目录在两次扫描之间可能已删除、换成链接或不可读。
+                if directory == WORKSPACE_PATH:
+                    raise
+
     def is_file(self, path: str) -> bool:
         if normalize_workspace_path(path) == WORKSPACE_PATH:
             return False
         with self._file(path) as (parent, name):
             return stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+
+    def is_downloadable(self, path: str) -> bool:
+        if normalize_workspace_path(path) == WORKSPACE_PATH:
+            return False
+        with self._file(path) as (parent, name):
+            with _reader(parent, name) as source:
+                return os.fstat(source.fileno()).st_size <= MAX_ARTIFACT_DOWNLOAD_BYTES
 
     def read_text(self, path: str) -> str:
         with self._file(path) as (parent, name):

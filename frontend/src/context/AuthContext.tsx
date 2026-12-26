@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import type { ReactNode } from "react";
 
 import { getCurrentUser, loginUser, registerUser } from "@/api/auth";
 import type { LoginRequest, RegisterRequest, UserResponse } from "@/api/auth";
+import { ApiError, onUnauthorized } from "@/api/client";
 import {
   clearAccessToken,
   getAccessToken,
@@ -55,6 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearAccessToken();
   }, []);
 
+  useEffect(() => onUnauthorized(logout), [logout]);
+
   const restore = useCallback(async () => {
     const token = tokenRef.current;
     if (!token) return false;
@@ -73,8 +77,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(currentUser);
         validatedToken.current = token;
         return true;
-      } catch {
-        if (tokenRef.current === token) logout();
+      } catch (error) {
+        if (
+          tokenRef.current === token &&
+          error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)
+        ) {
+          logout();
+        }
         return false;
       }
     })();

@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { ChevronDownIcon, Settings2Icon } from "lucide-react"
-import { useNavigate } from "react-router"
+import { useLocation, useNavigate } from "react-router"
 
 import {
   DropdownMenu,
@@ -11,7 +11,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
@@ -28,6 +27,11 @@ type Team = {
   isActive: boolean
 }
 
+function matchesTeamRoute(pathname: string, url: string) {
+  if (url === "/") return pathname === "/" || pathname.startsWith("/c/")
+  return pathname === url || pathname.startsWith(`${url}/`)
+}
+
 export function TeamSwitcher({
   teams,
   onSettings,
@@ -36,8 +40,12 @@ export function TeamSwitcher({
   onSettings: () => void
 }) {
   const { t } = useTranslation()
+  const location = useLocation()
   const navigate = useNavigate()
-  const activeTeam = teams.find((team) => team.isActive) ?? teams[0]
+  const activeTeam =
+    teams.find((team) => team.isActive) ??
+    teams.find((team) => matchesTeamRoute(location.pathname, team.url)) ??
+    teams[0]
 
   if (!activeTeam) {
     return null
@@ -59,7 +67,7 @@ export function TeamSwitcher({
               {activeTeam.logo}
             </div>
             <span className="min-w-0 flex-1 truncate text-left text-[15px] leading-5 font-[650]">
-              {activeTeam.name}
+              {t(activeTeam.name)}
             </span>
             <ChevronDownIcon className="ml-auto size-4" />
           </DropdownMenuTrigger>
@@ -73,7 +81,7 @@ export function TeamSwitcher({
               <DropdownMenuLabel className="text-xs text-muted-foreground">
                 {t("Workspaces")}
               </DropdownMenuLabel>
-              {teams.map((team, index) => (
+              {teams.map((team) => (
                 <DropdownMenuItem
                   key={team.name}
                   onClick={() => navigate(team.url)}
@@ -82,8 +90,7 @@ export function TeamSwitcher({
                   <div className="flex size-6 items-center justify-center rounded-md border">
                     {team.logo}
                   </div>
-                  {team.name}
-                  <DropdownMenuShortcut>⌘{index + 1}</DropdownMenuShortcut>
+                  {t(team.name)}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>

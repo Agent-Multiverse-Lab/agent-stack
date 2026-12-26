@@ -3,7 +3,9 @@ import { Navigate, Outlet, Route, Routes, useLocation } from "react-router";
 
 import { useAuth } from "@/context/AuthContext";
 import { useTranslation } from "@/i18n";
-import AuthenticationPage from "@/pages/auth/AuthenticationPage";
+import AuthenticationPage, {
+  resolveAuthRedirect,
+} from "@/pages/auth/AuthenticationPage";
 import MainLayout from "@/layouts/MainLayout/MainLayout";
 import ChatPage from "@/pages/chat/ChatPage";
 import KnowledgePage from "@/pages/knowledge/KnowledgePage";
@@ -41,9 +43,14 @@ function RouteLoading() {
 
 function GuestRoute() {
   const { accessToken, ready } = useRestoredSession();
+  const location = useLocation();
 
   if (!ready) return <RouteLoading />;
-  return accessToken ? <Navigate to="/" replace /> : <Outlet />;
+  return accessToken ? (
+    <Navigate to={resolveAuthRedirect(location.state)} replace />
+  ) : (
+    <Outlet />
+  );
 }
 
 function ProtectedRoute() {

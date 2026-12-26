@@ -5,6 +5,7 @@ import { toast } from "sonner"
 
 import { updateAgent } from "@/api/agent"
 import { AgentAvatar } from "@/components/common/AgentAvatar"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
@@ -27,18 +28,31 @@ import { cn } from "@/lib/utils"
 import type { Agent } from "@/types/agent"
 import { AgentConfiguration } from "@/pages/agent/components/AgentConfiguration"
 
-function AgentScopeIndicator({ enabled, scopeLabel }: { enabled: boolean; scopeLabel: string }) {
+function AgentStatusMeta({
+  enabled,
+  statusLabel,
+  scopeLabel,
+}: {
+  enabled: boolean
+  statusLabel: string
+  scopeLabel: string
+}) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 rounded-full",
-          enabled ? "bg-success" : "bg-muted-foreground/35"
-        )}
-      />
-      <span>{scopeLabel}</span>
-    </span>
+    <div className="flex shrink-0 items-center gap-2">
+      <Badge variant="secondary" className="rounded-md px-1.5 py-0 text-[11px] font-normal">
+        {scopeLabel}
+      </Badge>
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 rounded-full",
+            enabled ? "bg-success" : "bg-muted-foreground/35"
+          )}
+        />
+        <span>{statusLabel}</span>
+      </span>
+    </div>
   )
 }
 
@@ -58,9 +72,10 @@ export function AgentCard({
   const [enabled, setEnabled] = useState(agent.enabled)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
-  const agentType = t("Agent")
-  const hasChanges = name.trim() !== agent.name || description !== agent.description || enabled !== agent.enabled
-  const canSave = hasChanges && name.trim().length > 0 && name.trim().length <= 128 && !saving
+  const trimmedName = name.trim()
+  const nameError = trimmedName.length === 0 ? t("Agent name cannot be empty") : ""
+  const hasChanges = trimmedName !== agent.name || description !== agent.description || enabled !== agent.enabled
+  const canSave = hasChanges && !nameError && trimmedName.length <= 128 && !saving
   const scopeLabel = t(agent.internal_only ? "Internal" : "Public")
 
   function handleOpenChange(nextOpen: boolean) {
@@ -104,7 +119,11 @@ export function AgentCard({
                   <p className="truncate font-mono text-xs text-muted-foreground">{agent.id}</p>
                 </div>
               </div>
-              <AgentScopeIndicator enabled={agent.enabled} scopeLabel={scopeLabel} />
+              <AgentStatusMeta
+                enabled={agent.enabled}
+                statusLabel={t(agent.enabled ? "Enabled" : "Disabled")}
+                scopeLabel={scopeLabel}
+              />
             </div>
             <p className="line-clamp-2 min-h-[2.6rem] break-words text-[13px] leading-relaxed text-muted-foreground">
               {agent.description || t("No description")}
@@ -143,10 +162,19 @@ export function AgentCard({
               <FieldLabel htmlFor={`${formId}-enabled`} className="flex-1">{t("Enable agent")}</FieldLabel>
               <Switch id={`${formId}-enabled`} checked={enabled} onCheckedChange={setEnabled} disabled={saving} />
             </Field>
-            <Field>
+            <Field data-invalid={Boolean(nameError) || undefined}>
               <FieldLabel htmlFor={`${formId}-name`}>{t("Agent name")}</FieldLabel>
-              <Input id={`${formId}-name`} ref={nameInput} value={name} onChange={(event) => setName(event.target.value)}
-                maxLength={128} required disabled={saving} />
+              <Input
+                id={`${formId}-name`}
+                ref={nameInput}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                maxLength={128}
+                required
+                aria-invalid={Boolean(nameError) || undefined}
+                disabled={saving}
+              />
+              {nameError && <FieldError>{nameError}</FieldError>}
             </Field>
             <Field>
               <FieldLabel htmlFor={`${formId}-description`}>{t("Description")}</FieldLabel>
@@ -161,14 +189,18 @@ export function AgentCard({
                   <dd className="break-words font-mono text-xs">{agent.id}</dd>
                 </div>
                 <div className="min-w-0 space-y-0.5">
-                  <dt className="text-[11px] text-muted-foreground">{t("Agent type")}</dt>
-                  <dd className="text-xs font-medium">{agentType}</dd>
+                  <dt className="text-[11px] text-muted-foreground">{t("Visibility")}</dt>
+                  <dd className="text-xs font-medium">{scopeLabel}</dd>
                 </div>
               </dl>
               {open && <AgentConfiguration agentId={agent.id} />}
             </div>
-            {error && <FieldError>{error}</FieldError>}
           </form>
+          {error && (
+            <div className="shrink-0 border-t border-border px-6 py-2.5">
+              <FieldError>{error}</FieldError>
+            </div>
+          )}
           <SheetFooter className="shrink-0 flex-row items-center justify-end gap-2 border-t border-border px-6 py-3.5">
             <SheetClose render={<Button variant="ghost" disabled={saving} />}>{t("Cancel")}</SheetClose>
             <Button type="submit" form={formId} disabled={!canSave}>

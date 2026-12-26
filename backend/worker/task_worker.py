@@ -67,8 +67,13 @@ async def _files(task, lease):
         await _check_cancel(lease)
         try:
             async with get_session_maker()() as db:
-                await operation(db, uid=task.uid, kb_id=task.kb_id, file_id=file_id, lease=lease)
-        except LeaseLost:
+                chained = task.operation == "parse" and task.payload.get("auto_index")
+                if not chained or file_id not in task.payload.get("parsed_ids", []):
+                    await operation(db, uid=task.uid, kb_id=task.kb_id, file_id=file_id, lease=lease)
+                if chained:
+                    await _check_cancel(lease)
+                    await knowledge_service.index_file(db, uid=task.uid, kb_id=task.kb_id, file_id=file_id, lease=lease)
+        except (StopRequested, LeaseLost):
             raise
         except Exception as exc:
             logger.exception("处理知识文件失败：task=%s file=%s", task.task_id, file_id)
@@ -81,7 +86,13 @@ async def process_task(task):
     lease = TaskLease(task.task_id, task.lease_token)
     report = error = None
     try:
-        if task.operation == "evaluate":
+        if task.operation in {"benchmark", "evaluation_run"}:
+            from backend.knowledge.evaluation import jobs
+
+            async with get_session_maker()() as db:
+                handler = jobs.generate if task.operation == "benchmark" else jobs.evaluate
+                report = await handler(db, task, lease)
+        elif task.operation == "evaluate":
             report = await _evaluate(task, lease)
         else:
             await _files(task, lease)

@@ -139,6 +139,38 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
 
+    async def test_existing_turns_require_recovery_migrations_before_bootstrap(self):
+        self.db.execute("CREATE TABLE agent_run (id TEXT PRIMARY KEY)")
+        self.db.execute("CREATE TABLE agent_turn (id TEXT PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "0051 和 0052"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+
+    async def test_existing_sessions_require_queue_pause_migration(self):
+        self.db.execute("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
+        self.db.execute("CREATE TABLE pg_attribute (attrelid TEXT, attname TEXT, attisdropped INTEGER)")
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "0053_cooperation_queue_pause"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+        self.db.execute("INSERT INTO pg_attribute VALUES ('agent_session', 'queue_paused', 0)")
+        for table, column in (("agent_session", "workdir_path"), ("project", "workdir_path"), ("project", "managed")):
+            self.db.commit()
+            with self.assertRaisesRegex(RuntimeError, "0057_workspace_binding"):
+                await self.manager.ensure_tables_exist()
+            self.create_all.assert_not_called()
+            if table == "project" and column == "workdir_path":
+                self.db.execute("CREATE TABLE project (id INTEGER PRIMARY KEY)")
+            self.db.execute("INSERT INTO pg_attribute VALUES (?, ?, 0)", (table, column))
+        await self.manager.ensure_tables_exist()
+        self.create_all.assert_called_once()
+
+    async def test_old_docker_sandbox_needs_command_migration(self):
+        self.db.execute("CREATE TABLE docker_sandbox (run_id TEXT PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "0056_docker_commands"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)

@@ -22,7 +22,7 @@ const initialState = (): AttachmentsState => ({
 const defaultErrorText = (caught: unknown) =>
   caught instanceof Error ? caught.message : "Request failed";
 
-/** Owns draft attachments and the /api/chat/attachment upload lifecycle. */
+/** Owns draft attachments and the /api/v1/agents/files upload lifecycle. */
 export function useAttachments(
   errorText: (caught: unknown) => string = defaultErrorText,
 ) {

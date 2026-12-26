@@ -9,19 +9,26 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import httpx
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from fastapi import FastAPI
 from sqlalchemy import create_engine, delete, func, inspect, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.schemas import RejectedAgentRunResponse
 from backend.agents.services import request_queue_service as agent_run_request_queue_service
 from backend.agents.services import request_service as agent_run_request_service
-from backend.api.entities.agent import RejectedAgentRunResponse
+from backend.agents.services import scheduler
+from backend.api.dependencies.auth import get_current_user
+from backend.api.router.public_v1.agents import public_agents_router
 from backend.configs import config
+from backend.database import get_db
 from backend.database.models import (
     Agent,
+    AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
     AgentRunRequest,
@@ -148,7 +155,7 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
             run_id="run-1", uid="user-1", agent_session_id=1, thread_id="thread-1",
             agent_slug="leader", request_id="request-1", trigger_message_id=1,
         )
-        await AgentSessionRepository(self.session).bind_input_message_to_run(run)
+        await AgentMessageRepository(self.session).bind_input_message_to_run(run)
         self.db.rollback()
         self.assertIsNotNone(await self.repository.get_run_request_by_request_id("request-1"))
         self.assertIsNone(self.db.get(Message, 1).agent_run_id)
@@ -250,7 +257,7 @@ class AgentRunRequestRepositoryTest(unittest.IsolatedAsyncioTestCase):
         listed = await self.queue.list_queued_for_thread("thread-1", uid="user-1")
         self.assertEqual([item.request_id for item in listed], ["req-upgrade"])
 
-        agent_sessions = AgentSessionRepository(self.session)
+        agent_sessions = AgentMessageRepository(self.session)
         visible = await agent_sessions.list_messages(agent_session_id=1, limit=10)
         self.assertEqual([item.id for item in visible], [1])
 
@@ -277,7 +284,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             await connection.run_sync(
                 create_test_tables, User, Agent, Project, AgentSession, AgentTurn, Message, AgentRun, AgentRunExecution,
-                Attachment, MessageAttachment, ToolCall, AgentSessionRelation,
+                Attachment, MessageAttachment, ToolCall, AgentSessionRelation, AgentInputReceipt,
             )
             # 历史迁移按对应版本的表名执行。
             await connection.run_sync(self.migrate_session_and_turn, "downgrade")
@@ -317,14 +324,66 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.storage = SimpleNamespace(acopy_file=AsyncMock(), adelete_file=AsyncMock())
         for current in (
             patch.object(agent_run_request_service, "enqueue_agent_run", self.enqueue),
-            patch.object(agent_run_request_queue_service, "enqueue_agent_run", self.enqueue),
+            patch.object(scheduler, "enqueue_agent_run", self.enqueue),
             patch.object(agent_run_request_service, "get_enabled_model", self.model),
-            patch.object(agent_run_request_queue_service, "get_enabled_model", self.model),
+            patch.object(scheduler, "get_enabled_model", self.model),
             patch.object(attachment_service, "get_storage", return_value=self.storage),
-            patch.object(agent_run_request_queue_service.logger, "exception"),
+            patch.object(scheduler.logger, "exception"),
         ):
             current.start()
             self.addCleanup(current.stop)
+
+    async def test_concurrent_session_and_input_retries_through_http(self):
+        async with self.engine.begin() as connection:
+            # 两条样本会话指定了主键，数据库序列尚未推进。
+            await connection.execute(text("SELECT setval(pg_get_serial_sequence('agent_session', 'id'), 2)"))
+
+        async def get_session():
+            async with self.sessions() as db:
+                yield db
+                await db.commit()
+
+        app = FastAPI()
+        app.include_router(public_agents_router, prefix="/api")
+        app.dependency_overrides[get_db] = get_session
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="user-1", id=7)
+        base = "/api/v1/agents/sessions"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def post_twice(url, key, payload, status):
+                async def post():
+                    response = await client.post(url, headers={"Idempotency-Key": key}, json=payload)
+                    self.assertEqual(response.status_code, status, response.text)
+                    return response.json()
+
+                return await asyncio.gather(post(), post())
+
+            with patch("backend.agents.services.session_service.get_enabled_model", self.model):
+                create = {"agent_id": "leader", "metadata": {"model_spec": "test:initial"}}
+                first, replay = await post_twice(base, "create", create, 201)
+                self.assertEqual(first["thread_id"], replay["thread_id"])
+                conflict = await client.post(
+                    base, headers={"Idempotency-Key": "create"}, json={**create, "title": "different"},
+                )
+                self.assertEqual(conflict.status_code, 409, conflict.text)
+
+            session = f"{base}/{first['thread_id']}"
+            event = {
+                "type": "agent.session.input.message",
+                "input": [{"role": "user", "content": [{"type": "input_text", "text": "hello"}]}],
+            }
+            with patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True):
+                sent, repeated = await post_twice(f"{session}/events", "message", {"events": [event]}, 202)
+            self.enqueue.assert_awaited_once()
+            receipt = await client.get(f"{session}/receipt", params={"idempotency_key": "message"})
+            self.assertEqual(receipt.status_code, 200, receipt.text)
+            for field in ("event_id", "input_id", "turn_id", "run_id"):
+                self.assertTrue(sent[field], field)
+                self.assertEqual(sent[field], repeated[field])
+                self.assertEqual(sent[field], receipt.json()[field])
+            for resource, key in (("inputs", "input_id"), ("runs", "run_id")):
+                suffix = f"/{resource}/{sent[key]}"
+                self.assertEqual((await client.get(session + suffix)).status_code, 200)
+                self.assertEqual((await client.get(base + "/thread-1" + suffix)).status_code, 404)
 
     async def drop_schema(self):
         async with self.admin.begin() as connection:
@@ -352,7 +411,12 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def migrate_session_and_turn(connection, action):
-        revisions = (session_migration, turn_migration, drop_turn_parent, import_module("migrate.versions.0043_peer_agents"))
+        revisions = (
+            session_migration, turn_migration, drop_turn_parent, import_module("migrate.versions.0043_peer_agents"),
+            import_module("migrate.versions.0046_turn_lifecycle"),
+            import_module("migrate.versions.0047_agent_input_receipt"),
+            import_module("migrate.versions.0048_cooperation_sessions"),
+        )
         for revision in reversed(revisions) if action == "downgrade" else revisions:
             with patch.object(revision, "op", Operations(MigrationContext.configure(connection))):
                 getattr(revision, action)()
@@ -441,8 +505,8 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         async def session_context():
             async with self.sessions() as db:
                 yield db
-        with patch.object(agent_run_request_queue_service, "session_context", session_context):
-            return await agent_run_request_queue_service.dispatch_next_queued_request("thread-1")
+        with patch.object(scheduler, "session_context", session_context):
+            return await scheduler.dispatch_next_queued_request("thread-1")
 
     async def finish_blocker(self):
         async with self.sessions() as db:
@@ -520,7 +584,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retried.status, "queued")
         self.assertEqual(retried.model_spec, "test:initial")
         async with self.sessions() as db:
-            self.assertEqual(await AgentSessionRepository(db).list_messages(agent_session_id=1, limit=10), [])
+            self.assertEqual(await AgentMessageRepository(db).list_messages(agent_session_id=1, limit=10), [])
             await db.execute(update(AgentSession).values(agent_session_metadata={"model_spec": "test:changed"}))
             await db.commit()
         self.assertIsNone(await self.promote())
@@ -547,7 +611,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         await self.finish_blocker()
         run = await self.promote()
         async with self.sessions() as db:
-            repo = AgentSessionRepository(db)
+            repo = AgentMessageRepository(db)
             latest = await repo.list_messages(agent_session_id=1, limit=1)
             self.assertEqual(latest[0].id, run.trigger_message_id)
             older = await repo.list_messages(agent_session_id=1, limit=1, before_message_id=latest[0].id)
@@ -585,15 +649,66 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         await self.submit()
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
 
-    async def test_enqueue_failure_marks_only_unclaimed_run_failed(self):
+    async def test_enqueue_outage_republishes_same_pending_run_once_claimed(self):
         self.enqueue.side_effect = RuntimeError("redis unavailable")
         run = await self.submit()
-        self.assertEqual(run.agent_status, "failed")
-        self.assertEqual(run.error_type, "RuntimeError")
-        self.assertIn("redis unavailable", run.error)
+        self.assertEqual(run.agent_status, "pending")
+        self.assertIsNone(run.error_type)
+        self.assertIsNone(run.error)
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
         self.assertEqual((await self.submit()).id, run.id)
         self.enqueue.assert_awaited_once()
+
+        # 模拟提交成功后 Redis 短暂不可达。重启后多个调度器可能补发，但只允许一次认领。
+        async with self.sessions.begin() as db:
+            pending = await AgentRunRepository(db).recover_unclaimed_pending_runs()
+            self.assertEqual([item.id for item in pending], [run.id])
+
+        async def claim(owner):
+            async with self.sessions.begin() as db:
+                return await AgentRunRepository(db).set_running(run.id, worker_id=owner)
+
+        claimed = await asyncio.gather(claim("first"), claim("second"))
+        self.assertEqual(sum(item is not None for item in claimed), 1)
+        async with self.sessions.begin() as db:
+            self.assertEqual(await AgentRunRepository(db).recover_unclaimed_pending_runs(), [])
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentRunExecution)), 1)
+
+    @unittest.skipUnless(os.getenv("SANDBOX_TEST_REDIS_URL"), "需要独立 Redis")
+    async def test_outage_before_publish_recovers_one_arq_job_from_postgres(self):
+        from arq.connections import ArqRedis
+        from arq.constants import job_key_prefix
+
+        from backend.service import arq_queue_servcie as transport
+        from backend.storage import create_arq_pool
+        from backend.worker import lease
+
+        self.assertEqual(config.redis_url, os.environ["SANDBOX_TEST_REDIS_URL"])
+        queue = f"dispatch-recovery:{uuid4()}"
+        self.enterContext(patch.object(config, "arq_queue_name", queue))
+        self.enterContext(patch.object(lease.postgres_manager, "get_async_session_context", self.sessions.begin))
+        offline = ArqRedis(unix_socket_path=f"/tmp/missing-redis-{uuid4()}.sock")
+        self.addAsyncCleanup(offline.aclose)
+        self.enqueue.side_effect = transport.enqueue_agent_run
+        with patch.object(transport, "_arq_pool", offline):
+            run = await self.submit()
+            self.assertEqual(run.agent_status, "pending")
+            with self.assertRaises(RuntimeError):
+                await lease.recover_unclaimed_pending_runs()
+
+        pool = await create_arq_pool()
+        job_id = f"run:{run.id}"
+
+        async def delete_job():
+            await pool.delete(queue, job_key_prefix + job_id)
+
+        self.addAsyncCleanup(pool.aclose)
+        self.addAsyncCleanup(delete_job)
+        with patch.object(transport, "_arq_pool", pool):
+            await asyncio.gather(*(lease.recover_unclaimed_pending_runs() for _ in range(2)))
+            self.assertEqual(await pool.zrange(queue, 0, -1), [job_id.encode()])
+            self.assertEqual((await self.submit()).id, run.id)
+            self.assertEqual(await self.counts(), (1, 1, 1, 0))
 
     async def test_enqueue_error_after_worker_claim_does_not_overwrite_running(self):
         async def enqueue(run_id):

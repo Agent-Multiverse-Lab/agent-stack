@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  artifactErrorMessage,
+  artifactMetaLabel,
   artifactStatus,
   buildArtifactItems,
   extractArtifactsFromMessages,
@@ -61,5 +63,11 @@ describe("artifact helpers", () => {
       { path: "/workspace/a", name: "a", status: "generated" },
       { path: "/workspace/b", name: "b", status: "generated" },
     ]).map((item) => item.path)).toEqual(["/workspace/b", "/workspace/a"])
+  })
+
+  it("formats artifact meta labels and fallback error messages through i18n", () => {
+    expect(artifactMetaLabel("/workspace/outputs/report.md")).toBe("Artifact · MD")
+    expect(artifactMetaLabel("/workspace/outputs/README")).toBe("Artifact")
+    expect(artifactErrorMessage({})).toBe("Failed to register artifact")
   })
 })

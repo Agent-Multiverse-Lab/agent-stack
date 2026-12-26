@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 from backend.database.repositories.knowledge_cleanup_repository import claim_cleanup
 from backend.knowledge.factory import KnowledgeFactory
+from backend.knowledge.imports import expire_stage
 from backend.knowledge.store.neo4j.neo4j_store import get_graph_store
+from backend.service import knowledge_service
 from backend.storage.minio import get_storage
 from backend.utils import logger
 
@@ -13,9 +15,9 @@ from backend.utils import logger
 async def _remove(kind, payload):
     match kind:
         case "prefix":
-            await get_storage().adelete_objects_by_prefix("knowledgebases", payload["prefix"])
+            await get_storage().adelete_objects_by_prefix(knowledge_service._KNOWLEDGE_BUCKET, payload["prefix"])
         case "object":
-            await get_storage().adelete_file("knowledgebases", payload["name"])
+            await get_storage().adelete_file(knowledge_service._KNOWLEDGE_BUCKET, payload["name"])
         case "collection":
             await KnowledgeFactory.create("milvus").drop_collection(**payload)
         case "vectors":
@@ -32,7 +34,7 @@ async def _remove(kind, payload):
 async def cleanup_once(db):
     row = await claim_cleanup(db)
     if row is None:
-        return False
+        return await expire_stage(db)
     try:
         async with asyncio.timeout(60):
             await _remove(row.kind, row.payload)

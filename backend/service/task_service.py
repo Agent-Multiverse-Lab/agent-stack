@@ -20,7 +20,7 @@ def task_data(row):
         "stage": row.stage or row.status,
         "file_ids": row.payload.get("file_ids", []),
         "file_names": row.payload.get("file_names", {}),
-        "total": len(row.payload.get("file_ids", row.payload.get("samples", []))),
+        "total": row.payload.get("total", len(row.payload.get("file_ids", row.payload.get("samples", [])))),
         "completed": len(row.results),
         "failed": sum(not item["success"] for item in row.results),
         "results": row.results,
@@ -79,7 +79,7 @@ _ELIGIBLE = {
 
 
 def check_revision(file, expected_revision):
-    if file.status not in {"parsed", "indexed"} or not file.markdown_object_name:
+    if file.status not in {"parsed", "indexed", "extracted"} or not file.markdown_object_name:
         raise KnowledgeConflict("当前文档状态不允许编辑或重新解析")
     if file.markdown_revision != expected_revision:
         raise KnowledgeConflict("文档已更新，请刷新后重试")
@@ -87,7 +87,11 @@ def check_revision(file, expected_revision):
 
 async def create_task(db, uid, kb_id, operation, payload, *, all_pending=False):
     repo = KnowledgeWorkspaceRepository(db)
-    await repo.require_base(uid, kb_id, lock=True)
+    base = await repo.require_base(uid, kb_id, lock=True)
+    if base.settings.get("kb_type", "milvus") != "milvus" and operation != "evaluate":
+        raise ValueError("只读知识库不支持文档任务")
+    if operation == "parse":
+        payload = {**payload, "auto_index": payload.get("params", {}).get("auto_index", base.settings.get("auto_index", False))}
     if operation != "evaluate":
         if operation not in _ELIGIBLE:
             raise ValueError("不支持的文档任务")
@@ -111,6 +115,8 @@ async def create_task(db, uid, kb_id, operation, payload, *, all_pending=False):
                 matches
                 and operation in {"parse", "index"}
                 and operation == task.operation
+                and payload.get("params", {}) == task.payload.get("params", {})
+                and payload.get("auto_index", False) == task.payload.get("auto_index", False)
                 and not task.cancel_requested
                 and "expected_revision" not in payload
                 and "expected_revision" not in task.payload
@@ -125,7 +131,7 @@ async def create_task(db, uid, kb_id, operation, payload, *, all_pending=False):
             file_ids = await repo.pending_ids(kb_id, _ELIGIBLE[operation], busy)
             if not file_ids:
                 raise KnowledgeConflict("没有待处理的文件")
-            payload = {"all_pending": True, "file_ids": file_ids}
+            payload = {**payload, "all_pending": True, "file_ids": file_ids}
             files = await repo.files(kb_id, file_ids, lock=True)
         if requested & busy:
             raise KnowledgeConflict("选中文件已有未完成的处理任务")
@@ -134,7 +140,7 @@ async def create_task(db, uid, kb_id, operation, payload, *, all_pending=False):
                 raise ValueError("请指定单份文档重新解析")
             check_revision(files[0], payload["expected_revision"])
             payload = {**payload, "source_status": files[0].status}
-        elif any(item.status not in _ELIGIBLE[operation] for item in files):
+        elif any(item.status not in ({"parsed"} if item.file_id in payload.get("parsed_ids", []) else _ELIGIBLE[operation]) for item in files):
             raise KnowledgeConflict("选中文件的状态不允许该操作")
         payload = {**payload, "file_names": {item.file_id: item.original_file_name for item in files}}
     if operation == "evaluate":
@@ -152,6 +158,11 @@ async def create_task(db, uid, kb_id, operation, payload, *, all_pending=False):
 
 async def cancel_task(db, uid, task_id, *, kb_id=None):
     row = await require_owned(db, uid, task_id, kb_id=kb_id, lock=True)
+    return await cancel_locked(db, row)
+
+
+async def cancel_locked(db, row):
+    """调用方已校验任务归属和访问权限并持有行锁。"""
     if row.status == "pending":
         row.status = row.stage = "cancelled"
         row.finished_at = datetime.now(UTC)
@@ -164,13 +175,24 @@ async def cancel_task(db, uid, task_id, *, kb_id=None):
 
 async def retry_parse(db, uid, task_id):
     row = await require_owned(db, uid, task_id)
+    return await retry_authorized_parse(db, row)
+
+
+async def retry_authorized_parse(db, row):
+    """沿用原文件快照和解析检查点，任务仍由库所有者持有。"""
+    task_id, uid = row.task_id, row.uid
     if row.operation != "parse" or row.status not in {"failed", "cancelled"}:
         raise ValueError("仅支持重试失败或取消的解析任务")
     succeeded = {item["file_id"] for item in row.results if item["success"]}
     remaining = [file_id for file_id in row.payload["file_ids"] if file_id not in succeeded]
     if not remaining:
         raise ValueError("没有待重试的文件")
-    payload = {"file_ids": remaining, "retry_of": task_id}
-    if "expected_revision" in row.payload:
+    payload = {"file_ids": remaining, "retry_of": task_id, "params": {**row.payload.get("params", {}), "auto_index": row.payload.get("auto_index", False)}}
+    parsed_ids = [file_id for file_id in remaining if file_id in row.payload.get("parsed_ids", [])]
+    if parsed_ids:
+        payload["parsed_ids"] = parsed_ids
+    if "content" in row.payload:
+        payload["content"] = row.payload["content"]
+    if "expected_revision" in row.payload and not parsed_ids:
         payload["expected_revision"] = row.payload["expected_revision"]
     return await create_task(db, uid, row.kb_id, "parse", payload)

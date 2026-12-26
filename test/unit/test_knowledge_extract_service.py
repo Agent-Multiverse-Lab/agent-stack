@@ -33,6 +33,8 @@ class FileFixture:
             file_id="file-1",
             kb_id="kb-1",
             original_file_name="manual.pdf",
+            markdown_revision=1,
+            index_generation="g1",
             markdown_object_name="parsed/document.md",
             status=status,
             error_message=None,
@@ -92,6 +94,9 @@ class FakeEntityStore:
         self.search_hits = search_hits or []
         self.deletes = []
         self.upserts = []
+
+    async def list_chunks(self, **kwargs):
+        return [{"chunk": "test", "chunk_index": 0, "metadata": {"start_line": 1, "end_line": 2}}]
 
     async def search_entities(self, *, collection_name, vector, limit):
         """返回命中一次，之后模拟集合为空。"""
@@ -187,6 +192,20 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         return stack
 
+    async def test_extract_reads_tail_after_sixty_thousand_characters(self):
+        store, extractor = AsyncMock(), AsyncMock()
+        store.list_chunks.side_effect = [
+            [{"chunk": "文" * 1000, "chunk_index": i} for i in range(64)],
+            [{"chunk": "文末条款", "chunk_index": 64, "metadata": {"start_line": 201, "end_line": 202}}],
+        ]
+        extractor.extract.side_effect = [GraphExtractionResult()] * 64 + [_build_result()]
+        entities, relations = await knowledge_service._extract_chunks(store, "kb", FileFixture().file, extractor)
+        self.assertEqual(65, extractor.extract.await_count)
+        extractor.extract.assert_awaited_with("文末条款")
+        self.assertEqual(64, store.list_chunks.await_args.kwargs["offset"])
+        self.assertEqual(2, len(entities))
+        self.assertEqual(201, next(iter(relations.values()))["start_line"])
+
     async def test_extract_writes_entities_relations_and_vectors(self) -> None:
         """抽取成功写入 Neo4j 与 Milvus 并更新状态。"""
         session = FakeSession()
@@ -212,6 +231,8 @@ class KnowledgeExtractServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, result["relation_count"])
         self.assertEqual(1, len(graph_store.entity_writes))
         self.assertEqual(2, len(graph_store.entity_writes[0][2]))
+        self.assertEqual("g1", graph_store.entity_writes[0][2][0]["source"]["generation"])
+        self.assertEqual(2, graph_store.relation_writes[0][2][0]["source"]["end_line"])
         self.assertEqual(1, len(graph_store.relation_writes))
         self.assertEqual(2, len(entity_store.upserts[0][2]))
         self.assertEqual(2, session.commits)

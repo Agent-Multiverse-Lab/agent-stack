@@ -1,18 +1,17 @@
 import asyncio
-from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import cast
 from uuid import uuid4
 
 from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
 from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
 from backend.agents.repositories.agent_turn_repository import get_turn_wait
+from backend.agents.repositories.cooperation_runtime import deferred_member
+from backend.agents.services.cooperation_recovery import recover_wait
 from backend.database import postgres_manager
 from backend.database.models import AgentRun
 from backend.sandbox.client import enqueue_sandbox_release
-from backend.service.arq_queue_servcie import (
-    enqueue_agent_run,
-    publish_agent_run_cancel_signal,
-)
+from backend.service.arq_queue_servcie import enqueue_agent_run
 from backend.utils import logger
 from backend.worker.cancellation import wait_agent_run_cancel_signal
 
@@ -175,37 +174,43 @@ async def _renew_run_lease(run_id: str, worker_id: str) -> bool:
         )
 
 
-async def _publish_cascaded_cancel_signals(signal_run_ids: Sequence[str]) -> None:
-    """去重并依次发布级联取消信号，单条失败不影响其余信号与后续收尾。"""
-
-    for signal_run_id in sorted(set(signal_run_ids)):
-        try:
-            await publish_agent_run_cancel_signal(signal_run_id)
-        except Exception:
-            logger.exception(
-                "级联取消子 Agent Run 信号发布失败：run_id=%s", signal_run_id
-            )
-
-
 async def reconcile_expired_run_leases() -> int:
-    """把租约过期或未认领取消的 Run 收敛为失败/取消终态，并级联取消子 Run。"""
-
+    """逐个事务复核失联候选，某个 Run 结算失败不影响后续任务。"""
     async with postgres_manager.get_async_session_context() as db:
-        agent_run_repo = AgentRunRepository(db)
-        runs, signal_run_ids = await agent_run_repo.reconcile_expired_leases()
-    for run in runs:
-        logger.warning(
-            "Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s",
-            run.id,
-            run.agent_status,
-        )
-    await _publish_cascaded_cancel_signals(signal_run_ids)
-    return len(runs)
+        candidates = await AgentRunRepository(db).expired_lease_candidates()
+    failures = 0
+    settled = 0
+    for run_id in candidates:
+        try:
+            async with postgres_manager.get_async_session_context() as db:
+                run = await AgentRunRepository(db).reconcile_expired_lease(run_id)
+                if run is None:
+                    continue
+                status = str(run.agent_status)
+                turn_id = str(run.turn_id) if run.turn_id is not None else None
+        except Exception:
+            failures += 1
+            logger.exception("失联执行收尾失败：run_id=%s", run_id)
+            continue
+
+        settled += 1
+        logger.warning("Agent Run 租约过期或未认领取消，已收敛：run_id=%s status=%s", run_id, status)
+        try:
+            await notify_run_terminal(run_id, status, turn_id)
+        except Exception:
+            failures += 1
+            logger.exception("失联执行已结算，后续通知失败：run_id=%s", run_id)
+    if failures:
+        raise RuntimeError(f"失联执行收尾或通知失败 {failures} 条")
+    return settled
 
 
 async def _enqueue_pending(run: AgentRun) -> None:
     wait = get_turn_wait(run)
-    if wait:
+    deferred = (getattr(run, "run_metadata", None) or {}).get("cooperation_deferred_at")
+    if deferred:
+        await enqueue_agent_run(str(run.id), wake_token=f"slot:{deferred}")
+    elif wait:
         # 原始 ARQ Job 可能还在结束或留有结果，每次挂起使用自己的去重键。
         await enqueue_agent_run(str(run.id), wake_token=wait["token"])
     else:
@@ -215,18 +220,39 @@ async def _enqueue_pending(run: AgentRun) -> None:
 async def suspend_for_turns(run_id: str, worker_id: str, groups: list[dict]) -> None:
     async with postgres_manager.get_async_session_context() as db:
         run = await AgentRunRepository(db).suspend_for_turns(run_id, worker_id, groups)
-    # 提交后复查，覆盖子任务先完成、等待条件后落库的竞态。
-    try:
+        turn_id = str(run.turn_id) if run.turn_id is not None else None
+    await notify_run_terminal(run_id, "interrupted", turn_id)
+    await recover_cooperation_waits(waiting_turn_id=turn_id)
+
+
+async def recover_cooperation_waits(*, waiting_turn_id: str | None = None, completed_turn_id: str | None = None) -> None:
+    """就绪通知与定期巡检共用行锁裁决。提交后才投递，失败保留 pending。"""
+    if waiting_turn_id:
+        candidates = [waiting_turn_id]
+    else:
         async with postgres_manager.get_async_session_context() as db:
-            wait = get_turn_wait(run)
-            ready = wait is not None and await AgentTurnRepository(db).wait_ready(wait)
-        if ready:
-            await _enqueue_pending(run)
-    except Exception:
-        logger.exception("等待条件复查失败，交给定期补投 run_id=%s", run_id)
+            candidates = await AgentTurnRepository(db).cooperation_waiters(completed_turn_id)
+    failures = 0
+    for turn_id in candidates:
+        try:
+            async with postgres_manager.get_async_session_context() as db:
+                successor = await recover_wait(db, turn_id)
+                run_id = str(successor.id) if successor else None
+            if run_id:
+                await enqueue_agent_run(run_id)
+        except Exception:
+            failures += 1
+            logger.exception("协作等待恢复失败，交给巡检 turn_id=%s", turn_id)
+    if failures and waiting_turn_id is None and completed_turn_id is None:
+        raise RuntimeError(f"协作等待恢复失败 {failures} 条")
 
 
 async def wake_turn_waiters(turn_id: str) -> None:
+    # 新等待点创建同轮恢复段，升级前挂起的 pending 记录保留旧唤醒协议。
+    try:
+        await recover_cooperation_waits(completed_turn_id=turn_id)
+    except Exception:
+        logger.exception("协作等待扫描失败，交给巡检 turn_id=%s", turn_id)
     try:
         async with postgres_manager.get_async_session_context() as db:
             turns = AgentTurnRepository(db)
@@ -242,29 +268,39 @@ async def wake_turn_waiters(turn_id: str) -> None:
 
 
 async def recover_unclaimed_pending_runs() -> int:
-    """补投未认领的 pending Run，并将派发超时的 Run 收敛为 failed。"""
-
+    """补投仍未认领的 Run。一个队列故障不能阻止本批其他 Run。"""
     async with postgres_manager.get_async_session_context() as db:
-        agent_run_repo = AgentRunRepository(db)
-        requeue_runs, timed_out_runs = await agent_run_repo.recover_unclaimed_pending_runs()
-    for run in timed_out_runs:
-        logger.warning(
-            "Agent Run 派发超时，已收敛为失败：run_id=%s",
-            run.id,
-        )
-    for run in requeue_runs:
+        runs = await AgentRunRepository(db).recover_unclaimed_pending_runs()
+    failures = 0
+    for run in runs:
         try:
             await _enqueue_pending(run)
         except Exception:
+            failures += 1
             logger.exception("未认领的 pending Agent Run 重新入队失败：run_id=%s", run.id)
-    return len(timed_out_runs)
+    if failures:
+        raise RuntimeError(f"未认领 Run 补投失败 {failures} 条")
+    return len(runs)
+
+
+async def _request_cleanup(run_id: str) -> None:
+    try:
+        await enqueue_sandbox_release(run_id)
+    except Exception:
+        logger.exception("沙箱释放通知失败，交给巡检 run_id=%s", run_id)
 
 
 async def release_run_for_retry(run_id: str, *, worker_id: str) -> bool:
+    """数据库中的执行次数跨 Redis 重投保留。只有当前有效执行者可让出任务。"""
     async with postgres_manager.get_async_session_context() as db:
-        return await AgentRunRepository(db).release_for_retry(
-            run_id, worker_id=worker_id
-        )
+        runs = AgentRunRepository(db)
+        execution = await runs.agent_run_execution_repo.get_active_execution(run_id, worker_id=worker_id)
+        if execution is None or cast(int, execution.execution_no) >= WORKER_MAX_TRIES:
+            return False
+        if not await runs.release_for_retry(run_id, worker_id=worker_id):
+            return False
+    await _request_cleanup(run_id)
+    return True
 
 
 async def set_run_terminal(
@@ -276,7 +312,6 @@ async def set_run_terminal(
     error_type: str | None = None,
 ) -> tuple[str | None, bool]:
     """用于agent的run事件的结束(无论何种状态), 当状态确实改变后,改变agent的状态,"""
-    signal_run_ids: list[str] = []
     async with postgres_manager.get_async_session_context() as db:
         agent_run_repo = AgentRunRepository(db)
         terminal = await agent_run_repo.set_agent_terminal(
@@ -286,17 +321,35 @@ async def set_run_terminal(
             error=error,
             error_type=error_type,
         )
-        signal_run_ids = list(terminal.cascaded_signal_run_ids)
 
         current_agent_status = str(terminal.run.agent_status) if terminal.run else None
-    turn_id = getattr(terminal.run, "turn_id", None)
-    if current_agent_status in {"completed", "failed", "cancelled"} and turn_id:
-        await wake_turn_waiters(str(turn_id))
-    # interrupted 也可能已经随 checkpoint 提交。重复通知按 Run 去重。
-    if current_agent_status in AGENT_RUN_TERMINAL_STATUSES:
-        await enqueue_sandbox_release(run_id)
-    await _publish_cascaded_cancel_signals(signal_run_ids)
+        turn_id = getattr(terminal.run, "turn_id", None)
+    if terminal.changed:
+        await notify_run_terminal(run_id, current_agent_status, turn_id)
     return current_agent_status, terminal.changed
+
+
+async def notify_run_terminal(
+    run_id: str, status: str | None, turn_id: str | None,
+    *, next_run_id: str | None = None,
+) -> None:
+    """只执行提交后的副作用。转向的后继已持久化，投递失败时由 pending 扫描补投。"""
+    if status in {"completed", "failed", "cancelled"} and turn_id:
+        await wake_turn_waiters(str(turn_id))
+    if status in AGENT_RUN_TERMINAL_STATUSES:
+        await _request_cleanup(run_id)
+        try:
+            async with postgres_manager.get_async_session_context() as db:
+                deferred = await deferred_member(db, run_id)
+            if deferred:
+                await _enqueue_pending(deferred)
+        except Exception:
+            logger.exception("名额释放后补投失败，留待巡检：run_id=%s", run_id)
+    if next_run_id:
+        try:
+            await enqueue_agent_run(next_run_id)
+        except Exception:
+            logger.exception("转向后继投递失败，保留 pending run_id=%s", next_run_id)
 
 
 async def _check_run_stopped(run_id: str, worker_id: str):

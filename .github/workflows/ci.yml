@@ -79,6 +79,10 @@ jobs:
       - uses: actions/checkout@v6
       - *setup-uv
       - *install
+      - name: Install LibreOffice Writer for DOCX preview tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer
       - name: Test Docker, PostgreSQL and the Redis/ARQ queue
         env:
           SANDBOX_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres

@@ -1,3 +1,4 @@
+import i18n from "@/i18n"
 import type { ChatMessage } from "@/pages/chat/types"
 
 export const PRESENT_ARTIFACTS_TOOL = "present_artifacts"
@@ -14,8 +15,22 @@ export interface PresentedArtifact {
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 
-const IMAGE_EXTENSIONS = new Set(["avif", "bmp", "gif", "jpeg", "jpg", "png", "svg", "webp"])
+const IMAGE_EXTENSIONS = new Set(["avif", "bmp", "gif", "jpeg", "jpg", "png", "webp"])
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx"])
+
+export function downloadFileBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = name
+  document.body.appendChild(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+}
 
 export function normalizeArtifacts(paths: unknown[]): string[] {
   const seen = new Set<string>()
@@ -51,9 +66,13 @@ export function isMarkdownArtifact(path: string): boolean {
   return extension !== null && MARKDOWN_EXTENSIONS.has(extension)
 }
 
-export function artifactMetaLabel(path: string): string {
+export function artifactMetaLabel(
+  path: string,
+  translate: (key: string) => string = (key) => i18n.t(key),
+): string {
   const extension = artifactExtension(path)
-  return extension ? `交付文件 · ${extension.toUpperCase()}` : "交付文件"
+  const label = translate("Artifact")
+  return extension ? `${label} · ${extension.toUpperCase()}` : label
 }
 
 export function formatArtifactSize(size: number | null | undefined): string | null {
@@ -91,7 +110,7 @@ export function artifactErrorMessage(event: Record<string, unknown>): string {
     const content = record(candidate).content
     if (typeof content === "string" && content.trim()) return content.trim()
   }
-  return "交付物登记失败"
+  return i18n.t("Failed to register artifact")
 }
 
 /** 从运行分组中提取 present_artifacts 调用；同一路径以最后一次状态为准。 */

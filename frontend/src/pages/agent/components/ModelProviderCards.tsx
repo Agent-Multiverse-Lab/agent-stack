@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Bot, ChevronRight, Eye, EyeOff, Plug, RefreshCw, Search, X } from "lucide-react"
+import { Bot, ChevronRight, Eye, EyeOff, Plug, RefreshCw, Search, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
 
 import {
   createModelProvider,
+  deleteModelProvider,
   discoverProviderModels,
   getModelProvider,
   listModelProviders,
@@ -19,7 +20,6 @@ import deepseekLogo from "@/assets/models/deepseek-color.svg"
 import geminiLogo from "@/assets/models/gemini-color.svg"
 import minimaxLogo from "@/assets/models/minimax-color.svg"
 import ollamaLogo from "@/assets/models/ollama-color.svg"
-import openaiLogo from "@/assets/models/openai.svg"
 import qwenLogo from "@/assets/models/qwen-color.svg"
 import vllmLogo from "@/assets/models/vllm-color.svg"
 import zhipuLogo from "@/assets/models/zhipu-color.svg"
@@ -46,7 +46,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import {
   InputGroup,
   InputGroupAddon,
@@ -75,6 +75,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { useAuth } from "@/context/AuthContext"
+import { useOptionalModel } from "@/context/ModelContext"
 import { useTranslation } from "@/i18n"
 import { SettingsModelOption } from "@/layouts/MainLayout/components/SettingsModelOption"
 import { cn } from "@/lib/utils"
@@ -85,11 +86,23 @@ import type {
   SettingsModel,
 } from "@/types/model"
 
+const BUILTIN_PROVIDER_IDS = new Set([
+  "deepseek",
+  "dashscope",
+  "openai",
+  "anthropic",
+  "gemini",
+])
+
+const SAFE_PROVIDER_ID_PATTERN = /^[A-Za-z0-9._-]+$/
+const MAX_PROVIDER_ID_LENGTH = 64
+const MAX_PROVIDER_NAME_LENGTH = 255
+
 const providerLogos: Record<string, string> = {
   deepseek: deepseekLogo,
   dashscope: qwenLogo,
   qwen: qwenLogo,
-  openai: openaiLogo,
+  openai: chatgptLogo,
   chatgpt: chatgptLogo,
   gemini: geminiLogo,
   zhipu: zhipuLogo,
@@ -97,6 +110,45 @@ const providerLogos: Record<string, string> = {
   minimax: minimaxLogo,
   ollama: ollamaLogo,
   vllm: vllmLogo,
+}
+
+function isBuiltinProvider(provider: ModelProvider | undefined): boolean {
+  if (!provider) return true
+  return (
+    Boolean(provider.api_key_env) ||
+    BUILTIN_PROVIDER_IDS.has(provider.provider_id.toLowerCase())
+  )
+}
+
+function validateProviderId(raw: string): "format" | "length" | null {
+  if (!raw) return null
+  if (raw.length > MAX_PROVIDER_ID_LENGTH) return "length"
+  if (!SAFE_PROVIDER_ID_PATTERN.test(raw)) return "format"
+  return null
+}
+
+function modelsEqual(left: SettingsModel[], right: SettingsModel[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every((item, index) => {
+    const other = right[index]
+    return (
+      item.model_id === other.model_id &&
+      item.category === other.category &&
+      item.capabilities.length === other.capabilities.length &&
+      item.capabilities.every((cap, capIndex) => cap === other.capabilities[capIndex])
+    )
+  })
+}
+
+function isDraftDirty(draft: Draft, baseline: Draft): boolean {
+  return (
+    draft.base_url !== baseline.base_url ||
+    draft.embedding_base_url !== baseline.embedding_base_url ||
+    draft.rerank_base_url !== baseline.rerank_base_url ||
+    draft.is_enabled !== baseline.is_enabled ||
+    (draft.keyEdited && (draft.key.length > 0 || baseline.hasKey)) ||
+    !modelsEqual(draft.models, baseline.models)
+  )
 }
 
 function ProviderMark({
@@ -150,7 +202,7 @@ const providerDraft = (value: ModelProvider): Draft => ({
   models: value.models.map((model) => ({
     model_id: model.model_id,
     category: model.category ?? "chat",
-    capabilities: model.capabilities ?? [],
+    capabilities: [...(model.capabilities ?? [])],
   })),
   key: "",
   keyEdited: false,
@@ -173,25 +225,31 @@ const emptyCreateForm = (): CreateModelProviderRequest => ({
 export function ModelProviderCards({
   createOpen,
   onCreateOpenChange,
+  reloadTrigger = 0,
+  onLoadingChange,
 }: {
   createOpen: boolean
   onCreateOpenChange: (open: boolean) => void
+  reloadTrigger?: number
+  onLoadingChange?: (loading: boolean) => void
 }) {
   const { t, i18n } = useTranslation()
   const { accessToken } = useAuth()
+  const modelContext = useOptionalModel()
   const [providers, setProviders] = useState<ModelProvider[]>([])
   const [selected, setSelected] = useState<ModelProviderId>("")
   const [dialogOpen, setDialogOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [createForm, setCreateForm] = useState<CreateModelProviderRequest>(emptyCreateForm)
   const [creating, setCreating] = useState(false)
-  const [drafts, setDrafts] = useState<Partial<Record<string, Draft>>>({})
-  const draft = drafts[selected] ?? emptyDraft()
+  const [draft, setDraft] = useState<Draft>(emptyDraft)
+  const [baseline, setBaseline] = useState<Draft>(emptyDraft)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [listLoading, setListLoading] = useState(true)
   const [listError, setListError] = useState("")
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState(false)
-  const [busy, setBusy] = useState<"save" | "discover" | "test" | null>(null)
+  const [busy, setBusy] = useState<"save" | "discover" | "test" | "delete" | null>(null)
   const [candidates, setCandidates] = useState<SettingsModel[] | null>(null)
   const [chosen, setChosen] = useState<string[]>([])
   const [search, setSearch] = useState("")
@@ -201,6 +259,27 @@ export function ModelProviderCards({
 
   const provider = providers.find((item) => item.provider_id === selected)
   const blocked = detailLoading || detailError || busy !== null || !provider
+  const isDirty = isDraftDirty(draft, baseline)
+  const urlsChanged =
+    draft.initialized &&
+    (draft.base_url !== baseline.base_url ||
+      draft.embedding_base_url !== baseline.embedding_base_url ||
+      draft.rerank_base_url !== baseline.rerank_base_url)
+  const requiresKeyReentry = urlsChanged && baseline.hasKey && !draft.key
+  const canDeleteProvider = Boolean(provider && !isBuiltinProvider(provider))
+  const protocolLabel = (protocol: ModelProtocol) =>
+    protocol === "openai_compatible"
+      ? t("OpenAI Compatible")
+      : protocol === "anthropic"
+        ? "Anthropic"
+        : "Gemini"
+  const providerIdIssue = validateProviderId(createForm.provider_id)
+  const providerIdError =
+    providerIdIssue === "length"
+      ? t("Provider ID must be 64 characters or fewer")
+      : providerIdIssue === "format"
+        ? t("Provider ID can only contain letters, numbers, hyphens, underscores, and dots")
+        : ""
   const filteredCandidates =
     candidates?.filter((model) =>
       model.model_id.toLowerCase().includes(search.toLowerCase())
@@ -208,14 +287,21 @@ export function ModelProviderCards({
 
   function edit(patch: Partial<Draft>) {
     if (!selected) return
-    setDrafts((previous) => ({
-      ...previous,
-      [selected]: { ...(previous[selected] ?? emptyDraft()), ...patch },
-    }))
+    setDraft((previous) => ({ ...previous, ...patch }))
+  }
+
+  function closeProviderDialog() {
+    if (busy !== null) return
+    setDialogOpen(false)
+    setCandidates(null)
+    setDeleteConfirmOpen(false)
+    setRevealKey(false)
+    setDraft(emptyDraft())
+    setBaseline(emptyDraft())
   }
 
   const loadDetail = useCallback(
-    async (providerId: ModelProviderId, force = false) => {
+    async (providerId: ModelProviderId) => {
       if (!providerId) return
       const current = ++version.current
       setDetailLoading(true)
@@ -226,13 +312,13 @@ export function ModelProviderCards({
         if (value.embedding_base_url || value.rerank_base_url) {
           setAdvancedOpen(true)
         }
-        setDrafts((previous) =>
-          !force && previous[providerId]?.initialized
-            ? previous
-            : {
-                ...previous,
-                [providerId]: providerDraft(value),
-              }
+        const fresh = providerDraft(value)
+        setDraft(fresh)
+        setBaseline(fresh)
+        setProviders((previous) =>
+          previous.map((item) =>
+            item.provider_id === providerId ? value : item
+          )
         )
       } catch (error) {
         if (current === version.current) {
@@ -253,7 +339,9 @@ export function ModelProviderCards({
     setSelected("")
     setDialogOpen(false)
     setAdvancedOpen(false)
-    setDrafts({})
+    setDraft(emptyDraft())
+    setBaseline(emptyDraft())
+    setDeleteConfirmOpen(false)
     setCandidates(null)
     setChosen([])
     setSearch("")
@@ -269,11 +357,6 @@ export function ModelProviderCards({
       .then((items) => {
         if (cancelled || current !== version.current) return
         setProviders(items)
-        setDrafts(
-          Object.fromEntries(
-            items.map((item) => [item.provider_id, providerDraft(item)])
-          )
-        )
         setListLoading(false)
       })
       .catch((error: unknown) => {
@@ -285,16 +368,28 @@ export function ModelProviderCards({
     return () => {
       cancelled = true
     }
-  }, [accessToken, i18n, reloadKey])
+  }, [accessToken, i18n, reloadKey, reloadTrigger])
+
+  useEffect(() => {
+    onLoadingChange?.(listLoading)
+    return () => {
+      onLoadingChange?.(false)
+    }
+  }, [listLoading, onLoadingChange])
 
   function handleOpenProvider(providerId: ModelProviderId) {
+    const target = providers.find((item) => item.provider_id === providerId)
+    const fresh = target ? providerDraft(target) : emptyDraft()
     setSelected(providerId)
+    setDraft(fresh)
+    setBaseline(fresh)
     setRevealKey(false)
     setDetailError(false)
-    const currentDraft = drafts[providerId]
-    setAdvancedOpen(Boolean(currentDraft?.embedding_base_url || currentDraft?.rerank_base_url))
+    setCandidates(null)
+    setDeleteConfirmOpen(false)
+    setAdvancedOpen(Boolean(fresh.embedding_base_url || fresh.rerank_base_url))
     setDialogOpen(true)
-    if (!currentDraft?.initialized) {
+    if (!target) {
       void loadDetail(providerId)
     }
   }
@@ -315,6 +410,7 @@ export function ModelProviderCards({
 
   async function act(action: "save" | "discover" | "test") {
     if (blocked || !selected) return
+    if (action === "save" && !isDirty) return
     const current = version.current
     const body = request()
     setBusy(action)
@@ -322,6 +418,7 @@ export function ModelProviderCards({
       if (action === "save") {
         const result = await saveModelProvider(selected, body)
         if (current !== version.current) return
+        void modelContext?.refreshModels()
         let saved: ModelProvider
         try {
           saved = await getModelProvider(selected)
@@ -332,10 +429,9 @@ export function ModelProviderCards({
           return
         }
         if (current !== version.current) return
-        setDrafts((previous) => ({
-          ...previous,
-          [selected]: providerDraft(saved),
-        }))
+        const fresh = providerDraft(saved)
+        setDraft(fresh)
+        setBaseline(fresh)
         setProviders((previous) =>
           previous.map((item) =>
             item.provider_id === selected ? saved : item
@@ -380,26 +476,62 @@ export function ModelProviderCards({
     }
   }
 
+  async function handleDeleteProvider() {
+    if (!selected || !canDeleteProvider || busy !== null) return
+    const current = version.current
+    const targetId = selected
+    setBusy("delete")
+    try {
+      const result = await deleteModelProvider(targetId)
+      if (current !== version.current) return
+      void modelContext?.refreshModels()
+      setProviders((previous) =>
+        previous.filter((item) => item.provider_id !== targetId)
+      )
+      setDeleteConfirmOpen(false)
+      setDialogOpen(false)
+      setSelected("")
+      setDraft(emptyDraft())
+      setBaseline(emptyDraft())
+      if (result.cache_refreshed) toast.success(t("Provider deleted"))
+      else toast.warning(t("Saved, but refreshing the model cache failed"))
+    } catch (error) {
+      if (current === version.current) {
+        toast.error(error instanceof Error ? error.message : t("Operation failed"))
+      }
+    } finally {
+      if (current === version.current) setBusy(null)
+    }
+  }
+
   async function handleCreateProvider() {
-    if (
-      creating ||
-      !createForm.provider_id.trim() ||
-      !createForm.name.trim() ||
-      !createForm.base_url.trim()
-    ) {
+    if (creating) return
+    if (providerIdError) {
+      toast.error(providerIdError)
+      return
+    }
+    const providerId = createForm.provider_id.trim()
+    const name = createForm.name.trim()
+    const baseUrl = createForm.base_url.trim()
+    if (!providerId || !name || !baseUrl) {
       toast.error(t("Provider ID, display name, and base URL are required"))
+      return
+    }
+    if (name.length > MAX_PROVIDER_NAME_LENGTH) {
+      toast.error(t("Operation failed"))
       return
     }
     setCreating(true)
     try {
       const result = await createModelProvider({
         ...createForm,
-        provider_id: createForm.provider_id.trim(),
-        name: createForm.name.trim(),
-        base_url: createForm.base_url.trim(),
+        provider_id: providerId,
+        name,
+        base_url: baseUrl,
         embedding_base_url: createForm.embedding_base_url.trim(),
         rerank_base_url: createForm.rerank_base_url.trim(),
       })
+      void modelContext?.refreshModels()
       if (result.cache_refreshed) toast.success(t("Saved"))
       else toast.warning(t("Saved, but refreshing the model cache failed"))
       onCreateOpenChange(false)
@@ -422,170 +554,193 @@ export function ModelProviderCards({
       }}
     >
       <DialogContent
-        className="z-[100] flex max-h-[min(680px,calc(100dvh-48px))] w-[calc(100vw-32px)] max-w-md flex-col gap-0 overflow-hidden p-0"
-        overlayClassName="z-[90]"
+        className="flex max-h-[min(680px,calc(100dvh-48px))] w-[calc(100vw-32px)] max-w-md flex-col gap-0 overflow-hidden p-0"
       >
         <DialogHeader className="shrink-0 border-b border-border px-6 py-4 pr-12">
           <DialogTitle className="text-base font-semibold">{t("Add provider")}</DialogTitle>
           <DialogDescription className="sr-only">{t("Add provider")}</DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <FieldGroup className="gap-3.5">
-            <div className="grid grid-cols-2 gap-3">
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleCreateProvider()
+          }}
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            <FieldGroup className="gap-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <Field>
+                  <FieldLabel htmlFor="create-provider-id">{t("Provider ID")}</FieldLabel>
+                  <InputGroup>
+                    <InputGroupInput
+                      id="create-provider-id"
+                      value={createForm.provider_id}
+                      onChange={(event) =>
+                        setCreateForm((prev) => ({ ...prev, provider_id: event.target.value }))
+                      }
+                      maxLength={MAX_PROVIDER_ID_LENGTH}
+                      aria-invalid={Boolean(providerIdError) || undefined}
+                      disabled={creating}
+                      placeholder="custom-provider"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </InputGroup>
+                  {providerIdError && <FieldError>{providerIdError}</FieldError>}
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="create-provider-name">{t("Display name")}</FieldLabel>
+                  <InputGroup>
+                    <InputGroupInput
+                      id="create-provider-name"
+                      value={createForm.name}
+                      onChange={(event) =>
+                        setCreateForm((prev) => ({ ...prev, name: event.target.value }))
+                      }
+                      maxLength={MAX_PROVIDER_NAME_LENGTH}
+                      disabled={creating}
+                      placeholder="Custom Provider"
+                      autoComplete="off"
+                    />
+                  </InputGroup>
+                </Field>
+              </div>
               <Field>
-                <FieldLabel htmlFor="create-provider-id">{t("Provider ID")}</FieldLabel>
+                <FieldLabel htmlFor="create-provider-protocol">{t("Protocol")}</FieldLabel>
+                <Select
+                  value={createForm.protocol}
+                  onValueChange={(value) => {
+                    if (value) {
+                      setCreateForm((prev) => ({ ...prev, protocol: value as ModelProtocol }))
+                    }
+                  }}
+                  disabled={creating}
+                >
+                  <SelectTrigger id="create-provider-protocol" className="w-full">
+                    <SelectValue>{protocolLabel(createForm.protocol)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="openai_compatible">{t("OpenAI Compatible")}</SelectItem>
+                    <SelectItem value="anthropic">Anthropic</SelectItem>
+                    <SelectItem value="gemini">Gemini</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="create-provider-base-url">{t("Base URL")}</FieldLabel>
                 <InputGroup>
                   <InputGroupInput
-                    id="create-provider-id"
-                    value={createForm.provider_id}
+                    id="create-provider-base-url"
+                    value={createForm.base_url}
                     onChange={(event) =>
-                      setCreateForm((prev) => ({ ...prev, provider_id: event.target.value }))
+                      setCreateForm((prev) => ({ ...prev, base_url: event.target.value }))
                     }
+                    type="url"
                     disabled={creating}
-                    placeholder="openai"
+                    placeholder="https://api.example.com/v1"
                     autoComplete="off"
                     spellCheck={false}
                   />
                 </InputGroup>
               </Field>
               <Field>
-                <FieldLabel htmlFor="create-provider-name">{t("Display name")}</FieldLabel>
+                <FieldLabel htmlFor="create-provider-api-key">API Key</FieldLabel>
                 <InputGroup>
                   <InputGroupInput
-                    id="create-provider-name"
-                    value={createForm.name}
+                    id="create-provider-api-key"
+                    value={createForm.api_key ?? ""}
                     onChange={(event) =>
-                      setCreateForm((prev) => ({ ...prev, name: event.target.value }))
+                      setCreateForm((prev) => ({ ...prev, api_key: event.target.value }))
                     }
+                    type="password"
                     disabled={creating}
-                    placeholder="OpenAI"
+                    placeholder="sk-..."
                     autoComplete="off"
+                    spellCheck={false}
                   />
                 </InputGroup>
               </Field>
-            </div>
-            <Field>
-              <FieldLabel htmlFor="create-provider-protocol">{t("Protocol")}</FieldLabel>
-              <Select
-                value={createForm.protocol}
-                onValueChange={(value) =>
-                  setCreateForm((prev) => ({ ...prev, protocol: value as ModelProtocol }))
-                }
-                disabled={creating}
-              >
-                <SelectTrigger id="create-provider-protocol">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="z-[1100]">
-                  <SelectItem value="openai_compatible">openai_compatible</SelectItem>
-                  <SelectItem value="anthropic">anthropic</SelectItem>
-                  <SelectItem value="gemini">gemini</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="create-provider-base-url">{t("Base URL")}</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="create-provider-base-url"
-                  value={createForm.base_url}
-                  onChange={(event) =>
-                    setCreateForm((prev) => ({ ...prev, base_url: event.target.value }))
-                  }
-                  type="url"
-                  disabled={creating}
-                  placeholder="https://api.example.com/v1"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </InputGroup>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="create-provider-api-key">API Key</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="create-provider-api-key"
-                  value={createForm.api_key ?? ""}
-                  onChange={(event) =>
-                    setCreateForm((prev) => ({ ...prev, api_key: event.target.value }))
-                  }
-                  type="password"
-                  disabled={creating}
-                  placeholder="sk-..."
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </InputGroup>
-            </Field>
-          </FieldGroup>
-        </div>
-        <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border px-6 py-3.5">
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={creating}
-            onClick={() => onCreateOpenChange(false)}
-          >
-            {t("Cancel")}
-          </Button>
-          <Button type="button" disabled={creating} onClick={() => void handleCreateProvider()}>
-            {creating ? (
-              <>
-                <Spinner />
-                {t("Creating...")}
-              </>
-            ) : (
-              t("Create")
-            )}
-          </Button>
-        </DialogFooter>
+            </FieldGroup>
+          </div>
+          <DialogFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border px-6 py-3.5">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={creating}
+              onClick={() => onCreateOpenChange(false)}
+            >
+              {t("Cancel")}
+            </Button>
+            <Button
+              type="submit"
+              disabled={creating || Boolean(providerIdError)}
+            >
+              {creating ? (
+                <>
+                  <Spinner aria-hidden="true" className="motion-reduce:animate-none" />
+                  {t("Creating...")}
+                </>
+              ) : (
+                t("Create")
+              )}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )
 
   if (listLoading) {
     return (
-      <div
-        className="flex min-h-60 items-center justify-center gap-2 text-sm text-muted-foreground"
-        role="status"
-      >
-        <Spinner className="size-5" />
-        {t("Loading...")}
-      </div>
+      <>
+        {createProviderDialog}
+        <div
+          className="flex min-h-60 items-center justify-center gap-2 text-sm text-muted-foreground"
+          role="status"
+        >
+          <Spinner className="size-5 motion-reduce:animate-none" />
+          {t("Loading...")}
+        </div>
+      </>
     )
   }
 
   if (listError) {
     return (
-      <div
-        className="flex min-h-60 flex-col items-center justify-center gap-3 text-center"
-        role="alert"
-      >
-        <p className="text-sm font-medium">{t("Load failed")}</p>
-        <p className="max-w-lg text-sm text-muted-foreground">{listError}</p>
-        <Button variant="outline" onClick={() => setReloadKey((value) => value + 1)}>
-          {t("Retry")}
-        </Button>
-      </div>
+      <>
+        {createProviderDialog}
+        <div
+          className="flex min-h-60 flex-col items-center justify-center gap-3 text-center"
+          role="alert"
+        >
+          <p className="text-sm font-medium">{t("Load failed")}</p>
+          <p className="max-w-lg text-sm text-muted-foreground">{listError}</p>
+          <Button variant="outline" onClick={() => setReloadKey((value) => value + 1)}>
+            {t("Retry")}
+          </Button>
+        </div>
+      </>
     )
   }
 
   if (!providers.length) {
     return (
       <>
+        {createProviderDialog}
         <Empty className="min-h-60">
           <EmptyMedia>
             <Bot aria-hidden="true" />
           </EmptyMedia>
           <EmptyTitle>{t("No models available")}</EmptyTitle>
         </Empty>
-        {createProviderDialog}
       </>
     )
   }
 
   return (
     <>
+      {createProviderDialog}
       <section className="space-y-3" aria-labelledby="model-providers-heading">
         <h2
           id="model-providers-heading"
@@ -601,10 +756,9 @@ export function ModelProviderCards({
           className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {providers.map((item) => {
-            const itemDraft = drafts[item.provider_id]
-            const isEnabled = itemDraft?.initialized ? itemDraft.is_enabled : item.is_enabled
-            const hasKey = itemDraft?.initialized ? itemDraft.hasKey : item.has_api_key
-            const models = itemDraft?.models ?? []
+            const isEnabled = item.is_enabled
+            const hasKey = item.has_api_key
+            const models = item.models ?? []
             const previewModels = models.slice(0, 2)
             const remainingCount = models.length - previewModels.length
 
@@ -670,11 +824,7 @@ export function ModelProviderCards({
       <Sheet
         open={dialogOpen}
         onOpenChange={(open) => {
-          if (busy !== null) return
-          if (!open) {
-            setCandidates(null)
-            setDialogOpen(false)
-          }
+          if (!open) closeProviderDialog()
         }}
       >
         <SheetContent
@@ -720,7 +870,7 @@ export function ModelProviderCards({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    onClick={() => void loadDetail(selected, true)}
+                    onClick={() => void loadDetail(selected)}
                   >
                     <RefreshCw />
                     {t("Retry")}
@@ -784,6 +934,11 @@ export function ModelProviderCards({
                     </InputGroupButton>
                   </InputGroupAddon>
                 </InputGroup>
+                {requiresKeyReentry && (
+                  <FieldDescription>
+                    {t("Changing the service URL requires re-entering the API key.")}
+                  </FieldDescription>
+                )}
               </Field>
             </FieldGroup>
 
@@ -897,6 +1052,24 @@ export function ModelProviderCards({
                 </p>
               )}
             </div>
+
+            {canDeleteProvider && (
+              <div className="flex items-center justify-between gap-3 border-t border-border pt-5">
+                <p className="text-xs text-muted-foreground">
+                  {t("Remove this custom provider and its configuration.")}
+                </p>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => setDeleteConfirmOpen(true)}
+                >
+                  <Trash2 className="size-3.5" aria-hidden />
+                  {t("Delete provider")}
+                </Button>
+              </div>
+            )}
           </div>
 
           <SheetFooter className="shrink-0 flex-row items-center justify-between gap-3 border-t border-border px-6 py-3.5">
@@ -920,13 +1093,13 @@ export function ModelProviderCards({
                 type="button"
                 variant="ghost"
                 disabled={busy !== null}
-                onClick={() => setDialogOpen(false)}
+                onClick={closeProviderDialog}
               >
                 {t("Cancel")}
               </Button>
               <Button
                 type="button"
-                disabled={blocked}
+                disabled={blocked || !isDirty}
                 onClick={() => void act("save")}
               >
                 {busy === "save" ? (
@@ -949,10 +1122,7 @@ export function ModelProviderCards({
           if (!open) setCandidates(null)
         }}
       >
-        <DialogContent
-          className="z-[1100] max-w-md p-5"
-          overlayClassName="z-[1090]"
-        >
+        <DialogContent className="max-w-md p-5">
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold">
               {t("Select chat models")}
@@ -1029,7 +1199,47 @@ export function ModelProviderCards({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {createProviderDialog}
+      <Dialog
+        open={deleteConfirmOpen}
+        onOpenChange={(open) => {
+          if (busy === "delete") return
+          setDeleteConfirmOpen(open)
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t("Delete provider")}</DialogTitle>
+            <DialogDescription className="break-words">
+              {t("Delete {{name}}?", { name: provider?.name ?? selected })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy === "delete"}
+              onClick={() => setDeleteConfirmOpen(false)}
+            >
+              {t("Cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy === "delete"}
+              onClick={() => void handleDeleteProvider()}
+            >
+              {busy === "delete" ? (
+                <>
+                  <Spinner aria-hidden />
+                  {t("Processing...")}
+                </>
+              ) : (
+                t("Delete")
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

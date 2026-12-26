@@ -181,6 +181,30 @@ class ToolMessageAuditRepository:
             finished_sequence=finished_sequence,
         )
 
+    async def record_unstarted_result(
+        self,
+        *,
+        uid: str,
+        run_id: str,
+        request_id: str,
+        thread_id: str,
+        worker_id: str,
+        tool_call_id: str,
+        output: Any,
+        content: str,
+        error_message: str | None,
+        finished_at: datetime,
+        sequence: int,
+        namespace: list[str],
+    ) -> Message:
+        """中间件直接返回的结果只有结束事实，不记录虚构的执行时间。"""
+        return await self._finish(
+            uid=uid, run_id=run_id, request_id=request_id, thread_id=thread_id, worker_id=worker_id,
+            tool_call_id=tool_call_id, execution_status="failed" if error_message is not None else "completed",
+            output=output, content=content, error_message=error_message, finished_at=finished_at,
+            duration_ms=None, finished_sequence=sequence, unstarted_namespace=namespace,
+        )
+
     async def observe_error(
         self,
         *,
@@ -268,6 +292,7 @@ class ToolMessageAuditRepository:
         finished_at: datetime,
         duration_ms: int | None,
         finished_sequence: int | None,
+        unstarted_namespace: list[str] | None = None,
     ) -> Message:
         """原子关闭 Tool 审计事实。"""
         operation_id = tool_call_id.strip()
@@ -287,7 +312,21 @@ class ToolMessageAuditRepository:
         )
         message = await self._get(run_id, operation_id)
         if message is None:
-            raise ValueError("Tool terminal 缺少对应的 start 事实")
+            if unstarted_namespace is None:
+                raise ValueError("Tool terminal 缺少对应的 start 事实")
+            message = Message(
+                agent_session_id=int(run.agent_session_id), agent_run_id=run.id, request_id=request_id,
+                role="tool", message_type=TOOL_AUDIT_MESSAGE_TYPE, operation_id=operation_id,
+                sequence=finished_sequence, execution_status="running",
+                msg_metadata={
+                    "audit_kind": "tool", "tool_call_id": operation_id, "namespace": unstarted_namespace,
+                    "tool_name": output.get("name") if isinstance(output, dict) else None,
+                    "unstarted": True,
+                },
+            )
+            self.db.add(message)
+        elif bool(message.msg_metadata.get("unstarted")) != (unstarted_namespace is not None):
+            raise ValueError("工具执行与中间件直接返回的结果不能互相覆盖")
         self._require_same_owner(
             message,
             agent_session_id=int(run.agent_session_id),

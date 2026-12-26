@@ -15,10 +15,9 @@ from alembic.operations import Operations
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.api.entities.skill import SkillInstall, SkillPatch
 from backend.configs import config
 from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
-from backend.extensions.skills.service import SkillConflict, SkillService
+from backend.extensions.skills.service import SkillConflict, SkillInstall, SkillPatch, SkillService
 from test.support.schema import create_test_tables
 
 
@@ -102,7 +101,8 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
 
         async def refresh():
             async with self.sessions.begin() as db:
-                return await SkillService(db).prepare_for_run(uid="alice", thread_id="t", agent_slug="leader")
+                runtime = await SkillService(db).prepare_for_run(uid="alice", thread_id="t", agent_slug="leader")
+                return runtime.root
 
         views = await asyncio.gather(refresh(), refresh(), refresh())
         self.assertEqual(len(set(views)), 1)

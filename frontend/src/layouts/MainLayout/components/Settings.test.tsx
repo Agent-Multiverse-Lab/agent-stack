@@ -2,9 +2,19 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { ThemeProvider } from "next-themes";
 
+import { getCooperationSettings, resetCooperationSettings, saveCooperationSettings } from "@/api/cooperation";
 import i18n from "@/i18n";
 import { Settings } from "@/layouts/MainLayout/components/Settings";
 import { installBrowserStubs } from "@/test/browserStubs";
+
+vi.mock("@/api/cooperation", () => ({
+  getCooperationSettings: vi.fn(),
+  resetCooperationSettings: vi.fn(),
+  saveCooperationSettings: vi.fn(),
+}));
+
+const defaults = { max_cooperation_depth: 2, max_cooperation_concurrency: 4, overridden: false };
+const admin = { id: 1, uid: "admin", email: "admin@example.test", is_active: true, is_admin: true };
 
 vi.mock("@/layouts/MainLayout/components/SettingsModels", () => ({
   default: () => <div>Model connection settings</div>,
@@ -18,6 +28,7 @@ afterEach(() => {
     void i18n.changeLanguage("en");
   });
   vi.unstubAllGlobals();
+  vi.resetAllMocks();
 });
 
 it("switches the application language from Settings and persists the choice", async () => {
@@ -167,8 +178,61 @@ it("applies and persists the selected color theme", async () => {
   expect(within(screen.getByRole("combobox", { name: "Theme" })).getByText("System")).toBeTruthy();
 });
 
+it("only reads cooperation limits for admins with General open", async () => {
+  installBrowserStubs();
+  vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
+  const { rerender } = render(<Settings open={false} close={() => {}} user={admin} />);
+  rerender(<Settings open close={() => {}} user={{ ...admin, is_admin: false }} />);
+  expect(getCooperationSettings).not.toHaveBeenCalled();
+  expect(screen.queryByRole("form", { name: "Session cooperation" })).toBeNull();
+  rerender(<Settings open close={() => {}} user={admin} />);
+  expect(await screen.findByText("Deployment defaults")).toBeTruthy();
+  expect(getCooperationSettings).toHaveBeenCalledTimes(1);
+});
+
+it("validates both limits and restores deployment defaults after an override", async () => {
+  installBrowserStubs();
+  vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
+  vi.mocked(saveCooperationSettings).mockImplementation(async (limits) => ({ ...limits, overridden: true }));
+  vi.mocked(resetCooperationSettings).mockResolvedValue(defaults);
+  render(<Settings open close={() => {}} user={admin} />);
+  const depth = await screen.findByRole("spinbutton", { name: "Maximum depth" });
+  const concurrency = screen.getByRole("spinbutton", { name: "Concurrent runs per tree" });
+  const save = screen.getByRole("button", { name: "Save changes" });
+  expect(save.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(depth, { target: { value: "0" } });
+  for (const value of ["", "0", "-1", "1.5", "2147483648"]) {
+    fireEvent.change(concurrency, { target: { value } });
+    expect(save.hasAttribute("disabled")).toBe(true);
+    expect(concurrency.getAttribute("aria-invalid")).toBe("true");
+  }
+  fireEvent.change(concurrency, { target: { value: "1" } });
+  fireEvent.click(save);
+  expect(await screen.findByText("Admin override")).toBeTruthy();
+  expect(saveCooperationSettings).toHaveBeenCalledWith({ max_cooperation_depth: 0, max_cooperation_concurrency: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "Restore deployment defaults" }));
+  expect(await screen.findByText("Deployment defaults")).toBeTruthy();
+  expect(screen.getByDisplayValue("2")).toBe(depth);
+  expect(screen.getByDisplayValue("4")).toBe(concurrency);
+});
+
+it("retries failed settings reads and keeps unsaved input when a write fails", async () => {
+  installBrowserStubs();
+  vi.mocked(getCooperationSettings).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(defaults);
+  vi.mocked(saveCooperationSettings).mockRejectedValueOnce(new Error());
+  render(<Settings open close={() => {}} user={admin} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  const depth = await screen.findByRole("spinbutton", { name: "Maximum depth" });
+  fireEvent.change(depth, { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(await screen.findByText("Unable to save cooperation settings.")).toBeTruthy();
+  expect(screen.getByDisplayValue("3")).toBe(depth);
+  expect(screen.getByRole("button", { name: "Save changes" }).hasAttribute("disabled")).toBe(false);
+});
+
 it.each([false, true])("opens model management with is_admin=%s", (isAdmin) => {
   installBrowserStubs();
+  vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
   const user = {
     id: 1,
     uid: "user-1",

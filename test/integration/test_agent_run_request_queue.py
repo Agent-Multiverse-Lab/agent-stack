@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository
 from backend.agents.services import request_queue_service as agent_run_request_queue_service
+from backend.agents.services import scheduler
 from backend.database.base import Base
 from backend.database.models import (
+    AgentInputReceipt,
     AgentRun,
     AgentRunRequest,
     AgentSession,
@@ -42,6 +44,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
                         AgentTurn,
                         Message,
                         ToolCall,
+                        AgentInputReceipt,
                         AgentRun,
                         AgentRunRequest,
                     )
@@ -161,7 +164,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         # 活跃 Run 冲突时 dispatch_request_to_run 捕获唯一约束冲突并保留 queued
         popped_conflict = await self.queue.pop_next_queued_for_thread("thread-1")
         self.assertIsNone(
-            await agent_run_request_queue_service.dispatch_request_to_run(self.session,
+            await scheduler.dispatch_request_to_run(self.session,
                 request=popped_conflict,
                 agent_session=self.agent_session,
                 run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
@@ -176,7 +179,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
 
         popped = await self.queue.pop_next_queued_for_thread("thread-1")
         self.assertEqual(popped.request_id, "req-3")
-        promoted_run = await agent_run_request_queue_service.dispatch_request_to_run(self.session,
+        promoted_run = await scheduler.dispatch_request_to_run(self.session,
             request=popped,
             agent_session=self.agent_session,
             run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
@@ -197,7 +200,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed.error, "模型已停用")
         self.db.commit()
         self.assertEqual(self.db.get(Message, msg_1.id).status, "failed")
-        visible = await AgentSessionRepository(self.session).list_messages(
+        visible = await AgentMessageRepository(self.session).list_messages(
             agent_session_id=1, limit=10
         )
         self.assertNotIn(msg_1.id, [item.id for item in visible])
@@ -207,7 +210,7 @@ class AgentRunRequestQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         turn = self.db.get(AgentTurn, promoted_run.turn_id)
         turn.status, turn.finished_at = "completed", turn.created_at
         self.db.commit()
-        direct_run = await agent_run_request_queue_service.dispatch_request_to_run(self.session,
+        direct_run = await scheduler.dispatch_request_to_run(self.session,
             request=req_4,
             agent_session=self.agent_session,
             run_metadata={"model_spec": "test:initial", "request_id": "req-4"},
@@ -234,6 +237,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
                         AgentTurn,
                         Message,
                         ToolCall,
+                        AgentInputReceipt,
                         AgentRun,
                         AgentRunRequest,
                     )
@@ -277,9 +281,10 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
             yield self.session
 
         for p in (
+            patch.object(scheduler, "session_context", fake_ctx),
             patch.object(agent_run_request_queue_service, "session_context", fake_ctx),
-            patch.object(agent_run_request_queue_service, "enqueue_agent_run", self.enqueue_mock),
-            patch.object(agent_run_request_queue_service, "get_enabled_model", self.resolve_mock),
+            patch.object(scheduler, "enqueue_agent_run", self.enqueue_mock),
+            patch.object(scheduler, "get_enabled_model", self.resolve_mock),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -317,6 +322,26 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
             self.db.flush()
         return req
 
+    async def test_queue_control_receipts_bind_command_and_input(self):
+        await self._add_queued("first", queue_seq=1)
+        await self._add_queued("last", queue_seq=2)
+        await AgentRunRepository(self.session).create_run(
+            run_id="owner", uid="user-1", agent_session_id=1, thread_id="thread-1", agent_slug="leader",
+            request_id="active", trigger_message_id=None, agent_status="running",
+        )
+        self.db.commit()
+        for command, key, request_id in [
+            (agent_run_request_queue_service.steer_queued_request, "promote", "first"),
+            (agent_run_request_queue_service.cancel_queued_request, "cancel", "last"),
+        ]:
+            args = dict(db=self.session, current_user=self.user, request_id=request_id, idempotency_key=key)
+            initial = await command(**args)
+            self.assertEqual(await command(**args), initial)
+        with self.assertRaisesRegex(AgentRunConflictError, "Idempotency-Key"):
+            await agent_run_request_queue_service.cancel_queued_request(
+                db=self.session, current_user=self.user, request_id="last", idempotency_key="promote",
+            )
+
     async def test_dispatch_cancel_and_steer_services(self):
         await self._add_queued("req-1", content="one", queue_seq=1)
         await self._add_queued("req-2", content="two", queue_seq=2)
@@ -341,7 +366,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
 
         # 会话忙碌：dispatch 不出队；steer 原地升级返回 202，重复升级幂等，第二条 steer 冲突
         self.assertIsNone(
-            await agent_run_request_queue_service.dispatch_next_queued_request("thread-1")
+            await scheduler.dispatch_next_queued_request("thread-1")
         )
         upgraded = await agent_run_request_queue_service.steer_queued_request(
             db=self.session, current_user=self.user, request_id="req-2",
@@ -351,7 +376,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(upgraded.queue_position, 1)
         self.assertEqual(upgraded.steering_run_id, blocker.id)
         self.assertEqual(
-            upgraded.request_events_url, "/api/agent/runs/requests/req-2/events"
+            upgraded.request_events_url, "/api/v1/agents/sessions/thread-1/events?input_id=req-2"
         )
 
         # 重复升级同一条 steer 保持幂等
@@ -394,7 +419,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         agent_session = self.db.get(AgentSession, 1)
         agent_session.agent_session_metadata = {"model_spec": "test:changed"}
         self.db.commit()
-        dispatched_run = await agent_run_request_queue_service.dispatch_next_queued_request(
+        dispatched_run = await scheduler.dispatch_next_queued_request(
             "thread-1"
         )
         self.assertIsNotNone(dispatched_run)
@@ -441,7 +466,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.queue.status, "interrupted")
         self.assertEqual(snapshot.queue.blocking_run_id, "run-int")
         self.assertIsNone(
-            await agent_run_request_queue_service.dispatch_next_queued_request("thread-1")
+            await scheduler.dispatch_next_queued_request("thread-1")
         )
         with self.assertRaisesRegex(AgentRunConflictError, "待回答的问题"):
             await agent_run_request_queue_service.steer_queued_request(
@@ -462,7 +487,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
 
         # 自动派发跳过 paused；空闲/paused 下禁止 steer
         self.assertIsNone(
-            await agent_run_request_queue_service.dispatch_next_queued_request("thread-1")
+            await scheduler.dispatch_next_queued_request("thread-1")
         )
         with self.assertRaisesRegex(AgentRunConflictError, "不支持转向"):
             await agent_run_request_queue_service.steer_queued_request(
@@ -470,9 +495,10 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
             )
 
         # 人工 continue_thread_queue 恢复派发队头
-        dispatched = await agent_run_request_queue_service.continue_thread_queue(
-            db=self.session, current_user=self.user, thread_id="thread-1",
-        )
+        command = dict(db=self.session, current_user=self.user, thread_id="thread-1", idempotency_key="continue")
+        dispatched = await agent_run_request_queue_service.continue_thread_queue(**command)
+        repeated = await agent_run_request_queue_service.continue_thread_queue(**command)
+        self.assertEqual(repeated.id, dispatched.id)
         self.assertEqual(dispatched.request_id, "req-after-int")
         self.enqueue_mock.assert_awaited_once_with(str(dispatched.id))
 
@@ -488,7 +514,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
 
         self.resolve_mock.side_effect = selective_model
 
-        run = await agent_run_request_queue_service.dispatch_next_queued_request("thread-1")
+        run = await scheduler.dispatch_next_queued_request("thread-1")
         self.assertIsNotNone(run)
         self.assertEqual(run.request_id, "req-valid")
         self.enqueue_mock.assert_awaited_once_with(str(run.id))
@@ -551,7 +577,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
 
         # 30s 恢复扫描：只派发 thread-2 (ready)，跳过 thread-1 (paused)
-        recovered = await agent_run_request_queue_service.recover_ready_queued_requests()
+        recovered = await scheduler.recover_ready_queued_requests()
         self.assertEqual(len(recovered), 1)
         self.assertEqual(self.db.get(AgentRunRequest, "req-t2-ready").status, "dispatched")
         self.assertEqual(self.db.get(AgentRunRequest, "req-old-steer").status, "queued")
@@ -613,7 +639,7 @@ class AgentRunRequestQueueServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event_3, "run_created")
         self.assertEqual(data_3["run_id"], "run-sse-2")
         self.assertEqual(
-            data_3["stream_url"], "/api/agent/runs/run-sse-2/events?thread_id=thread-1"
+            data_3["stream_url"], "/api/v1/agents/sessions/thread-1/events?run_id=run-sse-2"
         )
         with self.assertRaises(StopAsyncIteration):
             await anext(stream)

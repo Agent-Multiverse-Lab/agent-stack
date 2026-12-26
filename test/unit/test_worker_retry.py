@@ -1,22 +1,18 @@
 """隔离外部服务，验证 Worker 重试与 SQL 终态边界。"""
 
-from test import PROJECT_ROOT
-import ast
 import asyncio
 import unittest
-from contextlib import asynccontextmanager
-from contextvars import ContextVar
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock
-from uuid import uuid4
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
-from arq.connections import RedisSettings
 from arq.worker import RetryJob
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import DisconnectionError, OperationalError
 
-from backend.agents.repositories.agent_turn_repository import get_turn_wait
+from backend.agents.services.run_lifecycle import TurnSettlement
+from backend.worker.app import ARQ_JOB_TIMEOUT_SECONDS, WorkerSettings
+from backend.worker.jobs import agent_run
 
 
 class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
@@ -31,10 +27,6 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
         )
         self.chunks = [{"status": "finished"}]
         self.stream_error = None
-
-        @asynccontextmanager
-        async def session():
-            yield None
 
         async def stream(**kwargs):
             if self.stream_error is not None:
@@ -51,17 +43,8 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             return status, True
 
         self.namespace = {
-            "get_turn_wait": get_turn_wait,
-            "run_owner": ContextVar("test_run_owner", default=""),
-            "func": lambda task, **kwargs: task,
-            "process_knowledge_task": AsyncMock(),
             "dispatch_next_queued_request": AsyncMock(),
-            "RetryJob": RetryJob, "RedisSettings": RedisSettings,
-            "asyncio": asyncio, "logger": Mock(),
-            "uuid4": uuid4, "WORKER_ID": "worker-test", "WORKER_MAX_TRIES": 3,
-            "config": SimpleNamespace(arq_queue_name="test-runs", arq_max_jobs=1, redis_url="redis://localhost:6379/0"),
-            "worker_startup": AsyncMock(), "worker_shutdown": AsyncMock(),
-            "AGENT_RUN_TERMINAL_STATUSES": frozenset({"completed", "failed", "cancelled", "interrupted"}),
+            "notify_run_terminal": AsyncMock(),
             "_get_agent_run": AsyncMock(return_value=self.run),
             "_get_agent_input_msg": AsyncMock(return_value=SimpleNamespace(content="hello", message_type="human", image_content=None, msg_metadata={})),
             "_get_user": AsyncMock(return_value=SimpleNamespace(uid="user-1")),
@@ -73,39 +56,14 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             "write_stream_event": AsyncMock(), "write_end_stream_event": AsyncMock(),
             "AgentRunController": Mock(return_value=self.controller),
             "StreamEventSmoother": Mock(return_value=SimpleNamespace(release=AsyncMock(), append=AsyncMock())),
-            "postgres_manager": SimpleNamespace(get_async_session_context=session),
             "stream_agent_response": stream, "resume_agent_response": stream,
             "cancellable_stream": cancellable_stream,
-            "normalize_stream_agent_chunk": lambda chunk: [chunk],
-            "resolve_thread_id": lambda chunk, thread_id: thread_id,
             "map_stream_event": Mock(return_value=("status", {})),
             "finalize_run": AsyncMock(side_effect=finalize),
         }
-        # 按源码顺序加载选定的常量、函数和类，避免初始化应用或连接外部服务。
-        worker_dir = PROJECT_ROOT / "backend" / "worker"
-        sources = (
-            (worker_dir / "lease.py", {"init_worker_id", "create_run_owner"}),
-            (worker_dir / "jobs" / "agent_run.py", {"RetryableWorkerError", "process_agent_run"}),
-            (worker_dir / "app.py", {
-                "ARQ_QUEUE_NAME", "ARQ_JOB_TIMEOUT_SECONDS", "ARQ_KEEP_RESULT_SECONDS",
-                "WorkerSettings",
-            }),
-        )
-        for path, names in sources:
-            source = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            nodes = []
-            for node in source.body:
-                match node:
-                    case (
-                        ast.FunctionDef(name=name)
-                        | ast.AsyncFunctionDef(name=name)
-                        | ast.ClassDef(name=name)
-                        | ast.Assign(targets=[ast.Name(id=name)])
-                    ) if name in names:
-                        nodes.append(node)
-            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), self.namespace)
-        self.process = self.namespace["process_agent_run"]
-        self.retryable_error = self.namespace["RetryableWorkerError"]
+        self.enterContext(patch.multiple(agent_run, **self.namespace))
+        self.process = agent_run.process_agent_run
+        self.retryable_error = agent_run.RetryableWorkerError
 
     async def test_preparation_retryable_errors_raise_retry_job_without_terminal(self):
         errors = [
@@ -128,10 +86,7 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
             pass
 
         errors = [
-            Exception("error"), ApplicationError("error"),
-            ConnectionError("offline"), TimeoutError("timeout"),
-            RedisConnectionError("offline"), RedisTimeoutError("timeout"),
-            DisconnectionError("offline"), OperationalError(None, None, ConnectionError("offline")),
+            Exception("error"), ApplicationError("error"), ValueError("invalid"),
         ]
         for job_try in (1, 3):
             for error in errors:
@@ -161,25 +116,40 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
         self.namespace["finalize_run"].assert_awaited_once()
         self.assertEqual(self.run.agent_status, "completed")
 
-    async def test_initial_stream_publication_failure_is_not_retried_and_closes_listener(self):
+    async def test_initial_stream_publication_failure_releases_before_execution(self):
         self.namespace["write_stream_event"].side_effect = RedisConnectionError("offline")
-        with self.assertRaises(RedisConnectionError):
+        with self.assertRaises(RetryJob):
             await self.process({"worker_id": "worker-test", "job_try": 1}, "run-1")
         self.controller.close.assert_awaited_once()
         self.namespace["finalize_run"].assert_not_awaited()
-        self.namespace["set_run_terminal"].assert_awaited_once_with(
-            "run-1", worker_id=ANY, status="failed", error="offline", error_type="ConnectionError",
-        )
+        self.namespace["release_run_for_retry"].assert_awaited_once()
+        self.namespace["set_run_terminal"].assert_not_awaited()
 
-    async def test_session_connection_failure_is_not_retried_before_stream_starts(self):
-        self.namespace["_get_user"].side_effect = ConnectionError("offline")
-        with self.assertRaises(ConnectionError):
-            await self.process({"worker_id": "worker-test", "job_try": 1}, "run-1")
-        self.namespace["finalize_run"].assert_not_awaited()
-        self.controller.close.assert_not_awaited()
-        self.namespace["set_run_terminal"].assert_awaited_once_with(
-            "run-1", worker_id=ANY, status="failed", error="offline", error_type="ConnectionError",
+    async def test_connection_failures_retry_only_during_preparation_and_within_budget(self):
+        errors = (
+            ConnectionError("offline"), TimeoutError("timeout"),
+            RedisConnectionError("offline"), RedisTimeoutError("timeout"),
+            DisconnectionError("offline"), OperationalError(None, None, ConnectionError("offline")),
         )
+        for error in errors:
+            with self.subTest(error=type(error)):
+                self.namespace["_get_user"].side_effect = error
+                release = self.namespace["release_run_for_retry"]
+                terminal = self.namespace["set_run_terminal"]
+                release.reset_mock()
+                terminal.reset_mock()
+                with self.assertRaises(RetryJob) as retry:
+                    await self.process({"job_try": 2}, "run-1")
+                self.assertIs(retry.exception.__cause__, error)
+                release.assert_awaited_once()
+                terminal.assert_not_awaited()
+                with self.assertRaises(type(error)):
+                    await self.process({"job_try": 3}, "run-1")
+                release.assert_awaited_once()
+                terminal.assert_awaited_once_with(
+                    "run-1", worker_id=ANY, status="failed", error=str(error), error_type=type(error).__name__,
+                )
+        self.controller.start.assert_not_called()
 
     async def test_stream_connection_failure_is_finalized_without_replaying_agent(self):
         self.stream_error = ConnectionError("offline")
@@ -253,6 +223,84 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
         result = await self.process({"worker_id": "worker-test", "job_try": 1}, "run-1")
         self.assertEqual(result, ("failed", True))
         self.controller.close.assert_awaited_once()
+        self.assertEqual(self.namespace["finalize_run"].await_args.kwargs["error_type"], "WorkerShutdownError")
+        self.namespace["release_run_for_retry"].assert_not_awaited()
+
+    async def test_controller_cleanup_exception_does_not_overwrite_completed_result(self):
+        self.controller.close.side_effect = ConnectionError("closed")
+        await self.process({"job_try": 1}, "run-1")
+        self.assertEqual(self.run.agent_status, "completed")
+        self.namespace["finalize_run"].assert_awaited_once()
+        self.namespace["set_run_terminal"].assert_not_awaited()
+        self.namespace["release_run_for_retry"].assert_not_awaited()
+
+    async def test_shutdown_during_preparation_releases_claim_and_propagates_cancellation(self):
+        started = asyncio.Event()
+
+        async def blocked(**kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.namespace["_get_user"].side_effect = blocked
+        task = asyncio.create_task(self.process({"job_try": 1}, "run-1"))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.namespace["release_run_for_retry"].assert_awaited_once()
+        self.namespace["set_run_terminal"].assert_not_awaited()
+        self.namespace["finalize_run"].assert_not_awaited()
+
+    async def test_preparation_shutdown_loses_race_to_durable_cancel(self):
+        self.namespace["_get_user"].side_effect = asyncio.CancelledError()
+        self.namespace["release_run_for_retry"].return_value = False
+        self.namespace["set_run_terminal"].return_value = ("cancelled", True)
+        result = await self.process({"job_try": 1}, "run-1")
+        self.assertEqual(result, ("cancelled", True))
+        self.namespace["clear_agent_run_cancel_signal"].assert_awaited_once_with("run-1")
+
+    async def test_execution_timeout_settles_failure_without_retry_and_user_cancel_takes_priority(self):
+        async def blocked(**kwargs):
+            await asyncio.Event().wait()
+            yield {}
+
+        with patch.object(agent_run, "stream_agent_response", blocked), patch.object(
+            agent_run, "config", SimpleNamespace(arq_job_timeout_seconds=0.05),
+        ):
+            for user_cancel in (False, True):
+                self.run.agent_status = "queued"
+                self.controller.is_cancelled.return_value = user_cancel
+                result = await self.process({"job_try": 1}, "run-1")
+                self.assertEqual(result, ("cancelled" if user_cancel else "failed", True))
+                if not user_cancel:
+                    self.assertEqual(self.namespace["finalize_run"].await_args.kwargs["error_type"], "ExecutionTimeout")
+        self.namespace["release_run_for_retry"].assert_not_awaited()
+
+    async def test_committed_yield_wins_over_delivery_interruption(self):
+        async def committed(**kwargs):
+            kwargs["on_settled"](TurnSettlement("run-1", "yielded", "turn", "next"))
+            raise asyncio.CancelledError()
+            yield {}
+
+        with patch.object(agent_run, "stream_agent_response", committed):
+            result = await self.process({"job_try": 1}, "run-1")
+        self.assertEqual(result["status"], "yielded")
+        self.namespace["notify_run_terminal"].assert_awaited_once_with("run-1", "yielded", "turn", next_run_id="next")
+        self.namespace["finalize_run"].assert_not_awaited()
+        self.namespace["release_run_for_retry"].assert_not_awaited()
+        self.controller.close.assert_awaited_once()
+
+    async def test_lease_loss_during_cancel_does_not_settle_for_another_worker(self):
+        self.stream_error = asyncio.CancelledError()
+
+        async def lost_lease():
+            self.controller.lease_lost = True
+            return True
+
+        self.controller.is_cancelled.side_effect = lost_lease
+        await self.process({"job_try": 1}, "run-1")
+        self.namespace["finalize_run"].assert_not_awaited()
+        self.namespace["set_run_terminal"].assert_not_awaited()
 
     async def test_value_error_during_preparation_is_not_retried(self):
         self.namespace["_get_user"].side_effect = ValueError("invalid")
@@ -328,8 +376,8 @@ class WorkerRetryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context, {"worker_id": "worker-test", "job_try": 1})
 
     def test_worker_settings_configure_job_timeout_and_keep_result(self):
-        settings = self.namespace["WorkerSettings"]
-        self.assertGreaterEqual(settings.job_timeout, 3600)
+        settings = WorkerSettings
+        self.assertGreater(settings.job_timeout, ARQ_JOB_TIMEOUT_SECONDS)
         self.assertEqual(settings.keep_result, 60)
 
 

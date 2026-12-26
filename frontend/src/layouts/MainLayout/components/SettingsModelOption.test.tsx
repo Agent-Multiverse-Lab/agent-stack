@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import type { ChatCapability } from "@/types/model";
+
 import { SettingsModelOption } from "./SettingsModelOption";
 
 afterEach(cleanup);
@@ -48,4 +50,20 @@ it("does not introduce selection controls for a configured model", () => {
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.getByRole("listitem", { name: "configured-model" })).toBeTruthy();
   expect(screen.getByText("Capabilities not provided")).toBeTruthy();
+});
+
+it("renders safely when upstream returns unknown capability strings", () => {
+  render(
+    <SettingsModelOption
+      model={{
+        model_id: "upstream-model",
+        category: "chat",
+        capabilities: ["completion", "tools", "json_mode"] as unknown as ChatCapability[],
+      }}
+    />,
+  );
+
+  expect(screen.getByRole("listitem", { name: "upstream-model" })).toBeTruthy();
+  expect(screen.getByText("Tools")).toBeTruthy();
+  expect(screen.queryByText("Capabilities not provided")).toBeNull();
 });

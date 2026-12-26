@@ -5,6 +5,9 @@ import { MemoryRouter, Route, Routes } from "react-router"
 import {
   getKnowledgeBase,
   getKnowledgeFileMarkdown,
+  saveKnowledgeMarkdown,
+  saveKnowledgeSettings,
+  deleteKnowledgeBase,
   getKnowledgeGraph,
   listKnowledgeFiles,
   listKnowledgeFolders,
@@ -23,12 +26,26 @@ import { installBrowserStubs } from "@/test/browserStubs"
 
 vi.mock("@/api/knowledge", () => ({
   getKnowledgeBase: vi.fn(),
+  deleteKnowledgeBase: vi.fn(),
   listKnowledgeFiles: vi.fn(),
   getKnowledgeFileMarkdown: vi.fn(),
+  saveKnowledgeMarkdown: vi.fn(),
+  reparseKnowledgeFile: vi.fn(),
+  getOriginalFile: vi.fn(),
+  processPendingFiles: vi.fn(),
+  retryKnowledgeParse: vi.fn(),
+  cancelKnowledgeTask: vi.fn(),
   listKnowledgeFolders: vi.fn(),
+  saveKnowledgeFolder: vi.fn(),
+  deleteKnowledgeFolder: vi.fn(),
+  updateKnowledgeFile: vi.fn(),
+  downloadKnowledgeFile: vi.fn(),
+  saveKnowledgeDownload: vi.fn(),
   listKnowledgeTasks: vi.fn(),
   getKnowledgeSettings: vi.fn(),
+  saveKnowledgeSettings: vi.fn(),
   startKnowledgeTask: vi.fn(),
+  startKnowledgeEvaluation: vi.fn(),
   deleteKnowledgeFile: vi.fn(),
   uploadKnowledgeFile: vi.fn(),
   getKnowledgeGraph: vi.fn(),
@@ -42,6 +59,7 @@ function renderPage() {
   return render(
     <MemoryRouter initialEntries={["/knowledge/kb-1"]}>
       <Routes>
+        <Route path="/knowledge" element={<div>Knowledge List</div>} />
         <Route path="/knowledge/:kbId" element={<KnowledgeBaseDetailPage />} />
       </Routes>
     </MemoryRouter>
@@ -113,6 +131,7 @@ beforeEach(() => {
     edges: [
       {
         relation_id: "r1",
+        file_id: "file-1",
         source_entity_id: "e1",
         target_entity_id: "e2",
         type: "发布"
@@ -171,7 +190,7 @@ it("filters documents without losing the selected preview", async () => {
 })
 
 it("retries a failed file list", async () => {
-  vi.mocked(listKnowledgeFiles).mockRejectedValueOnce(new Error("Files unavailable")).mockRejectedValueOnce(new Error("Files unavailable"))
+  vi.mocked(listKnowledgeFiles).mockRejectedValueOnce(new Error("Files unavailable"))
   renderPage()
   expect(await screen.findByText("Files unavailable")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
@@ -181,12 +200,34 @@ it("retries a failed file list", async () => {
 it("uploads supported files and skips unsupported files", async () => {
   renderPage()
   await screen.findAllByText("manual.pdf")
-  const file = new File(["document"], "guide.pdf", { type: "application/pdf" })
-  Object.defineProperty(file, "webkitRelativePath", { value: "" })
+  const pdf = new File(["document"], "guide.pdf", { type: "application/pdf" })
+  Object.defineProperty(pdf, "webkitRelativePath", { value: "" })
+  const xls = new File(["legacy"], "old.xls")
+  const json = new File(['{"ok":true}'], "notes.json", { type: "application/json" })
+  const zip = new File(["zip"], "bundle.zip", { type: "application/zip" })
   const unsupported = new File(["binary"], "program.exe")
-  fireEvent.change(screen.getByLabelText("Choose files to upload"), { target: { files: [file, unsupported, new File(["legacy"], "old.xls"), new File(["legacy"], "old.ppt")] } })
-  await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenCalledTimes(1))
-  expect(uploadKnowledgeFile).toHaveBeenCalledWith("kb-1", file, null)
+  const legacyPpt = new File(["legacy"], "old.ppt")
+  fireEvent.change(screen.getByLabelText("Choose files to upload"), {
+    target: { files: [pdf, unsupported, xls, legacyPpt, json, zip] }
+  })
+  await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenCalledTimes(4))
+  expect(uploadKnowledgeFile).toHaveBeenNthCalledWith(1, "kb-1", pdf, null)
+  expect(uploadKnowledgeFile).toHaveBeenNthCalledWith(2, "kb-1", xls, null)
+  expect(uploadKnowledgeFile).toHaveBeenNthCalledWith(3, "kb-1", json, null)
+  expect(uploadKnowledgeFile).toHaveBeenNthCalledWith(4, "kb-1", zip, null)
+})
+
+it("keeps documents readable when the bound embedding model is unavailable", async () => {
+  const config = await getKnowledgeSettings("kb-1")
+  vi.mocked(getKnowledgeSettings).mockResolvedValue({ ...config, embedding_available: false })
+  const [file] = await listKnowledgeFiles("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "parsed" }])
+  renderPage()
+  expect(await screen.findByText(/bound embedding model is disabled or unavailable/i)).toBeTruthy()
+  fireEvent.click((await screen.findAllByRole("button", { name: /manual.pdf/ }))[0]!)
+  expect(await screen.findByText("# Doc")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Build index" })).toHaveProperty("disabled", true)
+  expect(screen.getByRole("button", { name: "Index pending" })).toHaveProperty("disabled", true)
 })
 
 it("respects the parse, index and graph extraction status contract", async () => {
@@ -232,9 +273,15 @@ it("opens graph entities using the keyboard and reports search failure", async (
   const entity = await screen.findByRole("button", { name: "OpenAI" })
   fireEvent.keyDown(entity, { key: "Enter" })
   expect(screen.getByRole("heading", { name: "OpenAI" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Relation source" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "2-hop" }).getAttribute("aria-pressed")).toBe("true")
+  fireEvent.click(screen.getByRole("button", { name: "1-hop" }))
+  expect(screen.getByRole("button", { name: "1-hop" }).getAttribute("aria-pressed")).toBe("true")
   fireEvent.change(screen.getByRole("textbox", { name: "Search entities" }), { target: { value: "OpenAI" } })
   fireEvent.click(screen.getByRole("button", { name: "Search" }))
-  expect(await screen.findByText("Search unavailable")).toBeTruthy()
+  const searchAlert = await screen.findByRole("alert")
+  expect(searchAlert.textContent).toContain("Search unavailable")
+  expect(searchAlert.className).toContain("text-destructive")
 })
 
 it("sends knowledge questions with citations and retries failed requests", async () => {
@@ -250,6 +297,9 @@ it("sends knowledge questions with citations and retries failed requests", async
   expect(await screen.findByText("Supporting passage")).toBeTruthy()
   expect(chatWithKnowledgeBase).toHaveBeenNthCalledWith(2, "kb-1", "Summarize the main topics")
   expect(screen.getAllByText("Summarize the main topics")).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: "Clear conversation" }))
+  expect(screen.queryByText("Supporting passage")).toBeNull()
+  expect(screen.getByRole("heading", { name: "Ask your collection" })).toBeTruthy()
 })
 
 
@@ -447,4 +497,235 @@ it("searches chunks with a configurable top K and groups results by document", a
   expect(screen.getByText(/2 chunks from 1 files/)).toBeTruthy()
   expect(screen.getByText("0.9123")).toBeTruthy()
   expect(screen.getByText(/text-embedding-3-small/)).toBeTruthy()
+})
+
+it("keeps the draft and original revision on a Markdown conflict", async () => {
+  const [file] = await vi.mocked(listKnowledgeFiles)("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "parsed" }])
+  vi.mocked(saveKnowledgeMarkdown).mockRejectedValue(new Error("正文修订冲突"))
+  renderPage()
+  fireEvent.click(await screen.findByRole("button", { name: /manual.pdf/ }))
+  fireEvent.click(await screen.findByRole("button", { name: "Edit text" }))
+  const editor = screen.getByRole("textbox", { name: "Edit Markdown" })
+  fireEvent.change(editor, { target: { value: "我的修改" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save text" }))
+  expect(await screen.findByText("正文修订冲突")).toBeTruthy()
+  expect(editor).toHaveProperty("value", "我的修改")
+  expect(saveKnowledgeMarkdown).toHaveBeenCalledWith("kb-1", "file-1", 1, "我的修改")
+})
+
+it("uses temporary hybrid options, renders safe text and returns to the same search", async () => {
+  const [file] = await vi.mocked(listKnowledgeFiles)("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "indexed" }])
+  const source = { revision: 2, generation: "G5", start_line: 3, end_line: 3 }
+  vi.mocked(searchKnowledgeChunks).mockResolvedValue({
+    kb_id: "kb-1", embedding_model_spec: "test:embed", embedding_dimension: 3, rerank: null,
+    hits: [{
+      file_id: "file-1", file_name: "manual.pdf", chunk_id: "file-1:0", chunk_index: 0, source,
+      content: "<img>保修期", score_type: "hybrid", score: 0, rerank_score: null, rerank_rank: null, retrieval_rank: null,
+      highlights: [{ text: "<img>", matched: false }, { text: "保修期", matched: true }]
+    }]
+  })
+  vi.mocked(getKnowledgeFileMarkdown).mockResolvedValue({
+    file_id: "file-1", file_name: "renamed.pdf", revision: 2, generation: "G5", markdown: "前言\n\n实际条款"
+  })
+  renderPage()
+  await screen.findByText("manual.pdf")
+  fireEvent.click(screen.getByRole("tab", { name: "Search" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Hybrid" }))
+  fireEvent.click(await screen.findByRole("button", { name: /Search scope/ }))
+  fireEvent.click(await screen.findByRole("checkbox", { name: "manual.pdf" }))
+  fireEvent.change(screen.getByRole("textbox", { name: "Query" }), { target: { value: "保修期" } })
+  fireEvent.click(screen.getByRole("button", { name: "Search collection" }))
+  expect(await screen.findByText("0.0000")).toBeTruthy()
+  expect(searchKnowledgeChunks).toHaveBeenCalledWith("kb-1", "保修期", 8, undefined, { search_mode: "hybrid", file_ids: ["file-1"] })
+  expect(screen.getByText("保修期", { selector: "mark" })).toBeTruthy()
+  expect(document.querySelector("article img")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: /View document/ }))
+  expect(await screen.findByText("renamed.pdf")).toBeTruthy()
+  expect(screen.getByText("实际条款").parentElement?.className).toContain("bg-selection")
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }))
+  expect(screen.getByRole("textbox", { name: "Query" })).toHaveProperty("value", "保修期")
+  expect(searchKnowledgeChunks).toHaveBeenCalledTimes(1)
+})
+
+it("does not show a different generation at the same chunk number", async () => {
+  vi.mocked(getKnowledgeFileChunks).mockResolvedValue({
+    file_id: "file-1", has_more: false,
+    chunks: [{ chunk_id: "file-1:0", chunk_index: 0, content: "原引用", metadata: {},
+      source: { revision: 1, generation: "G1", start_line: 1, end_line: 1 } }]
+  })
+  vi.mocked(getKnowledgeFileMarkdown).mockResolvedValue({
+    file_id: "file-1", revision: 1, generation: "G2", markdown: "不可错配"
+  })
+  renderPage()
+  fireEvent.click(await screen.findByRole("tab", { name: "Chunks" }))
+  fireEvent.click(await screen.findByRole("button", { name: /View document/ }))
+  expect(await screen.findByText(/reference is no longer valid/i)).toBeTruthy()
+  expect(screen.queryByText("不可错配")).toBeNull()
+})
+
+it("validates settings dialog inputs and deletes a knowledge base with confirmation", async () => {
+  let finishDelete: (value: { kb_id: string; deleted_file_count: number }) => void = () => {}
+  vi.mocked(deleteKnowledgeBase).mockImplementation(
+    () => new Promise((resolve) => { finishDelete = resolve })
+  )
+  renderPage()
+  await screen.findByRole("heading", { name: "Docs", level: 1 })
+
+  fireEvent.click(screen.getByRole("button", { name: "Configure knowledge base" }))
+  const settingsDialog = await screen.findByRole("dialog")
+  expect(await within(settingsDialog).findByText("By heading")).toBeTruthy()
+  expect(within(settingsDialog).getByText("By hierarchy")).toBeTruthy()
+  expect(within(settingsDialog).getByLabelText("Top K").getAttribute("max")).toBe("100")
+  expect(within(settingsDialog).getByLabelText("Candidate limit").getAttribute("max")).toBe("200")
+
+  const saveButton = within(settingsDialog).getByRole("button", { name: "Save settings" })
+  const nameInput = within(settingsDialog).getByLabelText("Name")
+  fireEvent.change(nameInput, { target: { value: "bad/name" } })
+  expect(within(settingsDialog).getByText(/Name cannot contain/)).toBeTruthy()
+  expect(saveButton).toHaveProperty("disabled", true)
+  fireEvent.change(nameInput, { target: { value: "Docs" } })
+  expect(saveButton).toHaveProperty("disabled", false)
+
+  fireEvent.click(within(settingsDialog).getByRole("button", { name: "Hybrid" }))
+  fireEvent.change(within(settingsDialog).getByLabelText("Vector weight"), { target: { value: "0" } })
+  fireEvent.change(within(settingsDialog).getByLabelText("BM25 weight"), { target: { value: "0" } })
+  expect(within(settingsDialog).getByText("At least one weight must be greater than zero.")).toBeTruthy()
+  expect(saveButton).toHaveProperty("disabled", true)
+
+  fireEvent.click(within(settingsDialog).getByRole("button", { name: "Delete knowledge base" }))
+  expect(await screen.findByText("Delete this knowledge base?")).toBeTruthy()
+  const dialogs = screen.getAllByRole("dialog")
+  const confirmDialog = dialogs[dialogs.length - 1]!
+  expect(within(confirmDialog).getByText("This will permanently delete Docs and all of its files.")).toBeTruthy()
+
+  const confirmDeleteBtn = within(confirmDialog).getByRole("button", { name: "Delete knowledge base" })
+  const cancelDeleteBtn = within(confirmDialog).getByRole("button", { name: "Cancel" })
+  fireEvent.click(confirmDeleteBtn)
+  expect(deleteKnowledgeBase).toHaveBeenCalledWith("kb-1")
+  expect(confirmDeleteBtn).toHaveProperty("disabled", true)
+  expect(cancelDeleteBtn).toHaveProperty("disabled", true)
+
+  await act(async () => finishDelete({ kb_id: "kb-1", deleted_file_count: 1 }))
+  expect(await screen.findByText("Knowledge List")).toBeTruthy()
+})
+
+it("allows editing and reparsing extracted files with index and graph invalidation notice", async () => {
+  const [file] = await vi.mocked(listKnowledgeFiles)("kb-1")
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([{ ...file!, status: "extracted" }])
+  vi.mocked(saveKnowledgeMarkdown).mockResolvedValue({
+    file_id: "file-1",
+    revision: 2,
+    markdown: "# Updated Doc"
+  })
+  renderPage()
+  fireEvent.click(await screen.findByRole("button", { name: /manual.pdf/ }))
+  fireEvent.click(await screen.findByRole("button", { name: "Edit text" }))
+  expect(screen.getByText(/invalidates existing indexes and knowledge graph/i)).toBeTruthy()
+  const editor = screen.getByRole("textbox", { name: "Edit Markdown" })
+  fireEvent.change(editor, { target: { value: "# Updated Doc" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save text" }))
+  await waitFor(() =>
+    expect(saveKnowledgeMarkdown).toHaveBeenCalledWith("kb-1", "file-1", 1, "# Updated Doc")
+  )
+  fireEvent.click(await screen.findByRole("button", { name: "Reparse from original" }))
+  expect(screen.getByText(/indexes and knowledge graph will be invalidated/i)).toBeTruthy()
+})
+
+it("keeps chat, search, and evaluation tab state mounted and syncs settings silently on save", async () => {
+  vi.mocked(chatWithKnowledgeBase).mockResolvedValue({
+    kb_id: "kb-1",
+    answer: "Preserved chat answer",
+    citations: []
+  })
+  vi.mocked(searchKnowledgeChunks).mockResolvedValue({
+    kb_id: "kb-1",
+    hits: [
+      {
+        chunk_id: "file-1:0",
+        chunk_index: 0,
+        file_id: "file-1",
+        file_name: "manual.pdf",
+        content: "Preserved search hit",
+        score: 0.9,
+        rerank_score: null,
+        retrieval_rank: null,
+        rerank_rank: null
+      }
+    ],
+    rerank: null,
+    embedding_model_spec: "text-embedding-3-small",
+    embedding_dimension: 1536
+  })
+  const updatedConfig = {
+    kb_id: "kb-1",
+    name: "Docs Updated",
+    description: "",
+    status: "active",
+    embedding_model_spec: null,
+    embedding_available: false,
+    settings: {
+      chunker: "title" as const,
+      title_method: "hierarchy" as const,
+      target_level: 3,
+      chunk_token_size: 1024,
+      embedding_model_spec: null,
+      top_k: 12,
+      candidate_limit: 20,
+      min_score: null,
+      rerank: false
+    }
+  }
+  vi.mocked(saveKnowledgeSettings).mockResolvedValue(updatedConfig)
+
+  renderPage()
+  await screen.findAllByText("manual.pdf")
+
+  // Chat tab: send a question and verify maxLength
+  fireEvent.click(screen.getByRole("tab", { name: "Knowledge Chat" }))
+  const chatInput = screen.getByRole("textbox", { name: "Ask this knowledge base" })
+  expect(chatInput.getAttribute("maxlength")).toBe("2000")
+  fireEvent.change(chatInput, { target: { value: "Keep this chat" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send question" }))
+  expect(await screen.findByText("Preserved chat answer")).toBeTruthy()
+
+  // Search tab: execute search and verify maxLength
+  fireEvent.click(screen.getByRole("tab", { name: "Search" }))
+  const searchInput = screen.getByRole("textbox", { name: "Query" })
+  expect(searchInput.getAttribute("maxlength")).toBe("2000")
+  fireEvent.change(searchInput, { target: { value: "policy" } })
+  fireEvent.click(screen.getByRole("button", { name: "Search collection" }))
+  expect(await screen.findByText("Preserved search hit")).toBeTruthy()
+
+  // Evaluation tab: type JSON draft
+  fireEvent.click(screen.getByRole("tab", { name: "Evaluation" }))
+  const evalInput = screen.getByRole("textbox", { name: "Paste evaluation dataset JSON" })
+  fireEvent.change(evalInput, { target: { value: '{"dataset_id":"draft-1"}' } })
+
+  // Switch away and back to verify keepMounted preserves state
+  fireEvent.click(screen.getByRole("tab", { name: "Documents" }))
+  fireEvent.click(screen.getByRole("tab", { name: "Knowledge Chat" }))
+  expect(screen.getByText("Preserved chat answer")).toBeTruthy()
+  fireEvent.click(screen.getByRole("tab", { name: "Evaluation" }))
+  expect(screen.getByRole("textbox", { name: "Paste evaluation dataset JSON" })).toHaveProperty("value", '{"dataset_id":"draft-1"}')
+  fireEvent.click(screen.getByRole("tab", { name: "Search" }))
+  expect(screen.getByText("Preserved search hit")).toBeTruthy()
+
+  // Save settings and verify silent sync to SearchPanel & FilesPanel without wiping search results
+  fireEvent.click(screen.getByRole("button", { name: "Configure knowledge base" }))
+  const dialog = await screen.findByRole("dialog")
+  await within(dialog).findByLabelText("Top K")
+  vi.mocked(getKnowledgeSettings).mockResolvedValue(updatedConfig)
+  fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Docs Updated" } })
+  fireEvent.change(within(dialog).getByLabelText("Top K"), { target: { value: "12" } })
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }))
+
+  await waitFor(() => expect(saveKnowledgeSettings).toHaveBeenCalledTimes(1))
+  expect(await screen.findByRole("heading", { name: "Docs Updated", level: 1 })).toBeTruthy()
+  await waitFor(() => expect(screen.getByRole("spinbutton", { name: "Top K" })).toHaveProperty("value", "12"))
+  expect(screen.getByText("Preserved search hit")).toBeTruthy()
+
+  fireEvent.click(screen.getByRole("tab", { name: "Documents" }))
+  expect(await screen.findByText(/bound embedding model is disabled or unavailable/i)).toBeTruthy()
 })

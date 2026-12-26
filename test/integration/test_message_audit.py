@@ -9,11 +9,14 @@ from unittest import mock
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.agents.base_agent import AgentStreamEnd
+from backend.agents.event_types import AgentSessionEventType as EventType
+from backend.agents.repositories.agent_message_repository import AgentMessageRepository
 from backend.agents.repositories.agent_run_repository import AgentRunRepository
-from backend.agents.repositories.agent_session_repository import AgentSessionRepository
-from backend.agents.services import session_service as thread_service
+from backend.agents.services import execution as thread_service
+from backend.agents.services import message_audit
 from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
+from backend.agents.services.message_audit import MessageAuditCollector
+from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage, GraphEvent, ModelEvent, ToolEvent
 from backend.database.models import (
     MODEL_AUDIT_MESSAGE_TYPE,
     TOOL_AUDIT_MESSAGE_TYPE,
@@ -31,220 +34,41 @@ from backend.database.repositories.model_message_audit_repository import (
 from backend.database.repositories.tool_message_audit_repository import (
     ToolMessageAuditRepository,
 )
-from backend.service import model_message_audit_service, tool_message_audit_service
-from backend.service.model_message_audit_service import ModelMessageAuditCollector
-from backend.service.tool_message_audit_service import ToolMessageAuditCollector
 
 
-def _v3_metadata(seq: int, timestamp: int, *, namespace=("model:abc",)):
-    return {
-        "run_id": "langchain-model-run-1",
-        "stream_event": {
-            "method": "messages",
-            "namespace": list(namespace),
-            "seq": seq,
-            "timestamp": timestamp,
-        },
-    }
+def _collector():
+    return MessageAuditCollector(
+        uid="user-1",
+        run_id="run-1",
+        request_id="request-1",
+        thread_id="thread-1",
+        worker_id="worker-1",
+    )
 
 
-class ModelAuditCollectorTest(unittest.IsolatedAsyncioTestCase):
-    async def test_collector_projects_real_v3_message_lifecycle(self):
-        """真实 v3 start/delta/finish 形状必须保留来源键、顺序、时间和 usage。"""
-        calls: list[tuple[str, dict]] = []
-
-        @asynccontextmanager
-        async def session_context():
-            yield object()
-
-        class FakeRepository:
-            def __init__(self, _db):
-                pass
-
-            async def start(self, **kwargs):
-                calls.append(("start", kwargs))
-                return SimpleNamespace(id=1), True
-
-            async def finish(self, **kwargs):
-                calls.append(("finish", kwargs))
-                return SimpleNamespace(id=1)
-
-        monotonic_values = iter([100.0, 100.321])
-        collector = ModelMessageAuditCollector(
-            uid="user-1",
-            run_id="run-1",
-            request_id="request-1",
-            thread_id="thread-1",
-            worker_id="worker-1",
-        )
-        metadata = _v3_metadata(7, 1_777_000_123_456)
-        with mock.patch.object(
-            model_message_audit_service.postgres_manager,
-            "get_async_session_context",
-            session_context,
-        ), mock.patch.object(
-            model_message_audit_service, "ModelMessageAuditRepository", FakeRepository
-        ), mock.patch.object(
-            model_message_audit_service,
-            "monotonic",
-            lambda: next(monotonic_values),
+class MessageAuditCollectorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_lifecycle_without_position_is_rejected(self):
+        collector = _collector()
+        for payload in (
+            ModelEvent(EventType.MODEL_STARTED, message_id="lc_run--1"),
+            ToolEvent(EventType.TOOL_STARTED, "call-1"),
         ):
-            await collector.consume(
-                {
-                    "event": "message-start",
-                    "role": "ai",
-                    "id": "lc_run--model-message-1",
-                    "metadata": {"provider": "openai"},
-                },
-                metadata,
-            )
-            await collector.consume(
-                {
-                    "event": "content-block-delta",
-                    "index": 0,
-                    "delta": {"type": "text-delta", "text": "hello"},
-                },
-                metadata,
-            )
-            await collector.consume(
-                {
-                    "event": "content-block-finish",
-                    "index": 0,
-                    "content": {"type": "text", "text": "hello"},
-                },
-                metadata,
-            )
-            await collector.consume(
-                {"event": "content-block-delta", "delta": {"type": "reasoning-delta", "reasoning": "Check."}},
-                metadata,
-            )
-            await collector.consume(
-                {
-                    "event": "message-finish",
-                    "usage": {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10},
-                    "metadata": {"model_name": "deterministic-chat"},
-                },
-                _v3_metadata(8, 1_777_000_123_789),
-            )
+            with self.assertRaisesRegex(ValueError, "seq"):
+                await collector.consume(AgentStreamMessage(payload, timestamp=1))
+            with self.assertRaisesRegex(ValueError, "timestamp"):
+                await collector.consume(AgentStreamMessage(payload, seq=1, timestamp=True))
 
-        self.assertEqual([name for name, _ in calls], ["start", "finish"])
-        start = calls[0][1]
-        self.assertEqual(start["operation_id"], "lc_run--model-message-1")
-        self.assertEqual(start["sequence"], 7)
-        self.assertEqual(start["metadata"]["model_run_id"], "langchain-model-run-1")
-        self.assertEqual(start["started_at"], datetime.fromtimestamp(1777000123.456, UTC))
-
-        finish = calls[1][1]
-        self.assertEqual(finish["content"], "hello")
-        self.assertEqual(finish["metadata"]["reasoning_content"], "Check.")
-        self.assertEqual(finish["duration_ms"], 321)
-        self.assertEqual(
-            finish["usage"],
-            {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10},
-        )
-        self.assertEqual(finish["metadata"]["finished_sequence"], 8)
-        self.assertEqual(
-            finish["metadata"]["content"], [{"type": "text", "text": "hello"}]
-        )
-
-    async def test_lifecycle_without_seq_is_rejected(self):
-        collector = ModelMessageAuditCollector(
-            uid="user-1",
-            run_id="run-1",
-            request_id="request-1",
-            thread_id="thread-1",
-            worker_id="worker-1",
-        )
-        with self.assertRaises(ValueError):
-            await collector.consume(
-                {"event": "message-start", "id": "lc_run--1"},
-                {"stream_event": {"namespace": [], "timestamp": 1}},
-            )
-
-
-class ToolAuditCollectorTest(unittest.IsolatedAsyncioTestCase):
-    async def test_collector_projects_tool_lifecycle(self):
-        calls: list[tuple[str, dict]] = []
-
-        @asynccontextmanager
-        async def session_context():
-            yield object()
-
-        class FakeRepository:
-            def __init__(self, _db):
-                pass
-
-            async def start(self, **kwargs):
-                calls.append(("start", kwargs))
-                return SimpleNamespace(id=1), True
-
-            async def complete(self, **kwargs):
-                calls.append(("complete", kwargs))
-                return SimpleNamespace(id=1)
-
-            async def fail(self, **kwargs):
-                calls.append(("fail", kwargs))
-                return SimpleNamespace(id=1)
-
-        monotonic_values = iter([50.0, 50.25])
-        collector = ToolMessageAuditCollector(
-            uid="user-1",
-            run_id="run-1",
-            request_id="request-1",
-            thread_id="thread-1",
-            worker_id="worker-1",
-        )
-        start_event = {
-            "method": "tools",
-            "namespace": [],
-            "seq": 3,
-            "timestamp": 1_777_000_200_000,
-            "data": {
-                "event": "tool-started",
-                "tool_call_id": "call-1",
-                "tool_name": "calculator",
-                "input": {"a": 1},
-            },
-        }
-        finish_event = {
-            "method": "tools",
-            "namespace": [],
-            "seq": 4,
-            "timestamp": 1_777_000_200_400,
-            "data": {
-                "event": "tool-finished",
-                "tool_call_id": "call-1",
-                "output": {"content": "3"},
-            },
-        }
-        with mock.patch.object(
-            tool_message_audit_service.postgres_manager,
-            "get_async_session_context",
-            session_context,
-        ), mock.patch.object(
-            tool_message_audit_service, "ToolMessageAuditRepository", FakeRepository
-        ), mock.patch.object(
-            tool_message_audit_service, "monotonic", lambda: next(monotonic_values)
-        ):
-            await collector.consume(start_event)
-            await collector.consume(finish_event)
-
-        self.assertEqual([name for name, _ in calls], ["start", "complete"])
-        self.assertEqual(calls[0][1]["sequence"], 3)
-        self.assertEqual(calls[0][1]["tool_input"], {"a": 1})
-        self.assertEqual(calls[1][1]["content"], "3")
-        self.assertEqual(calls[1][1]["duration_ms"], 250)
-        self.assertEqual(calls[1][1]["finished_sequence"], 4)
-
-    async def test_non_tools_event_is_ignored(self):
-        collector = ToolMessageAuditCollector(
-            uid="user-1",
-            run_id="run-1",
-            request_id="request-1",
-            thread_id="thread-1",
-            worker_id="worker-1",
-        )
-        await collector.consume({"method": "messages", "data": {}})
+    async def test_non_lifecycle_events_do_not_open_transactions(self):
+        collector = _collector()
+        with mock.patch.object(message_audit.postgres_manager, "get_async_session_context") as session:
+            for payload in (
+                GraphEvent(EventType.STATE_UPDATED, {}),
+                ModelEvent(EventType.OUTPUT_TEXT_DELTA, delta="before start"),
+                ToolEvent(EventType.TOOL_OUTPUT_DELTA, "call-1", delta="pending"),
+                AgentCheckpoint(SimpleNamespace(values={})),
+            ):
+                await collector.consume(AgentStreamMessage(payload, seq=1, timestamp=1))
+            session.assert_not_called()
 
 
 class AuditThreadOwnershipTest(unittest.TestCase):
@@ -255,7 +79,7 @@ class AuditThreadOwnershipTest(unittest.TestCase):
             deleted_at=None,
         )
         with self.assertRaisesRegex(ValueError, "属于当前用户"):
-            thread_service._build_model_message_audit_collector(
+            thread_service._build_message_audit_collector(
                 {
                     "run_id": "run-1",
                     "request_id": "request-1",
@@ -275,7 +99,7 @@ class AuditThreadOwnershipTest(unittest.TestCase):
             deleted_at=None,
         )
         with self.assertRaisesRegex(ValueError, "runtime uid/thread_id"):
-            thread_service._build_model_message_audit_collector(
+            thread_service._build_message_audit_collector(
                 {
                     "run_id": "run-1",
                     "request_id": "request-1",
@@ -293,30 +117,28 @@ class _RecordingCollector:
     """记录被审计器消费的参数，用于验证流式分发边界。"""
 
     def __init__(self) -> None:
-        self.calls: list[tuple] = []
+        self.calls: list[AgentStreamMessage] = []
 
-    async def consume(self, *args) -> None:
-        self.calls.append(args)
+    async def consume(self, event: AgentStreamMessage) -> None:
+        self.calls.append(event)
 
 
 async def _collect_chunks(
     events,
     *,
-    model_audit=None,
-    tool_audit=None,
+    audit=None,
 ) -> list[dict]:
     async def source():
         for event in events:
-            yield event
-        yield AgentStreamEnd("agent_checkpoint", SimpleNamespace(values={}))
+            yield AgentStreamMessage.from_event(event)
+        yield AgentStreamMessage(AgentCheckpoint(SimpleNamespace(values={})))
 
     return [
         chunk async for chunk in process_agent_stream(
             source(),
             thread_id="thread-1",
             result=AgentStreamResult(),
-            model_audit=model_audit,
-            tool_audit=tool_audit,
+            audit=audit,
         )
     ]
 
@@ -336,24 +158,24 @@ def _message_event(text, **source):
 
 class StreamAuditWiringTest(unittest.IsolatedAsyncioTestCase):
     async def test_model_lifecycle_needs_complete_envelope(self):
-        model_audit = _RecordingCollector()
+        audit = _RecordingCollector()
         chunks = await _collect_chunks(
             [
                 _message_event("a", seq=6),
                 _message_event("b", seq=7, timestamp=1_777_000_123_456),
             ],
-            model_audit=model_audit,
+            audit=audit,
         )
-        self.assertEqual(len(model_audit.calls), 1)
-        message, metadata = model_audit.calls[0]
-        self.assertEqual(message["delta"]["text"], "b")
-        self.assertEqual(metadata["stream_event"], {
-            "method": "messages", "namespace": ["child"], "seq": 7, "timestamp": 1_777_000_123_456,
-        })
-        self.assertEqual([chunk["content"] for chunk in chunks], ["a", "b"])
+        self.assertEqual(len(audit.calls), 1)
+        message = audit.calls[0]
+        self.assertEqual(message.payload.delta, "b")
+        self.assertEqual((message.namespace, message.seq, message.timestamp), (("child",), 7, 1_777_000_123_456))
+        self.assertEqual(chunks[1]["type"], "agent.session.turn.output_text.delta")
+        self.assertEqual((chunks[1]["namespace"], chunks[1]["seq"], chunks[1]["timestamp"]), (["child"], 7, 1_777_000_123_456))
+        self.assertEqual([chunk["delta"] for chunk in chunks], ["a", "b"])
 
     async def test_tool_lifecycle_needs_protocol_seq(self):
-        tool_audit = _RecordingCollector()
+        audit = _RecordingCollector()
         data = {"event": "tool-started", "tool_call_id": "call-2"}
         chunks = await _collect_chunks(
             [
@@ -361,23 +183,21 @@ class StreamAuditWiringTest(unittest.IsolatedAsyncioTestCase):
                 {"method": "tools", "seq": 3, "params": {"timestamp": 1_777_000_200_000, "data": data}},
                 {"method": "tasks", "seq": 4, "params": {"timestamp": 1_777_000_200_001, "data": {"id": "task"}}},
             ],
-            tool_audit=tool_audit,
+            audit=audit,
         )
-        self.assertEqual(len(tool_audit.calls), 1)
-        self.assertEqual(tool_audit.calls[0][0]["data"]["tool_call_id"], "call-2")
-        self.assertEqual(chunks[1]["event"], {
-            "method": "tools", "seq": 3, "timestamp": 1_777_000_200_000, "namespace": [], "data": data,
-            "stream_methods": "tools", "stream_namesapce": [], "stream_data": data,
-        })
-        self.assertEqual(chunks[2]["event"]["stream_methods"], "tasks")
+        self.assertEqual(len(audit.calls), 1)
+        self.assertEqual(audit.calls[0].payload.tool_call_id, "call-2")
+        self.assertEqual(chunks[1]["type"], "agent.session.turn.tool.started")
+        self.assertEqual(chunks[1]["tool_call_id"], "call-2")
+        self.assertEqual(chunks[2]["type"], "agent.session.turn.task.updated")
 
     async def test_without_collectors_stream_still_yields_chunks(self):
         chunks = await _collect_chunks([
             {"method": "values", "params": {"data": {"todos": []}}},
             _message_event("OK", seq=8, timestamp=1_777_000_123_789),
         ])
-        self.assertEqual([chunk["status"] for chunk in chunks], ["agent_state", "loading"])
-        self.assertEqual(chunks[1]["content"], "OK")
+        self.assertEqual([chunk["type"] for chunk in chunks], [EventType.STATE_UPDATED, EventType.OUTPUT_TEXT_DELTA])
+        self.assertEqual(chunks[1]["delta"], "OK")
 
 
 class _AsyncSessionAdapter:
@@ -447,6 +267,69 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
         if message_type is not None:
             statement = statement.where(Message.message_type == message_type)
         return list(self.db.execute(statement).scalars().all())
+
+    async def test_one_collector_audits_interleaved_model_and_tools(self):
+        collector = _collector()
+        transactions = []
+
+        @asynccontextmanager
+        async def session_context():
+            transactions.append(True)
+            yield self.session
+            self.db.commit()
+
+        metadata = {"run_id": "langchain-model-run-1"}
+        start = {"event": "message-start", "id": "lc_run--1", "metadata": {"provider": "openai"}}
+        usage = {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}
+        finish = {"event": "message-finish", "usage": usage, "metadata": {"model_name": "deterministic-chat"}}
+        tool = {"tool_call_id": "call-1", "tool_name": "calculator"}
+        block = {"type": "tool_call", "id": "call-1", "name": "calculator", "args": {"a": 1}}
+        payloads = [
+            ModelEvent.from_message(start, metadata),
+            ToolEvent.from_data({"event": "tool-started", **tool, "input": {"a": 1}}),
+            ModelEvent(EventType.REASONING_DELTA, metadata, delta="Check."),
+            ModelEvent(EventType.OUTPUT_TEXT_DELTA, metadata, delta="hello"),
+            ModelEvent(EventType.TOOL_CALL_ADDED, metadata, block=block),
+            ToolEvent.from_data({"event": "tool-finished", **tool, "output": {"content": "3"}}),
+            ModelEvent.from_message(finish, metadata),
+            ToolEvent.from_data({
+                "event": "tool-result", "tool_call_id": "blocked",
+                "output": {"name": "calculator", "status": "error", "content": "denied"},
+            }),
+        ]
+        timestamp = 1_777_000_123_456
+
+        async def source():
+            for seq, payload in enumerate(payloads, 7):
+                yield AgentStreamMessage(payload, namespace=("model:abc",), seq=seq, timestamp=timestamp + seq - 7)
+
+        with (
+            mock.patch.object(message_audit.postgres_manager, "get_async_session_context", session_context),
+            mock.patch.object(message_audit, "monotonic", side_effect=[100.0, 100.05, 100.30, 100.321]),
+        ):
+            stream = process_agent_stream(source(), thread_id="thread-1", result=AgentStreamResult(), audit=collector)
+            chunks = [chunk async for chunk in stream]
+
+        self.assertEqual(len(transactions), 5)
+        self.assertEqual(collector.last_model_operation_id, "lc_run--1")
+        self.assertEqual(chunks[-1]["type"], EventType.TOOL_RESULT)
+        model, executed, blocked = sorted(self._messages(), key=lambda row: row.sequence)
+        self.assertEqual((model.sequence, executed.sequence, blocked.sequence), (7, 8, 14))
+        self.assertEqual((model.content, model.duration_ms, model.usage), ("hello", 321, usage))
+        self.assertEqual(model.started_at.replace(tzinfo=UTC), datetime.fromtimestamp(timestamp / 1000, UTC))
+        self.assertEqual(model.msg_metadata["model_run_id"], metadata["run_id"])
+        self.assertEqual(model.msg_metadata["namespace"], ["model:abc"])
+        self.assertEqual(model.msg_metadata["reasoning_content"], "Check.")
+        self.assertEqual(model.msg_metadata["content"], [block])
+        self.assertEqual(model.msg_metadata["tool_calls"], [block])
+        self.assertEqual(model.msg_metadata["finished_sequence"], 13)
+        self.assertEqual(model.msg_metadata["start_metadata"], start["metadata"])
+        self.assertEqual(model.msg_metadata["finish_metadata"], finish["metadata"])
+        self.assertEqual((executed.content, executed.duration_ms), ("3", 250))
+        self.assertEqual(executed.msg_metadata["finished_sequence"], 12)
+        self.assertEqual((blocked.content, blocked.execution_status), ("denied", "failed"))
+        self.assertIsNone(blocked.duration_ms)
+        self.assertIsNone(blocked.started_at)
 
     async def _start_model(self, sequence: int = 7):
         return await ModelMessageAuditRepository(self.session).start(
@@ -631,6 +514,34 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "重复 Tool start"):
             await repo.start(**start, sequence=2)
 
+    async def test_unstarted_tool_has_only_one_result_and_no_duration(self):
+        repo = ToolMessageAuditRepository(self.session)
+        owner = dict(
+            uid="user-1", run_id="run-1", request_id="request-1", thread_id="thread-1",
+            worker_id="worker-1", tool_call_id="blocked",
+        )
+        kwargs = dict(
+            output={"name": "search", "status": "error", "content": "blocked"},
+            content="blocked", error_message="blocked", finished_at=datetime.now(UTC),
+            namespace=["child"], sequence=7,
+        )
+        await repo.record_unstarted_result(**owner, **kwargs)
+        self.db.commit()
+        await repo.record_unstarted_result(**owner, **kwargs)
+        [row] = self._messages(TOOL_AUDIT_MESSAGE_TYPE)
+        self.assertEqual((row.execution_status, row.sequence), ("failed", 7))
+        self.assertEqual(row.msg_metadata["namespace"], ["child"])
+        self.assertIsNone(row.started_at)
+        self.assertIsNone(row.duration_ms)
+        self.assertIsNotNone(row.finished_at)
+        with self.assertRaisesRegex(ValueError, "不同结果"):
+            await repo.record_unstarted_result(**owner, **{**kwargs, "content": "other"})
+        with self.assertRaisesRegex(ValueError, "缺少对应的 start"):
+            await repo.complete(
+                **{**owner, "tool_call_id": "unknown"}, output={}, content="",
+                finished_at=datetime.now(UTC), duration_ms=None, finished_sequence=9,
+            )
+
     async def test_tool_audit_lifecycle_and_failure(self):
         repository = ToolMessageAuditRepository(self.session)
         await repository.start(
@@ -670,7 +581,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
     async def test_history_excludes_audit_rows(self):
         await self._start_model()
         self.db.commit()
-        history = await AgentSessionRepository(self.session).list_messages(
+        history = await AgentMessageRepository(self.session).list_messages(
             agent_session_id=1, limit=50
         )
         self.assertEqual([message.message_type for message in history], [])
@@ -684,7 +595,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             message_metadata={"langgraph_message_id": "lc_run--1"},
         )
         self.db.commit()
-        history = await AgentSessionRepository(self.session).list_messages(
+        history = await AgentMessageRepository(self.session).list_messages(
             agent_session_id=1, limit=50
         )
         self.assertEqual([message.content for message in history], ["final"])
@@ -703,7 +614,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             error_message="denied", finished_at=datetime.now(UTC), duration_ms=10, finished_sequence=2,
         )
         self.db.commit()
-        agent_sessions = AgentSessionRepository(self.session)
+        agent_sessions = AgentMessageRepository(self.session)
         history = await agent_sessions.list_messages(agent_session_id=1, limit=10)
         self.assertEqual([(m.message_type, m.execution_status, m.content) for m in history], [
             ("tool_audit", "failed", "denied"),
@@ -711,7 +622,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await agent_sessions.list_tool_audit_ids(agent_session_id=1), {"call-1"})
 
     async def test_latest_agent_tasks_are_updated_and_cleared_in_same_row(self):
-        agent_sessions = AgentSessionRepository(self.session)
+        agent_sessions = AgentMessageRepository(self.session)
         run = self.db.get(AgentRun, "run-1")
         first = await agent_sessions.save_agent_state(run=run, state={"agent_todo": [
             {"content": "Read", "status": "pending"},
@@ -780,7 +691,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
     async def test_next_sequence_ignores_audit_rows(self):
         await self._start_model(sequence=7)
         self.db.commit()
-        repository = AgentSessionRepository(self.session)
+        repository = AgentMessageRepository(self.session)
         self.assertEqual(await repository.next_sequence(1), 1)
         message = await repository._create_message(
             agent_session_id=1, role="user", content="hi"

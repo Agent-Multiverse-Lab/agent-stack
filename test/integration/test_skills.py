@@ -8,13 +8,13 @@ from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from fastapi import FastAPI
 from langchain.agents.middleware import ModelRequest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 from sqlalchemy import create_engine, select
@@ -23,14 +23,16 @@ from sqlalchemy.orm import Session
 from backend.agents.backends.composite_backend import create_composite_backend
 from backend.agents.base_context import BaseContext
 from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
-from backend.extensions.skills.middleware import SkillsMiddleware
-from backend.api.router.skill_router import router
+from backend.agents.middlewares.skill_middleware import SkillMiddleware
+from backend.agents.services.agent_service import get_agent_context
+from backend.agents.services.execution import _build_agent_runtime
+from backend.agents.services.request_service import _skill_selection
+from backend.api.dependencies.auth import get_current_user
+from backend.api.router.extensions.skills import router
 from backend.configs import config
 from backend.database import get_db
 from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
-from backend.agents.services.agent_service import get_agent_context
 from backend.extensions.skills.service import SkillService
-from backend.utils.auth import get_current_user
 from test.support.schema import create_test_tables
 
 DOC = "---\nname: data-check\ndescription: Inspect columns\nmetadata:\n  version: '1.0'\n---\nRead the table.\n"
@@ -118,8 +120,67 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
             f"{prefix}install-drafts/{draft['id']}/confirm", json={"agent_slugs": ["leader"], **options}
         )
 
+    async def runtime(self, agent="leader", **options):
+        return await SkillService(self.db).prepare_for_run(
+            uid=self.user.uid, thread_id="t", agent_slug=agent, **options
+        )
+
     async def view(self, agent="leader"):
-        return Path(await SkillService(self.db).prepare_for_run(uid=self.user.uid, thread_id="t", agent_slug=agent))
+        return Path((await self.runtime(agent)).root)
+
+    def test_request_accepts_only_identifiers(self):
+        self.assertEqual(_skill_selection({}), {})
+        self.assertEqual(_skill_selection({"skills": []}), {"skills": []})
+        self.assertEqual(_skill_selection({"skills": ["demo", "demo"]}), {"skills": ["demo"]})
+        for value in ("demo", None, ["../demo"], [{"slug": "demo", "description": "spoof"}]):
+            with self.assertRaises(ValueError):
+                _skill_selection({"preload_skills": value})
+
+    async def test_agent_selection_and_preload_use_the_authorized_manifest(self):
+        directory = self.root / "skills" / "static"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(DOC.replace("data-check", "static").replace("Read the table.", "Static body."))
+        malformed = directory.parent / "broken"
+        malformed.mkdir()
+        (malformed / "SKILL.md").write_text("bad")
+        (directory.parent / "linked").symlink_to(directory)
+        await self.confirm(await self.draft())
+        catalog = (await self.http.get("accessible?agent_slug=leader")).json()
+        self.assertEqual([item["slug"] for item in catalog], ["static", "data-check"])
+        self.assertEqual(catalog[0]["source_type"], "builtin")
+        self.assertNotIn("content", catalog[0])
+        self.assertEqual((await get_agent_context(self.db, "leader", self.me)).skills, ["static", "data-check"])
+
+        leader = self.session.scalar(select(Agent).where(Agent.slug == "leader"))
+        leader.backend_id = "LeaderAgent"
+        leader.internal_only = False
+        sessions = SimpleNamespace(
+            get_agent_session_by_thread_id_for_user=AsyncMock(return_value=SimpleNamespace(agent_id="leader"))
+        )
+        with patch("backend.agents.services.execution.AgentSessionRepository", return_value=sessions):
+            _, _, _, context = await _build_agent_runtime(
+                "leader", self.me, "t", self.db, "run", "req", "provider:model",
+                skills=["data-check", "static", "data-check", "unknown"], preload_skills=["data-check", "unknown"],
+            )
+        request = ModelRequest(
+            model=object(), messages=[], runtime=SimpleNamespace(context=context), system_message=SystemMessage("original")
+        )
+        handler = AsyncMock()
+        await SkillMiddleware().awrap_model_call(request, handler)
+        prompt = handler.await_args.args[0].system_message.text
+        self.assertIn("original", prompt)
+        self.assertIn("### 内置技能", prompt)
+        self.assertIn("### 个人技能", prompt)
+        self.assertIn("/skill/static/SKILL.md", prompt)
+        self.assertNotIn("Static body.", prompt)
+        self.assertEqual(prompt.count("Read the table."), 1)
+        self.assertNotIn("unknown", prompt)
+        self.assertNotIn(str(self.root), prompt)
+        self.assertEqual(request.system_message.text, "original")
+        self.assertEqual((await self.runtime(selected=[], preload=["static"])).skills, ())
+        self.assertEqual((await self.runtime("child", selected=["data-check"], preload=["data-check"])).skills, ())
+        self.user = self.other
+        self.assertEqual((await self.runtime(selected=["data-check"], preload=["data-check"])).skills, ())
 
     async def test_login_owner_expiry_admin_and_one_time_confirmation(self):
         draft = await self.draft()
@@ -209,29 +270,43 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.http.get("data-check/content")).json()["allowed_uids"])
         payload = {"expected_revision": skill["revision"], "allowed_uids": []}
         self.assertEqual((await self.http.patch("data-check", json=payload)).status_code, 403)
-        root = await self.view()
-        context = BaseContext(uid="alice", thread_id="t", run_id="run", skill_root=root)
+        runtime = await self.runtime()
+        context = BaseContext(uid="alice", thread_id="t", run_id="run", skill_root=runtime.root)
+        context.skill_runtime = runtime
         backend = create_composite_backend(context, include_memory=False)
         path = "/skill/data-check/SKILL.md"
         self.assertEqual((await backend.aread(path)).file_data["content"], DOC)
         self.assertTrue((await backend.awrite("/skill/x", "bad")).error)
-        middleware = SkillsMiddleware(backend=backend, sources=[("/skill/", "Agent")])
+        middleware = SkillMiddleware()
         request = ModelRequest(
-            model=object(), messages=[], state={"skills_metadata": [], "skills_load_errors": ["stale"]}
+            model=object(), messages=[], runtime=SimpleNamespace(context=context), system_message=SystemMessage("base"),
+            state={"skills_metadata": [], "skills_load_errors": ["stale"]},
         )
         handler = AsyncMock()
         await middleware.awrap_model_call(request, handler)
         first = handler.await_args.args[0]
+        self.assertIn("### 共享技能", first.system_message.text)
         self.assertIn("Inspect columns", first.system_message.text)
+        self.assertIn(path, first.system_message.text)
         self.assertNotIn("Read the table", first.system_message.text)
         self.assertNotIn("stale", first.system_message.text)
+        self.assertEqual(request.state["skills_load_errors"], ["stale"])
+        sync_handler = Mock()
+        middleware.wrap_model_call(request, sync_handler)
+        self.assertEqual(sync_handler.call_args.args[0].system_message.text, first.system_message.text)
+        context.skill_runtime = await self.runtime(preload=["data-check"])
+        self.assertIn("Read the table.", context.skill_runtime.current()[0].content)
         self.user = self.admin
         result = await self.http.patch("data-check", json=payload)
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["content_hash"], skill["content_hash"])
         self.assertTrue((await backend.aread(path)).error)
-        await middleware.awrap_model_call(request.override(state=first.state), handler)
-        self.assertNotIn("Inspect columns", handler.await_args.args[0].system_message.text)
+        resumed = request.override(state=first.state)
+        await middleware.awrap_model_call(resumed, handler)
+        middleware.wrap_model_call(resumed, sync_handler)
+        for current in (handler.await_args.args[0], sync_handler.call_args.args[0]):
+            self.assertEqual(current.system_message.text, "base")
+            self.assertEqual(current.state["skills_metadata"], [])
         self.user = self.me
         self.assertEqual((await self.http.get("accessible")).json(), [])
         self.assertFalse((await self.view() / "data-check").exists())
@@ -252,7 +327,13 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await get_agent_context(self.db, "child", self.me)).skills, ["data-check"])
         agent = SubAgentGraph()
         store, saver = InMemoryStore(), InMemorySaver()
-        model = Model(responses=[AIMessage(content="ok")])
+        model = Model(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "read_file", "args": {"file_path": "/skill/data-check/SKILL.md"}, "id": "read-skill",
+            }]),
+            AIMessage(content="reviewed"),
+            AIMessage(content="ok"),
+        ])
         module = "backend.agents.buildin.subagents.subagent_graph"
         with (
             patch(f"{module}.get_mcp_tools", AsyncMock(return_value=[])),
@@ -261,24 +342,47 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
             patch.object(agent, "get_store", return_value=store),
         ):
             for turn in ("first", "second"):
+                runtime = await self.runtime("child")
                 context = SubAgentContext(
                     uid="alice",
                     thread_id="t",
                     run_id=turn,
-                    skill_root=await self.view("child"),
+                    skill_root=runtime.root,
                     system_prompt="Review.",
                 )
+                context.skill_runtime = runtime
                 graph = await agent.get_agent(context)
-                await graph.ainvoke(
+                output = await graph.ainvoke(
                     {"messages": [HumanMessage(content="query")]}, {"configurable": {"thread_id": "t"}}, context=context
                 )
                 if turn == "first":
+                    self.assertEqual(output["messages"][-2].name, "read_file")
+                    self.assertIn("Read the table.", output["messages"][-2].text)
+                    self.assertNotIn("Read the table.", calls[0])
                     result = await self.http.patch(
                         "data-check", json={"expected_revision": installed["revision"], "enabled": False}
                     )
                     self.assertEqual(result.status_code, 200, result.text)
         self.assertIn("Inspect columns", calls[0])
-        self.assertNotIn("Inspect columns", calls[1])
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("Inspect columns", calls[-1])
+
+    async def test_revoked_snapshot_cannot_preload_a_replacement_and_large_manifests_stay_lazy(self):
+        previous = (await self.confirm(await self.draft())).json()
+        old = await self.runtime(preload=["data-check"])
+        self.assertIn("Read the table.", old.current()[0].content)
+        response = await self.http.delete(f"data-check?expected_revision={previous['revision']}")
+        self.assertEqual(response.status_code, 204)
+        await self.confirm(await self.draft())
+        self.assertTrue((await self.runtime()).current())
+        self.assertEqual(old.current(), ())
+
+        directory = self.root / "skills" / "big"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(DOC.replace("data-check", "big") + "x" * 65536)
+        large = await self.runtime(selected=["big"], preload=["big"])
+        self.assertEqual(large.current()[0].slug, "big")
+        self.assertIsNone(large.current()[0].content)
 
     async def test_concurrent_refresh_disabled_and_static_builtin(self):
         source = self.root / "skills" / "static"

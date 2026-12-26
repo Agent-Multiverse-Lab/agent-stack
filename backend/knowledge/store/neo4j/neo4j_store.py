@@ -1,4 +1,3 @@
-
 """Neo4j 知识图谱结构存储。"""
 
 from typing import Any
@@ -10,6 +9,12 @@ from backend.configs.config import config
 _RELATION_TYPE = "RELATED_TO"
 
 _store_instance: "Neo4jGraphStore | None" = None
+
+
+def _source(properties):
+    if not properties.get("generation") or properties.get("revision") is None:
+        return None
+    return {key: properties.get(key) for key in ("generation", "revision", "chunk_index", "start_line", "end_line")}
 
 
 class Neo4jGraphStore:
@@ -40,12 +45,14 @@ class Neo4jGraphStore:
         await self._get_driver().execute_query(
             """
             UNWIND $entities AS e
-            MERGE (n:Entity {entity_id: e.entity_id})
+            MERGE (n:Entity {kb_id: $kb_id, entity_id: e.entity_id})
             SET n.kb_id = $kb_id,
                 n.file_id = e.file_id,
                 n.name = e.name,
                 n.type = e.type,
-                n.description = e.description
+                n.description = e.description,
+                n.revision = e.source.revision, n.generation = e.source.generation,
+                n.chunk_index = e.source.chunk_index, n.start_line = e.source.start_line, n.end_line = e.source.end_line
             """,
             kb_id=kb_id,
             entities=[{**entity, "file_id": file_id} for entity in entities],
@@ -64,11 +71,13 @@ class Neo4jGraphStore:
         await self._get_driver().execute_query(
             f"""
             UNWIND $relations AS r
-            MATCH (s:Entity {{entity_id: r.source_entity_id}})
-            MATCH (t:Entity {{entity_id: r.target_entity_id}})
+            MATCH (s:Entity {{kb_id: $kb_id, entity_id: r.source_entity_id}})
+            MATCH (t:Entity {{kb_id: $kb_id, entity_id: r.target_entity_id}})
             MERGE (s)-[rel:{_RELATION_TYPE} {{kb_id: $kb_id, type: r.type}}]->(t)
             SET rel.relation_id = r.relation_id,
-                rel.file_id = $file_id
+                rel.file_id = $file_id,
+                rel.revision = r.source.revision, rel.generation = r.source.generation,
+                rel.chunk_index = r.source.chunk_index, rel.start_line = r.source.start_line, rel.end_line = r.source.end_line
             """,
             kb_id=kb_id,
             file_id=file_id,
@@ -86,7 +95,7 @@ class Neo4jGraphStore:
         edge_result = await driver.execute_query(
             f"""
             MATCH (s:Entity {{kb_id: $kb_id}})-[r:{_RELATION_TYPE} {{kb_id: $kb_id}}]->(t)
-            RETURN r.relation_id AS relation_id,
+            RETURN properties(r) AS evidence, r.relation_id AS relation_id,
                    r.type AS rel_type,
                    r.file_id AS file_id,
                    s.entity_id AS source_entity_id,
@@ -102,6 +111,7 @@ class Neo4jGraphStore:
                 "type": record["n"]["type"],
                 "description": record["n"]["description"],
                 "file_id": record["n"]["file_id"],
+                "source": _source(record["n"]),
             }
             for record in node_result.records
         ]
@@ -112,21 +122,25 @@ class Neo4jGraphStore:
                 "target_entity_id": record["target_entity_id"],
                 "type": record["rel_type"],
                 "file_id": record["file_id"],
+                "source": _source(record["evidence"]),
             }
             for record in edge_result.records
         ]
         return {"nodes": nodes, "edges": edges}
 
-    async def delete_by_file(self, *, kb_id: str, file_id: str) -> None:
+    async def delete_by_file(self, *, kb_id: str, file_id: str, generation: str | None = None) -> None:
         """删除指定文件抽取出的实体节点及其全部关系。"""
         await self._get_driver().execute_query(
             """
             MATCH ()-[r:RELATED_TO {kb_id: $kb_id, file_id: $file_id}]->()
+            WHERE $generation IS NULL OR r.generation = $generation
             DELETE r
             WITH count(*) AS removed
             MATCH (n:Entity {kb_id: $kb_id, file_id: $file_id})
+            WHERE $generation IS NULL OR n.generation = $generation
             DETACH DELETE n
             """,
+            generation=generation,
             kb_id=kb_id,
             file_id=file_id,
         )

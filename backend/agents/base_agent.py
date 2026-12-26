@@ -1,25 +1,22 @@
 from abc import abstractmethod
-from collections.abc import AsyncIterator
-from typing import Any, Literal, NamedTuple
+from collections.abc import AsyncGenerator
+from typing import Any
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.postgres import AsyncPostgresStore
-from langgraph.stream import ProtocolEvent
-from langgraph.types import Command, StateSnapshot
+from langgraph.stream.transformers import CustomTransformer
+from langgraph.types import Command
 
 from backend.database import postgres_manager
 from backend.utils.logger import logger
 
 from .base_context import BaseContext
-
-
-class AgentStreamEnd(NamedTuple):
-    """本次图执行结束时的快照，兼容现有的 (method, payload) 解包。"""
-
-    method: Literal["agent_checkpoint"]
-    checkpoint: StateSnapshot
+from .middlewares.tool_lifecycle import ToolEventStream
+from .stream_message import AgentCheckpoint, AgentStreamMessage
 
 
 def build_agent_input_config(
@@ -28,16 +25,20 @@ def build_agent_input_config(
     callbacks: list[Any] | None = None,
     metadata: dict[str, Any] | None = None,
     tags: list[str] | None = None,
-) -> dict[str, Any]:
+) -> RunnableConfig:
     """构建仅供 LangChain/LangGraph 单次执行使用的 RunnableConfig。"""
 
-    input_config: dict[str, Any] = {
+    input_config: RunnableConfig = {
         "configurable": {"thread_id": context.thread_id, "uid": context.uid}
     }
     if callbacks:
         input_config["callbacks"] = list(callbacks)
     if metadata:
-        input_config["metadata"] = dict(metadata)
+        graph_metadata = dict(metadata)
+        # run_id 由 LangGraph 标识图执行，业务 Run 单独保留。
+        if "run_id" in graph_metadata:
+            graph_metadata["s2c_run_id"] = graph_metadata.pop("run_id")
+        input_config["metadata"] = graph_metadata
     if tags:
         input_config["tags"] = list(tags)
     return input_config
@@ -70,6 +71,13 @@ class BaseAgent:
     async def get_agent(self, context: BaseContext) -> CompiledStateGraph:
         pass
 
+    @abstractmethod
+    async def _build_agent(
+        self, context: Any, /, *, tools: list[BaseTool], chat_model: BaseChatModel,
+    ) -> CompiledStateGraph:
+        """允许清理等待点时复用原图结构并注入禁用推理的模型。"""
+        raise NotImplementedError
+
     def _resolve_context(self, runtime_context: BaseContext | dict | None) -> BaseContext:
         if isinstance(runtime_context, self.agent_context):
             return runtime_context
@@ -80,31 +88,15 @@ class BaseAgent:
             context.update_context(runtime_context)
         return context
 
-    async def stream_messages(self, messages: list[str], runtime_context=None, **kwargs):
-        """原样返回 messages 模式的 (mode, (message, metadata))。"""
-        context = self._resolve_context(runtime_context)
-        config = build_agent_input_config(context)
-        if isinstance(runtime_context, dict):
-            # 旧入口同时接受 RunnableConfig，保留调用方选中的 checkpoint 和跟踪选项。
-            configurable = {**config["configurable"], **(runtime_context.get("configurable") or {})}
-            context.thread_id = configurable["thread_id"]
-            context.uid = configurable["uid"]
-            config = {**runtime_context, "configurable": configurable}
-        graph = await self.get_agent(context)
-        async for item in graph.astream(
-            {"messages": messages},
-            config=config,
-            context=context,
-            stream_mode=["messages"],
-            **kwargs,
-        ):
-            yield item
-
-    def stream_messages_with_event(self, messages, runtime_context=None, **kwargs):
+    def stream_messages_with_event(
+        self, messages, runtime_context=None, **kwargs,
+    ) -> AsyncGenerator[AgentStreamMessage]:
         """以 LangGraph v3 事件流执行新消息。"""
         return self._stream_events({"messages": messages}, runtime_context, **kwargs)
 
-    def stream_message_by_resume(self, resume_input: Command, runtime_context=None, **kwargs):
+    def stream_message_by_resume(
+        self, resume_input: Command, runtime_context=None, **kwargs,
+    ) -> AsyncGenerator[AgentStreamMessage]:
         """从现有 checkpoint 恢复，并返回相同的事件协议。"""
         return self._stream_events(resume_input, runtime_context, **kwargs)
 
@@ -118,8 +110,8 @@ class BaseAgent:
         metadata: dict[str, Any] | None = None,
         tags: list[str] | None = None,
         **kwargs,
-    ) -> AsyncIterator[ProtocolEvent | AgentStreamEnd]:
-        """透传图事件。仅在流正常耗尽后读取一次最终快照。"""
+    ) -> AsyncGenerator[AgentStreamMessage]:
+        """统一封装图消息。仅在流正常耗尽后读取一次最终快照。"""
         context = self._resolve_context(runtime_context)
         if graph is None:
             graph = await self.get_agent(context)
@@ -130,14 +122,25 @@ class BaseAgent:
             metadata=metadata,
             tags=tags,
         )
+        tools = ToolEventStream()
+        transformers: list[Any] = list(kwargs.pop("transformers", None) or ())
+        if CustomTransformer not in transformers:
+            transformers.append(CustomTransformer)
         async with await graph.astream_events(
             input=graph_input,
             config=input_config,
             version="v3",
+            transformers=transformers,
             context=context,
             **kwargs,
-        ) as stream_events:  # ty:ignore[no-matching-overload]
+        ) as stream_events:
             async for event in stream_events:
-                yield event
+                if event["method"] in {"tools", "custom"}:
+                    event = tools.consume(event)
+                    if event is None:
+                        continue
+                message = AgentStreamMessage.from_event(event)
+                if message is not None:
+                    yield message
 
-        yield AgentStreamEnd("agent_checkpoint", await graph.aget_state(input_config))
+        yield AgentStreamMessage(AgentCheckpoint(await graph.aget_state(input_config)))

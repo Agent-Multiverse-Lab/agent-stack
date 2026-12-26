@@ -12,11 +12,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.agents.services import request_service
-from backend.api.router.knowledge_router import router as knowledge_router
-from backend.api.router.knowledge_workspace_router import router as workspace_router
-from backend.api.router.task_router import router as task_router
+from backend.api.dependencies.auth import get_current_user
+from backend.api.router.knowledge import knowledge_router
+from backend.api.router.tasks.background_jobs import router as task_router
+from backend.api.router.tasks.schedules import router as schedule_router
 from backend.configs import config
-from backend.database import Base, get_db
+from backend.database import get_db
 from backend.database.models import (
     Agent,
     AgentSession,
@@ -25,8 +26,8 @@ from backend.database.models import (
     User,
 )
 from backend.service import knowledge_service
-from backend.utils.auth import get_current_user
 from backend.worker import task_worker
+from test.support.schema import create_test_tables
 
 TEST_URL = os.getenv("TASK_TEST_POSTGRES_URL") or os.getenv("SANDBOX_TEST_POSTGRES_URL")
 
@@ -50,7 +51,7 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.engine.dispose)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(create_test_tables)
         async with self.sessions.begin() as db:
             db.add(User(uid="owner", email="owner@test", password_hash="test"))
             db.add(Agent(slug="leader", backend_id="leader", name="Leader", internal_only=False))
@@ -91,8 +92,8 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
 
         app = FastAPI()
         app.include_router(task_router)
+        app.include_router(schedule_router)
         app.include_router(knowledge_router)
-        app.include_router(workspace_router)
         self.uid = "owner"
         app.dependency_overrides[get_db] = session
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid=self.uid)

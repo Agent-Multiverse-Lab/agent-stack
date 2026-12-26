@@ -14,10 +14,10 @@ interface AgentRunSectionProps {
   item: AgentRunItem
 }
 
-export function AgentBlockSwitch({ block }: { block: AgentContentBlock }) {
+export function AgentBlockSwitch({ block, runId }: { block: AgentContentBlock; runId: string }) {
   switch (block.kind) {
     case "tool_call":
-      return <ToolCall block={block} />
+      return <ToolCall block={block} runId={runId} />
     case "reasoning":
       return <AgentReasoningSection content={block.content} />
     case "agent_tasks":
@@ -105,6 +105,7 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
               {item.processBlocks.map((block) => (
                 <AgentBlockSwitch
                   key={`${block.kind}:${block.kind === "tool_call" ? block.toolCallId : block.messageId}`}
+                  runId={item.runId}
                   block={block}
                 />
               ))}
@@ -115,6 +116,8 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
 
       {item.answerBlock && (
         <AgentMarkdownSection
+          key={item.answerBlock.messageId}
+          sources={item.answerBlock.sources}
           content={item.answerBlock.content}
           attachments={item.answerBlock.attachments}
         />

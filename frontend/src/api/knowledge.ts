@@ -33,6 +33,7 @@ export interface KnowledgeFile {
 }
 
 export interface KnowledgeGraphNode {
+  source?: KnowledgeSource | null
   entity_id: string
   name: string
   type: string
@@ -41,6 +42,8 @@ export interface KnowledgeGraphNode {
 }
 
 export interface KnowledgeGraphEdge {
+  file_id?: string | null
+  source?: KnowledgeSource | null
   relation_id: string
   source_entity_id: string
   target_entity_id: string
@@ -55,7 +58,16 @@ export interface KnowledgeGraphResponse {
   relation_count: number
 }
 
+export interface KnowledgeSource {
+  chunk_index?: number | null
+  revision: number
+  generation: string
+  start_line: number | null
+  end_line: number | null
+}
+
 export interface KnowledgeCitation {
+  source?: KnowledgeSource | null
   file_id: string
   file_name: string
   chunk_id: string
@@ -85,6 +97,8 @@ export interface KnowledgeEntitySearchResponse {
 export interface KnowledgeFileMarkdownResponse {
   file_id: string
   revision: number
+  generation?: string | null
+  file_name?: string | null
   markdown: string
 }
 
@@ -120,6 +134,7 @@ export const getKnowledgeBase = (kbId: string) =>
  * @returns 新创建的知识库信息。
  */
 export const createKnowledgeBase = (payload: {
+  embedding_model_spec?: string
   name: string
   description: string
 }) =>
@@ -265,21 +280,22 @@ export const searchKnowledgeEntities = (
  * 基于知识库内容进行问答并返回带引用的回答。
  * @param kbId 知识库 ID。
  * @param query 用户提问文本。
- * @param limit 参与检索的上下文分块数量上限，默认为 8。
+ * @param limit 参与检索的上下文分块数量上限，缺省沿用库配置。
  * @returns 生成的回答及引用分块列表。
  */
 export const chatWithKnowledgeBase = (
   kbId: string,
   query: string,
-  limit = 8
+  limit?: number
 ) =>
-  apiClient.apiPost<KnowledgeChatResponse, { query: string; limit: number }>(
+  apiClient.apiPost<KnowledgeChatResponse, { query: string; limit?: number }>(
     `/api/knowledge/bases/${encode(kbId)}/chat`,
     { query, limit },
     { requiresAuth: true }
   )
 
 export interface KnowledgeChunk {
+  source?: KnowledgeSource | null
   chunk_id: string
   chunk_index: number
   content: string
@@ -300,6 +316,9 @@ export interface KnowledgeRerankInfo {
 }
 
 export interface KnowledgeChunkHit {
+  source?: KnowledgeSource | null
+  score_type?: "cosine" | "bm25" | "hybrid" | "fusion"
+  highlights?: { text: string; matched: boolean }[]
   chunk_id: string
   chunk_index: number
   file_id: string
@@ -350,19 +369,35 @@ export const searchKnowledgeChunks = (
   kbId: string,
   query: string,
   limit?: number,
-  minScore?: number
+  minScore?: number,
+  options?: KnowledgeSearchOptions
 ) =>
   apiClient.apiPost<
     KnowledgeChunkSearchResponse,
-    { query: string; limit?: number; min_score?: number }
+    { query: string; limit?: number; min_score?: number; options?: KnowledgeSearchOptions }
   >(
     `/api/knowledge/bases/${encode(kbId)}/search`,
-    { query, limit, min_score: minScore },
+    { query, limit, min_score: minScore, options },
     { requiresAuth: true }
   )
 
 
-export interface KnowledgeSettings {
+export type SearchMode = "vector" | "keyword" | "hybrid"
+export interface RetrievalSettings {
+  search_mode?: SearchMode
+  vector_weight?: number
+  bm25_weight?: number
+  required_terms?: string
+  excluded_terms?: string
+  exact_phrase?: string
+  highlight_results?: boolean
+}
+export interface KnowledgeSearchOptions extends RetrievalSettings {
+  file_ids?: string[]
+  rerank?: boolean
+  min_score?: number | null
+}
+export interface KnowledgeSettings extends RetrievalSettings {
   chunker: "title" | "token"
   title_method: "hierarchy" | "group"
   target_level: number
@@ -374,6 +409,9 @@ export interface KnowledgeSettings {
   rerank: boolean
 }
 export interface KnowledgeConfiguration extends KnowledgeBase {
+  settings_revision?: number
+  embedding_available?: boolean | null
+  capabilities?: { bm25: boolean; text_match: boolean } | null
   settings: KnowledgeSettings
   embedding_model_spec: string | null
 }
@@ -386,6 +424,10 @@ export interface RetrievalReport {
   queries: { query_id: string; query: string; relevant_chunk_ids: string[]; retrieved_chunk_ids: string[]; matched_chunk_ids: string[] }[]
 }
 export interface KnowledgeTask {
+  stage?: string
+  failed?: number
+  cancel_requested?: boolean
+  file_names?: Record<string, string>
   task_id: string; kb_id: string; operation: KnowledgeOperation | "evaluate"
   status: "pending" | "running" | "completed" | "failed" | "cancelled"
   total: number; completed: number; results: KnowledgeTaskResult[]
@@ -417,7 +459,7 @@ export const getKnowledgeSettings = (kbId: string) => apiClient.apiGet<Knowledge
  * @param value 待保存的知识库基础信息与设置。
  * @returns 更新后的知识库配置详情。
  */
-export const saveKnowledgeSettings = (kbId: string, value: Pick<KnowledgeConfiguration, "name" | "description" | "settings">) => apiClient.apiPost<KnowledgeConfiguration, typeof value>(`${workspacePath(kbId)}/settings`, value, auth)
+export const saveKnowledgeSettings = (kbId: string, value: Pick<KnowledgeConfiguration, "name" | "description" | "settings" | "settings_revision">) => apiClient.apiPost<KnowledgeConfiguration, typeof value>(`${workspacePath(kbId)}/settings`, value, auth)
 
 /**
  * 列出知识库中的全部文件夹。
@@ -504,4 +546,28 @@ export function saveKnowledgeDownload(blob: Blob, name: string) {
   const link = document.createElement("a")
   link.href = url; link.download = name; link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function saveKnowledgeMarkdown(kbId: string, fileId: string, revision: number, markdown: string): Promise<KnowledgeFileMarkdownResponse> {
+  const response = await apiClient.apiFetch(`${workspacePath(kbId)}/files/${encode(fileId)}/markdown`, {
+    ...auth, method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_revision: revision, markdown })
+  })
+  return response.json()
+}
+
+export const reparseKnowledgeFile = (kbId: string, fileId: string, revision: number) =>
+  apiClient.apiPost<KnowledgeTask, { expected_revision: number }>(
+    `${workspacePath(kbId)}/files/${encode(fileId)}/reparse`, { expected_revision: revision }, auth
+  )
+
+export const processPendingFiles = (kbId: string, operation: "index" | "parse") =>
+  apiClient.apiPost<KnowledgeTask>(`${workspacePath(kbId)}/tasks/pending/${operation}`, undefined, auth)
+
+export const retryKnowledgeParse = (taskId: string) =>
+  apiClient.apiPost<KnowledgeTask>(`/api/tasks/${encode(taskId)}/retry`, undefined, auth)
+
+export async function getOriginalFile(kbId: string, fileId: string) {
+  const response = await apiClient.apiFetch(`${workspacePath(kbId)}/files/${encode(fileId)}/download`, auth)
+  return response.blob()
 }

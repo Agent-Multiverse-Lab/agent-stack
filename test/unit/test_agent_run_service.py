@@ -5,45 +5,31 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend.api.entities.agent import AgentRunCreateRequest
 from backend.agents.services import run_service as agent_run_service
 from backend.service.arq_queue_servcie import build_agent_chunk_envolope
 from backend.utils.agent_run_utils import format_agent_run_sse
 
 
 class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
-    def test_request_uses_unified_metadata(self):
-        self.assertIn("model_spec", AgentRunCreateRequest.model_fields)
-        self.assertIn("request_metadata", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("thread_metadata", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("msg_metadata", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("attachment_ids", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("is_resume", AgentRunCreateRequest.model_fields)
-        self.assertNotIn("created_by_run_id", AgentRunCreateRequest.model_fields)
+    def test_event_rejects_client_control_of_identity_and_metadata(self):
+        from pydantic import ValidationError
 
-        req = AgentRunCreateRequest(
-            query="你好",
-            agent_id="LeaderAgent",
-            thread_id="thread-1",
-            model_spec="dashscope:qwen3.8-max",
-            request_metadata={"type": "chat", "request_id": "req-1"},
-        )
-        self.assertEqual(req.model_spec, "dashscope:qwen3.8-max")
+        from backend.api.router.public_v1.agents.schemas import MessageEvent
 
-        for forbidden_key in ("model", "model_spec"):
-            with self.subTest(forbidden_key=forbidden_key):
-                request = AgentRunCreateRequest(
-                    query="你好",
-                    agent_id="LeaderAgent",
-                    thread_id="thread-1",
-                    request_metadata={"type": "chat", forbidden_key: "dashscope:qwen3.8-max"},
-                )
-                self.assertEqual(request.request_metadata[forbidden_key], "dashscope:qwen3.8-max")
+        event = {
+            "type": "agent.session.input.message",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "你好"}]}],
+            "options": {"model": "dashscope:qwen3.8-max"},
+        }
+        self.assertEqual(MessageEvent.model_validate(event).options.model, "dashscope:qwen3.8-max")
+        for name in ("thread_id", "agent_id", "created_by_run_id", "model_spec", "request_metadata", "is_resume"):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                MessageEvent.model_validate({**event, name: "untrusted"})
 
     def test_format_sse_uses_queue_envelope(self):
         envelope = build_agent_chunk_envolope(
             run_id="r1",
-            event_type="end",
+            event_type="agent.session.turn.completed",
             thread_id="thread-1",
             payload={"status": "completed"},
             created_at="2026-08-16T00:00:00+00:00",
@@ -54,11 +40,31 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("id: 1-0\n", frame)
-        self.assertIn("event: end\n", frame)
+        self.assertIn("event: agent.session.turn.completed\n", frame)
         self.assertEqual("agent_run", data["scope"])
         self.assertEqual("r1", data["run_id"])
-        self.assertEqual("end", data["type"])
+        self.assertEqual("agent.session.turn.completed", data["type"])
         self.assertEqual("completed", data["status"])
+
+    async def test_expired_stream_replays_snapshot_and_explicit_terminal(self):
+        run = SimpleNamespace(agent_status="completed")
+        message = SimpleNamespace(msg_metadata={"langgraph_message_id": "m"}, content="完整答案")
+        with (
+            patch.object(agent_run_service, "session_context", return_value=AsyncMock()),
+            patch.object(agent_run_service.AgentRunRepository, "get_user_run", AsyncMock(return_value=run)),
+            patch.object(agent_run_service.AgentMessageRepository, "get_run_result_message", AsyncMock(return_value=message)),
+            patch.object(agent_run_service, "read_agent_run_events", AsyncMock(return_value=[])) as read,
+        ):
+            frames = [frame async for frame in agent_run_service.stream_agent_run_events(
+                run_id="r", current_uid="u", thread_id="t", after_id="3-1",
+            )]
+        read.assert_awaited_once_with("r", after_id="3-1")
+        snapshot, end = [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
+        self.assertEqual(snapshot["type"], "agent.session.turn.output_text.snapshot")
+        self.assertEqual((snapshot["message_id"], snapshot["text"]), ("m", "完整答案"))
+        self.assertEqual(end["type"], "agent.session.turn.completed")
+        for frame, event in zip(frames, (snapshot, end), strict=True):
+            self.assertIn(f"event: {event['type']}\n", frame)
 
     def test_decode_event_fields_from_redis_bytes(self):
         payload = agent_run_service._decode_event_fields(
@@ -70,7 +76,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
     async def test_subagent_progress_reads_nested_payload(self):
         envelope = build_agent_chunk_envolope(
             run_id="r1",
-            event_type="end",
+            event_type="agent.session.turn.failed",
             thread_id="thread-1",
             payload={"status": "failed", "error": "boom"},
             created_at="2026-08-16T00:00:00+00:00",
@@ -104,7 +110,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
         db = SimpleNamespace(commit=AsyncMock())
         with patch(
-            "backend.agents.services.run_service.AgentRunRepository",
+            "backend.agents.services.turn_service.AgentRunRepository",
             return_value=repo,
         ):
             with self.assertRaisesRegex(
@@ -145,7 +151,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         publish_mock = AsyncMock()
         with (
             patch(
-                "backend.agents.services.run_service.AgentRunRepository",
+                "backend.agents.services.turn_service.AgentRunRepository",
                 return_value=repo,
             ),
             patch(

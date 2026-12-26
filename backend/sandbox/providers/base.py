@@ -8,26 +8,27 @@ from typing import Protocol
 from deepagents.backends.protocol import ExecuteResponse
 
 from backend.configs import config
-from backend.workspace.paths import ensure_workspace, workspace_paths
+from backend.workspace.bindings import workspace_root_for
+from backend.workspace.paths import workspace_paths
 
 # 领取后还需异步准备的后端，在最后一次启动请求期间进入此保护区。
-LaunchGuard = AbstractAsyncContextManager[None]
+LaunchGuard = AbstractAsyncContextManager[object]
 StartCommand = Callable[[LaunchGuard], Awaitable[ExecuteResponse]]
 
 
 class SandboxProvider(Protocol):
-    def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int) -> AbstractAsyncContextManager[StartCommand]: ...
+    def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, workdir: str | None = None) -> AbstractAsyncContextManager[StartCommand]: ...
 
     async def shutdown_async(self) -> None: ...
 
 
-def host_paths(host_dir: str, uid: str, thread_id: str, skill_root: str | Path | None) -> tuple[str, str]:
+def host_paths(host_dir: str, uid: str, thread_id: str, skill_root: str | Path | None, *, workdir: str | None = None) -> tuple[str, str]:
     """将共享目录映射到执行节点，保持用户目录与技能子目录的边界。"""
     host = PurePosixPath(host_dir)
     if not host.is_absolute() or ".." in host.parts or "\\" in str(host):
         raise ValueError("Sandbox host save directory must be an absolute Linux path")
-    workspace, skills = workspace_paths(uid, thread_id, skill_root)
-    ensure_workspace(uid, thread_id)
+    _, skills = workspace_paths(uid, thread_id, skill_root)
+    workspace = workspace_root_for(uid, thread_id, workdir)
     skills.mkdir(parents=True, exist_ok=True)
     root = Path(config.save_dir).resolve()
     return str(host / workspace.relative_to(root)), str(host / skills.relative_to(root))

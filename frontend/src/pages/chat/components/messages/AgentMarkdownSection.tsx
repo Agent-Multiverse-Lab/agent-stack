@@ -1,3 +1,5 @@
+import { AnswerReferences } from "./AnswerReferences"
+import type { AnswerSource } from "@/pages/chat/answer-sources"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
@@ -5,12 +7,14 @@ import { Attachment } from "@/pages/chat/components/Attachment"
 
 interface AgentMarkdownSectionProps {
   content: string
+  sources?: AnswerSource[]
   attachments?: ThreadMessageAttachmentResponse[]
   className?: string
 }
 
 export function AgentMarkdownSection({
   content,
+  sources,
   attachments = [],
   className = "min-w-0 max-w-full text-sm leading-6 tracking-[0.25px] text-foreground",
 }: AgentMarkdownSectionProps) {
@@ -18,7 +22,9 @@ export function AgentMarkdownSection({
 
   return (
     <article className={className}>
-      {content && (
+      {sources?.length ? (
+        <AnswerReferences sources={sources} content={content} />
+      ) : content && (
         <div className="chat-markdown max-w-none">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
         </div>

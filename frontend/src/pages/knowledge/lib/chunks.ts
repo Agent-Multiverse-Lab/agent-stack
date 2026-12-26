@@ -23,7 +23,5 @@ export function groupChunksByFile(hits: KnowledgeChunkHit[]): ChunkFileGroup[] {
       })
     }
   }
-  return Array.from(groups.values()).sort((a, b) =>
-    a.fileName.localeCompare(b.fileName)
-  )
+  return Array.from(groups.values())
 }

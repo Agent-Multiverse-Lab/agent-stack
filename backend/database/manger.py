@@ -181,6 +181,28 @@ class PostgreManger:
                 raise RuntimeError("缺少 Agent Turn 结构，请先执行 alembic upgrade head 完成 0040_agent_turn 迁移")
             if await connection.scalar(text("SELECT to_regclass('subagent_session_relation') IS NOT NULL")):
                 raise RuntimeError("检测到旧会话关系表，请先执行 alembic upgrade head 完成 0043_peer_agents 迁移")
+            # 旧库若先 create_all，会建出触发表却漏掉 Run 列，随后 0052 也将无法升级。
+            if await connection.scalar(text(
+                "SELECT to_regclass('agent_run') IS NOT NULL "
+                "AND to_regclass('agent_turn') IS NOT NULL AND to_regclass('agent_schedule_occurrence') IS NULL"
+            )):
+                raise RuntimeError("缺少执行恢复结构，请先执行 alembic upgrade head 完成 0051 和 0052 迁移")
+            if await connection.scalar(text(
+                "SELECT to_regclass('docker_sandbox') IS NOT NULL AND to_regclass('docker_command') IS NULL"
+            )):
+                raise RuntimeError("缺少 Docker 命令登记表，请先执行 alembic upgrade head 完成 0056_docker_commands 迁移")
+            if await connection.scalar(text("SELECT to_regclass('agent_session') IS NOT NULL")):
+                if not await connection.scalar(text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('agent_session') "
+                    "AND attname = 'queue_paused' AND NOT attisdropped)"
+                )):
+                    raise RuntimeError("缺少协作队列暂停字段，请先执行 alembic upgrade head 完成 0053_cooperation_queue_pause 迁移")
+                for table, column in (("agent_session", "workdir_path"), ("project", "workdir_path"), ("project", "managed")):
+                    if not await connection.scalar(text(
+                        f"SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('{table}') "
+                        f"AND attname = '{column}' AND NOT attisdropped)"
+                    )):
+                        raise RuntimeError("缺少工作目录字段，请先执行 alembic upgrade head 完成 0057_workspace_binding 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,

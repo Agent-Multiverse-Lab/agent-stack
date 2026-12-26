@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import i18n from "@/i18n";
 import { listThreads } from "@/api/thread";
-import { deleteSandboxFile, downloadSandboxFile, listSandboxWorkspace, readSandboxFile, renameSandboxFile, updateSandboxFile, uploadSandboxFile } from "@/api/sandbox";
+import { cancelDockerCommand, deleteSandboxFile, downloadSandboxFile, listDockerInstances, rebuildDockerInstance, listSandboxWorkspace, readSandboxFile, renameSandboxFile, updateSandboxFile, uploadSandboxFile } from "@/api/sandbox";
+import { isImagePath } from "@/components/common/file-content-viewer";
 import SandboxPage from "@/pages/sandbox/SandboxPage";
 import { installBrowserStubs } from "@/test/browserStubs";
 
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn() }));
 vi.mock("@/api/sandbox", () => ({
+  cancelDockerCommand: vi.fn(),
+  listDockerInstances: vi.fn(),
+  rebuildDockerInstance: vi.fn(),
   listSandboxWorkspace: vi.fn(),
   readSandboxFile: vi.fn(),
   downloadSandboxFile: vi.fn(),
@@ -80,11 +85,16 @@ beforeEach(() => {
         ]
       : path === "/workspace/docs" ? [
           { name: "guide.md", path: "/workspace/docs/guide.md", kind: "file", size: 20, modified_at: "2026-09-21T00:00:00Z", file_type: "document" },
+          { name: "nested", path: "/workspace/docs/nested", kind: "directory", size: null, modified_at: "2026-09-21T00:00:00Z" },
+        ]
+      : path === "/workspace/docs/nested" ? [
+          { name: "deep.txt", path: "/workspace/docs/nested/deep.txt", kind: "file", size: 12, modified_at: "2026-09-21T00:00:00Z", file_type: "document" },
         ] : [
           { name: "outputs", path: "/workspace/outputs", kind: "directory", size: null, modified_at: "2026-09-21T00:00:00Z" },
           { name: "notes.txt", path: "/workspace/notes.txt", kind: "file", size: 8, modified_at: "2026-09-21T00:00:00Z", file_type: "document" },
           { name: "README.md", path: "/workspace/README.md", kind: "file", size: 10, modified_at: "2026-09-21T00:00:00Z", file_type: "document" },
           { name: "chart.png", path: "/workspace/chart.png", kind: "file", size: 2048, modified_at: "2026-09-21T00:00:00Z", file_type: "image" },
+          { name: "report.pdf", path: "/workspace/report.pdf", kind: "file", size: 4096, modified_at: "2026-09-21T00:00:00Z", file_type: "document" },
           { name: "scripts", path: "/workspace/scripts", kind: "directory", size: null, modified_at: "2026-09-21T00:00:00Z" },
           { name: "docs", path: "/workspace/docs", kind: "directory", size: null, modified_at: "2026-09-21T00:00:00Z" },
         ],
@@ -99,6 +109,91 @@ beforeEach(() => {
   }));
 });
 
+it("hides Docker runtime controls for other deployments", async () => {
+  render(<SandboxPage />);
+  await screen.findByText("notes.txt");
+  expect(screen.queryByRole("button", { name: "Docker instances" })).toBeNull();
+  expect(listDockerInstances).not.toHaveBeenCalled();
+});
+
+it("only rebuilds an idle instance after confirmation and refreshes the result", async () => {
+  vi.mocked(listSandboxWorkspace).mockResolvedValueOnce({
+    docker_runtime_enabled: true, thread_id: "thread-1", sandbox_id: "logical", status: "running", path: "/workspace", entries: [],
+  });
+  const idle = { generation: "instance", thread_id: "t", run_id: "r", status: "idle", command_id: null, deadline: null } as const;
+  vi.mocked(listDockerInstances).mockResolvedValueOnce([
+    idle, { ...idle, generation: "other", status: "running", command_id: "busy" },
+  ]).mockResolvedValue([{ ...idle, status: "releasing" }]);
+  vi.mocked(rebuildDockerInstance).mockResolvedValue({ status: "releasing" });
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Docker instances" }));
+  expect(await screen.findByText("Command running")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Rebuild" }));
+  expect(rebuildDockerInstance).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm rebuild" }));
+  expect(rebuildDockerInstance).toHaveBeenCalledWith("instance");
+  expect(await screen.findByText("Releasing container")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Rebuild" })).toBeNull();
+});
+
+const firstCommand = { command_id: "first", deadline: "2026-09-21T12:00:00Z", cancel_requested: false };
+const secondCommand = { ...firstCommand, command_id: "second" };
+const activeInstance = {
+  generation: "generation", run_id: "run", thread_id: "thread-1", status: "running" as const,
+  command_id: firstCommand.command_id, deadline: firstCommand.deadline, commands: [firstCommand, secondCommand],
+};
+
+async function openDockerInstances() {
+  vi.mocked(listSandboxWorkspace).mockResolvedValueOnce({
+    docker_runtime_enabled: true, thread_id: "thread-1", sandbox_id: "logical", status: "running", path: "/workspace", entries: [],
+  });
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Docker instances" }));
+  await screen.findByText("Command running");
+}
+
+it("cancels only the selected command and blocks rebuild until the last command exits", async () => {
+  vi.mocked(listDockerInstances).mockResolvedValue([activeInstance]);
+  vi.mocked(cancelDockerCommand).mockResolvedValue({ status: "cancelling" });
+  await openDockerInstances();
+  expect(screen.getAllByRole("button", { name: /^Cancel command / })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
+  expect(cancelDockerCommand).toHaveBeenCalledExactlyOnceWith("generation", "second");
+  await waitFor(() => expect(listDockerInstances).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button", { name: "Cancelling second" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel command first" }).hasAttribute("disabled")).toBe(false);
+
+  const refresh = screen.getByRole("button", { name: "Refresh instances" });
+  vi.mocked(listDockerInstances).mockResolvedValue([{
+    ...activeInstance, command_id: "second", commands: [{ ...secondCommand, cancel_requested: true }],
+  }]);
+  fireEvent.click(refresh);
+  await waitFor(() => expect(screen.queryByText("first")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Rebuild" })).toBeNull();
+  vi.mocked(listDockerInstances).mockResolvedValue([{
+    ...activeInstance, status: "idle", command_id: null, deadline: null, commands: [],
+  }]);
+  fireEvent.click(refresh);
+  expect(await screen.findByRole("button", { name: "Rebuild" })).toBeTruthy();
+  expect(screen.queryByText("second")).toBeNull();
+});
+
+it("respects remote cancellation and refreshes after a failed request without affecting other commands", async () => {
+  vi.mocked(listDockerInstances).mockResolvedValue([{
+    ...activeInstance, commands: [{ ...firstCommand, cancel_requested: true }, secondCommand],
+  }]);
+  vi.mocked(cancelDockerCommand).mockRejectedValueOnce(new Error("request failed")).mockResolvedValue({ status: "cancelling" });
+  await openDockerInstances();
+  expect(screen.getByRole("button", { name: "Cancelling first" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
+  expect(await screen.findByText("request failed")).toBeTruthy();
+  expect(listDockerInstances).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
+  expect(await screen.findByRole("button", { name: "Cancelling second" })).toBeTruthy();
+  expect(screen.queryByText("request failed")).toBeNull();
+  expect(cancelDockerCommand).toHaveBeenCalledTimes(2);
+});
+
 it("opens a workspace folder from the real sandbox response and hides outputs in workspace", async () => {
   render(<SandboxPage />);
   await screen.findByText("README.md");
@@ -108,7 +203,8 @@ it("opens a workspace folder from the real sandbox response and hides outputs in
   const scripts = await screen.findAllByRole("button", { name: "scripts" });
   fireEvent.click(scripts.at(-1)!);
   expect(await screen.findByText("tool.py")).toBeTruthy();
-  expect(listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace/scripts");
+  expect(listThreads).toHaveBeenCalledWith({ limit: 1 });
+  expect(listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace/scripts", expect.any(AbortSignal));
 });
 
 it("uploads a document from the left sidebar", async () => {
@@ -129,7 +225,8 @@ it("uploads a document from the left sidebar", async () => {
 it("filters the flat file list", async () => {
   render(<SandboxPage />);
   await screen.findByText("README.md");
-  expect(screen.getByRole("heading", { name: "Workspace" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Workspace", level: 1 })).toBeTruthy();
+  expect(screen.queryByRole("main")).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Session" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Filter this folder" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Filter this folder" }), { target: { value: "readme" } });
@@ -157,7 +254,7 @@ it("previews markdown and its source", async () => {
   render(<SandboxPage />);
   fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
   expect(await screen.findByRole("heading", { name: "Sandbox readme" })).toBeTruthy();
-  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md");
+  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md", false, expect.any(AbortSignal));
   fireEvent.click(screen.getByRole("tab", { name: "Source code" }));
   await waitFor(() => expect(document.querySelector("pre code")?.textContent).toBe("# Sandbox readme\n\nHello **world**."));
 });
@@ -167,7 +264,7 @@ it("does not replace a newer preview with a late file response", async () => {
   vi.mocked(readSandboxFile).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   render(<SandboxPage />);
   fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
-  await waitFor(() => expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md"));
+  await waitFor(() => expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md", false, expect.any(AbortSignal)));
   fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
   expect(await screen.findByText("Notes content")).toBeTruthy();
   await act(async () => finish({ thread_id: "thread-1", sandbox_id: "sandbox", path: "/workspace/README.md", content: "Stale content", encoding: "utf-8", truncated: false }));
@@ -175,25 +272,30 @@ it("does not replace a newer preview with a late file response", async () => {
   expect(screen.getByText("Notes content")).toBeTruthy();
 });
 
-it("ignores a late directory response after navigating elsewhere", async () => {
+it("ignores a late directory response after navigating elsewhere and aborts the previous signal", async () => {
   let finish!: (value: Awaited<ReturnType<typeof listSandboxWorkspace>>) => void;
+  let docsSignal: AbortSignal | undefined;
   render(<SandboxPage />);
   await screen.findByText("README.md");
-  vi.mocked(listSandboxWorkspace).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  vi.mocked(listSandboxWorkspace).mockImplementationOnce((_t, _p, signal) => {
+    docsSignal = signal;
+    return new Promise((resolve) => { finish = resolve; });
+  });
   fireEvent.click(screen.getAllByRole("button", { name: "docs" })[0]);
-  await waitFor(() => expect(listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace/docs"));
+  await waitFor(() => expect(listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace/docs", expect.any(AbortSignal)));
   fireEvent.click(screen.getByRole("button", { name: "scripts" }));
-  await waitFor(() => expect(listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace/scripts"));
+  await waitFor(() => expect(listSandboxWorkspace).toHaveBeenCalledWith("thread-1", "/workspace/scripts", expect.any(AbortSignal)));
+  expect(docsSignal?.aborted).toBe(true);
   await screen.findByText("tool.py");
   await act(async () => finish({ thread_id: "thread-1", sandbox_id: "sandbox", status: "running", path: "/workspace/docs", entries: [{ name: "late.txt", path: "/workspace/docs/late.txt", kind: "file", size: 4, modified_at: "" }] }));
   expect(screen.queryByText("late.txt")).toBeNull();
 });
 
-it("retries a directory error using refresh", async () => {
+it("retries a directory error using the explicit Retry button", async () => {
   vi.mocked(listSandboxWorkspace).mockRejectedValueOnce(new Error("Sandbox unavailable"));
   render(<SandboxPage />);
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh workspace" }));
+  const alert = await screen.findByRole("alert");
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("README.md")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -265,7 +367,7 @@ it("renames a file and updates its open preview", async () => {
   await waitFor(() => expect(renameSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md", "renamed.md"));
   expect(await screen.findByRole("dialog", { name: "renamed.md" })).toBeTruthy();
   await waitFor(() => expect(listSandboxWorkspace).toHaveBeenCalledTimes(2));
-  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/renamed.md");
+  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/renamed.md", false, expect.any(AbortSignal));
 });
 
 it("requires deletion confirmation, retains errors, and closes the deleted preview", async () => {
@@ -297,7 +399,7 @@ it("loads complete editor content and saves with the original version", async ()
   fireEvent.click(await screen.findByRole("button", { name: "File actions: README.md" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Edit content" }));
   const editor = await screen.findByRole("textbox", { name: "File content" });
-  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md", true);
+  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/README.md", true, expect.any(AbortSignal));
   expect(editor).toHaveProperty("value", "First line\n");
   fireEvent.change(editor, { target: { value: "Second line\n" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -330,6 +432,64 @@ it("cannot save a truncated editor response", async () => {
   expect(updateSandboxFile).not.toHaveBeenCalled();
 });
 
+it("allows entering edit mode from a line-truncated preview and saves the complete content", async () => {
+  const fullContent = "Full 2500-line content\n";
+  vi.mocked(readSandboxFile).mockImplementation(async (_threadId, path, editable) => ({
+    thread_id: "thread-1",
+    sandbox_id: "s2c-real",
+    path,
+    content: editable ? fullContent : "Preview 2000-line slice\n",
+    encoding: "utf-8",
+    truncated: !editable,
+  }));
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
+  expect(await screen.findByText("This preview is truncated.")).toBeTruthy();
+
+  const dialog = screen.getByRole("dialog", { name: "notes.txt" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Edit content" }));
+
+  const editor = await screen.findByRole("textbox", { name: "File content" });
+  expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/notes.txt", true, expect.any(AbortSignal));
+  expect(editor).toHaveProperty("value", fullContent);
+  expect(screen.queryByText("This file is too large to edit")).toBeNull();
+
+  fireEvent.change(editor, { target: { value: "Updated 2500-line content\n" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(updateSandboxFile).toHaveBeenCalledWith(
+      "thread-1",
+      "/workspace/notes.txt",
+      "Updated 2500-line content\n",
+      fullContent,
+    ),
+  );
+});
+
+it("shows too large to edit only when the editable response is truncated after entering edit from preview", async () => {
+  vi.mocked(readSandboxFile).mockResolvedValue({
+    thread_id: "thread-1",
+    sandbox_id: "s2c-real",
+    path: "/workspace/notes.txt",
+    content: "Truncated slice",
+    encoding: "utf-8",
+    truncated: true,
+  });
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "notes.txt" }));
+  expect(await screen.findByText("This preview is truncated.")).toBeTruthy();
+
+  const dialog = screen.getByRole("dialog", { name: "notes.txt" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Edit content" }));
+
+  await waitFor(() =>
+    expect(readSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/notes.txt", true, expect.any(AbortSignal)),
+  );
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "This file is too large to edit");
+  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+  expect(updateSandboxFile).not.toHaveBeenCalled();
+});
+
 it("does not discard a different file's editor when a previous save finishes", async () => {
   let finish!: () => void;
   vi.mocked(updateSandboxFile).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
@@ -352,7 +512,7 @@ it("previews an image file without requesting UTF-8 text or offering text editin
 
   const image = await screen.findByRole("img", { name: "chart.png" });
   expect(image.getAttribute("src")).toBe("blob:sandbox-preview");
-  expect(downloadSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/chart.png");
+  expect(downloadSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/chart.png", expect.any(AbortSignal));
   expect(readSandboxFile).not.toHaveBeenCalled();
 
   const dialog = screen.getByRole("dialog", { name: "chart.png" });
@@ -361,6 +521,207 @@ it("previews an image file without requesting UTF-8 text or offering text editin
   expect(within(dialog).queryByRole("button", { name: "Rotate image" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "File actions: chart.png" }));
-  expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
+  expect(await screen.findByRole("menuitem", { name: "Download" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Edit content" })).toBeNull();
+});
+
+it("retries session loading errors via the Retry button", async () => {
+  vi.mocked(listThreads).mockRejectedValueOnce(new Error("Session service down"));
+  render(<SandboxPage />);
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getByText("Session service down")).toBeTruthy();
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("README.md")).toBeTruthy();
+  expect(listThreads).toHaveBeenCalledTimes(2);
+  expect(listThreads).toHaveBeenLastCalledWith({ limit: 1 });
+});
+
+it("navigates multi-level folders via tree and clickable breadcrumbs", async () => {
+  render(<SandboxPage />);
+  await screen.findByText("README.md");
+
+  fireEvent.click(screen.getAllByRole("button", { name: "docs" })[0]);
+  expect(await screen.findByText("guide.md")).toBeTruthy();
+
+  const nestedButtons = await screen.findAllByRole("button", { name: "nested" });
+  fireEvent.click(nestedButtons.at(-1)!);
+  expect(await screen.findByText("deep.txt")).toBeTruthy();
+
+  const breadcrumb = screen.getByRole("navigation", { name: "Workspace path" });
+  expect(within(breadcrumb).getByRole("button", { name: "Workspace" })).toBeTruthy();
+  expect(within(breadcrumb).getByRole("button", { name: "docs" })).toBeTruthy();
+  expect(within(breadcrumb).getByText("nested").getAttribute("aria-current")).toBe("page");
+
+  const treeNav = screen.getByRole("navigation", { name: "Workspace folders" });
+  expect(within(treeNav).getByRole("button", { name: "Workspace" })).toBeTruthy();
+  expect(within(treeNav).getByRole("button", { name: "nested" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(within(treeNav).getByRole("button", { name: "Collapse docs" }));
+  expect(within(treeNav).queryByRole("button", { name: "nested" })).toBeNull();
+  fireEvent.click(within(treeNav).getByRole("button", { name: "Expand docs" }));
+  expect(within(treeNav).getByRole("button", { name: "nested" })).toBeTruthy();
+
+  fireEvent.click(within(breadcrumb).getByRole("button", { name: "docs" }));
+  expect(await screen.findByText("guide.md")).toBeTruthy();
+
+  fireEvent.click(within(breadcrumb).getByRole("button", { name: "Workspace" }));
+  expect(await screen.findByText("README.md")).toBeTruthy();
+});
+
+it("refreshes workspace after partial upload failure and clears uploadError when opening another folder", async () => {
+  vi.mocked(uploadSandboxFile)
+    .mockResolvedValueOnce({
+      name: "first.txt",
+      path: "/workspace/first.txt",
+      kind: "file",
+      size: 10,
+      modified_at: "2026-09-21T00:00:00Z",
+      file_type: "document",
+    })
+    .mockRejectedValueOnce(new Error("Second file exceeds maximum allowed size for upload"));
+
+  render(<SandboxPage />);
+  await screen.findByText("README.md");
+  const initialListCalls = vi.mocked(listSandboxWorkspace).mock.calls.length;
+
+  const fileInput = screen.getByLabelText(/Add document|添加文档/) as HTMLInputElement;
+  const f1 = new File(["one"], "first.txt", { type: "text/plain" });
+  const f2 = new File(["two"], "second.txt", { type: "text/plain" });
+  fireEvent.change(fileInput, { target: { files: [f1, f2] } });
+
+  const uploadAlert = await screen.findByRole("alert");
+  expect(uploadAlert.textContent).toBe("Second file exceeds maximum allowed size for upload");
+  expect(uploadAlert.className).not.toContain("truncate");
+  await waitFor(() => expect(listSandboxWorkspace).toHaveBeenCalledTimes(initialListCalls + 1));
+
+  fireEvent.click(screen.getAllByRole("button", { name: "scripts" })[0]);
+  await screen.findByText("tool.py");
+  expect(screen.queryByText("Second file exceeds maximum allowed size for upload")).toBeNull();
+});
+
+it("shows non-text preview with download for binary files without calling readSandboxFile, and supports downloading from menu and header", async () => {
+  render(<SandboxPage />);
+  await screen.findByText("report.pdf");
+
+  fireEvent.click(screen.getByRole("button", { name: "File actions: report.pdf" }));
+  expect(await screen.findByRole("menuitem", { name: "Download" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Edit content" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Download" }));
+  await waitFor(() => expect(downloadSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/report.pdf"));
+
+  fireEvent.click(screen.getByRole("button", { name: "report.pdf" }));
+  const preview = await screen.findByRole("dialog", { name: "report.pdf" });
+  expect(within(preview).getByText("Download this file to view its contents.")).toBeTruthy();
+  expect(within(preview).queryByRole("button", { name: "Edit content" })).toBeNull();
+  expect(readSandboxFile).not.toHaveBeenCalled();
+
+  const downloadButtons = within(preview).getAllByRole("button", { name: "Download" });
+  expect(downloadButtons.length).toBeGreaterThanOrEqual(2);
+  fireEvent.click(downloadButtons[0]!);
+  await waitFor(() =>
+    expect(downloadSandboxFile).toHaveBeenCalledWith("thread-1", "/workspace/report.pdf", expect.any(AbortSignal)),
+  );
+});
+
+it("confirms before discarding unsaved edits on cancel, close, and file switch, and preserves drafts across language switch", async () => {
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "File actions: notes.txt" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit content" }));
+  const editor = await screen.findByRole("textbox", { name: "File content" });
+  fireEvent.change(editor, { target: { value: "Unsaved notes draft" } });
+
+  // Switching language must not reload or wipe draft.
+  await act(async () => {
+    await i18n.changeLanguage("zh-CN");
+    await i18n.changeLanguage("en");
+  });
+  expect((screen.getByRole("textbox", { name: "File content" }) as HTMLTextAreaElement).value).toBe("Unsaved notes draft");
+
+  // Cancel triggers discard confirmation; keeping editing retains draft.
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  const cancelConfirm = within(await screen.findByRole("dialog", { name: "Discard unsaved changes?" }));
+  fireEvent.click(cancelConfirm.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Discard unsaved changes?" })).toBeNull());
+  expect((screen.getByRole("textbox", { name: "File content" }) as HTMLTextAreaElement).value).toBe("Unsaved notes draft");
+
+  // Close preview also triggers discard confirmation; keeping editing retains draft.
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  const closeConfirm = within(await screen.findByRole("dialog", { name: "Discard unsaved changes?" }));
+  fireEvent.click(closeConfirm.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Discard unsaved changes?" })).toBeNull());
+  expect((screen.getByRole("textbox", { name: "File content" }) as HTMLTextAreaElement).value).toBe("Unsaved notes draft");
+
+  // Switching to another file triggers confirmation; discarding switches to README.md.
+  fireEvent.click(screen.getByRole("button", { name: "README.md" }));
+  const switchConfirm = within(await screen.findByRole("dialog", { name: "Discard unsaved changes?" }));
+  fireEvent.click(switchConfirm.getByRole("button", { name: "Discard changes" }));
+  expect(await screen.findByRole("heading", { name: "Sandbox readme" })).toBeTruthy();
+});
+
+it("does not lock another file's editor while a previous file's save is still in flight", async () => {
+  let finishNotesSave!: () => void;
+  vi.mocked(updateSandboxFile).mockImplementationOnce(
+    () => new Promise<void>((resolve) => { finishNotesSave = resolve; }),
+  );
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "File actions: notes.txt" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit content" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "File content" }), { target: { value: "Updated notes" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(updateSandboxFile).toHaveBeenCalledTimes(1));
+
+  // Switch to README.md while notes.txt is still saving: README.md must remain editable and closeable.
+  fireEvent.click(screen.getByRole("button", { name: "File actions: README.md" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit content" }));
+  const readmeEditor = await screen.findByRole("textbox", { name: "File content" }) as HTMLTextAreaElement;
+  await waitFor(() => expect(readmeEditor.value).toBe("# Sandbox readme\n\nHello **world**."));
+  expect(readmeEditor.disabled).toBe(false);
+  expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "Close preview" }).hasAttribute("disabled")).toBe(false);
+
+  await act(async () => finishNotesSave());
+});
+
+it("displays file sizes on file rows, shows inline validation in rename dialog, and excludes tiff from image preview", async () => {
+  expect(isImagePath("/workspace/chart.png")).toBe(true);
+  expect(isImagePath("/workspace/scan.tif")).toBe(false);
+  expect(isImagePath("/workspace/scan.tiff")).toBe(false);
+
+  render(<SandboxPage />);
+  await screen.findByText("chart.png");
+  const files = within(screen.getByRole("list", { name: "Workspace files" }));
+  expect(files.getByText("2.0 KB")).toBeTruthy();
+  expect(files.getByText("4.0 KB")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "File actions: README.md" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  const dialog = screen.getByRole("dialog", { name: "Rename file" });
+  const input = within(dialog).getByRole("textbox", { name: "File name" });
+  fireEvent.change(input, { target: { value: "   " } });
+  expect(within(dialog).getByRole("alert").textContent).toBe("File name cannot be empty");
+  expect(within(dialog).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+
+  fireEvent.change(input, { target: { value: "bad/name.md" } });
+  expect(within(dialog).getByRole("alert").textContent).toBe("Invalid file name");
+  expect(within(dialog).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+  expect(renameSandboxFile).not.toHaveBeenCalled();
+});
+
+it("keeps Docker dialog accessible name clean and surfaces backend rebuild error messages", async () => {
+  vi.mocked(listSandboxWorkspace).mockResolvedValueOnce({
+    docker_runtime_enabled: true, thread_id: "thread-1", sandbox_id: "logical", status: "running", path: "/workspace", entries: [],
+  });
+  vi.mocked(listDockerInstances).mockResolvedValue([
+    { generation: "instance", thread_id: "t", run_id: "r-42", status: "idle", command_id: null, deadline: null },
+  ]);
+  vi.mocked(rebuildDockerInstance).mockRejectedValueOnce(new Error("Container is busy"));
+
+  render(<SandboxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Docker instances" }));
+  const dialog = await screen.findByRole("dialog", { name: "Docker instances" });
+  expect(await within(dialog).findByText("Run r-42")).toBeTruthy();
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rebuild" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm rebuild" }));
+  expect(await within(dialog).findByText("Container is busy")).toBeTruthy();
 });

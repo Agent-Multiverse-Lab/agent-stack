@@ -5,14 +5,15 @@ import {
   AlertCircle,
   ChevronDown,
   Download,
-  FileCode2,
-  FileImage,
-  FileText,
   LoaderCircle,
 } from "lucide-react"
 
+import { FileTypeIcon } from "@/components/common/FileTypeIcon"
+import { createImageObjectUrl } from "@/components/common/file-content-viewer"
 import { Badge } from "@/components/ui/badge"
+import { SaveWorkspaceCopy } from "@/pages/chat/components/SaveWorkspaceCopy"
 import { Button } from "@/components/ui/button"
+import { useTranslation } from "@/i18n"
 import {
   downloadSandboxFile,
   listSandboxWorkspace,
@@ -23,6 +24,7 @@ import { cn } from "@/lib/utils"
 import {
   artifactMetaLabel,
   buildArtifactItems,
+  downloadFileBlob,
   formatArtifactSize,
   isImageArtifact,
   isMarkdownArtifact,
@@ -40,7 +42,9 @@ function listDirectory(threadId: string, path: string) {
   const key = `${threadId}\u0000${path}`
   const cached = directoryListings.get(key)
   if (cached) return cached
-  const request = listSandboxWorkspace(threadId, path).catch(() => null)
+  const request = listSandboxWorkspace(threadId, path)
+    .catch(() => null)
+    .finally(() => directoryListings.delete(key))
   directoryListings.set(key, request)
   return request
 }
@@ -56,30 +60,20 @@ function errorMessage(error: unknown, fallback: string): string {
   return message || fallback
 }
 
-function ArtifactIcon({ path }: { path: string }) {
-  const extension = path.split(".").pop()?.toLowerCase() ?? ""
-  const Icon =
-    isImageArtifact(path)
-      ? FileImage
-      : ["ts", "tsx", "js", "jsx", "py", "json", "sh", "sql", "css", "html"].includes(extension)
-        ? FileCode2
-        : FileText
-  return <Icon className="size-4.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-}
-
 function StatusBadge({ status }: { status: ArtifactStatus }) {
+  const { t } = useTranslation()
   if (status === "generating") {
     return (
       <Badge variant="default" className="gap-1">
         <LoaderCircle className="size-3 motion-safe:animate-spin" aria-hidden="true" />
-        生成中
+        {t("Generating")}
       </Badge>
     )
   }
   if (status === "failed") {
-    return <Badge variant="destructive">失败</Badge>
+    return <Badge variant="destructive">{t("Failed")}</Badge>
   }
-  return <Badge variant="success">已生成</Badge>
+  return <Badge variant="success">{t("Generated")}</Badge>
 }
 
 type PreviewState =
@@ -96,6 +90,7 @@ export function ArtifactCard({
   artifact: PresentedArtifact
   threadId?: string
 }) {
+  const { t } = useTranslation()
   const [size, setSize] = useState<number | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [preview, setPreview] = useState<PreviewState>({ kind: "idle" })
@@ -105,7 +100,7 @@ export function ArtifactCard({
   const canAct = artifact.status === "generated" && Boolean(threadId)
 
   useEffect(() => {
-    if (!threadId) return
+    if (!threadId || artifact.status !== "generated") return
     let cancelled = false
     void listDirectory(threadId, parentDirectory(artifact.path)).then((response) => {
       if (cancelled || !response) return
@@ -115,7 +110,7 @@ export function ArtifactCard({
     return () => {
       cancelled = true
     }
-  }, [artifact.path, threadId])
+  }, [artifact.path, artifact.status, threadId])
 
   useEffect(() => {
     if (!previewOpen || !canAct || !threadId) return
@@ -126,12 +121,12 @@ export function ArtifactCard({
         .then((blob) => {
           if (cancelled) return
           if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
-          const url = URL.createObjectURL(blob)
+          const url = createImageObjectUrl(blob, artifact.path)
           objectUrl.current = url
           setPreview({ kind: "image", url })
         })
         .catch((error: unknown) => {
-          if (!cancelled) setPreview({ kind: "error", message: errorMessage(error, "预览失败") })
+          if (!cancelled) setPreview({ kind: "error", message: errorMessage(error, t("Preview failed")) })
         })
     } else {
       void readSandboxFile(threadId, artifact.path)
@@ -141,13 +136,13 @@ export function ArtifactCard({
           }
         })
         .catch((error: unknown) => {
-          if (!cancelled) setPreview({ kind: "error", message: errorMessage(error, "预览失败，请下载查看") })
+          if (!cancelled) setPreview({ kind: "error", message: errorMessage(error, t("Preview failed. Download to view.")) })
         })
     }
     return () => {
       cancelled = true
     }
-  }, [artifact.path, canAct, previewOpen, threadId])
+  }, [artifact.path, canAct, previewOpen, threadId, t])
 
   useEffect(
     () => () => {
@@ -170,22 +165,15 @@ export function ArtifactCard({
     setActionError(null)
     try {
       const blob = await downloadSandboxFile(threadId, artifact.path)
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement("a")
-      link.href = url
-      link.download = artifact.name
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
+      downloadFileBlob(blob, artifact.name)
     } catch (error) {
-      setActionError(errorMessage(error, "下载失败"))
+      setActionError(errorMessage(error, t("Download failed")))
     } finally {
       setDownloading(false)
     }
   }
 
-  const meta = [artifactMetaLabel(artifact.path), formatArtifactSize(size)]
+  const meta = [artifactMetaLabel(artifact.path, t), formatArtifactSize(size)]
     .filter((value): value is string => Boolean(value))
     .join(" · ")
 
@@ -200,13 +188,13 @@ export function ArtifactCard({
           type="button"
           variant="ghost"
           className="h-auto min-w-0 flex-1 justify-start gap-2.5 rounded-none border-0 px-3 py-2.5 text-left whitespace-normal hover:bg-accent/50 disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent"
-          title={canAct ? `预览 ${artifact.name}` : artifact.name}
-          aria-label={`预览 ${artifact.name}`}
+          title={canAct ? t("Preview {{name}}", { name: artifact.name }) : artifact.name}
+          aria-label={t("Preview {{name}}", { name: artifact.name })}
           aria-expanded={previewOpen}
           disabled={!canAct}
           onClick={togglePreview}
         >
-          <ArtifactIcon path={artifact.path} />
+          <FileTypeIcon name={artifact.name} className="size-5 shrink-0" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[13px] font-semibold text-foreground">
               {artifact.name}
@@ -217,13 +205,16 @@ export function ArtifactCard({
           </span>
         </Button>
         <StatusBadge status={artifact.status} />
+        {canAct && threadId && (
+          <SaveWorkspaceCopy threadId={threadId} source={{ path: artifact.path }} name={artifact.name} />
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
           className="size-7 shrink-0 text-muted-foreground"
-          title="下载"
-          aria-label={`下载 ${artifact.name}`}
+          title={t("Download")}
+          aria-label={t("Download {{name}}", { name: artifact.name })}
           disabled={!canAct || downloading}
           onClick={() => void download()}
         >
@@ -255,7 +246,7 @@ export function ArtifactCard({
           {preview.kind === "loading" && (
             <div className="flex items-center gap-2 py-2 text-[12px] text-muted-foreground" role="status">
               <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
-              预览加载中
+              {t("Loading preview…")}
             </div>
           )}
           {preview.kind === "error" && (
@@ -282,7 +273,7 @@ export function ArtifactCard({
             ))}
           {preview.kind === "text" && preview.truncated && (
             <p className="mb-0 mt-1.5 text-[11px] text-muted-foreground">
-              内容过长，预览已截断，请下载查看完整文件。
+              {t("Preview truncated. Download to view the full file.")}
             </p>
           )}
         </div>
@@ -298,18 +289,19 @@ export function ArtifactList({
   artifacts: PresentedArtifact[]
   threadId?: string
 }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const items = buildArtifactItems(artifacts)
   if (!items.length) return null
   const visible = visibleArtifactItems(items, expanded)
   const hiddenCount = Math.max(0, items.length - 3)
   return (
-    <section aria-label="交付物" className="w-full max-w-2xl min-w-0 self-start">
+    <section aria-label={t("Artifacts")} className="w-full max-w-2xl min-w-0 self-start">
       <div className="overflow-hidden rounded-[14px] border border-border bg-card text-card-foreground shadow-sm">
         {hiddenCount > 0 && (
           <div className="flex items-center justify-between border-b border-border bg-muted/30 px-3 py-2">
             <span className="text-[13px] font-medium text-foreground">
-              交付物
+              {t("Artifacts")}
               <span className="ml-1 font-normal text-muted-foreground tabular-nums">{items.length}</span>
             </span>
             <Button
@@ -320,7 +312,7 @@ export function ArtifactList({
               aria-expanded={expanded}
               onClick={() => setExpanded((open) => !open)}
             >
-              {expanded ? "收起" : `展开其余 ${hiddenCount} 个`}
+              {expanded ? t("Collapse") : t("Expand {{count}} more", { count: hiddenCount })}
               <ChevronDown
                 className={cn(
                   "size-3.5 transition-transform motion-reduce:transition-none",

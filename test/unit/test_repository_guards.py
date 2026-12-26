@@ -23,13 +23,20 @@ class RepositoryGuardsTest(unittest.TestCase):
                 self.assertTrue(check_imports("backend/knowledge/file_parser/new_parser.py", source))
 
     def test_model_http_dependency_is_rejected(self):
-        self.assertTrue(check_imports("backend/model/mapper.py", "from backend.api.entities.model import ModelProviderResponse"))
+        self.assertTrue(check_imports("backend/model/mapper.py", "from backend.api.router.models.schemas import ModelProviderResponse"))
+
+    def test_business_modules_do_not_depend_on_http(self):
+        for package in ("agents", "extensions", "knowledge", "service"):
+            path = f"backend/{package}/example.py"
+            with self.subTest(package=package):
+                self.assertTrue(check_imports(path, "from ..api.router import models"))
+                self.assertEqual([], check_imports(path, "import backend.knowledge.schemas"))
 
     def test_literal_dynamic_imports_are_checked(self):
         for source in (
-            'import importlib\nimportlib.import_module("backend.api.entities.model")',
+            'import importlib\nimportlib.import_module("backend.api.router.models.schemas")',
             'from importlib import import_module as load\nload("backend.api")',
-            '__import__("backend.api.entities")',
+            '__import__("backend.api.router")',
             'import importlib as lib\nlib.import_module("..database", package="backend.knowledge")',
         ):
             with self.subTest(source=source):

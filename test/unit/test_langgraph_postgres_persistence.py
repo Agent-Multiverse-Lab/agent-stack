@@ -209,7 +209,7 @@ class LangGraphPostgresPersistenceTest(unittest.IsolatedAsyncioTestCase):
 
         methods = (
             LeaderAgent._build_agent,
-            SubAgentGraph.get_agent,
+            SubAgentGraph._build_agent,
         )
         for method in methods:
             with self.subTest(method=method.__qualname__):

@@ -1,16 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from minio.error import S3Error
 from sqlalchemy.ext.asyncio import AsyncSession
+from urllib3.exceptions import HTTPError
 
 from backend.database.models import Attachment
-from backend.database.repositories import AttachmentRepository
+from backend.database.repositories import AttachmentRepository, MessageAttachmentRepository
 from backend.storage.minio import ATTACHMENT_BUCKET_NAME, get_storage
 from backend.utils import logger
+from backend.workspace.bindings import open_workdir
+from backend.workspace.filesystem import WORKSPACE_PATH
+
+MAX_DOCUMENT_SIZE = 25 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,3 +202,206 @@ async def _delete_objects(object_names: Sequence[str]) -> None:
                 ATTACHMENT_BUCKET_NAME,
                 object_name,
             )
+
+
+async def list_attachments(
+    db: AsyncSession,
+    *,
+    user_id: int | str,
+    limit: int = 50,
+    before_id: int | None = None,
+    query: str | None = None,
+) -> dict[str, Any]:
+    """分页列出当前用户正式且未删除的附件。"""
+    if not 1 <= limit <= 100:
+        raise ValueError("limit 必须在 1 到 100 之间")
+    if before_id is not None and before_id <= 0:
+        raise ValueError("before_id 必须是正整数")
+
+    query_text = query.strip() if query is not None else None
+    if query is not None and not query_text:
+        raise ValueError("查询词不能为空")
+
+    attachments = await AttachmentRepository(
+        db
+    ).list_attachments_for_user(
+        user_id=user_id,
+        limit=limit + 1,
+        before_id=before_id,
+        query=query_text,
+    )
+    has_more = len(attachments) > limit
+    page = attachments[:limit]
+    return {
+        "items": [
+            await _attachment_payload(attachment)
+            for attachment in page
+        ],
+        "next_before_id": int(page[-1].id) if has_more and page else None,
+    }
+
+
+async def get_attachment(
+    db: AsyncSession,
+    *,
+    user_id: int | str,
+    attachment_id: str,
+) -> dict[str, Any]:
+    """读取当前用户的一个正式附件。"""
+    attachment = await _require_attachment(
+        AttachmentRepository(db),
+        user_id,
+        attachment_id,
+    )
+    return await _attachment_payload(attachment)
+
+
+async def download_attachment(
+    db: AsyncSession,
+    *,
+    user_id: int | str,
+    attachment_id: str,
+) -> tuple[bytes, str]:
+    """根据归属和最新对象位置读取附件，发送前后的 file_id 保持一致。"""
+    attachment = await _require_attachment(AttachmentRepository(db), user_id, attachment_id)
+    size = int(attachment.file_size)
+    if not 0 < size <= MAX_DOCUMENT_SIZE:
+        raise ValueError("附件大小无效")
+    try:
+        content = await get_storage().adownload_file(
+            ATTACHMENT_BUCKET_NAME, str(attachment.object_name), max_bytes=size,
+        )
+    except (S3Error, HTTPError, OSError) as exc:
+        if isinstance(exc, S3Error) and exc.code in {"NoSuchKey", "NoSuchObject"}:
+            raise LookupError("附件不存在或已删除") from exc
+        raise RuntimeError("附件读取失败") from exc
+    if len(content) != size:
+        raise ValueError("附件大小不匹配")
+    return content, str(attachment.file_name)
+
+
+async def rename_attachment(
+    db: AsyncSession,
+    *,
+    user_id: int | str,
+    attachment_id: str,
+    file_name: str,
+) -> dict[str, Any]:
+    """修改附件展示文件名，但不移动 RustFS 对象。"""
+    normalized_name = file_name.strip()
+    if not normalized_name:
+        raise ValueError("附件文件名不能为空")
+    if len(normalized_name) > 255:
+        raise ValueError("附件文件名不能超过 255 个字符")
+    if "/" in normalized_name or chr(92) in normalized_name:
+        raise ValueError("附件文件名不能包含路径")
+
+    repository = AttachmentRepository(db)
+    attachment = await _require_attachment(
+        repository,
+        user_id,
+        attachment_id,
+    )
+    if _suffix(normalized_name) != _suffix(str(attachment.file_name)):
+        raise ValueError("附件改名不能修改文件后缀")
+
+    attachment = await repository.update_file_name(
+        attachment,
+        file_name=normalized_name,
+    )
+    return await _attachment_payload(attachment)
+
+
+async def delete_attachment(
+    db: AsyncSession,
+    *,
+    user_id: int | str,
+    attachment_id: str,
+) -> None:
+    """软删除当前用户的正式附件。"""
+    repository = AttachmentRepository(db)
+    attachment = await _require_attachment(
+        repository,
+        user_id,
+        attachment_id,
+    )
+    await repository.soft_delete_attachment(attachment)
+
+
+async def _require_attachment(
+    repository: AttachmentRepository,
+    user_id: int | str,
+    attachment_id: str,
+) -> Attachment:
+    try:
+        parsed_file_id = UUID(attachment_id)
+    except (TypeError, ValueError) as exc:
+        raise LookupError("附件不存在或已删除") from exc
+    if parsed_file_id.version != 4:
+        raise LookupError("附件不存在或已删除")
+
+    attachment = await repository.get_attachment_by_file_id_for_user(
+        file_id=str(parsed_file_id),
+        user_id=user_id,
+    )
+    if attachment is None:
+        raise LookupError("附件不存在或已删除")
+    return attachment
+
+
+async def _attachment_payload(
+    attachment: Attachment,
+) -> dict[str, Any]:
+    access_url = await get_storage().create_file_access_url(
+        ATTACHMENT_BUCKET_NAME,
+        str(attachment.object_name),
+    )
+    content_type = str(attachment.content_type)
+    if content_type.startswith("image/"):
+        category = "image"
+    elif content_type.startswith(("application/", "text/")):
+        category = "document"
+    else:
+        category = "other"
+
+    return {
+        "file_id": str(attachment.file_id),
+        "file_name": str(attachment.file_name),
+        "suffix": _suffix(str(attachment.file_name)),
+        "content_type": content_type,
+        "file_size": int(attachment.file_size),
+        "category": category,
+        "access_url": access_url,
+        "created_at": attachment.created_at,
+        "updated_at": attachment.updated_at,
+    }
+
+
+def _suffix(file_name: str) -> str:
+    """返回规范化的小写文件后缀。"""
+    return Path(file_name).suffix.lower()
+
+
+async def materialize_attachments(
+    db: AsyncSession, *, uid: str, user_id: int, message_id: int, file_ids: Sequence[str], workdir: str,
+) -> list[str]:
+    """只将已提交消息关联的附件放进项目。文件 ID 避免跨会话同名覆盖。"""
+    rows = await MessageAttachmentRepository(db).list_attachments_by_message_ids([message_id])
+    attachments = [attachment for _, attachment in rows if attachment.user_id == user_id and attachment.deleted_at is None]
+    if [str(item.file_id) for item in attachments] != list(file_ids):
+        raise ValueError("附件不可用，请重新上传")
+    files = await asyncio.to_thread(open_workdir, uid, workdir)
+    paths = []
+    for item in attachments:
+        data = await get_storage().adownload_file(ATTACHMENT_BUCKET_NAME, str(item.object_name))
+        if len(data) != item.file_size:
+            raise ValueError("附件内容不完整")
+        directory = f"{WORKSPACE_PATH}/uploads/{UUID(str(item.file_id))}"
+        path = f"{directory}/{item.file_name}"
+        try:
+            await asyncio.to_thread(files.upload, directory, str(item.file_name), data, parents=True, create_only=True)
+        except FileExistsError:
+            if await asyncio.to_thread(files.download, path) != data:
+                raise ValueError("工作区中的同名附件已修改，请重新上传") from None
+        paths.append(path)
+    return paths

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react"
-import { FileText, Rows3 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { Rows3 } from "lucide-react"
 
 import { getKnowledgeFileChunks } from "@/api/knowledge"
+import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -38,44 +39,115 @@ export function FileChunksDialog({
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState("")
+  const [loadMoreError, setLoadMoreError] = useState("")
+  const [reload, setReload] = useState(0)
+
+  const requestRef = useRef(0)
+  const activeTargetRef = useRef<{ open: boolean; kbId: string; fileId: string | null }>({
+    open: false,
+    kbId,
+    fileId
+  })
+  const loadMoreInFlightRef = useRef(false)
 
   useEffect(() => {
-    if (!open || !fileId) return
-    let active = true
+    activeTargetRef.current = { open, kbId, fileId }
+    const generation = ++requestRef.current
+    loadMoreInFlightRef.current = false
+    setLoadingMore(false)
+    setLoadMoreError("")
+    if (!open || !fileId) {
+      setChunks([])
+      setHasMore(false)
+      setError("")
+      setLoading(false)
+      return
+    }
+    const targetKbId = kbId
+    const targetFileId = fileId
     setChunks([])
     setHasMore(false)
     setError("")
     setLoading(true)
-    getKnowledgeFileChunks(kbId, fileId, PAGE_SIZE, 0)
+    getKnowledgeFileChunks(targetKbId, targetFileId, PAGE_SIZE, 0)
       .then((result) => {
-        if (!active) return
+        const current = activeTargetRef.current
+        if (
+          requestRef.current !== generation ||
+          !current.open ||
+          current.kbId !== targetKbId ||
+          current.fileId !== targetFileId
+        ) return
         setChunks(result.chunks)
         setHasMore(result.has_more)
       })
       .catch((caught: unknown) => {
-        if (active) {
-          setError(caught instanceof Error ? caught.message : t("Request failed"))
-        }
+        const current = activeTargetRef.current
+        if (
+          requestRef.current !== generation ||
+          !current.open ||
+          current.kbId !== targetKbId ||
+          current.fileId !== targetFileId
+        ) return
+        setError(caught instanceof Error ? caught.message : t("Request failed"))
       })
       .finally(() => {
-        if (active) setLoading(false)
+        const current = activeTargetRef.current
+        if (
+          requestRef.current === generation &&
+          current.open &&
+          current.kbId === targetKbId &&
+          current.fileId === targetFileId
+        ) {
+          setLoading(false)
+        }
       })
     return () => {
-      active = false
+      requestRef.current += 1
+      loadMoreInFlightRef.current = false
     }
-  }, [open, kbId, fileId, t])
+  }, [open, kbId, fileId, reload, t])
 
   async function loadMore() {
-    if (!fileId || loadingMore) return
+    if (!open || !fileId || loadingMore || loadMoreInFlightRef.current) return
+    const targetKbId = kbId
+    const targetFileId = fileId
+    const generation = requestRef.current
+    const offset = chunks.length
+    loadMoreInFlightRef.current = true
     setLoadingMore(true)
+    setLoadMoreError("")
     try {
-      const result = await getKnowledgeFileChunks(kbId, fileId, PAGE_SIZE, chunks.length)
-      setChunks((current) => [...current, ...result.chunks])
+      const result = await getKnowledgeFileChunks(targetKbId, targetFileId, PAGE_SIZE, offset)
+      const current = activeTargetRef.current
+      if (
+        requestRef.current !== generation ||
+        !current.open ||
+        current.kbId !== targetKbId ||
+        current.fileId !== targetFileId
+      ) return
+      setChunks((prev) => [...prev, ...result.chunks])
       setHasMore(result.has_more)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : t("Request failed"))
+      const current = activeTargetRef.current
+      if (
+        requestRef.current !== generation ||
+        !current.open ||
+        current.kbId !== targetKbId ||
+        current.fileId !== targetFileId
+      ) return
+      setLoadMoreError(caught instanceof Error ? caught.message : t("Request failed"))
     } finally {
-      setLoadingMore(false)
+      const current = activeTargetRef.current
+      if (
+        requestRef.current === generation &&
+        current.open &&
+        current.kbId === targetKbId &&
+        current.fileId === targetFileId
+      ) {
+        loadMoreInFlightRef.current = false
+        setLoadingMore(false)
+      }
     }
   }
 
@@ -85,7 +157,7 @@ export function FileChunksDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-primary">
-              <FileText className="size-4" />
+              <FileTypeIcon name={fileName ?? ""} className="size-4" />
             </span>
             <span className="min-w-0 truncate" title={fileName ?? undefined}>
               {fileName || t("Document chunks")}
@@ -113,23 +185,47 @@ export function FileChunksDialog({
               </EmptyMedia>
               <EmptyTitle>{t("Unable to load chunks")}</EmptyTitle>
               <EmptyDescription role="alert">{error}</EmptyDescription>
-              <Button
-                variant="outline"
-                onClick={() => onOpenChange(false)}
-              >
-                {t("Close")}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setReload((value) => value + 1)}
+                >
+                  {t("Retry")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => onOpenChange(false)}
+                >
+                  {t("Close")}
+                </Button>
+              </div>
             </Empty>
-          ) : chunks.length ? (
+          ) : chunks.length && fileId ? (
             <div className="grid gap-2.5 py-1">
               {chunks.map((chunk, index) => (
                 <ChunkCard
                   key={chunk.chunk_id || `${chunk.chunk_index}-${index}`}
+                  kbId={kbId}
+                  fileId={fileId}
                   chunk={chunk}
                   position={index + 1}
                 />
               ))}
-              {hasMore && (
+              {loadMoreError ? (
+                <div role="alert" className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs text-destructive">
+                  <span>{loadMoreError}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingMore}
+                    onClick={loadMore}
+                  >
+                    {loadingMore && <Spinner />}
+                    {t("Retry")}
+                  </Button>
+                </div>
+              ) : hasMore && (
                 <Button
                   type="button"
                   variant="outline"

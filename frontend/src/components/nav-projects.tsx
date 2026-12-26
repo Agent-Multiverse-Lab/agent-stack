@@ -70,6 +70,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
   const listId = useId()
   const [cursor, setCursor] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState("")
   const [selected, setSelected] = useState<ThreadMetadataResponse | null>(null)
   const [action, setAction] = useState<"rename" | "delete" | "create-project">("rename")
@@ -77,6 +78,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
   const [saving, setSaving] = useState(false)
   const [actionError, setActionError] = useState("")
   const version = useRef(0)
+  const lastLoadMore = useRef(false)
 
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const visibleThreads = normalizedQuery
@@ -89,7 +91,9 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     const next = more ? cursor : undefined
     if (more && !next) return
     const current = ++version.current
-    setLoading(true)
+    lastLoadMore.current = more
+    if (more) setLoadingMore(true)
+    else setLoading(true)
     setError("")
     try {
       const result = await listThreads({
@@ -113,7 +117,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             ]
           : result.items,
       )
-      setCursor(result.has_more ? result.next_cursor : null)
+      setCursor(result.has_more === false ? null : (result.next_cursor ?? null))
     } catch (cause) {
       if (current === version.current) {
         setError(
@@ -123,7 +127,10 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
         )
       }
     } finally {
-      if (current === version.current) setLoading(false)
+      if (current === version.current) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
     }
   }
 
@@ -139,7 +146,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     return () => {
       requestVersion.current++
     }
-  }, [threadId, revision, projectId, pinnedOnly])
+  }, [revision, projectId, pinnedOnly])
 
   async function organize(item: ThreadMetadataResponse, fields: { pinned?: boolean; project_id?: string | null }) {
     if (saving) return
@@ -179,7 +186,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
           ),
         )
       } else if (action === "create-project") {
-        const created = await createProject(title.trim())
+        const created = await createProject(title.trim(), selected.workdir_path ?? undefined)
         await updateThread(selected.thread_id, { project_id: created.project_id })
         onOpenProject?.(created.project_id)
       } else {
@@ -203,7 +210,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
     }
   }
 
-  if (pinnedOnly && !threads.length && !hasLeading && !loading && !error) return null
+  if (pinnedOnly && !threads.length && !hasLeading && !error) return null
 
   return (
     <>
@@ -234,7 +241,11 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     to={`/c/${encodeURIComponent(item.thread_id)}`}
                   />
                 }
-                className="px-2 text-[13px]"
+                className={
+                  pinnedOnly
+                    ? "px-2 pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14 text-[13px]"
+                    : "px-2 text-[13px]"
+                }
                 isActive={threadId === item.thread_id}
                 title={item.title}
                 aria-current={
@@ -284,7 +295,9 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent>
                       {projects.map((project) => (
-                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id} onClick={() => void organize(item, { project_id: project.project_id })}>
+                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id || Boolean(project.workdir_path && project.workdir_path !== item.workdir_path)}
+                          title={project.workdir_path && project.workdir_path !== item.workdir_path ? t("Start a new chat to use another project folder.") : undefined}
+                          onClick={() => void organize(item, { project_id: project.project_id })}>
                           <FolderIcon />
                           <span>{project.name}</span>
                         </DropdownMenuItem>
@@ -320,13 +333,13 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                 variant="ghost"
                 size="sm"
                 type="button"
-                onClick={() => void load(Boolean(cursor))}
+                onClick={() => void load(lastLoadMore.current)}
               >
                 {t("Retry")}
               </Button>
             </SidebarMenuItem>
           )}
-          {!error && loading && (
+          {!error && ((loading && !threads.length) || loadingMore) && (
             <SidebarMenuItem>
               <p role="status" className="px-2 py-1 text-xs text-muted-foreground">
                 {t("Loading…")}
@@ -351,9 +364,9 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                 </p>
               </SidebarMenuItem>
             )}
-          {cursor && !loading && !error && (
+          {cursor && !loadingMore && !error && (
             <SidebarMenuItem>
-              <SidebarMenuButton onClick={() => void load(true)}>
+              <SidebarMenuButton disabled={loading} onClick={() => void load(true)}>
                 <MoreHorizontalIcon />
                 <span>{t("Load more")}</span>
               </SidebarMenuButton>
@@ -407,7 +420,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             {action !== "delete" && (
               <Input
                 autoFocus
-                maxLength={action === "create-project" ? 255 : undefined}
+                maxLength={255}
                 value={title}
                 aria-label={t(action === "create-project" ? "Project name" : "Session title")}
                 disabled={saving}

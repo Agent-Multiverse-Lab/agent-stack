@@ -7,14 +7,19 @@ import type { AgentRunEndEvent, AgentRunStreamEvent } from "@/api/agent-run";
 import type { ThreadDetailResponse } from "@/api/thread";
 
 const mocks = vi.hoisted(() => ({
+  skills: vi.fn().mockResolvedValue([]),
   createRun: vi.fn(),
   consumeStream: vi.fn(),
   cancelRun: vi.fn(),
   resumeRun: vi.fn(),
+  resumeTurn: vi.fn(),
+  cancelTurn: vi.fn(),
   cancelQueued: vi.fn(),
   steerQueued: vi.fn(),
   continueQueue: vi.fn(),
 }));
+vi.mock("@/api/turn", () => ({ resumeTurn: mocks.resumeTurn, cancelTurn: mocks.cancelTurn }));
+vi.mock("@/api/skill", () => ({ listAccessibleSkills: mocks.skills }));
 vi.mock("@/api/agent-run", () => ({
   IDLE_QUEUE_STATE: {
     status: "idle",
@@ -34,18 +39,36 @@ vi.mock("@/api/agent-run", () => ({
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it("sends only current agent slugs and deduplicates explicit skill mentions", async () => {
+  mocks.skills.mockResolvedValueOnce([{ slug: "demo", description: "private" }, { slug: "shared" }]);
+  mocks.createRun.mockResolvedValue({ run_id: null });
+  const { result } = renderHook(() => useAgentRun());
+  const request = {
+    query: '@skill:demo @skill:"demo" @file:shared @skill:../bad',
+    agentId: "leader", threadId: "t", attachmentFileIds: [],
+  };
+  await act(async () => { await result.current.createRun(request); });
+  expect(mocks.skills).toHaveBeenCalledWith("leader", expect.any(AbortSignal));
+  expect(mocks.createRun.mock.calls[0].at(-1)).toEqual({ skills: ["demo", "shared"], preload_skills: ["demo"] });
+  await act(async () => { await result.current.createRun({ ...request, agentId: "other", query: "hello" }); });
+  expect(mocks.createRun.mock.calls[1].at(-1)).toEqual({ skills: [] });
+  mocks.skills.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { await result.current.createRun({ ...request, query: "hello" }); });
+  expect(mocks.createRun.mock.calls[2].at(-1)).toEqual({});
+});
+
 it("keeps Run and AskHuman state while forwarding process and terminal events to the message consumer", async () => {
-  const event = (type: string, fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
+  const event = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
     id: type, scope: "agent_run", type, run_id: "run-1", thread_id: "thread-1",
     created_at: null, ...fields,
   });
-  const status = event("status", { status: "running" });
-  const tool = event("custom", { name: "agent_execute_event" });
-  const interaction = event("interrupt", {
+  const status = event("agent.session.turn.started", { status: "running" });
+  const tool = event("agent.session.turn.tool.started", { tool_call_id: "call-1" });
+  const interaction = event("agent.session.turn.interaction.required", {
     name: "ask_user", created_by_run_id: "run-1",
     questions: [{ question_id: "choice", question: "Continue?", options: [{ label: "Yes", value: "yes" }] }],
   });
-  const end = event("end", { status: "interrupted" }) as AgentRunEndEvent;
+  const end = event("agent.session.turn.interrupted", { status: "interrupted" }) as AgentRunEndEvent;
   mocks.createRun.mockResolvedValue({ run_id: "run-1", thread_id: "thread-1", status: "pending", stream_url: "/events" });
   mocks.consumeStream.mockImplementation(async (_url, _signal, callback) => {
     for (const item of [status, tool, interaction]) await callback(item);
@@ -64,19 +87,19 @@ it("keeps Run and AskHuman state while forwarding process and terminal events to
 });
 
 it("routes ask_user to pending interaction while preserving preceding text without a duplicate tool card", async () => {
-  const event = (type: string, fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
+  const event = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
     id: type, scope: "agent_run", type, run_id: "run-1", thread_id: "thread-1",
     created_at: null, ...fields,
   });
   const questions = [{ question_id: "choice", question: "Continue?", options: [{ label: "Yes", value: "yes" }] }];
-  const end = event("end", { status: "interrupted" }) as AgentRunEndEvent;
+  const end = event("agent.session.turn.interrupted", { status: "interrupted" }) as AgentRunEndEvent;
   mocks.createRun.mockResolvedValue({ run_id: "run-1", thread_id: "thread-1", status: "pending", stream_url: "/events" });
   mocks.consumeStream.mockImplementation(async (_url, _signal, callback) => {
     for (const item of [
-      event("messages", { items: [{ stream_event: [{ type: "message_delta", message_id: "before", content_delta: "Please confirm." }] }] }),
-      event("custom", { name: "agent_execute_event", event: { stream_data: { event: "tool-started", tool_call_id: "ask-1", tool_name: "ask_user", input: { questions } } } }),
-      event("custom", { name: "agent_execute_event", event: { stream_data: { event: "tool-error", tool_call_id: "ask-1", message: "GraphInterrupt" } } }),
-      event("interrupt", { name: "ask_user", created_by_run_id: "run-1", questions }),
+      event("agent.session.turn.output_text.delta", { message_id: "before", delta: "Please confirm." }),
+      event("agent.session.turn.tool.started", { tool_call_id: "ask-1", tool_name: "ask_user", input: { questions } }),
+      event("agent.session.turn.tool.error", { tool_call_id: "ask-1", message: "GraphInterrupt" }),
+      event("agent.session.turn.interaction.required", { name: "ask_user", created_by_run_id: "run-1", questions }),
     ]) await callback(item);
     return end;
   });
@@ -110,7 +133,7 @@ it("does not let a late cancel response overwrite an SSE terminal state", async 
   mocks.consumeStream.mockResolvedValue({
     id: "end",
     scope: "agent_run",
-    type: "end",
+    type: "agent.session.turn.completed",
     run_id: "run-1",
     thread_id: "thread-1",
     created_at: null,
@@ -179,6 +202,67 @@ const detail: ThreadDetailResponse = {
   next_before_message_id: null,
 };
 
+it("restores the explicit Turn even if the active projection and message page are stale", () => {
+  const { result } = renderHook(() => useAgentRun());
+  const current = {
+    ...detail.active_run!, run_id: "result", turn_id: "turn", status: "completed",
+    started_at: "2026-10-18T00:01:00Z",
+  };
+  act(() => {
+    const active = result.current.restoreRunFromThread({
+      ...detail,
+      thread: {
+        ...detail.thread,
+        current_turn: {
+          id: "turn", status: "completed", created_at: start, started_at: start,
+          completed_at: "2026-10-18T00:02:00Z", current_run_id: "result", current_run: current,
+          result_run_id: "result", waitpoint: null, cancellation_pending: false,
+        },
+      },
+    });
+    expect(active).toBeNull();
+  });
+  expect(result.current.state).toMatchObject({
+    runId: "result", runStatus: "completed", startedAt: Date.parse(start), streamUrl: null,
+  });
+});
+
+it("targets a specific waitpoint and keeps the Turn start across resume and cancellation", async () => {
+  const { result } = renderHook(() => useAgentRun());
+  const target = { threadId: "thread", turnId: "turn" };
+  act(() => result.current.restoreRunFromThread({
+    ...detail,
+    active_run: null,
+    thread: {
+      ...detail.thread,
+      current_turn: {
+        id: "turn", status: "requires_action", created_at: start, started_at: start,
+        current_run_id: "old-run", completed_at: null, result_run_id: null,
+        current_run: { ...detail.active_run!, turn_id: "turn", status: "interrupted" },
+        waitpoint: { id: "ask", run_id: "old-run", kind: "human" }, cancellation_pending: false,
+      },
+    },
+    pending_interaction: { name: "ask_user", created_by_run_id: "old-run", questions: [] },
+  }));
+  mocks.resumeTurn.mockResolvedValue({
+    run_id: "new", turn_id: "turn", thread_id: "thread", status: "pending", run_type: "resume",
+  });
+  mocks.cancelTurn.mockResolvedValue({ status: "cancel_requested" });
+  const answers = { q: "yes" };
+  await act(async () => {
+    await result.current.resumeRun("old-run", {
+      thread_id: "thread", request_id: "request", answers,
+    });
+    await result.current.cancelCurrentRun();
+  });
+  expect(mocks.resumeTurn).toHaveBeenCalledWith(target, {
+    expected_run_id: "old-run", waitpoint_id: "ask", request_id: "request", answers,
+  });
+  expect(mocks.cancelTurn).toHaveBeenCalledWith(target, "new");
+  expect(result.current.state.startedAt).toBe(Date.parse(start));
+  expect(mocks.resumeRun).not.toHaveBeenCalled();
+});
+
 it.each(["create", "resume"])(
   "clears the old Run's start when a new %s Run is accepted",
   async (kind) => {
@@ -202,13 +286,7 @@ it.each(["create", "resume"])(
         });
       } else {
         await result.current.resumeRun("old-run", {
-          agent_id: "LeaderAgent",
-          thread_id: "thread",
-          request_metadata: {
-            type: "resume",
-            request_id: "request",
-            resume: { answers: { question: "answer" } },
-          },
+          thread_id: "thread", request_id: "request", answers: { question: "answer" },
         });
       }
     });
@@ -249,7 +327,30 @@ it.each(["enqueue", "steer"] as const)("keeps the active stream when a busy %s r
   });
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");
-  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "LeaderAgent", "thread", [], undefined, policy);
+  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "thread", [], undefined, policy, expect.any(String), { skills: [] });
+});
+
+it("reuses a receipt key until the submission has a response", async () => {
+  const { result } = renderHook(() => useAgentRun());
+  const input = { query: "retry", agentId: "writer", threadId: "t", attachmentFileIds: ["file"] };
+  mocks.createRun.mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValue({ run_id: null, status: "queued" });
+  await expect(result.current.createRun(input)).rejects.toThrow("offline");
+  await result.current.createRun(input);
+  await result.current.createRun(input);
+  const [failed, retried, fresh] = mocks.createRun.mock.calls.slice(-3).map((args) => args[5]);
+  expect(failed).toBeTruthy();
+  expect(retried).toEqual(failed);
+  expect(fresh).not.toEqual(retried);
+});
+
+it("allows steering an active collaboration run only when bound to a turn", () => {
+  const { result } = renderHook(() => useAgentRun());
+  const active = { ...detail.active_run!, run_type: "subagent" };
+  act(() => result.current.restoreRunFromThread({ ...detail, active_run: active }));
+  expect(result.current.isSteerable()).toBe(false);
+  act(() => result.current.restoreRunFromThread({ ...detail, active_run: { ...active, turn_id: "turn" } }));
+  expect(result.current.isSteerable()).toBe(true);
 });
 
 it("restores, updates, steers, continues paused queue, and evaluates isSteerable", async () => {
@@ -279,7 +380,7 @@ it("restores, updates, steers, continues paused queue, and evaluates isSteerable
     request_id: "req-1", queue_position: 1, steering_run_id: "old-run", stream_url: null,
   });
   await act(async () => {
-    await result.current.steerQueuedRequest("req-1");
+    await result.current.steerQueuedRequest("thread", "req-1");
   });
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");

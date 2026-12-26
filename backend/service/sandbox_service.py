@@ -9,14 +9,13 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Literal
 
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository
-from backend.api.entities.sandbox import (
-    SandboxFileContentResponse,
-    SandboxWorkspaceEntry,
-    SandboxWorkspaceResponse,
-)
+from backend.configs import config
+from backend.service.attachment_service import download_attachment
+from backend.workspace.bindings import workspace_root_for
 from backend.workspace.filesystem import (
     MAX_FILE_PREVIEW_CHARS,
     MAX_FILE_PREVIEW_LINES,
@@ -64,6 +63,33 @@ _IMAGE_EXTENSIONS = {
 }
 
 
+class SandboxWorkspaceEntry(BaseModel):
+    name: str
+    path: str
+    kind: str
+    size: int | None = None
+    modified_at: str = ""
+    file_type: str | None = None
+
+
+class SandboxWorkspaceResponse(BaseModel):
+    thread_id: str
+    sandbox_id: str
+    docker_runtime_enabled: bool = Field(default_factory=lambda: config.sandbox_provider == "docker")
+    status: str = "running"
+    path: str
+    entries: list[SandboxWorkspaceEntry] = Field(default_factory=list)
+
+
+class SandboxFileContentResponse(BaseModel):
+    thread_id: str
+    sandbox_id: str
+    path: str
+    content: str
+    encoding: str = "utf-8"
+    truncated: bool = False
+
+
 def _file_type(path: str) -> str | None:
     suffix = PurePosixPath(path).suffix.lower()
     if suffix in _CODE_EXTENSIONS:
@@ -76,10 +102,13 @@ def _file_type(path: str) -> str | None:
 
 
 async def _owned_workspace(db: AsyncSession, uid: str, thread_id: str) -> WorkspaceFiles:
+    # @personal 仅用于本人文件面板，不能作为会话 ID 传入运行入口。
+    if thread_id == "@personal":
+        return WorkspaceFiles(await asyncio.to_thread(ensure_workspace, uid, "personal"))
     agent_session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(thread_id, uid)
     if agent_session is None:
         raise LookupError("Agent session not found")
-    root = await asyncio.to_thread(ensure_workspace, uid, thread_id)
+    root = await asyncio.to_thread(workspace_root_for, uid, thread_id, getattr(agent_session, "workdir_path", None))
     return WorkspaceFiles(root)
 
 
@@ -130,10 +159,13 @@ async def read_workspace_file(
     thread_id = thread_id.strip()
     files = await _owned_workspace(db, uid, thread_id)
     content = await asyncio.to_thread(files.read_text, workspace_path)
-    lines = content.splitlines(keepends=True)
-    truncated = len(lines) > MAX_FILE_PREVIEW_LINES or len(content) > MAX_FILE_PREVIEW_CHARS
-    if not editable and len(lines) > MAX_FILE_PREVIEW_LINES:
-        content = "".join(lines[:MAX_FILE_PREVIEW_LINES])
+    if editable:
+        truncated = len(content) > MAX_FILE_PREVIEW_CHARS
+    else:
+        lines = content.splitlines(keepends=True)
+        truncated = len(lines) > MAX_FILE_PREVIEW_LINES or len(content) > MAX_FILE_PREVIEW_CHARS
+        if len(lines) > MAX_FILE_PREVIEW_LINES:
+            content = "".join(lines[:MAX_FILE_PREVIEW_LINES])
     return SandboxFileContentResponse(
         thread_id=thread_id,
         sandbox_id=f"workspace:{uid}",
@@ -154,6 +186,31 @@ async def download_workspace_file(
     files = await _owned_workspace(db, uid, thread_id.strip())
     content = await asyncio.to_thread(files.download, workspace_path)
     return content, posixpath.basename(workspace_path)
+
+
+async def save_workspace_copy(
+    db: AsyncSession,
+    *,
+    uid: str,
+    user_id: int,
+    thread_id: str,
+    destination: str,
+    name: str,
+    path: str | None = None,
+    file_id: str | None = None,
+) -> str:
+    """仅向当前用户的已存在目录写入新副本，保留原件与同名文件。"""
+    if (path is None) == (file_id is None):
+        raise ValueError("请选择一个工作区文件或附件")
+    directory = normalize_workspace_path(destination)
+    files = await _owned_workspace(db, uid, thread_id.strip())
+    if file_id is not None:
+        content, _ = await download_attachment(db, user_id=user_id, attachment_id=file_id)
+    else:
+        content = await asyncio.to_thread(files.download, normalize_workspace_path(path or ""))
+    filename = name.strip()
+    await asyncio.to_thread(files.upload, directory, filename, content, create_only=True)
+    return posixpath.join(directory, filename)
 
 
 async def mutate_workspace_file(
@@ -204,3 +261,10 @@ async def upload_workspace_file(
         modified_at=datetime.now(UTC).isoformat(),
         file_type=_file_type(destination_path),
     )
+
+
+async def create_directory(db: AsyncSession, *, uid: str, path: str) -> str:
+    directory = normalize_workspace_path(path)
+    files = await _owned_workspace(db, uid, "@personal")
+    await asyncio.to_thread(files.mkdir, directory)
+    return directory

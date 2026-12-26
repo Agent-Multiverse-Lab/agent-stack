@@ -1,38 +1,56 @@
-"""以会话和发起 Run 为授权范围，每次工具调用使用独立事务。"""
+"""按有效运行身份和会话所有者执行协作，每次工具调用使用独立事务。"""
 
 from dataclasses import dataclass
 from hashlib import sha256
-from uuid import uuid4
+from typing import Literal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.receipts import intent_hash
 from backend.agents.repositories import (
+    AgentMessageRepository,
     AgentRepository,
     AgentRunRepository,
+    AgentRunRequestQueueRepository,
+    AgentRunRequestRepository,
     AgentSessionRepository,
     AgentTurnRepository,
 )
 from backend.agents.repositories.agent_turn_repository import TURN_TERMINAL
-from backend.agents.services.request_queue_service import enqueue_committed_run
+from backend.agents.services.cooperation_events import CooperationEvents
+from backend.agents.services.cooperation_runtime import require_tree_running
+from backend.agents.services.cooperation_sessions import create_member, identity, resolve_target, session_directory
 from backend.agents.services.run_service import request_cancel_agent_run
-from backend.agents.services.turn_service import TurnService
-from backend.database.models import AgentRun, AgentTurn, Message
+from backend.agents.services.scheduler import dispatch_head_in_transaction, enqueue_committed_run
+from backend.database.models import AgentRun, AgentSession, AgentTurn, Message
 from backend.database.session import session_context
 from backend.model import get_enabled_model
 from backend.sandbox.transport import run_owner
 
 
 @dataclass(frozen=True, slots=True)
-class CollaborationService:
+class CollaborationService(CooperationEvents):
     uid: str
     thread_id: str
     run_id: str
 
     async def _caller(self, db: AsyncSession) -> AgentRun:
+        parent = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(
+            self.thread_id, self.uid, for_update=True,
+        )
         runs = AgentRunRepository(db)
         caller = await runs.lock_user_run(run_id=self.run_id, uid=self.uid, thread_id=self.thread_id)
-        if caller is None or caller.agent_status != "running":
+        if parent is None or caller is None or caller.agent_session_id != parent.id or caller.agent_status != "running":
             raise ValueError("当前执行已停止或会话不可用")
+        if parent.tree_root_thread_id not in (None, parent.thread_id) and not await db.scalar(
+            AgentSessionRepository.accessible_sessions(self.uid).where(AgentSession.id == parent.id)
+        ):
+            raise ValueError("当前成员已脱离协作树")
+        if caller.turn_id:
+            turn = await AgentTurnRepository(db).lock_turn(caller.turn_id)
+            if not turn or turn.agent_session_id != parent.id or turn.status != "running" or turn.current_run_id != caller.id:
+                raise ValueError("当前执行段已失效")
         owner = run_owner.get()
         if owner and (await runs.check_run_stopped(self.run_id, worker_id=owner)).stopped:
             raise ValueError("当前执行已失去租约")
@@ -44,129 +62,207 @@ class CollaborationService:
             agents = await AgentRepository(db).list_agents()
             return [{"slug": a.slug, "name": a.name, "description": a.description} for a in agents]
 
-    async def submit(
-        self, *, tool_call_id: str, description: str, agent_slug: str | None = None, thread_id: str | None = None
-    ) -> dict:
-        """分化和追加任务共用模型绑定、输入、首 Run 及投递逻辑。"""
-        if not tool_call_id or not description.strip() or bool(agent_slug) == bool(thread_id):
-            raise ValueError("请提供任务描述，并指定一个 Agent 或已分化的会话")
+    async def list_sessions(self, scope: Literal["project", "all"] = "project", offset: int = 0) -> list[dict]:
         async with session_context() as db:
             caller = await self._caller(db)
-            turns = AgentTurnRepository(db)
-            sessions = AgentSessionRepository(db)
-            runs = AgentRunRepository(db)
-            # 重放同一 checkpoint 的 tool_call 不重复分化或投递。
-            key = f"{self.uid}:{caller.turn_id or self.run_id}:{tool_call_id}"
-            request_id = sha256(key.encode()).hexdigest()
-            existing = await runs.get_run_by_request_id(request_id)
-            if existing:
-                if (
-                    existing.uid != self.uid
-                    or existing.run_type != "subagent"
-                    or (agent_slug and existing.agent_id != agent_slug)
-                    or (thread_id and existing.thread_id != thread_id)
-                    or (existing.run_metadata or {}).get("tool_call_id") != tool_call_id
-                ):
-                    raise ValueError("工具调用标识冲突")
-                original = await db.get(Message, existing.trigger_message_id)
-                if original is None or original.content != description or original.agent_run_id != existing.id:
-                    raise ValueError("工具调用标识冲突")
-                return _receipt(existing)
+            return await session_directory(db, await db.get(AgentSession, caller.agent_session_id), scope, offset)
 
-            child = None
-            if thread_id:
-                child = await turns.get_child(caller, thread_id)
-                if child is None:
-                    raise ValueError("目标会话不存在或不属于当前会话")
-                if (
-                    await turns.open_for_session(child.id)
-                    or await runs.get_latest_active_for_thread(uid=self.uid, thread_id=thread_id)
-                    or await runs.get_pending_interaction_run(uid=self.uid, thread_id=thread_id)
-                ):
-                    raise ValueError("目标会话尚有未结束的任务，请等待当前轮次结束")
-                agent_slug = child.agent_id
-            agent = await AgentRepository(db).get_by_slug_for_run_type(slug=agent_slug, run_type="subagent")
+    async def _lock_pair(self, db: AsyncSession, target: str) -> tuple[AgentRun, AgentSession]:
+        """双方会话按同一顺序加锁，再复核发送方租约和目标归属，避免双向派发锁序相反。"""
+        sessions = AgentSessionRepository(db)
+        sender = await sessions.get_agent_session_by_thread_id_for_user(self.thread_id, self.uid)
+        if sender is None:
+            raise ValueError("当前会话不可用")
+        try:
+            recipient = await resolve_target(db, sender, target)
+        except LookupError as exc:
+            raise ValueError("目标会话不可用") from exc
+        if recipient.id == sender.id:
+            raise ValueError("不能向本会话派发任务，请选择直属子会话或其他会话")
+        locked = (await db.execute(
+            select(AgentSession).where(
+                AgentSession.uid == self.uid, AgentSession.deleted_at.is_(None),
+                AgentSession.id.in_([sender.id, recipient.id]),
+            ).order_by(AgentSession.id).with_for_update().execution_options(populate_existing=True)
+        )).scalars().all()
+        if len(locked) != 2:
+            raise ValueError("目标会话不可用")
+        caller = await self._caller(db)
+        if not await db.scalar(sessions.accessible_sessions(self.uid).where(AgentSession.id == recipient.id)):
+            raise ValueError("目标会话不可用")
+        return caller, recipient
+
+    async def submit(
+        self, *, tool_call_id: str, description: str, agent_slug: str | None = None,
+        thread_id: str | None = None, name: str | None = None, mode: str = "child", target: str | None = None,
+    ) -> dict:
+        """同一 Turn 重放工具时复用输入。向忙碌的成员或独立会话追加工作只排队。"""
+        if not tool_call_id or not description.strip() or mode not in {"child", "root"}:
+            raise ValueError("请提供工具标识、有效任务描述及创建模式")
+        if target is not None and (not target or thread_id is not None):
+            raise ValueError("请指定一个目标会话")
+        if (target is not None or thread_id is not None) and (
+            thread_id == "" or agent_slug is not None or name is not None or mode != "child"
+        ):
+            raise ValueError("追加任务只能指定已有会话")
+        async with session_context() as db:
+            member = None
+            if target or thread_id:
+                caller, member = await self._lock_pair(db, target or thread_id)
+                thread_id = member.thread_id
+            else:
+                caller = await self._caller(db)
+            parent = await db.get(AgentSession, caller.agent_session_id)
+            turns = AgentTurnRepository(db)
+            requests = AgentRunRequestRepository(db)
+            runs = AgentRunRepository(db)
+            key = f"{self.uid}:{caller.turn_id or self.run_id}:{tool_call_id}"
+            input_id = sha256(key.encode()).hexdigest()
+            fingerprint = intent_hash({
+                "agent": agent_slug, "target": thread_id, "name": name, "mode": mode, "description": description,
+            })
+            existing = await requests.get_run_request_by_request_id(input_id)
+            if existing is not None:
+                config = existing.agent_request_config or {}
+                if existing.uid != self.uid or config.get("intent") != fingerprint or config.get("sender") != self.thread_id:
+                    raise ValueError("工具调用标识冲突")
+                member = await db.scalar(
+                    AgentSessionRepository.accessible_sessions(self.uid).where(AgentSession.thread_id == existing.thread_id)
+                )
+                if member is None:
+                    raise ValueError("目标会话不可用")
+                return await _input_receipt(db, existing, member)
+
+            # 兼容升级前直接创建的委派执行，防止旧 checkpoint 重启时再次创建。
+            legacy = await runs.get_run_by_request_id(input_id)
+            if legacy is not None:
+                message = await db.get(Message, legacy.trigger_message_id) if legacy.trigger_message_id else None
+                if (legacy.uid != self.uid or legacy.run_type != "subagent" or mode != "child" or name is not None
+                        or (thread_id and legacy.thread_id != thread_id) or (agent_slug and legacy.agent_id != agent_slug)
+                        or (legacy.run_metadata or {}).get("tool_call_id") != tool_call_id or message is None
+                        or message.content != description or message.agent_run_id != legacy.id
+                        or not await turns.get_child(caller, legacy.thread_id)):
+                    raise ValueError("工具调用标识冲突")
+                return _receipt(legacy)
+
+            await require_tree_running(db, parent)
+            if member:
+                await require_tree_running(db, member)
+                active = await turns.open_for_session(member.id)
+                if active and (active.status == "cancel_requested" or (
+                    active.status == "waiting" and (active.waitpoint or {}).get("kind") != "cooperation"
+                )):
+                    raise ValueError("目标会话正在取消或等待人工回答")
+            slug = member.agent_id if member else agent_slug or caller.agent_id
+            is_child = mode == "child" if member is None else bool(
+                member.tree_root_thread_id and member.tree_root_thread_id != member.thread_id
+            )
+            agent = await AgentRepository(db).get_by_slug_for_run_type(
+                slug=slug, run_type="subagent" if is_child else "chat",
+            )
             if agent is None:
-                raise ValueError("协作 Agent 不存在或已停用")
-            bound_model = (child.agent_session_metadata or {}).get("model_spec") if child else None
-            selected = (
-                bound_model
-                or (agent.agent_config or {}).get("model_spec")
-                or (caller.run_metadata or {}).get("model_spec")
-            )
-            model = (await get_enabled_model(db, selected, category="chat")).model_ref
-            if child is None:
-                parent = await sessions.get_agent_session_by_id(caller.agent_session_id)
-                if parent is None or parent.uid != self.uid or parent.deleted_at is not None:
-                    raise ValueError("发起会话已不可用")
-                child = await sessions.create_agent_session(
-                    uid=self.uid,
-                    thread_id=str(uuid4()),
-                    agent_slug=agent.slug,
-                    agent_session_metadata={"model_spec": model},
+                raise ValueError("协作 Agent 不存在、已停用或不可公开运行")
+            inherited = (caller.run_metadata or {}).get("model_spec")
+            selected = (member.agent_session_metadata or {}).get("model_spec") if member else None
+            if not selected:
+                selected = (agent.agent_config or {}).get("model_spec") if agent_slug or member else inherited
+            model = (await get_enabled_model(db, selected or inherited, category="chat")).model_ref
+            if member is None:
+                member = await create_member(
+                    db, parent=parent, caller=caller, agent=agent, name=name if name is not None else f"task-{input_id[:12]}",
+                    mode=mode, request_id=input_id, model=model, inherit=agent_slug is None,
                 )
-                await sessions.create_session_relation(
-                    uid=self.uid,
-                    parent_agent_session=parent,
-                    child_agent_session=child,
-                    created_by_run_id=self.run_id,
-                )
-            message = await sessions.create_agent_input_message(
-                agent_session_id=child.id,
-                content=description,
-                image_content=None,
-                message_type="text",
-                request_id=request_id,
+            message = await AgentMessageRepository(db).create_agent_input_message(
+                agent_session_id=member.id, content=description, request_id=input_id,
             )
-            run = await TurnService(db).start_turn(
-                child,
-                agent_slug=agent.slug,
-                request_id=request_id,
-                trigger_message_id=message.id,
-                created_by_run_id=self.run_id,
-                run_metadata={"model_spec": model, "tool_call_id": tool_call_id},
+            message.status = "queued"
+            queue = AgentRunRequestQueueRepository(db)
+            request = await requests.create_agent_run_request(
+                request_id=input_id, uid=self.uid, thread_id=member.thread_id, agent_id=agent.slug,
+                trigger_message_id=message.id, dispatch_policy="enqueue", status="queued",
+                queue_seq=await queue.get_next_queue_seq(member.thread_id),
+                agent_request_config={
+                    "model_spec": model, "tool_call_id": tool_call_id, "intent": fingerprint,
+                    "sender": self.thread_id, "delegated_by": caller.id if is_child else None,
+                },
             )
-            message.agent_run_id = run.id
+            run, _ = await dispatch_head_in_transaction(
+                db=db, agent_session=member, skip_model_check_request_id=input_id,
+            )
             await db.commit()
-            return _receipt(await enqueue_committed_run(db, run))
+            if run is not None:
+                await enqueue_committed_run(db, run)
+            return await _input_receipt(db, request, member)
+
+    async def inspect_inputs(self, input_ids: list[str]) -> list[dict]:
+        async with session_context() as db:
+            caller = await self._caller(db)
+            results = []
+            for input_id in dict.fromkeys(input_ids):
+                item = await AgentRunRequestRepository(db).get_run_request_by_request_id(input_id)
+                if not item or item.uid != self.uid:
+                    raise ValueError("输入不存在或不属于当前用户")
+                child = await db.scalar(
+                    AgentSessionRepository.accessible_sessions(self.uid).where(AgentSession.thread_id == item.thread_id)
+                )
+                if child is None or child.id == caller.agent_session_id:
+                    raise ValueError("目标会话不可用")
+                receipt = await _input_receipt(db, item, child)
+                if receipt["turn_id"]:
+                    receipt.update(await _inspect_turn(db, caller, receipt["turn_id"]))
+                else:
+                    receipt["terminal"] = item.status in {"cancelled", "failed", "rejected"}
+                results.append(receipt)
+            return results
 
     async def inspect_turns(self, turn_ids: list[str]) -> list[dict]:
         async with session_context() as db:
             caller = await self._caller(db)
-            turns = AgentTurnRepository(db)
-            results = []
-            for turn_id in dict.fromkeys(turn_ids):
-                turn, run = await _target(turns, caller, turn_id)
-                item = {**_receipt(run), "status": turn.status, "terminal": turn.status in TURN_TERMINAL}
-                if turn.status == "completed":
-                    message = await AgentSessionRepository(db).get_run_result_message(run.id)
-                    item["result"] = message.content if message else None
-                if turn.status == "waiting":
-                    item["interrupt"] = (run.run_metadata or {}).get("interrupt")
-                if turn.status == "failed":
-                    item["error"] = run.error
-                results.append(item)
-            return results
+            return [await _inspect_turn(db, caller, key) for key in dict.fromkeys(turn_ids)]
 
     async def cancel_turn(self, turn_id: str) -> dict:
         async with session_context() as db:
-            caller = await self._caller(db)
-            turns = AgentTurnRepository(db)
-            turn, run = await _target(turns, caller, turn_id)
+            thread_id = await db.scalar(
+                select(AgentSession.thread_id).join(AgentTurn, AgentTurn.agent_session_id == AgentSession.id)
+                .where(AgentTurn.id == turn_id, AgentSession.uid == self.uid, AgentSession.deleted_at.is_(None))
+            )
+            if not thread_id:
+                raise ValueError("任务不存在或不属于当前用户")
+            caller, member = await self._lock_pair(db, thread_id)
+            turn, run = await _target(AgentTurnRepository(db), caller, turn_id)
+            if turn.agent_session_id != member.id:
+                raise ValueError("任务与目标会话不匹配")
             if turn.status not in TURN_TERMINAL:
-                # 与恢复和 send_task 共用目标会话锁，再读取最新一次 Run。
-                if not await turns.get_child(caller, run.thread_id):
-                    raise ValueError("目标会话不可用")
-                turn, run = await _target(turns, caller, turn_id)
-                if turn.status not in TURN_TERMINAL:
-                    await request_cancel_agent_run(run_id=run.id, current_uid=self.uid, db=db, allow_subagent=True)
+                await request_cancel_agent_run(run_id=run.id, current_uid=self.uid, db=db, allow_subagent=True)
         return (await self.inspect_turns([turn_id]))[0]
+
+
+async def _input_receipt(db, request, member) -> dict:
+    run = await db.get(AgentRun, request.dispatched_run_id) if request.dispatched_run_id else None
+    return {
+        **identity(member), "input_id": request.request_id,
+        "turn_id": run.turn_id if run else None, "run_id": run.id if run else None,
+        "status": run.agent_status if run else request.status,
+    }
+
+
+async def _inspect_turn(db, caller, turn_id) -> dict:
+    turn, run = await _target(AgentTurnRepository(db), caller, turn_id)
+    item = {**_receipt(run), "status": turn.status, "terminal": turn.status in TURN_TERMINAL}
+    if turn.status == "completed" and turn.result_run_id:
+        message = await AgentMessageRepository(db).get_run_result_message(turn.result_run_id)
+        item["result"] = message.content if message else None
+    if turn.status == "waiting":
+        item["interrupt"] = (run.run_metadata or {}).get("interrupt")
+    if turn.status == "failed":
+        item["error"] = run.error
+    return item
 
 
 async def _target(turns: AgentTurnRepository, caller: AgentRun, turn_id: str) -> tuple[AgentTurn, AgentRun]:
     target = await turns.delegated_turn(caller, turn_id)
     if target is None:
-        raise ValueError("任务不存在或不属于当前会话")
+        raise ValueError("任务不存在或不属于当前用户")
     return target
 
 

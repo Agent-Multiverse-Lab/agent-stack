@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend.configs import config as sys_config
+from backend.knowledge.schemas import KnowledgeSettings
 from backend.model import (
     BaseReranker,
     HttpReranker,
@@ -273,9 +274,14 @@ class FakeKnowledge:
         collection_name: str,
         vector: list[float],
         limit: int,
+        mode: str,
+        query: str,
+        expression: str,
+        weights: tuple[float, float],
     ) -> list[dict[str, object]]:
         """返回固定候选。"""
         self.limit = limit
+        self.search_options = (mode, query, weights)
         return [
             {
                 "id": "v1:0",
@@ -326,7 +332,7 @@ class KnowledgeRerankServiceTest(unittest.IsolatedAsyncioTestCase):
         knowledge = FakeKnowledge()
         files = AsyncMock()
         files.published.return_value = {
-            name: SimpleNamespace(file_id=name, original_file_name=f"{name}.txt", index_generation=generation)
+            name: SimpleNamespace(file_id=name, original_file_name=f"{name}.txt", index_generation=generation, markdown_revision=1)
             for name, generation in (("file-a", "v1"), ("file-b", "v2"))
         }
         with (
@@ -335,7 +341,7 @@ class KnowledgeRerankServiceTest(unittest.IsolatedAsyncioTestCase):
                 knowledge_service_module,
                 "_workspace_settings",
                 AsyncMock(
-                    return_value=SimpleNamespace(
+                    return_value=KnowledgeSettings(
                         top_k=8,
                         candidate_limit=50,
                         min_score=None,
@@ -384,6 +390,8 @@ class KnowledgeRerankServiceTest(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(50, knowledge.limit)
+        self.assertEqual(("vector", "query", (0.7, 0.3)), knowledge.search_options)
+        self.assertEqual("v2", result["hits"][0]["source"]["generation"])
         self.assertEqual(
             ["chunk-b", "chunk-a"],
             [hit["id"] for hit in result["hits"]],

@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button"
 import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { toolLabels } from "@/pages/chat/tool-labels"
+import { cooperationAction } from "@/pages/chat/cooperation-tools"
+import { CooperationTool } from "./CooperationTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
 
 const formatValue = (value: unknown): string => {
@@ -25,11 +27,12 @@ const isToolExecutionStatus = (value: string): value is ToolExecutionStatus =>
   Object.prototype.hasOwnProperty.call(statusLabels, value)
 
 interface ToolCallProps {
+  runId?: string
   block?: ToolCallBlock
   event?: Record<string, unknown>
 }
 
-export function ToolCall({ block, event }: ToolCallProps) {
+export function ToolCall({ block, event, runId }: ToolCallProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
 
@@ -40,6 +43,7 @@ export function ToolCall({ block, event }: ToolCallProps) {
 
   const rawName =
     block?.name ?? (typeof event?.name === "string" ? event.name : t("Tool"))
+  const action = cooperationAction(rawName)
   const label = toolLabels.get(rawName)
   const name = label ? t(label) : rawName
   const statusLabel = t(statusLabels[status])
@@ -110,39 +114,47 @@ export function ToolCall({ block, event }: ToolCallProps) {
 
   return (
     <div className="w-full min-w-0">
-      <Button
-        type="button"
-        variant="ghost"
-        aria-label={`${name} ${statusLabel}`}
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-        className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-none p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-0 focus-visible:outline-none"
-      >
-        <span
-          className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground/60"
-          data-tool-status-icon={status}
-          aria-hidden="true"
-        >
-          {renderStatusIcon()}
-        </span>
-        <span className="truncate text-[13px] font-medium text-muted-foreground/90">
-          {name}
-        </span>
-        <span className="text-muted-foreground/30 select-none" aria-hidden="true">
-          |
-        </span>
-        <span
-          className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground/60"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {statusLabel}
-        </span>
-        <ChevronsUpDown
-          className="size-3.5 shrink-0 text-muted-foreground/50 ml-auto"
-          aria-hidden="true"
+      {action ? (
+        <CooperationTool
+          runId={runId ?? (typeof event?.run_id === "string" ? event.run_id : undefined)}
+          action={action} name={rawName} label={name} args={args} output={output}
+          status={status} statusLabel={statusLabel} open={open} onToggle={() => setOpen((current) => !current)}
         />
-      </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label={`${name} ${statusLabel}`}
+          aria-expanded={open}
+          onClick={() => setOpen((current) => !current)}
+          className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-2 focus-visible:ring-ring/25"
+        >
+          <span
+            className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground/60"
+            data-tool-status-icon={status}
+            aria-hidden="true"
+          >
+            {renderStatusIcon()}
+          </span>
+          <span className="truncate text-[13px] font-medium text-muted-foreground/90">
+            {name}
+          </span>
+          <span className="text-muted-foreground/30 select-none" aria-hidden="true">
+            |
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground/60"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {statusLabel}
+          </span>
+          <ChevronsUpDown
+            className="size-3.5 shrink-0 text-muted-foreground/50 ml-auto"
+            aria-hidden="true"
+          />
+        </Button>
+      )}
 
       <div
         className="grid transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none"
@@ -153,7 +165,7 @@ export function ToolCall({ block, event }: ToolCallProps) {
       >
         <div className="overflow-hidden">
           {open && sections.length > 0 && (
-            <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 flex w-full min-w-0 flex-col gap-2">
+            <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 flex min-w-0 flex-col gap-2">
               {sections.map((item) => (
                 <div key={item.label} className="w-full min-w-0">
                   <div className="mb-0.5 flex items-center justify-between">

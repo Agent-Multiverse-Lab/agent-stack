@@ -255,6 +255,36 @@ class PostgresAgentSessionMigrationTest(AgentSessionMigrationTest):
 
 
 class AgentTurnMigrationTest(DatabaseTestCase):
+    def test_turn_pointers_follow_resume_chain_and_keep_missing_results_empty(self):
+        sql = self.db.exec_driver_sql
+        sql("CREATE TABLE agent_turn (id VARCHAR(64) PRIMARY KEY, status VARCHAR(32))")
+        sql("CREATE TABLE agent_run (id VARCHAR(64) PRIMARY KEY, turn_id VARCHAR(64), run_type VARCHAR(32), "
+            "created_by_run_id VARCHAR(64), created_at INTEGER, agent_session_id INTEGER, "
+            "agent_status VARCHAR(32), output_message_id INTEGER)")
+        sql("CREATE TABLE message (id INTEGER PRIMARY KEY, agent_run_id VARCHAR(64), "
+            "agent_session_id INTEGER, role VARCHAR(16))")
+        sql("INSERT INTO agent_turn VALUES ('t1', 'completed'), ('t2', 'waiting'), ('t3', 'completed')")
+        sql("INSERT INTO agent_run VALUES "
+            "('z', 't1', 'chat', NULL, 1, 1, 'interrupted', NULL), "
+            "('a', 't1', 'resume', 'z', 1, 1, 'completed', 1), "
+            "('b', 't2', 'chat', NULL, 1, 2, 'interrupted', NULL), "
+            "('c', 't3', 'chat', NULL, 1, 3, 'completed', NULL)")
+        sql("INSERT INTO message VALUES (1, 'a', 1, 'assistant')")
+        revision = import_module("migrate.versions.0046_turn_lifecycle")
+        with patch.object(revision, "op", Operations(MigrationContext.configure(self.db))):
+            revision.upgrade()
+            self.assertEqual(
+                sql("SELECT id, current_run_id, result_run_id FROM agent_turn ORDER BY id").all(),
+                [("t1", "a", "a"), ("t2", "b", None), ("t3", "c", None)],
+            )
+            self.assertEqual(sql("SELECT count(waitpoint) FROM agent_turn WHERE id='t2'").scalar_one(), 1)
+            if self.db.dialect.name == "postgresql":
+                sql("SET CONSTRAINTS ALL IMMEDIATE")
+                self.assert_integrity_error(sa.text("UPDATE agent_turn SET current_run_id='c' WHERE id='t2'"))
+            revision.downgrade()
+        self.assertEqual({c["name"] for c in sa.inspect(self.db).get_columns("agent_turn")}, {"id", "status"})
+        self.assertEqual(sql("SELECT count(*) FROM agent_run").scalar_one(), 4)
+
     def test_removing_turn_parent_keeps_sessions_runs_and_live_turn_constraints(self):
         sql = self.db.exec_driver_sql
         sql("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")

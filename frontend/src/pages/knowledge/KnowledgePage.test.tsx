@@ -6,6 +6,9 @@ import { createKnowledgeBase, listKnowledgeBases } from "@/api/knowledge"
 import KnowledgePage from "@/pages/knowledge/KnowledgePage"
 import { installBrowserStubs } from "@/test/browserStubs"
 
+vi.mock("@/api/model", () => ({
+  listModels: async () => ({ test: { provider_id: "test", models: [{ model_id: "embed" }] } })
+}))
 vi.mock("@/api/knowledge", () => ({ listKnowledgeBases: vi.fn(), createKnowledgeBase: vi.fn() }))
 const base = { kb_id: "kb-1", name: "Docs", description: "Project documentation", status: "active" }
 function renderPage() {
@@ -45,8 +48,9 @@ it("creates a collection with trimmed input and opens it", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Create knowledge base" }))
   const dialog = await screen.findByRole("dialog")
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Knowledge base name" }), { target: { value: "  New Base  " } })
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Create knowledge base" })).toHaveProperty("disabled", false))
   fireEvent.click(within(dialog).getByRole("button", { name: "Create knowledge base" }))
-  await waitFor(() => expect(createKnowledgeBase).toHaveBeenCalledWith({ name: "New Base", description: "" }))
+  await waitFor(() => expect(createKnowledgeBase).toHaveBeenCalledWith({ name: "New Base", description: "", embedding_model_spec: "test:embed" }))
   expect(await screen.findByRole("heading", { name: "Collection detail" })).toBeTruthy()
 })
 
@@ -86,9 +90,12 @@ it("keeps the create form accessible without repeating promotional helper copy",
   await screen.findByText("Docs")
   expect(screen.queryByText("Your workspace")).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Create knowledge base" }))
-  expect(screen.getByRole("dialog", { name: "Create knowledge base" })).toBeTruthy()
+  const dialog = screen.getByRole("dialog", { name: "Create knowledge base" })
+  expect(dialog).toBeTruthy()
   expect(screen.queryByText("Bring your documents together in a collection.")).toBeNull()
-  expect(screen.getByRole("textbox", { name: "Knowledge base name" })).toBeTruthy()
+  expect(within(dialog).queryByText(/Milvus/i)).toBeNull()
+  const nameInput = screen.getByRole("textbox", { name: "Knowledge base name" })
+  expect(nameInput.getAttribute("maxlength")).toBe("255")
 })
 
 it("renders the collection toolbar header without redundant banner copy", async () => {

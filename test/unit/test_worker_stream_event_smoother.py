@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
+from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.service.arq_queue_servcie import RUN_REDIS_TTL_SECONDS
 from backend.worker.jobs.agent_run import finalize_run, process_agent_run
 from backend.worker.lease import AgentRunController
@@ -87,151 +88,70 @@ class AgentRunControllerTest(unittest.IsolatedAsyncioTestCase):
 
 
 class StreamEventSmootherTest(unittest.IsolatedAsyncioTestCase):
-    def test_maps_supported_stream_events(self) -> None:
-        loading_chunk = {"status": "loading", "response": "hello"}
-        self.assertEqual(
-            map_stream_event(loading_chunk),
-            ("messages", loading_chunk),
-        )
-
+    def test_only_public_stream_events_are_writable(self) -> None:
         state = {"agent_todo": ["search"]}
-        state_chunk = {"status": "agent_state", "response": state}
         self.assertEqual(
-            map_stream_event(state_chunk),
-            (
-                "custom",
-                {
-                    "name": "agent_state",
-                    "chunk": state_chunk,
-                    "agent_state": state,
-                },
-            ),
+            map_stream_event({"type": EventType.STATE_UPDATED, "agent_state": state}),
+            ("agent.session.state.updated", {"agent_state": state}),
         )
+        for name in (EventType.CHECKPOINT, "unknown"):
+            with self.assertRaisesRegex(ValueError, "不支持的会话事件类型"):
+                map_stream_event({"type": name})
 
-        with self.assertRaisesRegex(ValueError, "不支持的流事件状态"):
-            map_stream_event({"status": "unknown"})
-
-    async def test_append_releases_only_bucket_reaching_character_limit(
-        self,
-    ) -> None:
+    async def test_append_releases_only_bucket_reaching_character_limit(self) -> None:
         smoother = StreamEventSmoother(run_id="run-1", character_limit=4)
-
-        with (
-            patch(
-                "backend.worker.stream.StreamEventSmoother.calculate_character_count",
-                side_effect=(2, 1, 1, 1),
-            ),
-            patch(
-                "backend.worker.stream.write_stream_event",
-                new_callable=AsyncMock,
-            ) as write_event,
-        ):
-            await smoother.append(
-                {"status": "loading", "sequence": 1},
-                "thread-1",
-            )
-            await smoother.append(
-                {"status": "loading", "sequence": 2},
-                "thread-2",
-            )
-            await smoother.append(
-                {"status": "loading", "sequence": 3},
-                "thread-1",
-            )
-            write_event.assert_not_awaited()
-
-            await smoother.append(
-                {"status": "loading", "sequence": 4},
-                "thread-1",
-            )
-
-        write_event.assert_awaited_once_with(
-            "run-1",
-            "messages",
-            {
-                "items": [
-                    {"status": "loading", "sequence": 1},
-                    {"status": "loading", "sequence": 3},
-                    {"status": "loading", "sequence": 4},
-                ]
-            },
-            "thread-1",
+        base = {"type": EventType.OUTPUT_TEXT_DELTA, "message_id": "m"}
+        with patch("backend.worker.stream.write_stream_event", new_callable=AsyncMock) as write:
+            await smoother.append({**base, "delta": "ab", "seq": 1}, "t1")
+            await smoother.append({**base, "delta": "b", "seq": 2}, "t2")
+            await smoother.append({**base, "delta": "c", "seq": 3}, "t1")
+            write.assert_not_awaited()
+            await smoother.append({**base, "delta": "d", "seq": 4}, "t1")
+        write.assert_awaited_once_with(
+            "run-1", "agent.session.turn.output_text.delta",
+            {"message_id": "m", "delta": "abcd", "seq": 1, "last_seq": 4}, "t1",
         )
-        self.assertEqual(smoother.chunk_buckets["thread-1"].chunks, [])
-        self.assertEqual(smoother.chunk_buckets["thread-1"].char_counts, 0)
-        self.assertEqual(
-            smoother.chunk_buckets["thread-2"].chunks,
-            [{"status": "loading", "sequence": 2}],
-        )
-        self.assertEqual(smoother.chunk_buckets["thread-2"].char_counts, 1)
+        self.assertEqual(smoother.chunk_buckets["t1"].chunks, [])
+        self.assertEqual(smoother.chunk_buckets["t2"].char_counts, 1)
 
-    def test_counts_v2_stream_event_text(self) -> None:
+    async def test_separates_types_messages_blocks_and_namespaces(self) -> None:
         smoother = StreamEventSmoother(run_id="run-1", character_limit=512)
-
+        text = EventType.OUTPUT_TEXT_DELTA
+        reasoning = EventType.REASONING_DELTA
+        with patch("backend.worker.stream.write_stream_event", new_callable=AsyncMock) as write:
+            for kind, message_id, index, namespace, delta in (
+                (reasoning, "a", 0, [], "check"),
+                (text, "a", 0, [], "hello"),
+                (text, "b", 0, [], "other"),
+                (text, "b", 1, [], "next"),
+                (text, "b", 1, ["child"], "child"),
+            ):
+                await smoother.append({
+                    "type": kind, "message_id": message_id, "index": index, "namespace": namespace, "delta": delta,
+                }, "t")
+            await smoother.release()
         self.assertEqual(
-            smoother.calculate_character_count(
-                {
-                    "response": "ab",
-                    "stream_event": [
-                        {"type": "message_delta", "content_delta": "cd"},
-                        {"type": "tool_call_delta", "args_delta": "efg"},
-                    ],
-                }
-            ),
-            7,
+            [(call.args[1], call.args[2]["delta"]) for call in write.await_args_list],
+            [(reasoning, "check"), (text, "hello"), (text, "other"), (text, "next"), (text, "child")],
         )
 
-    async def test_complete_tool_call_releases_immediately(self) -> None:
-        smoother = StreamEventSmoother(run_id="run-1", character_limit=512)
-        chunk = {
-            "status": "loading",
-            "response": "",
-            "stream_event": [
-                {
-                    "type": "tool_call",
-                    "message_id": "message-1",
-                    "tool_call_id": "call-1",
-                    "name": "search",
-                    "args": {"query": "streaming"},
-                }
-            ],
-        }
-
-        with patch(
-            "backend.worker.stream.write_stream_event",
-            new_callable=AsyncMock,
-        ) as write_event:
-            await smoother.append(chunk, "thread-1")
-
-        write_event.assert_awaited_once_with(
-            "run-1",
-            "messages",
-            {"items": [chunk]},
-            "thread-1",
-        )
+    async def test_tool_calls_bypass_the_delta_buffer(self) -> None:
+        chunk = {"type": EventType.TOOL_CALL_ADDED, "tool_call_id": "abc", "args": {"q": 1}}
+        self.assertEqual(map_stream_event(chunk), (
+            "agent.session.turn.tool_call.added", {"tool_call_id": "abc", "args": {"q": 1}},
+        ))
+        with self.assertRaises(ValueError):
+            await StreamEventSmoother(run_id="run-1", character_limit=512).append(chunk, "t")
 
     async def test_elapsed_interval_releases_pending_chunks(self) -> None:
-        smoother = StreamEventSmoother(
-            run_id="run-1",
-            character_limit=512,
-            interval_ms=100,
-        )
-        first = {"status": "loading", "response": "a"}
-        second = {"status": "loading", "response": "b"}
-
-        with patch(
-            "backend.worker.stream.write_stream_event",
-            new_callable=AsyncMock,
-        ) as write_event:
-            await smoother.append(first, "thread-1")
-            smoother.chunk_buckets["thread-1"].last_release -= 1
-            await smoother.append(second, "thread-1")
-
-        write_event.assert_awaited_once_with(
-            "run-1",
-            "messages",
-            {"items": [first, second]},
-            "thread-1",
+        smoother = StreamEventSmoother(run_id="run-1", character_limit=512, interval_ms=100)
+        with patch("backend.worker.stream.write_stream_event", new_callable=AsyncMock) as write:
+            chunk = {"type": EventType.OUTPUT_TEXT_DELTA, "message_id": "m"}
+            await smoother.append({**chunk, "delta": "a"}, "t")
+            smoother.chunk_buckets["t"].last_release -= 1
+            await smoother.append({**chunk, "delta": "b"}, "t")
+        write.assert_awaited_once_with(
+            "run-1", "agent.session.turn.output_text.delta", {"message_id": "m", "delta": "ab"}, "t",
         )
 
 
@@ -276,7 +196,7 @@ class WorkerStreamWriterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("2-0", event_id)
         write_event.assert_awaited_once_with(
             "run-1",
-            "end",
+            "agent.session.turn.completed",
             payload,
             "thread-1",
         )
@@ -319,7 +239,7 @@ class AgentRunFinalizationTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(("interrupted", True), result)
         self.assertEqual(
-            ["persist", "interrupt", "end"],
+            ["persist", "agent.session.turn.interaction.required", "end"],
             [event[0] for event in events],
         )
         self.assertEqual("interrupted", events[0][2]["status"])
@@ -610,7 +530,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
                 events.append(("resume", _kwargs["resume_input"]))
             for chunk in chunks:
                 chunk.setdefault("thread_id", "thread-1")
-                yield (json.dumps(chunk) + "\n").encode("utf-8")
+                yield chunk
 
         async def passthrough_stream(stream, **_kwargs):
             async for chunk in stream:
@@ -708,6 +628,16 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         return result, finalizer, events
 
+    async def test_foreign_events_cannot_switch_worker_delivery_thread(self):
+        _, finalizer, events = await self._run_process([
+            {"type": EventType.TOOL_FINISHED, "thread_id": "other", "output": {"private": True}},
+            {"type": EventType.COMPRESSION_STARTED},
+            {"status": "finished"},
+        ], final_status="completed")
+        finalizer.assert_awaited_once()
+        self.assertIn(("agent.session.turn.context_compression.started", {}, "thread-1"), events)
+        self.assertNotIn("private", str(events))
+
     async def test_wait_releases_worker_and_uses_checkpoint_without_replaying_chat_input(self) -> None:
         groups = [{"id": "interrupt-1", "turn_ids": ["other"], "mode": "all"}]
         with patch("backend.worker.jobs.agent_run.suspend_for_turns", new_callable=AsyncMock) as suspend:
@@ -745,7 +675,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize", "interrupt", "end"],
+            ["agent.session.turn.started", "finalize", "agent.session.turn.interaction.required", "end"],
             [event[0] for event in events],
         )
         self.assertEqual(
@@ -775,7 +705,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize", "interrupt", "end"],
+            ["agent.session.turn.started", "finalize", "agent.session.turn.interaction.required", "end"],
             [event[0] for event in events],
         )
         finalizer.assert_awaited_once()
@@ -786,7 +716,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             final_status="cancelled", changed=False, has_cancel_signal=True,
         )
         finalizer.assert_awaited_once()
-        self.assertEqual([event[0] for event in events], ["status", "finalize", "end"])
+        self.assertEqual([event[0] for event in events], ["agent.session.turn.started", "finalize", "end"])
         self.assertEqual(events[-1][1], {"status": "cancelled"})
 
     async def test_error_status_maps_to_failed(self) -> None:
@@ -809,7 +739,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             finalizer.await_args.kwargs["error_type"],
         )
         self.assertEqual(
-            ["status", "finalize", "end"],
+            ["agent.session.turn.started", "finalize", "end"],
             [event[0] for event in events],
         )
         self.assertEqual("failed", events[-1][1]["status"])
@@ -833,7 +763,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize"],
+            ["agent.session.turn.started", "finalize"],
             [event[0] for event in events],
         )
         finalizer.assert_awaited_once()
@@ -851,7 +781,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
             finalizer.await_args.kwargs["payload"]["status"],
         )
         self.assertEqual(
-            ["status", "finalize", "end"],
+            ["agent.session.turn.started", "finalize", "end"],
             [event[0] for event in events],
         )
         self.assertEqual("completed", events[-1][1]["status"])
@@ -866,7 +796,7 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize"],
+            ["agent.session.turn.started", "finalize"],
             [event[0] for event in events],
         )
 
@@ -875,14 +805,14 @@ class AgentRunProcessTest(unittest.IsolatedAsyncioTestCase):
         result, _, events = await self._run_process(
             [
                 {"status": "finished", "request_id": "request-1"},
-                {"status": "agent_state", "response": {"agent_todo": []}},
+                {"type": EventType.STATE_UPDATED, "agent_state": {"agent_todo": []}},
             ],
             final_status="completed",
         )
 
         self.assertIsNone(result)
         self.assertEqual(
-            ["status", "finalize", "end", "custom"],
+            ["agent.session.turn.started", "finalize", "end", "agent.session.state.updated"],
             [event[0] for event in events],
         )
 

@@ -10,6 +10,7 @@ import type { SimulationNodeDatum } from "d3-force"
 import { select } from "d3-selection"
 import { zoom } from "d3-zoom"
 import { Network, Search, X } from "lucide-react"
+import { SourceButton } from "@/components/common/DocumentReader"
 import { getKnowledgeGraph, searchKnowledgeEntities } from "@/api/knowledge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -38,6 +39,7 @@ export function GraphPanel({ kbId }: { kbId: string }) {
   const [searchError, setSearchError] = useState("")
   const [hasSearched, setHasSearched] = useState(false)
   const [size, setSize] = useState(DEFAULT_SIZE)
+  const [hops, setHops] = useState(2)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matchedIds, setMatchedIds] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState("")
@@ -119,18 +121,18 @@ export function GraphPanel({ kbId }: { kbId: string }) {
           .distance(90)
       )
       .force("charge", forceManyBody().strength(-280))
-      .force("center", forceCenter(size.width / 2, size.height / 2))
+      .force("center", forceCenter(0, 0))
       .force("collide", forceCollide(28))
       .stop()
     for (let tick = 0; tick < 300; tick += 1) simulation.tick()
     for (const node of positioned) {
       positions.set(node.entity_id, {
-        x: node.x ?? size.width / 2,
-        y: node.y ?? size.height / 2,
+        x: node.x ?? 0,
+        y: node.y ?? 0,
       })
     }
     return positions
-  }, [graph, size])
+  }, [graph])
 
   const adjacency = useMemo(() => {
     const map = new Map<string, Set<string>>()
@@ -148,13 +150,28 @@ export function GraphPanel({ kbId }: { kbId: string }) {
   const focus = useMemo(() => {
     if (!selectedId) return null
     const ids = new Set<string>([selectedId])
-    for (const neighbor of adjacency.get(selectedId) ?? []) ids.add(neighbor)
+    let frontier = [selectedId]
+    for (let step = 0; step < hops; step++) {
+      const next: string[] = []
+      for (const id of frontier) {
+        for (const neighbor of adjacency.get(id) ?? []) {
+          if (!ids.has(neighbor)) {
+            ids.add(neighbor)
+            next.push(neighbor)
+          }
+        }
+      }
+      frontier = next
+    }
     return ids
-  }, [selectedId, adjacency])
+  }, [selectedId, adjacency, hops])
 
   const selectedNode = graph?.nodes.find(
     (node) => node.entity_id === selectedId
   )
+
+  const nodesById = useMemo(() => new Map(graph?.nodes.map(node => [node.entity_id, node])), [graph])
+  const connections = graph?.edges.filter(edge => edge.source_entity_id === selectedId || edge.target_entity_id === selectedId) ?? []
 
   async function handleSearch() {
     const text = query.trim()
@@ -184,7 +201,7 @@ export function GraphPanel({ kbId }: { kbId: string }) {
 
   if (loading) {
     return (
-      <div className="grid h-full place-items-center text-muted-foreground">
+      <div className="grid h-full place-items-center text-muted-foreground" role="status" aria-label={t("Loading knowledge graph")}>
         <Spinner className="size-6" />
       </div>
     )
@@ -214,7 +231,7 @@ export function GraphPanel({ kbId }: { kbId: string }) {
       >
         <form
           role="search"
-          className="absolute left-6 top-6 z-10 flex w-64 items-center gap-1 rounded-lg border border-border bg-card p-1"
+          className="absolute left-6 top-6 z-10 flex w-64 items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
           onSubmit={(event) => {
             event.preventDefault()
             handleSearch()
@@ -257,12 +274,20 @@ export function GraphPanel({ kbId }: { kbId: string }) {
           </Button>
         </form>
 
-        {(searchError || hasSearched) && <div className="absolute left-6 top-19 z-10 max-w-64 rounded-md bg-card px-3 py-2 text-xs text-muted-foreground" role="status">{searchError || t("{{count}} matching entities", { count: matchedIds.size })}</div>}
-        <div className="absolute bottom-5 left-6 z-10 flex gap-4 rounded-md bg-card px-3 py-2 text-[11px] text-muted-foreground"><span>{t("{{count}} entities", { count: graph.entity_count })}</span><span>{t("{{count}} relations", { count: graph.relation_count })}</span></div>
+        {(searchError || hasSearched) && (
+          <div
+            className={`absolute left-6 top-19 z-10 max-w-64 rounded-md border border-border bg-card px-3 py-2 text-xs shadow-sm ${searchError ? "text-destructive" : "text-muted-foreground"}`}
+            role={searchError ? "alert" : "status"}
+          >
+            {searchError || t("{{count}} matching entities", { count: matchedIds.size })}
+          </div>
+        )}
+        <div className="absolute bottom-5 left-6 z-10 flex gap-4 rounded-md border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground shadow-sm"><span>{t("{{count}} entities", { count: graph.entity_count })}</span><span>{t("{{count}} relations", { count: graph.relation_count })}</span></div>
         <svg
           ref={svgRef}
           width="100%"
           height="100%"
+          viewBox={`${-size.width / 2} ${-size.height / 2} ${size.width} ${size.height}`}
           className="cursor-grab active:cursor-grabbing"
           onClick={() => setSelectedId(null)}
         >
@@ -297,7 +322,7 @@ export function GraphPanel({ kbId }: { kbId: string }) {
               return (
                 <g
                   key={node.entity_id}
-                  className="cursor-pointer outline-none focus-visible:stroke-primary"
+                  className="group cursor-pointer outline-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-4"
                   role="button"
                   tabIndex={0}
                   aria-label={node.name}
@@ -318,13 +343,11 @@ export function GraphPanel({ kbId }: { kbId: string }) {
                     cx={position.x}
                     cy={position.y}
                     r={10}
-                    className={
-                      matched
+                    className={`${
+                      matched || node.entity_id === selectedId
                         ? "fill-primary"
-                        : node.entity_id === selectedId
-                          ? "fill-primary"
-                          : "fill-muted-foreground"
-                    }
+                        : "fill-muted-foreground"
+                    } group-focus-visible:stroke-foreground group-focus-visible:stroke-[3]`}
                   />
                   {matched && (
                     <circle
@@ -339,7 +362,9 @@ export function GraphPanel({ kbId }: { kbId: string }) {
                     <text
                       x={position.x + 15}
                       y={position.y + 4}
-                      className="fill-foreground text-[11px]"
+                      className="fill-foreground stroke-background text-[11px]"
+                      strokeWidth={4}
+                      paintOrder="stroke"
                     >
                       {node.name}
                     </text>
@@ -378,12 +403,21 @@ export function GraphPanel({ kbId }: { kbId: string }) {
             </p>
           )}
           <div className="mt-4 grid gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
-            <div>
-              {t("Relations")}: {adjacency.get(selectedNode.entity_id)?.size ?? 0}
+            {selectedNode.file_id && <SourceButton kbId={kbId} fileId={selectedNode.file_id} source={selectedNode.source} label={t("Source file")} />}
+            <div className="my-2 flex items-center gap-1">
+              <span className="mr-auto">{t("Highlight depth")}</span>
+              {[1, 2, 3].map(n => <Button key={n} size="sm" aria-pressed={n === hops} variant={n === hops ? "secondary" : "ghost"} onClick={() => setHops(n)}>{t("{{count}}-hop", { count: n })}</Button>)}
             </div>
-            <div className="truncate" title={selectedNode.file_id}>
-              {t("Source file")}: {selectedNode.file_id}
-            </div>
+            <p className="font-medium text-foreground">{t("Relations")} · {connections.length}</p>
+            {connections.map(edge => {
+              const outgoing = edge.source_entity_id === selectedId
+              const peer = nodesById.get(outgoing ? edge.target_entity_id : edge.source_entity_id)
+              return <div key={edge.relation_id} className="grid gap-1 border-t py-2">
+                <span>{outgoing ? "→" : "←"} {edge.type}</span>
+                {peer && <Button variant="ghost" size="sm" className="h-auto justify-start whitespace-normal break-all text-foreground" onClick={() => setSelectedId(peer.entity_id)}>{peer.name}</Button>}
+                {edge.file_id && <SourceButton kbId={kbId} fileId={edge.file_id} source={edge.source} label={t("Relation source")} />}
+              </div>
+            })}
           </div>
         </aside>
       )}

@@ -9,7 +9,7 @@ from arq.worker import Worker
 
 from backend.configs import config
 from backend.database import postgres_manager
-from backend.sandbox import service
+from backend.sandbox import docker_runtime, service
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import (
     QUEUE_SECONDS,
@@ -25,6 +25,7 @@ from backend.sandbox.transport import (
 
 logger = logging.getLogger(__name__)
 REAP_INTERVAL_SECONDS = 30
+COMMAND_CHECK_SECONDS = 2
 
 
 async def _reap_sandboxes(provider) -> None:
@@ -36,6 +37,25 @@ async def _reap_sandboxes(provider) -> None:
         await asyncio.sleep(REAP_INTERVAL_SECONDS)
 
 
+async def _reconcile_commands(provider) -> None:
+    """独立于 ARQ 并发名额。即使所有执行槽都在等 Docker 输出也能响应取消。"""
+    while True:
+        try:
+            await service.release_candidates(provider, await docker_runtime.due_ids())
+        except Exception:
+            logger.exception("Docker command recovery failed")
+        await asyncio.sleep(COMMAND_CHECK_SECONDS)
+
+
+async def _cancel_commands(provider) -> None:
+    while True:
+        try:
+            await service.cancel_pending_commands(provider)
+        except Exception:
+            logger.exception("Docker command cancellation sweep failed")
+        await asyncio.sleep(COMMAND_CHECK_SECONDS)
+
+
 async def startup(ctx: dict) -> None:
     codec()
     if not config.database_url:
@@ -44,14 +64,16 @@ async def startup(ctx: dict) -> None:
     ctx["locks"] = WeakValueDictionary()
     if config.sandbox_provider == "docker":
         ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"]))
+        ctx["canceller"] = asyncio.create_task(_cancel_commands(ctx["provider"]))
+        ctx["command_reaper"] = asyncio.create_task(_reconcile_commands(ctx["provider"]))
 
 
 async def shutdown(ctx: dict) -> None:
     try:
-        reaper = ctx.pop("reaper", None)
-        if reaper is not None:
-            reaper.cancel()
-            await asyncio.gather(reaper, return_exceptions=True)
+        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper", "canceller") if key in ctx]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await ctx["provider"].shutdown_async()
     finally:
         await postgres_manager.dispose()
@@ -84,7 +106,13 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
         return await service.execute(request, provider=ctx["provider"], locks=ctx["locks"], claim=claim)
     except Exception as exc:
         logger.warning("Sandbox command failed: id=%s error=%s", command_id, type(exc).__name__)
-        return {"command_id": command_id, "output": f"Sandbox command failed ({type(exc).__name__})", "exit_code": 1, "truncated": False}
+        output = f"Sandbox command failed ({type(exc).__name__})"
+        if config.sandbox_provider == "docker":
+            from backend.sandbox.providers.docker.provider import DockerCapacityError
+
+            if isinstance(exc, DockerCapacityError):
+                output = str(exc)
+        return {"command_id": command_id, "output": output, "exit_code": 1, "truncated": False}
     finally:
         if pending:
             await discard_request(ctx["redis"], key)

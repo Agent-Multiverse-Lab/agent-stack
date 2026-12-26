@@ -10,6 +10,13 @@ class CollaborationToolsTest(unittest.TestCase):
     def test_registry_and_model_schema_do_not_expose_caller_identity(self):
         args = {
             "list_agents": set(),
+            "create_session": {"name", "description", "agent_id", "mode"},
+            "list_sessions": {"scope", "offset"},
+            "send_message": {"target", "content"},
+            "wait_sessions": {"targets", "after_cursor", "timeout_seconds"},
+            "submit_input": {"target", "description"},
+            "get_result": {"input_id", "turn_id"},
+            "wait_inputs": {"input_ids", "timeout_seconds"},
             "spawn_agent": {"agent_slug", "description"},
             "send_task": {"thread_id", "description"},
             "get_turn": {"turn_id"},

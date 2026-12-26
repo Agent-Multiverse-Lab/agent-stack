@@ -1,4 +1,3 @@
-from test import PROJECT_ROOT
 import asyncio
 import importlib.util
 import unittest
@@ -26,13 +25,15 @@ from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
 from backend.agents.library import AgentLibrary
 from backend.agents.library.leader import LEADER_AGENT
 from backend.agents.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
+from backend.agents.middlewares import SkillMiddleware
 from backend.agents.repositories.agent_repository import AgentRepository
+from backend.agents.services import execution as thread_service
 from backend.agents.services import run_service as agent_run_service
-from backend.agents.services import session_service as thread_service
 from backend.database.models import Agent
 from backend.exception import AgentRunTimeOut
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lifespan as worker_lifespan
+from test import PROJECT_ROOT
 
 
 class SessionAdapter:
@@ -76,7 +77,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(thread_service, "AgentSessionRepository", return_value=agent_sessions),
-            patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value="/skills/run")),
+            patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value=SimpleNamespace(root="/skills/run"))),
         ):
             _, record, instance, _ = await thread_service._build_agent_runtime(
                 agent_slug=slug,
@@ -340,7 +341,6 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
                 patch(f"{module}.create_composite_backend"),
                 patch(f"{module}.create_custom_filesystem_middleware"),
                 patch(f"{module}.create_summary_middleware_from_context") as summary,
-                patch(f"{module}.SkillsMiddleware"),
                 patch.object(leader, "get_checkpointer", return_value=None),
                 patch.object(leader, "get_store", return_value=None),
             ):
@@ -348,6 +348,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             load_model.assert_awaited_once_with(provider_id="provider", model_id=model_id)
             self.assertTrue(all(tool in create_agent.call_args.kwargs["tools"] for tool in COLLABORATION_TOOLS))
             self.assertIs(create_agent.call_args.kwargs["model"], model)
+            self.assertTrue(any(isinstance(m, SkillMiddleware) for m in create_agent.call_args.kwargs["middleware"]))
             self.assertIs(summary.call_args.kwargs["model"], model)
 
     async def test_start_delegates_by_slug_without_waiting_using_runtime_identity(self):

@@ -4,6 +4,8 @@ import { Link, useNavigate } from "react-router"
 import { ArrowDownAZ, ArrowUpRight, BookOpen, LayoutGrid, List, Plus, Search, X } from "lucide-react"
 import { toast } from "sonner"
 
+import { listModels } from "@/api/model"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { createKnowledgeBase, listKnowledgeBases } from "@/api/knowledge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -31,6 +33,29 @@ export default function KnowledgePage() {
   const [description, setDescription] = useState("")
   const [creating, setCreating] = useState(false)
   const mutationRef = useRef(false)
+  const [catalog, setCatalog] = useState<string[]>([])
+  const [model, setModel] = useState("")
+  const [modelError, setModelError] = useState("")
+  const [modelReload, setModelReload] = useState(0)
+
+  useEffect(() => {
+    if (!createOpen) return
+    let active = true
+    setCatalog([])
+    setModel("")
+    setModelError("")
+    listModels("embedding").then(providers => {
+      if (!active) return
+      const specs = Object.values(providers).flatMap(provider =>
+        provider.models.map(item => provider.provider_id + ":" + item.model_id))
+      setCatalog(specs)
+      if (specs.length === 1) setModel(specs[0]!)
+      if (!specs.length) setModelError(t("Please enable an embedding model in model settings first."))
+    }).catch((caught: unknown) => {
+      if (active) setModelError(caught instanceof Error ? caught.message : t("Request failed"))
+    })
+    return () => { active = false }
+  }, [createOpen, modelReload, t])
 
   useEffect(() => {
     let active = true
@@ -47,11 +72,11 @@ export default function KnowledgePage() {
 
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault()
-    if (!name.trim() || mutationRef.current) return
+    if (!name.trim() || !model || mutationRef.current) return
     mutationRef.current = true
     setCreating(true)
     try {
-      const base = await createKnowledgeBase({ name: name.trim(), description: description.trim() })
+      const base = await createKnowledgeBase({ name: name.trim(), description: description.trim(), embedding_model_spec: model })
       setCreateOpen(false)
       setName("")
       setDescription("")
@@ -141,10 +166,25 @@ export default function KnowledgePage() {
           <form onSubmit={handleCreate}>
             <DialogHeader><DialogTitle>{t("Create knowledge base")}</DialogTitle><DialogDescription className="sr-only">{t("Create knowledge base")}</DialogDescription></DialogHeader>
             <div className="grid gap-4 py-5">
-              <div className="grid gap-2"><Label htmlFor="knowledge-name">{t("Knowledge base name")}</Label><Input id="knowledge-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Knowledge base name")} autoFocus disabled={creating} /></div>
+              <div className="flex items-center justify-between rounded-lg bg-muted px-3 py-2 text-xs">
+                <span className="flex items-center gap-2 font-medium"><BookOpen className="size-4" />{t("Local vector collection")}</span>
+                <span className="text-muted-foreground">{t("Private to you")}</span>
+              </div>
+              <div className="grid gap-2"><Label htmlFor="knowledge-name">{t("Knowledge base name")}</Label><Input id="knowledge-name" maxLength={255} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("Knowledge base name")} autoFocus disabled={creating} /></div>
               <div className="grid gap-2"><Label htmlFor="knowledge-description">{t("Description (optional)")}</Label><Textarea id="knowledge-description" value={description} onChange={(event) => setDescription(event.target.value)} rows={3} disabled={creating} /></div>
+              <div className="grid gap-2">
+                <Label htmlFor="knowledge-model">{t("Embedding model")}</Label>
+                <Select value={model || null} onValueChange={value => setModel(value ?? "")} disabled={creating || !catalog.length}>
+                  <SelectTrigger id="knowledge-model" className="w-full"><SelectValue placeholder={t("Select an enabled model")} /></SelectTrigger>
+                  <SelectContent>{catalog.map(spec => <SelectItem key={spec} value={spec}>{spec}</SelectItem>)}</SelectContent>
+                </Select>
+                {modelError && <p role="alert" className="text-xs text-destructive">{modelError}
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setModelReload(n => n + 1)}>{t("Retry")}</Button>
+                </p>}
+                <p className="text-xs leading-5 text-muted-foreground">{t("Locked after creation. Dimensions are validated on first index; documents default to level-3 heading chunks (~512 tokens each).")}</p>
+              </div>
             </div>
-            <DialogFooter><Button variant="ghost" type="button" disabled={creating} onClick={() => setCreateOpen(false)}>{t("Cancel")}</Button><Button type="submit" disabled={!name.trim() || creating}>{creating && <Spinner />}{t("Create knowledge base")}</Button></DialogFooter>
+            <DialogFooter><Button variant="ghost" type="button" disabled={creating} onClick={() => setCreateOpen(false)}>{t("Cancel")}</Button><Button type="submit" disabled={!name.trim() || !model || creating}>{creating && <Spinner />}{t("Create knowledge base")}</Button></DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

@@ -1,3 +1,4 @@
+from .agent_message_repository import AgentMessageRepository
 from .agent_repository import AgentRepository
 from .agent_run_execution_repository import AgentRunExecutionRepository
 from .agent_run_repository import AgentRunRepository
@@ -7,6 +8,7 @@ from .agent_session_repository import AgentSessionRepository
 from .agent_turn_repository import AgentTurnRepository
 
 __all__ = [
+    "AgentMessageRepository",
     "AgentTurnRepository",
     "AgentRepository",
     "AgentRunExecutionRepository",

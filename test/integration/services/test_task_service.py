@@ -4,13 +4,15 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from backend.agents.services import schedule_service
 from backend.database.models import (
     AgentRun,
     AgentRunRequest,
     AgentSchedule,
+    AgentScheduleOccurrence,
+    AgentSession,
     AgentTurn,
     KnowledgeFile,
     KnowledgeTask,
@@ -89,7 +91,7 @@ class TaskIntegrationTests(TaskCase):
     async def create_schedule(self, minutes=None):
         due = datetime.now(UTC) + timedelta(hours=1)
         response = await self.client.post(
-            "/agent/schedules",
+            "/scheduled-tasks",
             json={
                 "thread_id": "thread",
                 "start_at": due.isoformat(),
@@ -103,6 +105,20 @@ class TaskIntegrationTests(TaskCase):
     async def fire(self, now):
         async with self.sessions() as db:
             return await schedule_service.fire_one(db, now)
+
+    async def test_due_schedule_cannot_reopen_a_stopped_tree(self):
+        schedule_id, due = await self.create_schedule()
+        async with self.sessions.begin() as db:
+            target = await db.scalar(select(AgentSession).where(AgentSession.thread_id == "thread"))
+            target.cooperation_stopped = True
+        self.assertTrue(await self.fire(due))
+        async with self.sessions() as db:
+            self.assertTrue(await db.scalar(select(AgentSession.cooperation_stopped).where(AgentSession.thread_id == "thread")))
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentRunRequest)), 0)
+            occurrence = await db.scalar(select(AgentScheduleOccurrence).where(AgentScheduleOccurrence.schedule_id == schedule_id))
+            self.assertEqual(occurrence.status, "failed")
+            self.assertIn("协作树已停止", occurrence.error)
+        self.enqueue.assert_not_awaited()
 
     async def test_parallel_schedule_uses_existing_submit_and_deduplicates(self):
         sid, due = await self.create_schedule(30)
@@ -120,12 +136,25 @@ class TaskIntegrationTests(TaskCase):
         self.assertTrue(await self.fire(due + timedelta(minutes=120)))
         async with self.sessions() as db:
             statuses = (await db.scalars(select(AgentRunRequest.status))).all()
-            self.assertCountEqual(statuses, ["dispatched", "queued"])
+            self.assertEqual(statuses, ["dispatched"])
         self.enqueue.assert_awaited_once()
+        path = f"/scheduled-tasks/{sid}/occurrences"
+        response = await self.client.get(path)
+        self.assertEqual(response.status_code, 200, response.text)
+        skipped, submitted = response.json()
+        self.assertEqual(skipped["status"], "skipped")
+        self.assertIsNone(skipped["request_id"])
+        self.assertEqual(submitted["status"], "submitted")
+        self.assertEqual(submitted["request_id"], submitted["occurrence_id"])
+        self.assertEqual(submitted["request_status"], "dispatched")
+        self.assertEqual((submitted["turn_id"], submitted["run_id"]), (run.turn_id, run.id))
+        self.assertEqual((await self.client.get(path + "?offset=1&limit=1")).json(), [submitted])
+        self.uid = "other"
+        self.assertEqual((await self.client.get(path)).status_code, 404)
 
     async def test_schedule_ownership_pause_resume_and_delete(self):
         sid, due = await self.create_schedule()
-        path = "/agent/schedules/" + sid
+        path = "/scheduled-tasks/" + sid
         self.uid = "other"
         self.assertEqual((await self.client.delete(path)).status_code, 404)
         self.assertEqual((await self.client.patch(path, json={"enabled": False})).status_code, 404)
@@ -156,11 +185,14 @@ class TaskIntegrationTests(TaskCase):
         from alembic.operations import Operations
 
         migration = importlib.import_module("migrate.versions.0039_task_service_schedules")
+        occurrences = importlib.import_module("migrate.versions.0052_schedule_occurrences")
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
+                occurrences.downgrade()
                 migration.downgrade()
                 migration.upgrade()
+                occurrences.upgrade()
 
         data = await self.upload()
         async with self.engine.begin() as conn:
@@ -169,17 +201,124 @@ class TaskIntegrationTests(TaskCase):
         async with self.sessions() as db:
             self.assertEqual((await db.get(KnowledgeTask, data["task_id"])).status, "completed")
 
-    async def test_interrupted_submit_rolls_back_due_time(self):
+    async def test_occurrence_migration_on_existing_due_schedule(self):
+        import importlib
+
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        occurrences = importlib.import_module("migrate.versions.0052_schedule_occurrences")
+
+        def migrate(conn):
+            with Operations.context(MigrationContext.configure(conn)):
+                occurrences.downgrade()
+                occurrences.upgrade()
+
         sid, due = await self.create_schedule()
-        with patch.object(
-            schedule_service, "submit_agent_run_request", side_effect=RuntimeError("worker lost")
-        ):
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+        self.assertTrue(await self.fire(due))
+        self.assertEqual((await self.client.get(f"/scheduled-tasks/{sid}/occurrences")).json()[0]["status"], "submitted")
+
+    async def test_due_batch_isolates_a_failed_submission_and_recovers_once(self):
+        first, _ = await self.create_schedule()
+        second, _ = await self.create_schedule()
+        async with self.sessions.begin() as db:
+            (await db.get(AgentSchedule, first)).next_fire_at = datetime.now(UTC) - timedelta(minutes=5)
+            (await db.get(AgentSchedule, second)).next_fire_at = datetime.now(UTC) - timedelta(minutes=2)
+        submit = schedule_service.submit_agent_run_request
+
+        async def first_is_unavailable(**kwargs):
+            if kwargs["request_input"].request_metadata["schedule_id"] == first:
+                raise RuntimeError("temporarily unavailable")
+            return await submit(**kwargs)
+
+        with patch.object(schedule_service, "get_session_maker", return_value=self.sessions):
+            with patch.object(schedule_service, "submit_agent_run_request", side_effect=first_is_unavailable):
+                self.assertEqual(await schedule_service.claim_and_dispatch_due_jobs(), 2)
+            async with self.sessions() as db:
+                rows = (await db.scalars(select(AgentScheduleOccurrence))).all()
+                self.assertEqual({r.schedule_id: r.status for r in rows}, {first: "dispatching", second: "submitted"})
+            await self.age_dispatches()
+            self.assertEqual(await schedule_service.recover_scheduled_dispatches(), 1)
+            self.assertEqual(await schedule_service.recover_scheduled_dispatches(), 0)
+        async with self.sessions() as db:
+            statuses = (await db.scalars(select(AgentRunRequest.status))).all()
+            self.assertCountEqual(statuses, ["queued", "dispatched"])
+
+    async def age_dispatches(self):
+        async with self.sessions.begin() as db:
+            await db.execute(update(AgentScheduleOccurrence).where(
+                AgentScheduleOccurrence.status == "dispatching"
+            ).values(updated_at=datetime.now(UTC) - timedelta(minutes=1)))
+
+    async def test_interrupted_submit_leaves_one_recoverable_intent(self):
+        sid, due = await self.create_schedule()
+        with patch.object(schedule_service, "submit_agent_run_request", side_effect=RuntimeError("worker lost")):
             with self.assertRaises(RuntimeError):
                 await self.fire(due)
         async with self.sessions() as db:
-            self.assertEqual((await db.get(AgentSchedule, sid)).next_fire_at, due)
-        self.assertTrue(await self.fire(due))
+            row = await db.get(AgentSchedule, sid)
+            self.assertIsNone(row.next_fire_at)
+            self.assertFalse(row.enabled)
+            occurrence = (await db.scalars(select(AgentScheduleOccurrence))).one()
+            self.assertEqual(occurrence.status, "dispatching")
+            self.assertEqual(occurrence.scheduled_for, due)
+        self.assertFalse(await self.fire(due))
+        recover = schedule_service.recover_scheduled_dispatches
+        with patch.object(schedule_service, "get_session_maker", return_value=self.sessions):
+            self.assertEqual(await recover(), 0)
+            await self.age_dispatches()
+            self.assertCountEqual(await asyncio.gather(recover(), recover()), [0, 1])
+            self.assertEqual(await recover(), 0)
         self.enqueue.assert_awaited_once()
+        async with self.sessions() as db:
+            self.assertEqual((await db.scalars(select(AgentRunRequest.request_id))).one(), occurrence.occurrence_id)
+            self.assertEqual((await db.get(AgentScheduleOccurrence, occurrence.occurrence_id)).status, "submitted")
+
+    async def test_post_commit_exception_does_not_reopen_intent(self):
+        sid, due = await self.create_schedule()
+        submit = schedule_service.submit_agent_run_request
+
+        async def crash_after_commit(**kwargs):
+            await submit(**kwargs)
+            raise RuntimeError("response lost")
+
+        with patch.object(schedule_service, "submit_agent_run_request", side_effect=crash_after_commit):
+            self.assertTrue(await self.fire(due))
+        history = (await self.client.get(f"/scheduled-tasks/{sid}/occurrences")).json()
+        self.assertEqual([item["status"] for item in history], ["submitted"])
+        self.enqueue.assert_awaited_once()
+
+    async def test_active_queued_request_prevents_repeated_occurrences(self):
+        _, first = await self.create_schedule()
+        self.assertTrue(await self.fire(first))
+        sid, due = await self.create_schedule(30)
+        self.assertTrue(await self.fire(due))
+        self.assertTrue(await self.fire(due + timedelta(minutes=30)))
+        path = f"/scheduled-tasks/{sid}/occurrences"
+        history = (await self.client.get(path)).json()
+        self.assertEqual([item["status"] for item in history], ["skipped", "submitted"])
+        self.assertEqual(history[1]["request_status"], "queued")
+        self.assertIsNone(history[1]["turn_id"])
+        self.enqueue.assert_awaited_once()
+
+    async def test_paused_plan_and_skipped_overlaps_preserve_only_one_dispatch(self):
+        sid, due = await self.create_schedule(5)
+        async with self.sessions() as db:
+            await schedule_service._claim_due(db, due)
+        self.assertTrue(await self.fire(due + timedelta(minutes=5)))
+        await self.age_dispatches()
+        path = f"/scheduled-tasks/{sid}"
+        self.assertEqual((await self.client.patch(path, json={"enabled": False})).status_code, 200)
+        with patch.object(schedule_service, "get_session_maker", return_value=self.sessions):
+            self.assertEqual(await schedule_service.recover_scheduled_dispatches(), 0)
+        history = (await self.client.get(path + "/occurrences")).json()
+        self.assertEqual([item["status"] for item in history], ["skipped", "cancelled"])
+        self.enqueue.assert_not_awaited()
+        self.assertEqual((await self.client.delete(path)).status_code, 204)
+        async with self.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentScheduleOccurrence)), 0)
 
     async def test_stop_at_file_boundary_then_retry_remaining(self):
         first, second = await self.upload(False), await self.upload(False, name="second.txt")

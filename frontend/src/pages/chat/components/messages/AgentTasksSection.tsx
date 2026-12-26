@@ -46,6 +46,19 @@ export function AgentTasksSection({ todos }: AgentTasksSectionProps) {
               : todo.status === "completed"
                 ? t("Completed")
                 : t("Pending")
+          const extra = todo as AgentTodoItem & Record<string, unknown>
+          const activeForm =
+            typeof extra.activeForm === "string" && extra.activeForm.trim()
+              ? extra.activeForm.trim()
+              : null
+          const description =
+            typeof extra.description === "string" && extra.description.trim()
+              ? extra.description.trim()
+              : null
+          const notes =
+            typeof extra.notes === "string" && extra.notes.trim()
+              ? extra.notes.trim()
+              : null
 
           return (
             <div key={rowKey} className="w-full self-stretch">
@@ -56,7 +69,7 @@ export function AgentTasksSection({ todos }: AgentTasksSectionProps) {
                 onClick={() =>
                   setManualOpen((current) => ({ ...current, [rowKey]: !open }))
                 }
-                className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-none p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-0 focus-visible:outline-none"
+                className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-2 focus-visible:ring-ring/25"
               >
                 <span
                   className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground/60"
@@ -95,10 +108,53 @@ export function AgentTasksSection({ todos }: AgentTasksSectionProps) {
               >
                 <div className="overflow-hidden">
                   {open && (
-                    <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 w-full">
-                      <pre className="m-0 w-full overflow-x-auto rounded-md bg-muted/50 border border-border/40 p-2 font-mono text-[11.5px] leading-5 text-foreground/85">
-                        {JSON.stringify(todo, null, 2)}
-                      </pre>
+                    <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 min-w-0">
+                      <dl className="m-0 flex flex-col gap-1.5 rounded-md border border-border/40 bg-muted/50 p-2.5 text-xs leading-5 text-foreground/85">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <dt className="text-[11px] font-medium text-muted-foreground">
+                            {t("Task")}
+                          </dt>
+                          <dd className="m-0 break-words whitespace-pre-wrap">
+                            {todo.content}
+                          </dd>
+                        </div>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <dt className="text-[11px] font-medium text-muted-foreground">
+                            {t("Status")}
+                          </dt>
+                          <dd className="m-0 break-words">{statusLabel}</dd>
+                        </div>
+                        {activeForm && activeForm !== todo.content && (
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <dt className="text-[11px] font-medium text-muted-foreground">
+                              {t("Current step")}
+                            </dt>
+                            <dd className="m-0 break-words whitespace-pre-wrap">
+                              {activeForm}
+                            </dd>
+                          </div>
+                        )}
+                        {description && (
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <dt className="text-[11px] font-medium text-muted-foreground">
+                              {t("Description")}
+                            </dt>
+                            <dd className="m-0 break-words whitespace-pre-wrap">
+                              {description}
+                            </dd>
+                          </div>
+                        )}
+                        {notes && (
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <dt className="text-[11px] font-medium text-muted-foreground">
+                              {t("Notes")}
+                            </dt>
+                            <dd className="m-0 break-words whitespace-pre-wrap">
+                              {notes}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
                     </div>
                   )}
                 </div>

@@ -3,19 +3,24 @@ import asyncio
 import backend.agents.buildin as agent
 from backend.agents.library import discover_agents
 from backend.agents.repositories import AgentRepository
-from backend.agents.services.request_queue_service import (
+from backend.agents.services.cancellation_cleanup import reconcile_checkpoints
+from backend.agents.services.cooperation_runtime import reconcile_stopped_trees
+from backend.agents.services.runtime_cleanup import reconcile_pending_runtime_cleanups
+from backend.agents.services.schedule_service import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
+from backend.agents.services.scheduler import (
     recover_ready_queued_requests,
 )
 from backend.configs import config
 from backend.database import postgres_manager
 from backend.utils import logger
+from backend.worker.health import HEALTH_TTL_SECONDS, RECONCILE_SECONDS, health_key
 from backend.worker.lease import (
     reconcile_expired_run_leases,
+    recover_cooperation_waits,
     recover_unclaimed_pending_runs,
 )
 from backend.worker.scheduler import run_scheduler
 
-LEASE_REAPER_INTERVAL_SECONDS = 30.0
 LEASE_REAPER_CTX_KEY = "lease_reaper"
 
 
@@ -40,10 +45,8 @@ async def worker_startup(ctx) -> None:
         await postgres_manager.ensure_tables_exist()
         await postgres_manager.setup_langgraph_persistence()
         await ensure_agents_exist()
-        await reconcile_expired_run_leases()
-        await recover_unclaimed_pending_runs()
-        await recover_ready_queued_requests()
-        ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper())
+        await reconcile_once(ctx["redis"])
+        ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper(ctx["redis"]))
         if config.enable_run_queue:
             ctx["agent_scheduler"] = asyncio.create_task(run_scheduler())
     except Exception:
@@ -63,16 +66,40 @@ async def worker_shutdown(ctx) -> None:
     await postgres_manager.dispose()
 
 
-async def _run_lease_reaper() -> None:
-    """Worker 常驻任务：周期性收敛失联 Worker 遗留的 Run。"""
+async def reconcile_once(redis) -> bool:
+    """启动和周期调用共享顺序。某一阶段失效不阻断后续独立恢复。"""
+    phases = [
+        ("expired_leases", reconcile_expired_run_leases),
+        ("runtime_cleanup", reconcile_pending_runtime_cleanups),
+        ("stopped_trees", reconcile_stopped_trees),
+        ("checkpoints", reconcile_checkpoints),
+        ("cooperation_waits", recover_cooperation_waits),
+        ("pending_runs", recover_unclaimed_pending_runs),
+        ("queued_requests", recover_ready_queued_requests),
+    ]
+    if config.enable_run_queue:
+        phases.extend([
+            ("scheduled_dispatches", recover_scheduled_dispatches),
+            ("due_jobs", claim_and_dispatch_due_jobs),
+        ])
 
-    while True:
-        await asyncio.sleep(LEASE_REAPER_INTERVAL_SECONDS)
+    healthy = True
+    for name, operation in phases:
         try:
-            await reconcile_expired_run_leases()
-            await recover_unclaimed_pending_runs()
-            await recover_ready_queued_requests()
-        except asyncio.CancelledError:
-            raise
+            await operation()
         except Exception:
-            logger.exception("Agent Run 租约巡检失败")
+            healthy = False
+            logger.exception("Agent 恢复阶段失败：phase=%s", name)
+    if healthy:
+        try:
+            await redis.set(health_key(), "ok", ex=HEALTH_TTL_SECONDS)
+        except Exception:
+            logger.exception("无法发布 Worker 巡检状态")
+            return False
+    return healthy
+
+
+async def _run_lease_reaper(redis) -> None:
+    while True:
+        await asyncio.sleep(RECONCILE_SECONDS)
+        await reconcile_once(redis)

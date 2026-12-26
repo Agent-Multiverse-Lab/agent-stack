@@ -6,6 +6,7 @@ import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
 } from "@/api/agent-run"
+import type { AnswerSource } from "./answer-sources"
 import type { PresentedArtifact } from "@/pages/chat/artifacts"
 
 export type JsonPrimitive = string | number | boolean | null
@@ -24,16 +25,6 @@ export type ToolExecutionStatus =
   | "cancelled"
   | "interrupted"
   | "stopped"
-
-export interface AIMessageChunk {
-  type: "tool_call"
-  message_id: string
-  thread_id?: string | null
-  tool_call_id?: string | null
-  name?: string | null
-  args?: ToolCallArguments
-  index?: number | null
-}
 
 export interface ChatMessagePayload extends Record<string, unknown> {
   type: "text" | "tool"
@@ -74,6 +65,7 @@ export interface BaseContentBlock {
 
 export interface MarkdownBlock extends BaseContentBlock {
   kind: "markdown"
+  sources?: AnswerSource[]
   content: string
   attachments: ThreadMessageAttachmentResponse[]
 }

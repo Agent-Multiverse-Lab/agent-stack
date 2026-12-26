@@ -9,9 +9,14 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRunRepository, AgentSessionRepository
+from backend.agents.event_types import TERMINAL_EVENTS
+from backend.agents.event_types import AgentSessionEventType as EventType
+from backend.agents.models.inputs import AgentInputReceipt
+from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
+from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
+from backend.agents.services.scheduler import enqueue_committed_run
 from backend.agents.services.turn_service import TurnService
-from backend.database.models import AgentRun, User
+from backend.database.models import AgentRun, AgentTurn, User
 from backend.database.session import session_context
 from backend.exception import AgentRunConflictError, AgentRunTimeOut
 from backend.service.arq_queue_servcie import (
@@ -24,7 +29,6 @@ from backend.service.arq_queue_servcie import (
 from backend.utils import logger
 from backend.utils.agent_run_utils import format_agent_run_sse
 
-_TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled", "interrupted"}
 SUBAGENT_PROGRESS_EVENT_COUNT = 5
 
 
@@ -37,6 +41,7 @@ async def create_resume_agent_run(
     thread_id: str,
     request_metadata: dict[str, Any],
     model_spec: str | None = None,
+    receipt: AgentInputReceipt | None = None,
 ) -> AgentRun:
     if model_spec is not None or {"model", "model_spec"} & request_metadata.keys():
         raise ValueError("恢复请求继承父 Run 模型，不能指定模型")
@@ -47,7 +52,8 @@ async def create_resume_agent_run(
 
     run_metadata = dict(request_metadata)
     run_metadata.pop("type")
-    run_metadata.pop("turn_wait", None)
+    for internal_key in ("cooperation_resume", "turn_wait", "waitpoint_id", "previous_run_id", "next_run_id", "interrupt"):
+        run_metadata.pop(internal_key, None)
     run_metadata.pop("waiting_for_turns", None)
     resume = run_metadata.get("resume")
     if not isinstance(resume, dict):
@@ -62,112 +68,17 @@ async def create_resume_agent_run(
     request_id = str(run_metadata.get("request_id") or uuid.uuid4())
     run_metadata["request_id"] = request_id
 
-    agent_run_repo = AgentRunRepository(db)
-    owned_parent = await agent_run_repo.get_user_run(
-        run_id=interrupted_run_id,
-        uid=str(current_user.uid),
+    run, created = await TurnService(db).resume_turn(
+        uid=str(current_user.uid), thread_id=thread_id, agent_id=agent_id,
+        interrupted_run_id=interrupted_run_id, request_id=request_id, run_metadata=run_metadata,
     )
-    if owned_parent is None:
-        raise LookupError("被打断的 Agent Run 不存在或不属于当前用户")
-    if str(owned_parent.thread_id) != thread_id:
-        raise AgentRunConflictError("恢复请求与父 Run 的会话不匹配")
-    if str(owned_parent.agent_id) != agent_id:
-        raise AgentRunConflictError("恢复请求与父 Run 的智能体不匹配")
-
-    agent_session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(
-        thread_id=thread_id,
-        user_id=str(current_user.uid),
-        for_update=True,
-    )
-    if agent_session is None:
-        raise LookupError("当前会话不存在或已删除")
-
-    parent = await agent_run_repo.lock_user_run(
-        run_id=interrupted_run_id,
-        uid=str(current_user.uid),
-        thread_id=thread_id,
-    )
-    if parent is None:
-        raise AgentRunConflictError("父 Run 当前不可恢复")
-    if str(parent.agent_status) != "interrupted":
-        raise AgentRunConflictError("父 Run 不处于 interrupted 状态")
-
-    interrupt_payload = dict(parent.run_metadata or {}).get("interrupt")
-    questions = (
-        interrupt_payload.get("questions")
-        if isinstance(interrupt_payload, dict)
-        else None
-    )
-    if not isinstance(questions, list) or not questions:
-        raise ValueError("父 Run 缺少有效 questions")
-    question_ids: set[str] = set()
-    for question in questions:
-        if not isinstance(question, dict):
-            raise ValueError("父 Run 的问题结构无效")
-        question_id = question.get("question_id")
-        options = question.get("options")
-        if (
-            not isinstance(question_id, str) or not question_id
-            or question_id in question_ids
-            or not isinstance(question.get("question"), str)
-            or not question["question"].strip()
-            or not isinstance(options, list) or not options
-            or not all(
-                isinstance(option, dict)
-                and isinstance(option.get("label"), str) and option["label"].strip()
-                and isinstance(option.get("value"), str) and option["value"]
-                for option in options
-            )
-        ):
-            raise ValueError("父 Run 的问题或选项结构无效")
-        question_ids.add(question_id)
-        if answers.get(question_id) not in [option["value"] for option in options]:
-            raise ValueError("回答不在父 Run 对应问题的选项中")
-    if set(answers) != question_ids:
-        raise ValueError("回答必须覆盖父 Run 的全部问题，且不能包含多余问题")
-
-    existing = await agent_run_repo.get_resume_child(interrupted_run_id)
-    if existing is not None:
-        if str(existing.request_id) == request_id:
-            if dict(existing.run_metadata or {}).get("resume", {}).get("answers") != answers:
-                raise AgentRunConflictError("相同 request_id 不能提交不同回答")
-            await db.commit()
-            return existing
-        raise AgentRunConflictError("当前问题已经回答")
-
-    if (
-        await agent_run_repo.get_latest_active_for_thread(
-            uid=str(current_user.uid),
-            thread_id=thread_id,
-        )
-        is not None
-    ):
-        raise AgentRunConflictError("当前会话有正在执行的任务")
-
-    # 模型配置由父 Run 决定，回答请求不能替换模型。
-    parent_metadata = dict(parent.run_metadata or {})
-    parent_model_spec = parent_metadata.get("model_spec")
-    if not isinstance(parent_model_spec, str) or not parent_model_spec:
-        raise ValueError("父 Run 缺少模型配置")
-    run_metadata["model_spec"] = parent_model_spec
-
-    resume_run = await TurnService(db).resume_turn(parent, request_id=request_id, run_metadata=run_metadata)
+    if receipt is not None:
+        receipt.run_id, receipt.turn_id = run.id, run.turn_id
+        db.add(receipt)
     await db.commit()
-
-    try:
-        await enqueue_agent_run(str(resume_run.id))
-    except Exception as exc:
-        logger.exception("Resume Agent Run 入队失败：run_id=%s", resume_run.id)
-        terminal = await agent_run_repo.set_agent_terminal(
-            str(resume_run.id),
-            status="failed",
-            error=f"Resume Agent Run 入队失败：{exc}",
-            error_type=type(exc).__name__,
-        )
-        await db.commit()
-        if terminal.run is not None:
-            resume_run = terminal.run
-    return resume_run
+    if not created:
+        return run
+    return await enqueue_committed_run(db, run, enqueue_fn=enqueue_agent_run)
 
 async def load_agent_run_result(run_id: str, uid: str):
     return await get_agent_run_result(current_uid=uid, run_id=run_id)
@@ -189,7 +100,7 @@ async def wait_agent_run_result(run_id: str, uid: str, time_out: float = 600) ->
             if result is None:
                 raise RuntimeError(f"Agent Run 未保存最终消息：{run_id}")
             return result
-        if status in _TERMINAL_RUN_STATUSES:
+        if status in AGENT_RUN_TERMINAL_STATUSES:
             raise RuntimeError(f"子 Agent Run {status}：{error or run_id}")
         remaining = deadline - loop.time()
         if remaining <= 0:
@@ -262,7 +173,7 @@ async def read_subagent_progress(
     return {
         "run_id": run_id,
         "status": status,
-        "terminal": status in _TERMINAL_RUN_STATUSES,
+        "terminal": status in AGENT_RUN_TERMINAL_STATUSES,
         "error": error,
         "events": events,
     }
@@ -284,7 +195,7 @@ async def get_agent_run_result(
         if str(run.agent_status) != "completed":
             return None
 
-        message = await AgentSessionRepository(db).get_run_result_message(run_id)
+        message = await AgentMessageRepository(db).get_run_result_message(run_id)
         if message is None:
             raise RuntimeError(f"Agent Run 未保存最终消息：{run_id}")
         return str(message.content)
@@ -294,6 +205,7 @@ async def stream_agent_run_events(
     run_id: str,
     current_uid: str,
     thread_id: str,
+    after_id: str = "0-0",
 ) -> AsyncIterator[str]:
     async with session_context() as db:
         run = await AgentRunRepository(db).get_user_run(
@@ -304,13 +216,12 @@ async def stream_agent_run_events(
         if run is None:
             return
 
-    after_id = "0-0"
     while True:
         events = await read_agent_run_events(run_id, after_id=after_id)
         for event_id, envelope in events:
             after_id = event_id
             yield format_agent_run_sse(event_id, envelope)
-            if envelope.get("event_type") == "end":
+            if envelope.get("event_type") in TERMINAL_EVENTS.values():
                 return
 
         if events:
@@ -327,25 +238,34 @@ async def stream_agent_run_events(
                 return
 
             status = str(run.agent_status)
+            if status == "interrupted" and getattr(run, "error_type", None) == "cooperation_wait":
+                if not (run.run_metadata or {}).get("next_run_id"):
+                    # 等待期间不发人工提问。恢复后沿用客户端已有的同轮切流协议。
+                    continue
+                status = "yielded"
+            if status == "yielded":
+                yield format_agent_run_sse(
+                    after_id,
+                    build_agent_chunk_envolope(
+                        run_id=run_id, event_type=TERMINAL_EVENTS[status], thread_id=thread_id,
+                        payload={"status": status, "next_run_id": (run.run_metadata or {}).get("next_run_id")},
+                        created_at=datetime.now(UTC).isoformat(),
+                    ),
+                )
+                return
             if status == "completed":
-                message = await AgentSessionRepository(db).get_run_result_message(
+                message = await AgentMessageRepository(db).get_run_result_message(
                     run_id
                 )
                 if message is not None:
+                    message_id = (message.msg_metadata or {}).get("langgraph_message_id") or message.operation_id or message.id
                     yield format_agent_run_sse(
                         after_id,
                         build_agent_chunk_envolope(
                             run_id=run_id,
-                            event_type="messages",
+                            event_type=EventType.OUTPUT_TEXT_SNAPSHOT,
                             thread_id=thread_id,
-                            payload={
-                                "items": [
-                                    {
-                                        "event": "content-block-finish",
-                                        "content": {"text": str(message.content)},
-                                    }
-                                ]
-                            },
+                            payload={"message_id": str(message_id), "text": str(message.content)},
                             created_at=datetime.now(UTC).isoformat(),
                         ),
                     )
@@ -353,7 +273,7 @@ async def stream_agent_run_events(
                     after_id,
                     build_agent_chunk_envolope(
                         run_id=run_id,
-                        event_type="end",
+                        event_type=TERMINAL_EVENTS[status],
                         thread_id=thread_id,
                         payload={"status": "completed"},
                         created_at=datetime.now(UTC).isoformat(),
@@ -366,7 +286,7 @@ async def stream_agent_run_events(
                     after_id,
                     build_agent_chunk_envolope(
                         run_id=run_id,
-                        event_type="end",
+                        event_type=TERMINAL_EVENTS[status],
                         thread_id=thread_id,
                         payload={
                             "status": status,
@@ -384,7 +304,7 @@ async def stream_agent_run_events(
                         after_id,
                         build_agent_chunk_envolope(
                             run_id=run_id,
-                            event_type="interrupt",
+                            event_type=EventType.INTERACTION_REQUIRED,
                             thread_id=thread_id,
                             payload={
                                 **interrupt_payload,
@@ -397,7 +317,7 @@ async def stream_agent_run_events(
                     after_id,
                     build_agent_chunk_envolope(
                         run_id=run_id,
-                        event_type="end",
+                        event_type=TERMINAL_EVENTS[status],
                         thread_id=thread_id,
                         payload={"status": "interrupted"},
                         created_at=datetime.now(UTC).isoformat(),
@@ -410,6 +330,7 @@ async def cancel_agent_run(
     run_id: str,
     current_user_id: str,
     db: AsyncSession,
+    allow_subagent: bool = False,
 ) -> dict[str, str]:
     """取消当前用户的 Agent Run，并返回接口所需的运行信息。"""
 
@@ -417,13 +338,23 @@ async def cancel_agent_run(
         run_id=run_id,
         current_uid=current_user_id,
         db=db,
+        allow_subagent=allow_subagent,
     )
     return {
         "run_id": str(run.id),
         "thread_id": str(run.thread_id),
         "agent_id": str(run.agent_id),
-        "status": str(run.agent_status),
+        "status": await cancel_status(db, run),
     }
+
+
+async def cancel_status(db: AsyncSession, run: AgentRun) -> str:
+    if run.agent_status == "cancelled" and getattr(run, "turn_id", None):
+        turn = await db.get(AgentTurn, run.turn_id)
+        if turn and turn.current_run_id == run.id and turn.status == "cancel_requested":
+            return "cancel_requested"
+    return str(run.agent_status)
+
 
 async def request_cancel_agent_run(
     *,
@@ -432,36 +363,19 @@ async def request_cancel_agent_run(
     db: AsyncSession,
     allow_subagent: bool = False,
 ) -> AgentRun:
-    """持久化目标 Agent Run 及其活跃子 Run 的取消请求。"""
+    """持久化目标 Agent Run 的取消请求。"""
 
-    signal_run_ids: list[str] = []
-    run_repository = AgentRunRepository(db)
-    run = await run_repository.get_user_run(
-        run_id=run_id,
-        uid=current_uid,
+    run, signal_run_ids = await TurnService(db).cancel_run(
+        run_id=run_id, current_uid=current_uid, allow_subagent=allow_subagent,
     )
-    if run is None:
-        raise ValueError(f"Agent Run 不存在或不属于当前用户：{run_id}")
-    if not allow_subagent and str(getattr(run, "run_type", "chat")) == "subagent":
-        raise AgentRunConflictError("子智能体运行不支持直接取消，请取消父智能体运行")
-
-    run = await run_repository.request_cancel(run_id)
-    if run is None:
-        raise ValueError(f"Agent Run 不存在：{run_id}")
-    if str(run.agent_status) in {"cancel_requested", "cancelled"}:
-        _, signal_run_ids = await run_repository.cascade_cancel_descendants([run_id])
-    if str(run.agent_status) == "cancel_requested":
-        signal_run_ids.append(run_id)
-
     # Redis 信号只能在取消状态持久化成功后发布，避免 Worker 先收到信号。
     await db.commit()
 
-    await asyncio.gather(
-        *(
-            publish_agent_run_cancel_signal(signal_run_id)
-            for signal_run_id in signal_run_ids
-        )
-    )
+    for signal_run_id in signal_run_ids:
+        try:
+            await publish_agent_run_cancel_signal(signal_run_id)
+        except Exception:
+            logger.exception("取消已持久化，Worker 将从数据库确认：run_id=%s", signal_run_id)
     return run
 
 def _decode_event_fields(fields: dict[Any, Any]) -> dict[str, Any]:

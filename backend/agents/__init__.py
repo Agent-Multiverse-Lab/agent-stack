@@ -7,6 +7,8 @@ __all__ = [
     "BaseContext",
     "LeaderAgent",
     "AgentStateDTO",
+    "AgentStreamMessage",
+    "AgentSessionEventType",
 ]
 
 
@@ -24,6 +26,14 @@ def __getattr__(name: str) -> Any:
         from backend.agents.buildin.leader.agent import LeaderAgent
 
         return LeaderAgent
+    if name == "AgentSessionEventType":
+        from backend.agents.event_types import AgentSessionEventType
+
+        return AgentSessionEventType
+    if name == "AgentStreamMessage":
+        from backend.agents.stream_message import AgentStreamMessage
+
+        return AgentStreamMessage
     if name == "AgentStateDTO":
         from backend.agents.base_state import AgentStateDTO
 

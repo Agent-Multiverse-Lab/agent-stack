@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import KnowledgeBase, KnowledgeFile, KnowledgeFolder, KnowledgeTask
 from backend.exception.knowledge_exception import KnowledgeConflict
+from backend.knowledge.names import name_key, normalize_name
 
 _NAME_CONFLICTS = {
     "uq_knowledge_base_owner_name": "已有同名知识库",
@@ -44,6 +45,18 @@ class KnowledgeWorkspaceRepository:
         if base is None:
             raise LookupError("知识库不存在")
         return base
+
+    async def available_name(self, kb_id, parent_id, name, *, excluding=None):
+        """在库写锁中检查文件与文件夹的统一名称空间，不改写历史名称。"""
+        name = normalize_name(name)
+        for identity, column, parent, base in (
+            (KnowledgeFolder.folder_id, KnowledgeFolder.name, KnowledgeFolder.parent_id, KnowledgeFolder.kb_id),
+            (KnowledgeFile.file_id, KnowledgeFile.original_file_name, KnowledgeFile.folder_id, KnowledgeFile.kb_id),
+        ):
+            query = select(identity, column).where(base == kb_id, parent == parent_id)
+            if any(key != excluding and name_key(value) == name_key(name) for key, value in await self.session.execute(query)):
+                raise KnowledgeConflict("此目录下已有同名文件或文件夹")
+        return name
 
     async def folders(self, kb_id: str):
         query = select(KnowledgeFolder).where(KnowledgeFolder.kb_id == kb_id).order_by(KnowledgeFolder.name)

@@ -12,6 +12,10 @@ __all__ = [
 
 def __getattr__(name: str):
     """Load the public auth helpers only when requested by a caller."""
+    if name == "get_current_user":
+        from backend.api.dependencies.auth import get_current_user
+
+        return get_current_user
     if name in __all__:
         from importlib import import_module
 

@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from "react";
-import { Loader2, MessageSquare, Search, X } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { MessageSquare, Search, X } from "lucide-react";
 import { useNavigate } from "react-router";
 import { listThreads } from "@/api/thread";
 import type { ThreadMetadataResponse } from "@/api/thread";
@@ -13,7 +13,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/i18n";
+
+const SEARCH_DEBOUNCE_MS = 250;
 
 export function SearchChat({
   open,
@@ -28,35 +31,92 @@ export function SearchChat({
   const [threads, setThreads] = useState<ThreadMetadataResponse[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
   const [cursor, setCursor] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const request = useRef(0);
-  const fetchPage = useCallback(async (nextCursor?: string) => {
-    const current = ++request.current;
-    if (nextCursor) setLoadingMore(true);
-    else setLoading(true);
-    try {
-      const result = await listThreads({
-        query: query.trim() || undefined,
-        cursor: nextCursor,
-        limit: 15,
-      });
-      if (request.current !== current) return;
-      setThreads((previous) =>
-        nextCursor ? [...previous, ...result.items] : result.items,
-      );
-      setCursor(result.has_more ? result.next_cursor : null);
-    } catch {
-      if (request.current !== current) return;
-      setThreads([]);
-      setCursor(null);
-    } finally {
-      if (request.current === current) {
-        setLoading(false);
-        setLoadingMore(false);
-      }
+  const debounceTimer = useRef<number | null>(null);
+
+  const clearDebounce = useCallback(() => {
+    if (debounceTimer.current !== null) {
+      window.clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
     }
-  }, [query]);
+  }, []);
+
+  const fetchPage = useCallback(
+    async (searchQuery: string, nextCursor?: string) => {
+      clearDebounce();
+      const current = ++request.current;
+      setError("");
+      if (nextCursor) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        const result = await listThreads({
+          query: searchQuery.trim() || undefined,
+          cursor: nextCursor,
+          limit: 15,
+        });
+        if (request.current !== current) return;
+        setThreads((previous) =>
+          nextCursor ? [...previous, ...result.items] : result.items,
+        );
+        setCursor(
+          result.has_more === false ? null : (result.next_cursor ?? null),
+        );
+      } catch (cause) {
+        if (request.current !== current) return;
+        if (!nextCursor) {
+          setThreads([]);
+          setCursor(null);
+        }
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : t("Session loading failed"),
+        );
+      } finally {
+        if (request.current === current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [clearDebounce, t],
+  );
+
+  const handleOpenState = useEffectEvent((isOpen: boolean) => {
+    clearDebounce();
+    if (isOpen) {
+      void fetchPage("");
+      return;
+    }
+    request.current += 1;
+    setQuery("");
+    setThreads([]);
+    setError("");
+    setCursor(null);
+    setLoading(false);
+    setLoadingMore(false);
+  });
+
+  useEffect(() => {
+    const requestRef = request;
+    handleOpenState(open);
+    return () => {
+      clearDebounce();
+      requestRef.current += 1;
+    };
+  }, [open, clearDebounce]);
+
+  function handleQueryChange(nextQuery: string) {
+    setQuery(nextQuery);
+    clearDebounce();
+    debounceTimer.current = window.setTimeout(() => {
+      debounceTimer.current = null;
+      void fetchPage(nextQuery);
+    }, SEARCH_DEBOUNCE_MS);
+  }
 
   return (
     <Dialog
@@ -81,9 +141,12 @@ export function SearchChat({
           <Input
             ref={input}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => handleQueryChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void fetchPage();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void fetchPage(query);
+              }
             }}
             placeholder={t("Search sessions")}
             aria-label={t("Search session")}
@@ -97,6 +160,7 @@ export function SearchChat({
               aria-label={t("Clear search")}
               onClick={() => {
                 setQuery("");
+                void fetchPage("");
                 input.current?.focus();
               }}
             >
@@ -113,12 +177,32 @@ export function SearchChat({
         <div className="max-h-[380px] min-h-[160px] overflow-y-auto overscroll-contain p-2">
           {loading ? (
             <div className="flex h-32 items-center justify-center gap-2 text-muted-foreground">
-              <Loader2 className="animate-spin" size={20} />
-              {t("Searching sessions...")}
+              <Spinner
+                className="size-5 motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>{t("Searching sessions...")}</span>
+            </div>
+          ) : error && threads.length === 0 ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center justify-center gap-3 py-12 text-center"
+            >
+              <p className="text-sm text-destructive">{error}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void fetchPage(query)}
+              >
+                {t("Retry")}
+              </Button>
             </div>
           ) : threads.length === 0 ? (
             <div className="py-16 text-center text-muted-foreground">
-              {t("No matching session titles found.")}
+              {query.trim()
+                ? t("No matching session titles found.")
+                : t("No sessions")}
             </div>
           ) : (
             <div className="grid gap-1.5">
@@ -139,7 +223,23 @@ export function SearchChat({
                   </span>
                 </Button>
               ))}
-              {cursor && (
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-center gap-2 pt-2 text-xs text-destructive"
+                >
+                  <span>{error}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void fetchPage(query, cursor ?? undefined)}
+                  >
+                    {t("Retry")}
+                  </Button>
+                </div>
+              )}
+              {cursor && !error && (
                 <div className="pt-2 text-center">
                   <Button
                     type="button"
@@ -147,7 +247,7 @@ export function SearchChat({
                     size="sm"
                     disabled={loadingMore}
                     className="gap-2 rounded-md text-xs text-muted-foreground hover:bg-accent"
-                    onClick={() => void fetchPage(cursor)}
+                    onClick={() => void fetchPage(query, cursor)}
                   >
                     {loadingMore
                       ? t("Loading more...")

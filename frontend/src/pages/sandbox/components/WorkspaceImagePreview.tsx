@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { AlertCircle, ImageOff, LoaderCircle } from "lucide-react";
+import { AlertCircle, ImageOff } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/i18n";
 
 export interface WorkspaceImagePreviewProps {
@@ -22,9 +23,12 @@ export function WorkspaceImagePreview({
 
   if (loading) {
     return (
-      <div className="grid min-h-56 flex-1 place-items-center text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="grid min-h-56 flex-1 place-items-center text-sm text-muted-foreground"
+      >
         <div className="flex items-center gap-2">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner aria-hidden="true" className="size-4 motion-reduce:animate-none" />
           {t("Loading file content…")}
         </div>
       </div>
@@ -32,12 +36,16 @@ export function WorkspaceImagePreview({
   }
 
   if (error || loadFailed) {
+    const errorDetail = error.trim();
+    const showDescription = Boolean(
+      errorDetail && errorDetail !== t("Unable to preview file"),
+    );
     return (
       <div className="p-4">
         <Alert variant="destructive">
           <AlertCircle />
           <AlertTitle>{t("Unable to preview file")}</AlertTitle>
-          <AlertDescription>{error || t("Unable to preview file")}</AlertDescription>
+          {showDescription && <AlertDescription>{errorDetail}</AlertDescription>}
         </Alert>
       </div>
     );

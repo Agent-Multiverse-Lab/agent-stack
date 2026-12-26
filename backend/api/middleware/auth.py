@@ -16,7 +16,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if scheme.lower() != "bearer" or not token:
             return JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                content={"detail": "登录啊解解！！！."},
+                content={"detail": "Invalid authorization header."},
             )
 
         try:
