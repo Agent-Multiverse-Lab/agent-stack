@@ -27,6 +27,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "token" }) }));
+vi.mock("@/api/cooperation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/cooperation")>()),
+  getCooperationTree: async (threadId: string) => ({
+    root_thread_id: threadId, sessions: [], stopped: false,
+  }),
+}));
 vi.mock("@/api/model", () => ({ listModels: mocks.listModels }));
 vi.mock("@/api/thread", () => ({
   createThread: mocks.createThread,

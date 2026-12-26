@@ -13,7 +13,7 @@ vi.mock("@/context/ModelContext", () => ({
 }));
 vi.mock("@/i18n", () => ({
   default: { t: (key: string) => key },
-  useTranslation: () => ({ t: (key: string, args?: { name: string }) => key.replace("{{name}}", args?.name || "") }),
+  useTranslation: () => ({ i18n: { language: "en" }, t: (key: string, args?: { name: string }) => key.replace("{{name}}", args?.name || "") }),
 }));
 vi.mock("./AgentSessionMessages", () => ({
   AgentSessionMessages: ({ threadId, messages }: { threadId: string; messages: unknown[] }) =>

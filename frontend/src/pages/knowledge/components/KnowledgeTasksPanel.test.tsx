@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import { listKnowledgeTasks } from "@/api/knowledge"
 import type { KnowledgeTask } from "@/api/knowledge"
@@ -143,19 +143,21 @@ it("recovers from transient polling errors via backoff and shows retry banner af
     .mockRejectedValueOnce(new Error("Temporary blip"))
     .mockResolvedValueOnce([completedTask])
 
-  render(<KnowledgeTasksPanel kbId="kb-1" />)
-  expect(await screen.findByText("Running")).toBeTruthy()
+  await act(async () => {
+    render(<KnowledgeTasksPanel kbId="kb-1" />)
+  })
+  expect(screen.getByText("Running")).toBeTruthy()
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(2000)
   })
-  expect(await screen.findByRole("alert")).toBeTruthy()
+  expect(screen.getByRole("alert")).toBeTruthy()
   expect(screen.getByText("Temporary blip")).toBeTruthy()
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(4000)
   })
-  await waitFor(() => expect(screen.getByText("Completed")).toBeTruthy())
+  expect(screen.getByText("Completed")).toBeTruthy()
   expect(screen.queryByRole("alert")).toBeNull()
 })
 
@@ -172,8 +174,10 @@ it("shows polling paused banner after max backoff retries and resumes when user 
     .mockRejectedValueOnce(new Error("Gateway 502"))
     .mockResolvedValueOnce([completedTask])
 
-  render(<KnowledgeTasksPanel kbId="kb-1" />)
-  expect(await screen.findByText("Running")).toBeTruthy()
+  await act(async () => {
+    render(<KnowledgeTasksPanel kbId="kb-1" />)
+  })
+  expect(screen.getByText("Running")).toBeTruthy()
 
   for (const delay of [2000, 4000, 8000, 16000]) {
     await act(async () => {
@@ -181,9 +185,11 @@ it("shows polling paused banner after max backoff retries and resumes when user 
     })
   }
 
-  expect(await screen.findByText(/Polling paused/)).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
-  await waitFor(() => expect(screen.getByText("Completed")).toBeTruthy())
+  expect(screen.getByText(/Polling paused/)).toBeTruthy()
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  })
+  expect(screen.getByText("Completed")).toBeTruthy()
   expect(screen.queryByText(/Polling paused/)).toBeNull()
 })
 
