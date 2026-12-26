@@ -20,7 +20,7 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
-已有 0050 至 0055 数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0056_docker_commands` 后启动新版服务。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+已有 0050 至 0056 数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0057_workspace_binding` 后启动新版服务。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
 
 管理员可在“设置 → 通用 → 会话协作”调整最大深度和每棵树的并发上限。保存后，新建子会话和下一次任务认领会读取最新设置，无需重启。恢复部署默认值时，API 和 Worker 分别读取启动时加载的 `MAX_COOPERATION_DEPTH` 和 `MAX_COOPERATION_CONCURRENCY`，请保持两端一致。详见[协作限制和模型上下文](decisions/implemented/2026-12-23-session-cooperation.md#协作限制和模型上下文)。
 
@@ -285,8 +285,10 @@ E2E 使用测试账号和已启用的模型，可能发生真实模型调用。�
 | --- | --- |
 | Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
 | Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。仅检查 E2E 能否被 pytest 收集，不调用真实模型。 |
-| Sandbox Integration | 真实 Docker、PostgreSQL、Redis 和 ARQ。验证 Run 结构迁移、派发、取消、容器复用、终态通知与崩溃巡检。任一测试跳过时检查失败。 |
+| Sandbox Integration | 使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
 | Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
+
+本机运行 `integration` 或 `services` 时需安装 LibreOffice Writer。配置好本机 Milvus、Neo4j 和 RustFS 后，设置 `RUN_KNOWLEDGE_STORAGE_TEST=1` 可同时运行真实存储测试。
 
 在仓库根目录安装锁定的依赖并运行离线测试。
 

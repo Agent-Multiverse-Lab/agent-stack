@@ -373,13 +373,13 @@ describe("AgentMessageComposer", () => {
       .mockReturnValueOnce(oldFiles)
       .mockResolvedValueOnce([{ path: "/workspace/Deep Reports", name: "Deep Reports", is_dir: true }]);
     const mention = { knowledgeBases: [], agents: [], sessions: [] };
-    const props = { ...baseProps, mention };
+    const props = { ...baseProps, mention, projectId: "pending" };
     const { rerender } = render(<AgentMessageComposer {...props} draft="@o" />);
     rerender(<AgentMessageComposer {...props} draft="@old" />);
     await act(() => vi.advanceTimersByTimeAsync(249));
     expect(get).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(get.mock.calls[0][0]).toBe("/api/mention/search?query=old");
+    expect(get.mock.calls[0][0]).toBe("/api/mention/search?query=old&project_id=pending");
     const signal = get.mock.calls[0][1].signal;
     rerender(<AgentMessageComposer {...props} draft="@deep" threadId="new" />);
     expect(signal?.aborted).toBe(true);

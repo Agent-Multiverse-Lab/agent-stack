@@ -151,6 +151,8 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                                     skill_dir="tool", command="echo '$USER'", timeout=99)
         self.authorize_from_db = service._authorized
         self.guard_from_db = service._guard_start
+        self.workdir_from_db = service._session_workdir
+        self.enterContext(patch.object(service, "_session_workdir", AsyncMock(return_value=None)))
         self.enterContext(patch.object(service, "docker_runtime", SimpleNamespace(
             reserve=AsyncMock(), finish=AsyncMock(), lock_entry=AsyncMock(return_value=None),
         )))
@@ -424,6 +426,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(service, "get_session_maker", return_value=sessions))
         self.enterContext(patch.object(service, "_authorized", self.authorize_from_db))
         self.enterContext(patch.object(service, "_guard_start", self.guard_from_db))
+        self.enterContext(patch.object(service, "_session_workdir", self.workdir_from_db))
         return sessions, url, schema, rid
 
     async def sandbox_api(self, sessions):
@@ -646,6 +649,50 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
             first.cancel()
             second.cancel()
             await asyncio.gather(first, second, return_exceptions=True)
+
+    @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1" and os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires Docker and PostgreSQL")
+    async def test_real_project_mount_shared_by_peers_but_not_other_projects(self):
+        sessions, _, _, rid = await self.postgres_run()
+        peer, other = uuid4().hex, uuid4().hex
+        self.use_real_engine(rid, peer, other)
+        home = self.root / "workspaces/alice"
+        for name in ("one", "two"):
+            directory = home / "projects" / name
+            directory.mkdir(parents=True)
+            (directory / "input.txt").write_text(name)
+        async with sessions.begin() as db:
+            for name in ("one", "two"):
+                db.add(Project(project_id=name, name=name, uid="alice", workdir_path=f"projects/{name}"))
+            await db.flush()
+            parent = await db.get(AgentSession, 1)
+            parent.project_id, parent.workdir_path = "one", "projects/one"
+            for index, run_id, name in ((2, peer, "one"), (3, other, "two")):
+                thread = f"t{index}"
+                db.add(AgentSession(id=index, uid="alice", thread_id=thread, agent_id="test", title=name,
+                                    project_id=name, workdir_path=f"projects/{name}"))
+                await db.flush()
+                db.add(AgentRun(id=run_id, agent_session_id=index, uid="alice", thread_id=thread, agent_id="test"))
+                await db.flush()
+                await AgentRunRepository(db).set_running(run_id, worker_id=self.req.owner)
+        self.req.command = "test $(cat input.txt) = one && printf shared > outputs/from-parent"
+        self.assertEqual((await self.execute())["exit_code"], 0)
+        self.assertEqual((home / "projects/one/outputs/from-parent").read_text(), "shared")
+        for run_id, thread, command in (
+            (peer, "t2", "test $(cat outputs/from-parent) = shared && touch outputs/from-peer"),
+            (other, "t3", "test $(cat input.txt) = two && test ! -e outputs/from-parent && test ! -e ../one/input.txt"),
+        ):
+            request = self.req.model_copy(update=dict(run_id=run_id, thread_id=thread, command_id=uuid4().hex, command=command))
+            result = await service.execute(request, provider=self.provider, locks=self.locks, claim=self.claim)
+            self.assertEqual(result["exit_code"], 0, result)
+        self.assertTrue((home / "projects/one/outputs/from-peer").is_file())
+        ids = [(await self.provider.run_containers(key))[key] for key in (rid, peer, other)]
+        self.assertEqual(len(set(ids)), 3)
+        for cid, name in zip(ids, ("one", "one", "two"), strict=True):
+            info = await self.provider.client.inspect(cid)
+            writable = [m["Source"] for m in info["Mounts"] if m["Type"] == "bind" and m["RW"]]
+            self.assertEqual(writable, [str(home / "projects" / name)])
+        await self.provider.client.remove(ids[0])
+        self.assertEqual((home / "projects/one/outputs/from-parent").read_text(), "shared")
 
     @skipUnless(os.getenv("RUN_DOCKER_SANDBOX_TEST") == "1" and os.getenv("SANDBOX_TEST_POSTGRES_URL"), "requires Docker and PostgreSQL")
     async def test_real_same_user_parallel_runs_share_workspace_and_separate_containers(self):

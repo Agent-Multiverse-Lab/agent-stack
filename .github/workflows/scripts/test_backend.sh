@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 按目录选择测试。CI 用 offline 和 services 覆盖所有无需真实模型的用例。
+# 按目录选择测试。CI 运行 offline 和 services，本机知识库存储按需启用。
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
@@ -34,6 +34,14 @@ case "$suite" in
     target=test/integration
     if [[ "$suite" == services ]]; then
       target=test/integration/services
+    fi
+    # 仅在配置了本机 Milvus、Neo4j 和 RustFS 后选入真实存储测试。
+    # 其余用例（包括 Office 预览）仍必须实际执行，跳过即失败。
+    if [[ "${RUN_KNOWLEDGE_STORAGE_TEST:-}" != 1 ]]; then
+      args+=(
+        --deselect=test/integration/services/test_knowledge_storage.py::LocalKnowledgeStorageTests::
+        --deselect=test/integration/services/test_knowledge_workbench.py::WorkbenchTests::test_local_storage_roundtrip
+      )
     fi
     ;;
   e2e)

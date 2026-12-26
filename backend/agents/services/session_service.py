@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import json
@@ -19,6 +20,7 @@ from backend.database import AgentSession
 from backend.database.models import User
 from backend.database.repositories import ProjectRepository, UserRepository
 from backend.model import get_enabled_model
+from backend.workspace.bindings import allocate_task, require_workdir
 
 _THREAD_CURSOR_VERSION = 2
 _SYSTEM_THREAD_METADATA_KEYS = frozenset({"backend_id"})
@@ -72,8 +74,9 @@ async def create_thread(
         if replay:
             return await require_root_thread(AgentSessionRepository(db), uid, thread_id)
         db.add(receipt)
+    project = None
     if project_id is not None:
-        await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
+        project = await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
 
     agent = await AgentRepository(db).get_by_slug_for_run_type(
         slug=agent_id,
@@ -85,6 +88,11 @@ async def create_thread(
     title_text = (title or "").strip() or "新对话"
     thread_metadata = await _normalize_thread_metadata(db, metadata)
     thread_metadata["backend_id"] = str(agent.backend_id)
+    if project is None:
+        workdir = await asyncio.to_thread(allocate_task, uid, thread_id)
+    else:
+        workdir = project.workdir_path
+        await require_workdir(uid, workdir)
 
     return await AgentSessionRepository(db).create_agent_session(
         uid=uid,
@@ -93,6 +101,7 @@ async def create_thread(
         title=title_text,
         agent_session_metadata=thread_metadata,
         config_snapshot=agent.agent_config or {},
+        workdir_path=workdir,
         project_id=project_id,
     )
 
@@ -290,7 +299,9 @@ async def update_thread(
     organization = {}
     if "project_id" in fields:
         if project_id is not None:
-            await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
+            target = await ProjectRepository(db).require_for_user(uid, project_id, for_update=True)
+            if target.workdir_path and target.workdir_path != agent_session.workdir_path:
+                raise ThreadConflictError("项目目录不同，请在目标项目中新建会话")
         members = await agent_sessions.list_tree_for_user(root_agent_session_id=agent_session.id, uid=uid, for_update=True)
         if not members:
             raise LookupError("当前会话不存在或已删除")

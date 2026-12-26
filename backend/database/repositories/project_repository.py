@@ -30,8 +30,8 @@ class ProjectRepository:
             raise LookupError("项目不存在或已删除")
         return project
 
-    async def create(self, uid: str, name: str, *, project_id: str | None = None) -> Project:
-        project = Project(uid=uid, name=name, project_id=project_id or str(uuid4()))
+    async def create(self, uid: str, name: str, *, project_id: str | None = None, workdir_path: str | None = None, managed: bool = False) -> Project:
+        project = Project(uid=uid, name=name, managed=managed, workdir_path=workdir_path, project_id=project_id or str(uuid4()))
         self.session.add(project)
         await self.session.flush()
         return project

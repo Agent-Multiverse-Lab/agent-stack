@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
@@ -11,8 +11,16 @@ router = APIRouter(prefix="/projects", tags=["会话项目"])
 
 
 @router.post("", response_model=ProjectResponse)
-async def create_project(payload: ProjectRequest, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db)):
-    return await project_service.create_project(db, uid=current_user.uid, name=payload.name)
+async def create_project(
+    payload: ProjectRequest, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+    key: str | None = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
+):
+    try:
+        return await project_service.create_project(
+            db, uid=current_user.uid, name=payload.name, workdir_path=payload.workdir_path, key=key, managed=payload.managed,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("", response_model=list[ProjectResponse])
@@ -41,4 +49,6 @@ async def delete_project(project_id: str, current_user: AuthenticatedUser, db: A
         await project_service.delete_project(db, uid=current_user.uid, project_id=project_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return Response(status_code=204)

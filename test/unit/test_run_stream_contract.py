@@ -47,6 +47,30 @@ def test_run_stream_contract() -> None:
         ]}]}
 
 
+def test_run_stream_follows_the_successor_and_rejects_cycles() -> None:
+    import pytest
+
+    for successor in ("r2", "r1"):
+        def respond(request):
+            if request.method == "POST":
+                return httpx.Response(200, json={
+                    "thread_id": "session", "run_id": "r1", "stream_url": "/api/v1/agents/sessions/session/events?run_id=r1",
+                })
+            rid = request.url.params["run_id"]
+            assert rid in ("r1", "r2")
+            status = "yielded" if rid == "r1" else "completed"
+            data = dict(run_id=rid, thread_id="session", status=status, next_run_id=successor)
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  text=f"event: agent.session.turn.{status}\ndata: {json.dumps(data)}\n\n")
+
+        with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as client:
+            if successor == "r1":
+                with pytest.raises(AssertionError, match="新 Run"):
+                    run_smoke(client, DEFAULT_AGENT_ID, "test:model", DEFAULT_QUERY)
+            else:
+                assert run_smoke(client, DEFAULT_AGENT_ID, "test:model", DEFAULT_QUERY) == "r2"
+
+
 def test_collaboration_requires_two_independent_turns() -> None:
     """离线校验验收条件，拒绝未调用工具、误复用轮次或等待结果缺失。"""
     import pytest

@@ -27,6 +27,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "token" }) }));
+vi.mock("@/api/cooperation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/cooperation")>()),
+  getCooperationTree: async (threadId: string) => ({
+    root_thread_id: threadId, sessions: [], stopped: false,
+  }),
+}));
 vi.mock("@/api/model", () => ({ listModels: mocks.listModels }));
 vi.mock("@/api/thread", () => ({
   createThread: mocks.createThread,
@@ -175,7 +181,7 @@ it("binds the selected model while creating a session and its first Run", async 
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
-  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek);
+  expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek, undefined);
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thread-1", modelSpec: deepseek }));
   await waitFor(() => expect(mocks.renameThread).toHaveBeenCalledWith("thread-1", "Greeting"));
   expect(mocks.generateThreadTitle).toHaveBeenCalledWith("thread-1", "Hello");
@@ -189,8 +195,16 @@ it("starts a session with the first public agent without requiring a specific sl
   fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Check the data" } });
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
-  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen);
+  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, undefined);
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research" }));
+});
+
+it("binds a new session to the project selected in the sidebar", async () => {
+  renderChat("/?project=proj-1");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Hello" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", qwen, "proj-1"));
 });
 
 it("submits the Run without waiting for title generation", async () => {

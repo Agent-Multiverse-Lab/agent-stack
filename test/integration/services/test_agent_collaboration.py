@@ -596,6 +596,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.environ.get("SANDBOX_TEST_REDIS_URL"), "需要独立的 Redis 测试库")
     async def test_one_arq_slot_runs_delegated_task_before_resuming_caller(self):
         """固定模型输出，使用真实 Worker、队列、租约、会话和等待逻辑。"""
+        from backend.agents.event_types import AgentSessionEventType as EventType
         from backend.service import arq_queue_servcie as queue
         from backend.storage import close_async_redis_client, create_arq_pool
         from backend.worker.app import ArqWorker
@@ -640,30 +641,30 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         steps = []
         task = {}
 
-        async def stream(*, agent_slug, runtime_metadata, **kwargs):
+        async def stream(*, agent_slug, runtime_metadata, thread_id, **kwargs):
             steps.append((agent_slug, runtime_metadata["run_id"]))
             if agent_slug == "general":
                 task.update(
                     await ctx.collaboration.submit(tool_call_id="arq", agent_slug="search", description="查资料")
                 )
-                yield json.dumps(
-                    {
-                        "status": "waiting_for_turns",
-                        "groups": [{"id": "i", "mode": "all", "turn_ids": [task["turn_id"]]}],
-                    }
-                ).encode()
+                yield {
+                    "type": EventType.WAITING,
+                    "thread_id": thread_id,
+                    "status": "waiting_for_turns",
+                    "groups": [{"id": "i", "mode": "all", "turn_ids": [task["turn_id"]]}],
+                }
             else:
                 await self.bind_answer(runtime_metadata["run_id"], runtime_metadata["worker_id"])
-                yield b'{"status":"finished"}'
+                yield {"type": EventType.COMPLETED, "thread_id": thread_id, "status": "finished"}
 
-        async def resume(*, resume_input, runtime_metadata, **kwargs):
+        async def resume(*, resume_input, runtime_metadata, thread_id, **kwargs):
             self.assertEqual(resume_input, {"i": True})
             resumed = BaseContext(uid="u", thread_id="arq", run_id=runtime_metadata["run_id"])
             (result,) = await resumed.collaboration.inspect_turns([task["turn_id"]])
             self.assertEqual(result["status"], "completed")
             steps.append(("resume", runtime_metadata["run_id"]))
             await self.bind_answer(runtime_metadata["run_id"], runtime_metadata["worker_id"])
-            yield b'{"status":"finished"}'
+            yield {"type": EventType.COMPLETED, "thread_id": thread_id, "status": "finished"}
 
         with patch.object(job, "stream_agent_response", stream), patch.object(job, "resume_agent_response", resume):
             await queue.enqueue_agent_run(run.id)

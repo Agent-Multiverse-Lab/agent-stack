@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.agents.repositories import AgentSessionRepository
 from backend.configs import config
 from backend.service.attachment_service import download_attachment
+from backend.workspace.bindings import workspace_root_for
 from backend.workspace.filesystem import (
     MAX_FILE_PREVIEW_CHARS,
     MAX_FILE_PREVIEW_LINES,
@@ -101,10 +102,13 @@ def _file_type(path: str) -> str | None:
 
 
 async def _owned_workspace(db: AsyncSession, uid: str, thread_id: str) -> WorkspaceFiles:
+    # @personal 仅用于本人文件面板，不能作为会话 ID 传入运行入口。
+    if thread_id == "@personal":
+        return WorkspaceFiles(await asyncio.to_thread(ensure_workspace, uid, "personal"))
     agent_session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(thread_id, uid)
     if agent_session is None:
         raise LookupError("Agent session not found")
-    root = await asyncio.to_thread(ensure_workspace, uid, thread_id)
+    root = await asyncio.to_thread(workspace_root_for, uid, thread_id, getattr(agent_session, "workdir_path", None))
     return WorkspaceFiles(root)
 
 
@@ -257,3 +261,10 @@ async def upload_workspace_file(
         modified_at=datetime.now(UTC).isoformat(),
         file_type=_file_type(destination_path),
     )
+
+
+async def create_directory(db: AsyncSession, *, uid: str, path: str) -> str:
+    directory = normalize_workspace_path(path)
+    files = await _owned_workspace(db, uid, "@personal")
+    await asyncio.to_thread(files.mkdir, directory)
+    return directory

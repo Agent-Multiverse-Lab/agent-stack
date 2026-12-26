@@ -5,6 +5,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Self
 
+from backend.extensions.skills.runtime import SkillRuntime
+
 DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT = 300
 
 
@@ -54,6 +56,9 @@ class BaseContext:
 
     skill_root: str | Path | None = field(default=None, metadata={"description": "agent技能目录"})
 
+    workdir_path: str | None = field(default=None, init=False, repr=False)
+    skill_runtime: SkillRuntime | None = field(default=None, init=False, repr=False)
+
     mcps: list[str] = field(
         default_factory=list,
         metadata={"description": "本次运行启用的 MCP Server 名称；为空时使用全部已配置服务"},
@@ -101,7 +106,7 @@ class BaseContext:
     def update_context(self, context: dict):
         "更新前端覆盖的参数"
         for k, v in context.items():
-            if hasattr(self, k):
+            if k not in {"skill_runtime", "workdir_path"} and hasattr(self, k):
                 setattr(self, k, v)
 
 
@@ -114,7 +119,7 @@ def validate_agent_config(config: object, context_class: type[BaseContext] | Non
     json.dumps(config, allow_nan=False)
 
     if context_class is not None:
-        config_fields = ({item.name for item in fields(context_class)} - {"model", "provider_id"}) | {"model_spec"}
+        config_fields = ({item.name for item in fields(context_class) if item.init} - {"model", "provider_id"}) | {"model_spec"}
         unknown_fields = config.keys() - config_fields
         if unknown_fields:
             raise ValueError(f"未知 Agent Context 参数：{', '.join(sorted(unknown_fields))}")

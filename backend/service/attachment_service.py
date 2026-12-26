@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,9 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from urllib3.exceptions import HTTPError
 
 from backend.database.models import Attachment
-from backend.database.repositories import AttachmentRepository
+from backend.database.repositories import AttachmentRepository, MessageAttachmentRepository
 from backend.storage.minio import ATTACHMENT_BUCKET_NAME, get_storage
 from backend.utils import logger
+from backend.workspace.bindings import open_workdir
+from backend.workspace.filesystem import WORKSPACE_PATH
 
 MAX_DOCUMENT_SIZE = 25 * 1024 * 1024
 
@@ -377,3 +380,28 @@ async def _attachment_payload(
 def _suffix(file_name: str) -> str:
     """返回规范化的小写文件后缀。"""
     return Path(file_name).suffix.lower()
+
+
+async def materialize_attachments(
+    db: AsyncSession, *, uid: str, user_id: int, message_id: int, file_ids: Sequence[str], workdir: str,
+) -> list[str]:
+    """只将已提交消息关联的附件放进项目。文件 ID 避免跨会话同名覆盖。"""
+    rows = await MessageAttachmentRepository(db).list_attachments_by_message_ids([message_id])
+    attachments = [attachment for _, attachment in rows if attachment.user_id == user_id and attachment.deleted_at is None]
+    if [str(item.file_id) for item in attachments] != list(file_ids):
+        raise ValueError("附件不可用，请重新上传")
+    files = await asyncio.to_thread(open_workdir, uid, workdir)
+    paths = []
+    for item in attachments:
+        data = await get_storage().adownload_file(ATTACHMENT_BUCKET_NAME, str(item.object_name))
+        if len(data) != item.file_size:
+            raise ValueError("附件内容不完整")
+        directory = f"{WORKSPACE_PATH}/uploads/{UUID(str(item.file_id))}"
+        path = f"{directory}/{item.file_name}"
+        try:
+            await asyncio.to_thread(files.upload, directory, str(item.file_name), data, parents=True, create_only=True)
+        except FileExistsError:
+            if await asyncio.to_thread(files.download, path) != data:
+                raise ValueError("工作区中的同名附件已修改，请重新上传") from None
+        paths.append(path)
+    return paths

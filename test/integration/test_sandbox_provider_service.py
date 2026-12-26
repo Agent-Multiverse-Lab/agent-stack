@@ -139,6 +139,21 @@ def test_cube_reuses_only_the_same_users_agent_view(deployment):
     assert other in server.rows
 
 
+def test_cube_project_mount_does_not_reuse_legacy_or_sibling_view(deployment, tmp_path):
+    server, new = deployment
+    provider = new()
+    for name in ("one", "two"):
+        (tmp_path / "workspaces/alice" / name).mkdir(parents=True)
+    one = provider.acquire("alice", "a", workdir="one")
+    assert provider.acquire("alice", "b", workdir="one") == one
+    assert provider.acquire("alice", "c", workdir="two") != one
+    assert provider.acquire("alice", "old") != one
+    assert json.loads(server.mounts[one])[0]["hostPath"].endswith("/workspaces/alice/one")
+    with provider.borrow("alice", "a", workdir="one", sandbox_id=one) as client:
+        assert client.sandbox_id == one
+    assert provider.destroy(one)
+
+
 def test_discovery_after_restart_and_user_isolation(deployment):
     server, new = deployment
     first = new()

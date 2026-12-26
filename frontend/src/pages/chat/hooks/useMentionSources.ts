@@ -51,15 +51,16 @@ export function useMentionSources(
   agentId?: string,
   threadId?: string,
   provided?: MentionSources,
+  projectId?: string,
 ) {
   const { t, i18n } = useTranslation();
   const open = query !== null;
-  const searchKey = open ? JSON.stringify([threadId, query]) : null;
+  const searchKey = open ? JSON.stringify([threadId, projectId, query]) : null;
   const catalogKey = open ? "catalog" : null;
   const agentKey = open && agentId ? JSON.stringify([agentId, threadId]) : null;
 
   const files = useCandidates(provided?.files, searchKey, async (signal) => {
-    const entries = await searchMentionFiles(query ?? "", threadId, signal);
+    const entries = await searchMentionFiles(query ?? "", threadId, signal, projectId);
     return entries.map((entry) => ({
       type: "file", value: entry.path, label: entry.name,
       description: entry.path, isDir: entry.is_dir,

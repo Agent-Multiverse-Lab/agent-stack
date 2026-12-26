@@ -30,6 +30,14 @@ export const rebuildDockerInstance = (generation: string) =>
     `/api/sandbox/runtime/${encodeURIComponent(generation)}/rebuild`, undefined, { requiresAuth: true },
   )
 
+export const WORKSPACE_ROOT = "/workspace"
+
+export function createWorkspaceDirectory(path: string) {
+  return apiClient.apiPost<{ path: string }, { path: string }>(
+    "/api/sandbox/workspace/directories", { path }, { requiresAuth: true },
+  )
+}
+
 export interface SandboxWorkspaceResponse {
   docker_runtime_enabled?: boolean
   thread_id: string

@@ -17,6 +17,8 @@ import type {
   QueueStateResponse,
   ThreadRunMetadataResponse,
 } from "@/api/agent-run";
+import { listAccessibleSkills } from "@/api/skill";
+import { parseMentionText } from "@/pages/chat/mentions";
 import type {
   QueuedRunRequestItem,
   ThreadDetailResponse,
@@ -110,11 +112,25 @@ const isInteractionRequiredEvent = (
   event.questions.every(isHumanQuestion);
 
 /** 管理当前会话的 Run 状态、等待区队列状态、待回答交互及各类生命周期操作。 */
+async function loadSkillSelection(request: AgentRunCreateInput) {
+  const skills = await listAccessibleSkills(request.agentId, AbortSignal.timeout(3000))
+    .then((items) => items.map((item) => item.slug))
+    .catch(() => undefined);
+  const mentions = parseMentionText(request.query).flatMap((part) =>
+    part.kind === "mention" && part.type === "skill" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(part.value)
+      && part.value.length <= 64 ? [part.value] : [],
+  );
+  return {
+    ...(skills !== undefined ? { skills } : {}),
+    ...(mentions.length ? { preload_skills: [...new Set(mentions)] } : {}),
+  };
+}
+
 export function useAgentRun() {
   const [state, setState] = useState<RunState>(initialState);
   const current = useRef(state);
   const version = useRef(0);
-  const pendingSubmission = useRef<{ fingerprint: string; key: string } | null>(null);
+  const pendingSubmission = useRef<{ fingerprint: string; key: string; selection: ReturnType<typeof loadSkillSelection> } | null>(null);
   const resumeOp = useRef(0);
   const continueOp = useRef(0);
 
@@ -148,9 +164,10 @@ export function useAgentRun() {
     // 传输失败后重试同一份草稿时沿用回执键，收到回执后再次发送属于新输入。
     const fingerprint = JSON.stringify(request);
     if (pendingSubmission.current?.fingerprint !== fingerprint) {
-      pendingSubmission.current = { fingerprint, key: crypto.randomUUID() };
+      pendingSubmission.current = { fingerprint, key: crypto.randomUUID(), selection: loadSkillSelection(request) };
     }
     const submission = pendingSubmission.current;
+
     const run = await createAgentRun(
       request.query,
       request.threadId,
@@ -158,6 +175,7 @@ export function useAgentRun() {
       request.dispatchPolicy === "steer" ? undefined : request.modelSpec,
       request.dispatchPolicy,
       submission.key,
+      await submission.selection,
     );
     if (pendingSubmission.current === submission) pendingSubmission.current = null;
     if (version.current === expected && run.run_id !== null) {

@@ -63,6 +63,14 @@ it("submits a typed message and omits model overrides on steer", async () => {
   }
 })
 
+it("keeps explicit skill selections in the message options", async () => {
+  const selection = { skills: ["report", "table"], preload_skills: ["report"] }
+  await createAgentRun("@skill:report", "thread-1", [], undefined, "steer", "key", selection)
+  expect(apiClient.apiPost).toHaveBeenCalledWith(events, { events: [
+    expect.objectContaining({ options: { mode: "steer", attachment_file_ids: [], ...selection } }),
+  ] }, keyedOptions)
+})
+
 it("resumes an old ungrouped run through the event endpoint", async () => {
   const request: ResumeAnswer = {
     thread_id: "thread-1", request_id: "key", answers: { q: "yes" },

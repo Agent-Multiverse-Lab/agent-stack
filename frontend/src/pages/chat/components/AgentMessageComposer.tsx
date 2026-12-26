@@ -79,6 +79,7 @@ type AgentMessageComposerProps = {
   modelsLoading: boolean;
   placement: "top" | "bottom";
   threadId?: string;
+  projectId?: string;
   agentId?: string;
   mention?: MentionSources;
   selectModel: (id: string) => void;
@@ -178,6 +179,7 @@ export function AgentMessageComposer({
   modelsLoading,
   placement,
   threadId,
+  projectId,
   agentId,
   mention,
   selectModel,
@@ -326,11 +328,11 @@ export function AgentMessageComposer({
     Boolean(activeMention) && dismissedMentionStart !== activeMention?.start;
 
   const mentionQuery = activeMention?.query ?? "";
-  const candidates = useMentionSources(mentionOpen ? mentionQuery : null, agentId, threadId, mention);
+  const candidates = useMentionSources(mentionOpen ? mentionQuery : null, agentId, threadId, mention, projectId);
 
   useEffect(() => {
     setSelectedMention(null);
-  }, [mentionQuery, mentionOpen, threadId, agentId]);
+  }, [mentionQuery, mentionOpen, threadId, projectId, agentId]);
 
   useEffect(() => {
     if (!mentionOpen || !activeMention) return;

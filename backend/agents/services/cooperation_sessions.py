@@ -51,7 +51,7 @@ async def create_member(
     sessions = AgentSessionRepository(db)
     member = await sessions.create_agent_session(
         uid=caller.uid, thread_id=thread_id, agent_slug=agent.slug, title=name,
-        project_id=parent.project_id, tree_root_thread_id=root, cooperation_name=name,
+        project_id=parent.project_id, workdir_path=parent.workdir_path, tree_root_thread_id=root, cooperation_name=name,
         cooperation_path=path, config_snapshot=snapshot or {},
         agent_session_metadata={"model_spec": model, "backend_id": agent.backend_id},
     )

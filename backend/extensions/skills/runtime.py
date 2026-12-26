@@ -1,0 +1,84 @@
+"""单个 Run 的技能目录。只从已授权的只读视图加载指令。"""
+
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Literal
+
+from backend.extensions.skills.package import MANIFEST, SLUG, SkillPackage
+
+# 显式引用多个大包也不能耗尽上下文。超出预算的包仍提供按需读取入口。
+PRELOAD_BYTES = 32 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeSkill:
+    slug: str
+    description: str
+    source_scope: Literal["builtin", "personal", "shared"]
+    revision: str | None = None
+    content: str | None = None
+
+
+def builtin_skill(directory: Path) -> RuntimeSkill | None:
+    """内置来源与安装包共用清单校验。不跟随链接，单个坏包不影响其他技能。"""
+    manifest = directory / MANIFEST
+    if directory.is_symlink() or manifest.is_symlink() or not SLUG.fullmatch(directory.name):
+        return None
+    try:
+        with manifest.open("rb") as stream:
+            package = SkillPackage.upload(MANIFEST, stream.read(256 * 1024 + 1))
+    except (OSError, ValueError):
+        return None
+    if package.slug != directory.name:
+        return None
+    return RuntimeSkill(package.slug, package.description, "builtin")
+
+
+@dataclass(frozen=True, slots=True)
+class SkillRuntime:
+    root: str
+    skills: tuple[RuntimeSkill, ...] = ()
+
+    @classmethod
+    def prepare(
+        cls,
+        root: Path,
+        available: dict[str, RuntimeSkill],
+        selected: list[str] | None,
+        preload: list[str] | None,
+    ) -> "SkillRuntime":
+        """在发布锁内固定清单和正文，前端只能从当前授权结果中选择。"""
+        slugs = available if selected is None else dict.fromkeys(selected)
+        requested = set(preload or ())
+        remaining = PRELOAD_BYTES
+        skills = []
+        for slug in slugs:
+            skill = available.get(slug)
+            if skill is None:
+                continue
+            if slug in requested and remaining:
+                with (root / slug / MANIFEST).open("rb") as stream:
+                    data = stream.read(remaining + 1)
+                if len(data) <= remaining:
+                    skill = replace(skill, content=data.decode("utf-8-sig"))
+                    remaining -= len(data)
+            skills.append(skill)
+        return cls(str(root), tuple(skills))
+
+    def current(self) -> tuple[RuntimeSkill, ...]:
+        """撤权会移除目录。同名重装的修订不能复用上次授权的正文。"""
+        if not self.skills:
+            return ()
+        root = Path(self.root)
+        try:
+            revisions = json.loads(root.with_suffix(".json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ()
+        if not isinstance(revisions, dict):
+            return ()
+        return tuple(
+            skill
+            for skill in self.skills
+            if revisions.get(skill.slug) == skill.revision and (root / skill.slug / MANIFEST).is_file()
+        )

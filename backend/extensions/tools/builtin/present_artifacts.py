@@ -100,7 +100,11 @@ def present_artifacts(
     """登记当前用户可见的普通文件，使前端展示给用户。"""
     try:
         context = runtime.context
-        workspace_root = _resolve_workspace_root(str(context.uid), str(context.thread_id))
+        from backend.workspace.bindings import open_workdir
+
+        binding = getattr(context, "workdir_path", None)
+        workspace_root = (open_workdir(str(context.uid), binding).root if binding else
+                          _resolve_workspace_root(str(context.uid), str(context.thread_id)))
         normalized_paths = normalize_artifact_paths(workspace_root, filepaths)
     except (ValueError, OSError, TypeError, AttributeError) as exc:
         return Command(

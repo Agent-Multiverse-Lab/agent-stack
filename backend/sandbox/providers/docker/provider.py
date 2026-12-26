@@ -119,14 +119,28 @@ class DockerProvider:
         return info["Id"], status == "created"
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, owner: str = "", expected_id: str | None = None, command_id: str = "", db: AsyncSession | None = None):
+    async def prepare(
+        self,
+        uid: str,
+        thread_id: str,
+        *,
+        run_id: str,
+        skill_root: Path,
+        command: str,
+        timeout: int,
+        owner: str = "",
+        expected_id: str | None = None,
+        command_id: str = "",
+        db: AsyncSession | None = None,
+        workdir: str | None = None,
+    ):
         if not owner.strip():
             raise ValueError("Docker requires an execution owner")
         if timeout <= 0 or not command.strip() or not re.fullmatch(r"[a-f0-9]{32}", command_id):
             raise ValueError("Invalid command or timeout")
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid Docker Run ID")
-        workspace, skills = host_paths(self.host_dir, uid, thread_id, skill_root)
+        workspace, skills = host_paths(self.host_dir, uid, thread_id, skill_root, workdir=workdir)
         cid, needs_start = await self._find_or_create(run_id, workspace, skills, owner, expected_id, db)
 
         async def start_command(guard: LaunchGuard):

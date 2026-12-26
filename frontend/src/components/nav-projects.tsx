@@ -186,7 +186,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
           ),
         )
       } else if (action === "create-project") {
-        const created = await createProject(title.trim())
+        const created = await createProject(title.trim(), selected.workdir_path ?? undefined)
         await updateThread(selected.thread_id, { project_id: created.project_id })
         onOpenProject?.(created.project_id)
       } else {
@@ -295,7 +295,9 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent>
                       {projects.map((project) => (
-                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id} onClick={() => void organize(item, { project_id: project.project_id })}>
+                        <DropdownMenuItem key={project.project_id} disabled={item.project_id === project.project_id || Boolean(project.workdir_path && project.workdir_path !== item.workdir_path)}
+                          title={project.workdir_path && project.workdir_path !== item.workdir_path ? t("Start a new chat to use another project folder.") : undefined}
+                          onClick={() => void organize(item, { project_id: project.project_id })}>
                           <FolderIcon />
                           <span>{project.name}</span>
                         </DropdownMenuItem>

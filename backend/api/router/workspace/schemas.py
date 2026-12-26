@@ -29,7 +29,9 @@ class DockerRuntimeResponse(BaseModel):
 
 
 class ProjectRequest(BaseModel):
+    managed: bool = False
     name: ProjectName
+    workdir_path: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
 class ProjectUpdateRequest(BaseModel):
@@ -38,6 +40,7 @@ class ProjectUpdateRequest(BaseModel):
 
 
 class ProjectResponse(BaseModel):
+    workdir_path: str | None = None
     project_id: str
     name: str
     pinned: bool
@@ -80,3 +83,7 @@ class SandboxFileUpdateRequest(BaseModel):
 
 class SandboxFileOperationResponse(BaseModel):
     path: str
+
+
+class WorkspaceDirectoryRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1035)

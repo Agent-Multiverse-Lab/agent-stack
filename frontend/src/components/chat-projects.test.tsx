@@ -8,6 +8,12 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { installBrowserStubs } from "@/test/browserStubs"
 
+vi.mock("@/api/sandbox", () => ({
+  WORKSPACE_ROOT: "/workspace",
+  listSandboxWorkspace: async (_thread: string, path: string) => ({
+    entries: path === "/workspace" ? [{ kind: "directory", name: "Demo", path: "/workspace/Demo" }] : [],
+  }),
+}))
 vi.mock("@/api/project", () => ({ createProject: vi.fn(), deleteProject: vi.fn(), listProjects: vi.fn(), updateProject: vi.fn() }))
 vi.mock("@/api/thread", () => ({ listThreads: vi.fn(), updateThread: vi.fn(), renameThread: vi.fn(), deleteThread: vi.fn() }))
 vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: "test-token", user: null, logout: vi.fn() }) }))
@@ -53,6 +59,18 @@ function mount() {
 async function menu(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }))
 }
+
+it("selects an existing folder and links directly to a chat in the new project", async () => {
+  mount()
+  await menu("Project actions")
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New project" }))
+  fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Linked" } })
+  fireEvent.click(await screen.findByRole("button", { name: "Demo" }))
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  const link = await screen.findByRole("link", { name: "New chat in Linked" })
+  expect(link.getAttribute("href")).toBe("/?project=proj-2")
+  expect(createProject).toHaveBeenCalledWith("Linked", "Demo", expect.any(String))
+})
 
 it("creates and renames projects, then deletes a project without deleting its sessions", async () => {
   threads[0].project_id = "proj-1"

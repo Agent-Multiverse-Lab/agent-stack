@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 
 import { listAgents, getAgentContext, updateAgent } from "@/api/agent"
 import { createModelProvider, deleteModelProvider, discoverProviderModels, getModelProvider, listModelProviders, saveModelProvider, testProviderConnection } from "@/api/model"
+import chatgptLogo from "@/assets/models/chatgpt-color.svg"
 import AgentPage from "@/pages/agent/AgentPage"
 import { installBrowserStubs } from "@/test/browserStubs"
 import type { Agent } from "@/types/agent"
@@ -433,7 +434,9 @@ it("renders the top header with the Agent title, switches between Agents and Mod
   expect(screen.queryByRole("button", { name: "Refresh agents" })).toBeNull()
   const providerCard = await screen.findByRole("article", { name: "DeepSeek" })
   expect(within(providerCard).getByText("Enabled")).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "Refresh model providers" }))
+  const refreshProviders = screen.getByRole("button", { name: "Refresh model providers" })
+  await waitFor(() => expect(refreshProviders.hasAttribute("disabled")).toBe(false))
+  fireEvent.click(refreshProviders)
   await waitFor(() => expect(listModelProviders).toHaveBeenCalledTimes(2))
   await screen.findByRole("article", { name: "DeepSeek" })
   fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }))
@@ -584,7 +587,7 @@ it("maps OpenAI to chatgpt-color logo, hides delete for built-in providers, and 
 
   const openaiCard = await screen.findByRole("article", { name: "OpenAI" })
   const logoImg = openaiCard.querySelector("img")
-  expect(logoImg?.getAttribute("src")).toContain("chatgpt-color")
+  expect(logoImg?.getAttribute("src")).toBe(chatgptLogo)
 
   // Built-in provider cannot be deleted.
   fireEvent.click(screen.getByRole("button", { name: "OpenAI" }))

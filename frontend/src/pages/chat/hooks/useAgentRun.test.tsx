@@ -7,6 +7,7 @@ import type { AgentRunEndEvent, AgentRunStreamEvent } from "@/api/agent-run";
 import type { ThreadDetailResponse } from "@/api/thread";
 
 const mocks = vi.hoisted(() => ({
+  skills: vi.fn().mockResolvedValue([]),
   createRun: vi.fn(),
   consumeStream: vi.fn(),
   cancelRun: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   continueQueue: vi.fn(),
 }));
 vi.mock("@/api/turn", () => ({ resumeTurn: mocks.resumeTurn, cancelTurn: mocks.cancelTurn }));
+vi.mock("@/api/skill", () => ({ listAccessibleSkills: mocks.skills }));
 vi.mock("@/api/agent-run", () => ({
   IDLE_QUEUE_STATE: {
     status: "idle",
@@ -36,6 +38,24 @@ vi.mock("@/api/agent-run", () => ({
 }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+it("sends only current agent slugs and deduplicates explicit skill mentions", async () => {
+  mocks.skills.mockResolvedValueOnce([{ slug: "demo", description: "private" }, { slug: "shared" }]);
+  mocks.createRun.mockResolvedValue({ run_id: null });
+  const { result } = renderHook(() => useAgentRun());
+  const request = {
+    query: '@skill:demo @skill:"demo" @file:shared @skill:../bad',
+    agentId: "leader", threadId: "t", attachmentFileIds: [],
+  };
+  await act(async () => { await result.current.createRun(request); });
+  expect(mocks.skills).toHaveBeenCalledWith("leader", expect.any(AbortSignal));
+  expect(mocks.createRun.mock.calls[0].at(-1)).toEqual({ skills: ["demo", "shared"], preload_skills: ["demo"] });
+  await act(async () => { await result.current.createRun({ ...request, agentId: "other", query: "hello" }); });
+  expect(mocks.createRun.mock.calls[1].at(-1)).toEqual({ skills: [] });
+  mocks.skills.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { await result.current.createRun({ ...request, query: "hello" }); });
+  expect(mocks.createRun.mock.calls[2].at(-1)).toEqual({});
+});
 
 it("keeps Run and AskHuman state while forwarding process and terminal events to the message consumer", async () => {
   const event = (type: AgentRunStreamEvent["type"], fields: Record<string, unknown> = {}): AgentRunStreamEvent => ({
@@ -307,7 +327,7 @@ it.each(["enqueue", "steer"] as const)("keeps the active stream when a busy %s r
   });
   expect(result.current.state.runId).toBe("old-run");
   expect(result.current.state.runStatus).toBe("running");
-  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "thread", [], undefined, policy, expect.any(String));
+  expect(mocks.createRun).toHaveBeenLastCalledWith("next", "thread", [], undefined, policy, expect.any(String), { skills: [] });
 });
 
 it("reuses a receipt key until the submission has a response", async () => {

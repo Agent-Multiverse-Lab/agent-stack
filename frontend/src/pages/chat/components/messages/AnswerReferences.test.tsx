@@ -132,7 +132,7 @@ it("opens the knowledge document at its cited revision and rejects stale content
   ]} />)
   fireEvent.click(screen.getByRole("button", { name: show }))
   fireEvent.click(await screen.findByRole("button", { name: /L2/ }))
-  expect(await screen.findByText(/引用已失效/)).toBeTruthy()
+  expect(await screen.findByText(/reference is no longer valid|引用已失效/i)).toBeTruthy()
   expect(getKnowledgeFileMarkdown).toHaveBeenCalledWith("kb", "file")
   expect(screen.queryByText("Changed")).toBeNull()
 })

@@ -255,6 +255,7 @@ class AgentSessionRepository:
         agent_session_metadata: dict | None = None,
         project_id: str | None = None,
         *,
+        workdir_path: str | None = None,
         tree_root_thread_id: str | None = None,
         cooperation_name: str = "root",
         cooperation_path: str = "/root",
@@ -270,6 +271,7 @@ class AgentSessionRepository:
             cooperation_name=cooperation_name,
             cooperation_path=cooperation_path,
             config_snapshot=deepcopy(config_snapshot),
+            workdir_path=workdir_path,
             agent_session_metadata=dict(agent_session_metadata or {}),
             project_id=project_id,
         )

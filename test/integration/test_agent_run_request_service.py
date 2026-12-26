@@ -208,6 +208,17 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             for model in (AgentRunRequest, Message, AgentRun, MessageAttachment)
         )
 
+    async def test_skill_selection_survives_dispatch_without_entering_the_message(self):
+        run = await self._submit(request_metadata={
+            "type": "chat", "request_id": "skills", "skills": ["demo", "demo"], "preload_skills": ["demo"],
+        })
+        request = self.db.get(AgentRunRequest, "skills")
+        self.assertEqual(request.agent_request_config["skills"], ["demo"])
+        self.assertEqual(run.run_metadata["skills"], ["demo"])
+        self.assertEqual(run.run_metadata["preload_skills"], ["demo"])
+        message = self.db.get(Message, request.trigger_message_id)
+        self.assertFalse({"skills", "preload_skills"} & (message.msg_metadata or {}).keys())
+
     async def test_idle_direct_submission_persists_model_attachments_message_and_run(
         self,
     ):

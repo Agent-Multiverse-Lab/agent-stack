@@ -698,8 +698,12 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
 
         pool = await create_arq_pool()
         job_id = f"run:{run.id}"
+
+        async def delete_job():
+            await pool.delete(queue, job_key_prefix + job_id)
+
         self.addAsyncCleanup(pool.aclose)
-        self.addAsyncCleanup(pool.delete, queue, job_key_prefix + job_id)
+        self.addAsyncCleanup(delete_job)
         with patch.object(transport, "_arq_pool", pool):
             await asyncio.gather(*(lease.recover_unclaimed_pending_runs() for _ in range(2)))
             self.assertEqual(await pool.zrange(queue, 0, -1), [job_id.encode()])

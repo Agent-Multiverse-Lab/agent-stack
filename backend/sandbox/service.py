@@ -7,9 +7,13 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.agents.repositories import AgentRunRepository
 from backend.configs import config
 from backend.database import get_session_maker
+from backend.database.models import AgentRun, AgentSession
 from backend.sandbox import docker_runtime
 from backend.sandbox.providers.base import SandboxProvider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, SETUP_SECONDS, ExecutionRequest
@@ -19,6 +23,24 @@ if TYPE_CHECKING:
     from backend.sandbox.providers.docker.provider import DockerProvider
 
 logger = logging.getLogger(__name__)
+
+
+async def _session_workdir(db: AsyncSession, request: ExecutionRequest) -> str | None:
+    """按已授权的运行查会话绑定。空值保留旧目录，查不到行不能回退。"""
+    result = await db.execute(
+        select(AgentSession.workdir_path)
+        .join(AgentRun, AgentRun.agent_session_id == AgentSession.id)
+        .where(
+            AgentRun.id == request.run_id,
+            AgentSession.uid == request.uid,
+            AgentSession.thread_id == request.thread_id,
+            AgentSession.deleted_at.is_(None),
+        )
+    )
+    row = result.one_or_none()
+    if row is None:
+        raise PermissionError("Sandbox session unavailable")
+    return row.workdir_path
 
 
 async def _active(repo: AgentRunRepository, request: ExecutionRequest, *, lock: bool = False) -> bool:
@@ -73,6 +95,7 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                             run_id=request.run_id,
                             owner=request.owner,
                             db=db,
+                            workdir=await _session_workdir(db, request),
                             command_id=request.command_id,
                             expected_id=entry.container_id if entry else None,
                             skill_root=skills,
@@ -95,11 +118,14 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                     # 连接断开或任务被取消时，不能假定进程已经退出。巡检会接管未确认的命令。
                     await docker_runtime.finish(request, launch.container_id, confirmed=confirmed)
             else:
+                async with get_session_maker()() as db:
+                    workdir = await _session_workdir(db, request)
                 start = await stack.enter_async_context(
                     provider.prepare(
                         request.uid,
                         request.thread_id,
                         run_id=request.run_id,
+                        workdir=workdir,
                         skill_root=skills,
                         command=request.command,
                         timeout=timeout,

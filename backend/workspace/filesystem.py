@@ -22,13 +22,13 @@ MAX_FILE_PREVIEW_CHARS = 200_000
 
 def normalize_workspace_path(path: str) -> str:
     virtual = PurePosixPath("/" + path.lstrip("/"))
-    if "\x00" in path or ".." in virtual.parts or not virtual.is_relative_to(WORKSPACE_PATH):
+    if not path.startswith("/") or "\\" in path or any(ord(c) < 32 for c in path) or ".." in virtual.parts or not virtual.is_relative_to(WORKSPACE_PATH):
         raise ValueError("path must be inside /workspace")
     return str(virtual)
 
 
 def _filename(name: str) -> str:
-    if not name or name in {".", ".."} or any(char in name for char in "/\\\x00"):
+    if not name or name in {".", ".."} or any(char in "/\\" or ord(char) < 32 for char in name):
         raise ValueError("Enter a valid file name without path separators")
     return name
 
@@ -93,6 +93,18 @@ def _replace(parent: int, name: str, data: bytes, previous: os.stat_result | Non
 class WorkspaceFiles:
     root: Path
 
+    def require_directory(self, path: str) -> None:
+        with self._directory(path):
+            pass
+
+    def mkdir(self, path: str, *, parents: bool = False) -> None:
+        with self._file(path, parents=parents) as (parent, name):
+            os.mkdir(name, dir_fd=parent)
+
+    def ensure_directory(self, path: str) -> None:
+        with self._directory(path, create=True):
+            pass
+
     @contextmanager
     def _directory(self, path: str, *, create: bool = False) -> Generator[int]:
         """逐层打开目录，后续操作只使用相对目录描述符，避免校验后被替换成链接。"""
@@ -100,8 +112,14 @@ class WorkspaceFiles:
             raise RuntimeError("Workspace access requires Linux or WSL")
         relative = PurePosixPath(normalize_workspace_path(path)).relative_to(WORKSPACE_PATH)
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        directory = os.open(self.root, flags)
+        # O_NOFOLLOW 只保护最后一段，用户目录的每个祖先也必须逐层打开。
+        root = self.root.absolute()
+        directory = os.open(root.anchor, flags)
         try:
+            for component in root.parts[1:]:
+                child = os.open(component, flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
             for part in relative.parts:
                 if create:
                     try:
@@ -120,11 +138,11 @@ class WorkspaceFiles:
             os.close(directory)
 
     @contextmanager
-    def _file(self, path: str) -> Generator[tuple[int, str]]:
+    def _file(self, path: str, *, parents: bool = False) -> Generator[tuple[int, str]]:
         virtual = PurePosixPath(normalize_workspace_path(path))
         if str(virtual) == WORKSPACE_PATH:
             raise ValueError("path must point to a file inside /workspace")
-        with self._directory(str(virtual.parent)) as parent:
+        with self._directory(str(virtual.parent), create=parents) as parent:
             yield parent, virtual.name
 
     def list_dir(self, path: str) -> list[tuple[str, os.stat_result]]:
@@ -174,6 +192,13 @@ class WorkspaceFiles:
             return False
         with self._file(path) as (parent, name):
             return stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+
+    def is_downloadable(self, path: str) -> bool:
+        if normalize_workspace_path(path) == WORKSPACE_PATH:
+            return False
+        with self._file(path) as (parent, name):
+            with _reader(parent, name) as source:
+                return os.fstat(source.fileno()).st_size <= MAX_ARTIFACT_DOWNLOAD_BYTES
 
     def read_text(self, path: str) -> str:
         with self._file(path) as (parent, name):

@@ -100,6 +100,8 @@ class Project(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     project_id = Column(String(64), unique=True, index=True, nullable=False)
     uid = Column(String(64), nullable=False, index=True)
+    managed = Column(Boolean, nullable=False, default=False, server_default=false())
+    workdir_path = Column(String(1024), nullable=True, comment="个人工作区内的相对目录，空值保留旧工作区")
     name = Column(String(255), nullable=False)
     pinned_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

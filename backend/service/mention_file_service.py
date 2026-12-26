@@ -7,6 +7,8 @@ from heapq import nsmallest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository
+from backend.database.repositories import ProjectRepository
+from backend.workspace.bindings import open_workdir
 from backend.workspace.filesystem import WorkspaceFiles
 from backend.workspace.paths import workspace_paths
 
@@ -21,9 +23,11 @@ class MentionFile:
     is_dir: bool
 
 
-def _search_workspace(uid: str, thread_id: str | None, query: str) -> list[MentionFile]:
+def _search_workspace(uid: str, thread_id: str | None, query: str, workdir: str | None = None) -> list[MentionFile]:
     # 新对话尚无 thread_id。路径按 uid 隔离，查询只解析路径，不创建会话或目录。
     root, _ = workspace_paths(uid, thread_id or "mention")
+    if workdir:
+        root = open_workdir(uid, workdir).root
     needle = query.strip().casefold().removeprefix("/workspace/").rstrip("/")
 
     def matches():
@@ -57,10 +61,15 @@ def _search_workspace(uid: str, thread_id: str | None, query: str) -> list[Menti
 
 
 async def search_files(
-    db: AsyncSession, *, uid: str, thread_id: str | None, query: str,
+    db: AsyncSession, *, uid: str, thread_id: str | None, query: str, project_id: str | None = None,
 ) -> list[MentionFile]:
+    workdir = None
     if thread_id is not None:
         session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(thread_id, uid)
         if session is None:
             raise LookupError("Agent session not found")
-    return await asyncio.to_thread(_search_workspace, uid, thread_id, query)
+        workdir = getattr(session, "workdir_path", None)
+    elif project_id is not None:
+        project = await ProjectRepository(db).require_for_user(uid, project_id)
+        workdir = project.workdir_path
+    return await asyncio.to_thread(_search_workspace, uid, thread_id, query, workdir)
