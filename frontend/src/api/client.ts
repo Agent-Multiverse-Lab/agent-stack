@@ -21,6 +21,66 @@ export class ApiError extends Error {
   }
 }
 
+type UnauthorizedListener = () => void
+
+const unauthorizedListeners = new Set<UnauthorizedListener>()
+
+/**
+ * 订阅已鉴权请求收到 HTTP 401 时的未授权通知。
+ * @param listener 未授权回调函数。
+ * @returns 取消订阅函数。
+ */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
+function notifyUnauthorized() {
+  for (const listener of [...unauthorizedListeners]) {
+    listener()
+  }
+}
+
+function formatValidationLocation(loc: unknown): string {
+  if (!Array.isArray(loc)) return ""
+  const parts = loc
+    .filter(
+      (part: unknown): part is string | number =>
+        typeof part === "string" || typeof part === "number"
+    )
+    .map(String)
+  const withoutSource =
+    parts.length > 1 &&
+    ["body", "query", "path", "header", "cookie"].includes(parts[0])
+      ? parts.slice(1)
+      : parts
+  return withoutSource.join(".")
+}
+
+function extractApiErrorDetail(detail: unknown): string | null {
+  if (typeof detail === "string") {
+    const trimmed = detail.trim()
+    return trimmed || null
+  }
+  if (Array.isArray(detail)) {
+    for (const item of detail) {
+      if (typeof item === "string" && item.trim()) {
+        return item.trim()
+      }
+      if (item && typeof item === "object") {
+        const { loc, msg } = item as { loc?: unknown; msg?: unknown }
+        if (typeof msg === "string" && msg.trim()) {
+          const field = formatValidationLocation(loc)
+          return field ? `${field}: ${msg.trim()}` : msg.trim()
+        }
+      }
+    }
+  }
+  return null
+}
+
 export type ApiRequestOptions = Omit<
   ApiFetchOptions,
   "body" | "method"
@@ -90,12 +150,20 @@ export class FetchApiClient implements ApiClient {
 
     if (requiresAuth) {
       const accessToken = getAccessToken()
-      if (!accessToken) throw new Error(i18n.t("Please log in to continue"))
+      if (!accessToken) {
+        throw new ApiError(i18n.t("Please log in to continue"), 401)
+      }
       headers.set("Authorization", `Bearer ${accessToken}`)
     }
 
     const response = await fetch(path, { ...init, headers })
-    if (!response.ok) throw await this.readApiError(response)
+    if (!response.ok) {
+      const error = await this.readApiError(response)
+      if (requiresAuth && response.status === 401) {
+        notifyUnauthorized()
+      }
+      throw error
+    }
     return response
   }
 
@@ -175,9 +243,8 @@ export class FetchApiClient implements ApiClient {
       unknown
     > | null
     const message =
-      typeof payload?.detail === "string"
-        ? payload.detail
-        : i18n.t("Request failed ({{status}})", { status: response.status })
+      extractApiErrorDetail(payload?.detail) ??
+      i18n.t("Request failed ({{status}})", { status: response.status })
     return new ApiError(message, response.status, payload)
   }
 

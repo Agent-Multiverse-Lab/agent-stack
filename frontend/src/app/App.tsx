@@ -12,6 +12,7 @@ export default function App() {
   useEffect(() => {
     const titles: Record<string, string> = {
       "/": "Chat",
+      "/login": "Log in",
       "/knowledge": "Knowledge",
       "/agent": "Agent",
       "/map": "Map",
@@ -24,7 +25,7 @@ export default function App() {
         : location.pathname.startsWith("/knowledge/")
           ? "Knowledge"
           : "AM");
-    document.title = `${t(page)} · AM`;
+    document.title = page === "AM" ? "AM" : `${t(page)} · AM`;
   }, [location.pathname, t]);
   useEffect(() => {
     window.scrollTo(0, 0);

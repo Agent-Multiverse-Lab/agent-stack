@@ -3,7 +3,6 @@ import type { SubmitEvent } from "react";
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
 import { CircleAlert, CircleCheck, Eye, EyeOff, LoaderCircle } from "lucide-react";
-import { Link } from "react-router";
 
 import authIllustrationUrl from "@/assets/auth-illustrate.png";
 import logoUrl from "@/assets/logo.svg";
@@ -21,6 +20,19 @@ import { useAuth } from "@/context/AuthContext";
 import { useTranslation } from "@/i18n";
 
 gsap.registerPlugin(useGSAP);
+
+function localizeAuthError(message: string, t: (key: string) => string) {
+  switch (message) {
+    case "Email already exists.":
+      return t("Email already exists.");
+    case "Invalid email or password.":
+      return t("Invalid email or password.");
+    case "Account is disabled.":
+      return t("Account is disabled.");
+    default:
+      return message;
+  }
+}
 
 export function LoginForm({
   onAuthenticated,
@@ -78,7 +90,9 @@ export function LoginForm({
       }
     } catch (error) {
       setRequestError(
-        error instanceof Error ? error.message : t("Authentication failed"),
+        error instanceof Error && error.message
+          ? localizeAuthError(error.message, t)
+          : t("Authentication failed"),
       );
     } finally {
       setSubmitting(false);
@@ -87,7 +101,7 @@ export function LoginForm({
 
   return (
     <Card
-      className="gap-0 overflow-hidden rounded-2xl border-0 p-0 shadow-[0_0_40px_rgb(0_0_0/0.05)]"
+      className="gap-0 overflow-hidden rounded-2xl border border-border p-0 shadow-md"
       aria-labelledby="authentication-title"
     >
       <CardContent className="flex min-h-[560px] p-0">
@@ -97,14 +111,10 @@ export function LoginForm({
         >
           <FieldGroup className="mx-auto max-w-[320px] gap-5">
             <header className="flex flex-col items-start gap-2 text-left">
-              <Link
-                to="/"
-                aria-label={t("AM home")}
-                className="mb-3 inline-flex items-center gap-2 rounded-md font-semibold outline-none"
-              >
+              <div className="mb-3 inline-flex items-center gap-2 font-semibold">
                 <img className="size-6" src={logoUrl} alt="" aria-hidden />
                 <span>AM</span>
-              </Link>
+              </div>
               <h1
                 id="authentication-title"
                 className="text-lg leading-[1.4] font-semibold"
@@ -230,7 +240,7 @@ export function LoginForm({
 
             <Field>
               <Button type="submit" size="lg" className="h-11 w-full" disabled={submitting}>
-                {submitting && <LoaderCircle className="animate-spin" aria-hidden />}
+                {submitting && <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden />}
                 {isRegister ? t("Create Account") : t("Sign In")}
               </Button>
             </Field>
