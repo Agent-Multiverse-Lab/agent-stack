@@ -214,7 +214,7 @@ export function SearchChat({
                   className="h-auto w-full justify-start gap-3.5 rounded-xl px-4 py-3.5 text-left text-base hover:bg-accent"
                   onClick={() => {
                     close();
-                    navigate(`/c/${encodeURIComponent(item.thread_id)}`);
+                    navigate(`/c/${encodeURIComponent(item.thread_id)}`, { state: { projectId: item.project_id } });
                   }}
                 >
                   <MessageSquare className="h-5 w-5 shrink-0 text-muted-foreground" />

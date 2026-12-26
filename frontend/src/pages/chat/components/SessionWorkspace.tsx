@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { ArrowDown, Gauge, PanelRight, Square, X } from "lucide-react";
 import type { Agent } from "@/types/agent";
@@ -35,6 +35,7 @@ import { Thinking } from "@/pages/chat/components/Thinking";
 import { useSessionStream, waitWithAbort } from "@/pages/chat/hooks/useSessionStream";
 import { useAttachments } from "@/pages/chat/hooks/useAttachments";
 import { useModel } from "@/context/ModelContext";
+import { ProjectContext } from "@/context/projects";
 import { NewChatProject } from "@/components/new-chat-project";
 import { useTranslation } from "@/i18n";
 
@@ -954,6 +955,13 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const runState = run.state;
   const active = run.isActive();
   const loadedId = !loading && threadState.thread?.thread_id === threadId ? threadId ?? "" : "";
+  const setThreadProject = useContext(ProjectContext)?.setThreadProject;
+  const boundProjectId = threadState.thread?.project_id ?? null;
+  useEffect(() => {
+    if (embedded || !threadId || !setThreadProject || (!loading && !loadedId)) return;
+    setThreadProject({ threadId, projectId: loading ? undefined : boundProjectId });
+    return () => setThreadProject(null);
+  }, [embedded, threadId, loading, loadedId, boundProjectId, setThreadProject]);
   useEffect(() => {
     onStatus?.({ id: loadedId, active });
   }, [onStatus, loadedId, active]);

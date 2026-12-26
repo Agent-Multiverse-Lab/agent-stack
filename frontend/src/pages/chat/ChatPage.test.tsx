@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 
 import { ModelProvider } from "@/context/ModelContext";
+import { ProjectProvider } from "@/context/ProjectProvider";
+import { useProjects } from "@/context/projects";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ChatPage from "@/pages/chat/ChatPage";
@@ -15,6 +17,7 @@ import type { UploadedAttachmentResponse } from "@/api/attachment";
 import type { ChatModelOption } from "@/types/model";
 
 const mocks = vi.hoisted(() => ({
+  t: (value: string) => value,
   listModels: vi.fn(),
   getThreadDetail: vi.fn(),
   createThread: vi.fn(),
@@ -34,6 +37,9 @@ vi.mock("@/api/cooperation", async (importOriginal) => ({
   }),
 }));
 vi.mock("@/api/model", () => ({ listModels: mocks.listModels }));
+vi.mock("@/api/project", () => ({
+  listProjects: async () => [{ project_id: "proj-1", name: "Research" }],
+}));
 vi.mock("@/api/thread", () => ({
   createThread: mocks.createThread,
   generateThreadTitle: mocks.generateThreadTitle,
@@ -50,7 +56,7 @@ vi.mock("@/api/sandbox", async (importOriginal) => ({
 }));
 vi.mock("@/i18n", () => ({
   default: { t: (value: string) => value, language: "en" },
-  useTranslation: () => ({ t: (value: string) => value, i18n: { language: "en" } }),
+  useTranslation: () => ({ t: mocks.t, i18n: { language: "en" } }),
 }));
 vi.mock("@/pages/chat/hooks/useAgentRun", () => ({
   useAgentRun: () => ({
@@ -208,6 +214,40 @@ it("keeps an unsent draft when choosing a different project", async () => {
   expect(screen.getByLabelText("Question")).toHaveProperty("value", "Draft");
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", qwen, "proj-2"));
+});
+
+it("inherits a directly opened session's project when submitting the next chat", async () => {
+  function NewChatLink() {
+    const { newChatUrl } = useProjects();
+    return newChatUrl ? <Link to={newChatUrl}>New chat</Link> : null;
+  }
+  let resolveDetail!: (detail: unknown) => void;
+  mocks.getThreadDetail.mockReturnValueOnce(new Promise((resolve) => { resolveDetail = resolve; }));
+  render(
+    <ModelProvider>
+      <MemoryRouter initialEntries={["/c/thread-1"]}>
+        <ProjectProvider>
+          <NewChatLink />
+          <Routes>
+            <Route path="/" element={<ChatPage />} />
+            <Route path="/c/:threadId" element={<ChatPage />} />
+          </Routes>
+        </ProjectProvider>
+      </MemoryRouter>
+    </ModelProvider>,
+  );
+  await waitFor(() => expect(mocks.getThreadDetail).toHaveBeenCalled());
+  expect(screen.queryByRole("link", { name: "New chat" })).toBeNull();
+  resolveDetail({
+    thread: { ...thread, project_id: "proj-1" }, messages: [], active_run: null, pending_interaction: null,
+  });
+  const newChat = await screen.findByRole("link", { name: "New chat" });
+  expect(newChat.getAttribute("href")).toBe("/?project=proj-1");
+  fireEvent.click(newChat);
+  expect(await screen.findByRole("button", { name: "Research" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Continue" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", expect.any(String), "proj-1"));
 });
 
 it("binds a new session to the project selected in the sidebar", async () => {
