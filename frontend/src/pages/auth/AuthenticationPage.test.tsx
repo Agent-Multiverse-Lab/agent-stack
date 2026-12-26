@@ -280,8 +280,8 @@ describe("authentication routes", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Sign In" }))
 
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "Welcome back" })).toBeNull())
-    expect(screen.getByTestId("location").textContent).toBe("/")
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"))
+    expect(screen.queryByRole("heading", { name: "Welcome back" })).toBeNull()
   })
 
   it("shows the active Agent workspace in the team switcher without fake shortcut hints", async () => {
@@ -329,7 +329,7 @@ describe("authentication routes", () => {
     const dialog = screen.getByRole("dialog", { name: "Settings" })
     expect(dialog).toBeTruthy()
     expect(within(dialog).queryByRole("main")).toBeNull()
-    expect(screen.getAllByRole("main")).toHaveLength(1)
+    expect(screen.getAllByRole("main", { hidden: true })).toHaveLength(1)
 
     const sidebar = container.querySelector('[data-slot="sidebar"][data-state]')
     expect(sidebar?.getAttribute("data-state")).toBe("expanded")

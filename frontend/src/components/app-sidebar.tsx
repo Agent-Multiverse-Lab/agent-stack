@@ -188,8 +188,11 @@ export function AppSidebar({
           onProfile={onProfile}
           onSettings={onSettings}
           onLogout={() => {
-            logout();
-            navigate("/login", { replace: true, state: null });
+            // Keep the route guard from saving the old page as a login redirect.
+            React.startTransition(() => {
+              logout();
+              navigate("/login", { replace: true, state: null });
+            });
           }}
         />
       </SidebarFooter>
