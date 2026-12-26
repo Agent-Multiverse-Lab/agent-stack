@@ -70,7 +70,7 @@ export function useMentionSources(
     const matches = await searchMentionSessions(query ?? "", signal);
     return matches.filter((session) => session.thread_id !== threadId).slice(0, 5)
       .map((session) => ({
-        type: "session", value: session.thread_id, label: session.title?.trim() || t("New chat"),
+        type: "session", value: session.thread_id, label: session.title?.trim() || t("Untitled Session"),
         description: session.updated_at
           ? new Date(session.updated_at).toLocaleDateString(i18n.language)
           : undefined,

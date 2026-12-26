@@ -67,20 +67,20 @@ export function NewProjectDialog({ source, onClose }: { source: ProjectSource; o
   const { projects, refresh, choose } = useProjects()
   const [selected, setSelected] = useState<ProjectHistoryItem | null>(null)
   const [path, setPath] = useState("")
-  const [name, setName] = useState("")
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
-  const creation = useRef<{ intent: string; key: string } | null>(null)
+  const requestIds = useRef(new Map<string, string>())
   const picking = source === "history" && !selected
 
   async function save() {
-    if (!path || !name.trim() || saving) return
+    const name = path.split("/").at(-1)?.trim()
+    if (!name || saving) return
     setSaving(true)
     setError("")
     try {
-      const intent = JSON.stringify([name.trim(), path])
-      if (creation.current?.intent !== intent) creation.current = { intent, key: crypto.randomUUID() }
-      const created = await createProject(name.trim(), path, creation.current.key)
+      const key = requestIds.current.get(path) ?? crypto.randomUUID()
+      requestIds.current.set(path, key)
+      const created = await createProject(name, path, key)
       onClose()
       refresh()
       choose(created.project_id)
@@ -92,34 +92,37 @@ export function NewProjectDialog({ source, onClose }: { source: ProjectSource; o
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose() }}>
-      <DialogContent showCloseButton={!saving} className="max-h-[90dvh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{t(picking ? "Add from chat history" : "New project")}</DialogTitle>
-          <DialogDescription className={picking ? "" : "sr-only"}>
-            {t(picking ? "Choose a chat to reuse its folder. The original chat stays where it is." : "Project name")}
-          </DialogDescription>
-        </DialogHeader>
-        {picking ? <HistoryFolders onSelect={(item) => {
-          setSelected(item)
-          setPath(item.workdir_path)
-          setName(item.title)
-        }} /> : (
-          <form className="min-w-0" onSubmit={(event) => { event.preventDefault(); void save() }}>
-            <Input autoFocus placeholder={t("Project name")} maxLength={255} aria-label={t("Project name")}
-              value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
-            <ProjectDirectory path={path} onChange={setPath} disabled={saving} />
-            {selected?.workdir_path === path && <p className="mt-2 text-sm text-muted-foreground">{t("The original chat and new project will share files.")}</p>}
+      {picking ? (
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t("Add from chat history")}</DialogTitle>
+            <DialogDescription>{t("Choose a chat to reuse its folder. The original chat stays where it is.")}</DialogDescription>
+          </DialogHeader>
+          <HistoryFolders onSelect={(item) => {
+            setSelected(item)
+            setPath(item.workdir_path)
+          }} />
+        </DialogContent>
+      ) : (
+        <DialogContent showCloseButton={!saving} className="flex max-h-[94dvh] w-[calc(100%-2rem)] max-w-[800px] flex-col gap-0 overflow-y-auto p-0">
+          <DialogHeader className="px-6 pt-6 pb-3">
+            <DialogTitle className="text-base">{t("Choose project folder")}</DialogTitle>
+          </DialogHeader>
+          <ProjectDirectory
+            path={path}
+            onChange={(next) => { setPath(next); setError("") }}
+            disabled={saving}
+            onCancel={onClose}
+            onCreate={save}
+          >
+            {selected?.workdir_path === path && <p>{t("The original chat and new project will share files.")}</p>}
             {projects.some((project) => project.workdir_path === path) && (
-              <p role="status" className="mt-2 text-sm text-muted-foreground">{t("Another project uses this folder. Changes will appear in both projects.")}</p>
+              <p role="status">{t("Another project uses this folder. Changes will appear in both projects.")}</p>
             )}
-            {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-            <DialogFooter className="mt-4">
-              <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{t("Cancel")}</Button>
-              <Button type="submit" disabled={saving || !path || !name.trim()}>{t(saving ? "Processing..." : "Save")}</Button>
-            </DialogFooter>
-          </form>
-        )}
-      </DialogContent>
+            {error && <p role="alert" className="text-destructive">{error}</p>}
+          </ProjectDirectory>
+        </DialogContent>
+      )}
     </Dialog>
   )
 }

@@ -176,8 +176,10 @@ describe("authentication routes", () => {
     expect(navigation).toBeTruthy()
     expect(within(navigation).getByRole("link", { name: "Agent" }).getAttribute("href")).toBe("/agent")
     expect(within(navigation).queryByRole("link", { name: "Library" })).toBeNull()
-    expect(within(navigation).getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("/")
-    expect(within(navigation).getByRole("link", { name: "New chat" }).getAttribute("href")).toBe("/")
+    const newChat = within(navigation).getByRole("link", { name: "New chat" })
+    expect(within(navigation).getAllByRole("link")[0]).toBe(newChat)
+    expect(newChat.getAttribute("href")).toBe("/")
+    expect(within(navigation).queryByRole("link", { name: "Chat" })).toBeNull()
 
     const sidebar = container.querySelector('[data-slot="sidebar"][data-state]')
     expect(sidebar?.getAttribute("data-state")).toBe("expanded")
@@ -186,6 +188,7 @@ describe("authentication routes", () => {
     ) as HTMLButtonElement
     fireEvent.click(sidebarTrigger)
     expect(sidebar?.getAttribute("data-state")).toBe("collapsed")
+    expect(within(navigation).getAllByRole("link")[0]).toBe(newChat)
     fireEvent.click(sidebarTrigger)
     expect(sidebar?.getAttribute("data-state")).toBe("expanded")
 
