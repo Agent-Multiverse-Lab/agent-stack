@@ -5,6 +5,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import fields
 from datetime import datetime
 from typing import Any
@@ -592,7 +593,7 @@ async def _build_agent_runtime_context(
     conversation_model: str | None = None,
 ):
     """复制 SQL 默认配置，注入本次 Run 身份和模型选择，生成运行快照。"""
-    agent_runtime_context = dict(defaults or {})
+    agent_runtime_context = deepcopy(defaults) if defaults else {}
 
     # 根据当前用户的传递内容填填充上下文
     agent_runtime_context.update(
