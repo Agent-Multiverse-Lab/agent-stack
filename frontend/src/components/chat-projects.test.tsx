@@ -175,14 +175,49 @@ function projectSessions() {
   return within(screen.getByLabelText("Project sessions"))
 }
 
+it("filters projects by name, keeps the actions and resets search after choosing a project", async () => {
+  projects.push({ ...projects[0], project_id: "proj-2", name: "项目报告" })
+  render(<MemoryRouter><ProjectProvider><Picker /></ProjectProvider></MemoryRouter>)
+  await menu("Select project")
+  const input = await screen.findByRole("searchbox", { name: "Search projects" })
+  await waitFor(() => expect(document.activeElement).toBe(input))
+  fireEvent.change(input, { target: { value: "missing" } })
+  expect(await screen.findByText("No matching projects")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "No project", pressed: true })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "New project" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Add from chat history" })).toBeTruthy()
+  fireEvent.change(input, { target: { value: "  sEaR  " } })
+  expect(screen.getByRole("button", { name: "Research" })).toBeTruthy()
+  expect(screen.queryByText("项目报告")).toBeNull()
+  fireEvent.keyDown(input, { key: "Enter" })
+  await menu("Research")
+  const reopened = await screen.findByRole("searchbox")
+  expect(reopened).toHaveProperty("value", "")
+  expect(screen.getByRole("button", { name: "Research", pressed: true })).toBeTruthy()
+  fireEvent.change(reopened, { target: { value: "报告" } })
+  expect(screen.getByRole("button", { name: "项目报告", pressed: false })).toBeTruthy()
+  await menu("No project")
+  expect(await screen.findByRole("button", { name: "Select project" })).toBeTruthy()
+  expect(updateThread).not.toHaveBeenCalled()
+})
+
+it("shows an empty project list without losing the option to create one", async () => {
+  projects = []
+  render(<MemoryRouter><ProjectProvider><Picker /></ProjectProvider></MemoryRouter>)
+  await menu("Select project")
+  expect(await screen.findByText("No projects yet")).toBeTruthy()
+  await menu("New project")
+  expect(await screen.findByRole("textbox", { name: "Project name" })).toBeTruthy()
+})
+
 it("reuses a history folder for a new project without mutating the original session", async () => {
   const folder = "projects/20261226/abc123"
   threads[0] = { ...threads[0], project_id: "implicit-1", workdir_path: folder }
   vi.mocked(listProjectHistory).mockResolvedValue({ items: [{ ...threads[0], workdir_path: folder }], has_more: false })
   const view = mount()
   expect(await history().findByRole("link", { name: "Analysis" })).toBeTruthy()
-  await menu("No project")
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add from chat history" }))
+  await menu("Select project")
+  await menu("Add from chat history")
   fireEvent.click(await screen.findByRole("button", { name: /Analysis/ }))
   expect(screen.getByRole("textbox", { name: "Project name" })).toHaveProperty("value", "Analysis")
   fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Linked" } })
@@ -201,8 +236,8 @@ it("selects existing projects only for new chats and separates project sessions 
   threads.push({ ...threads[0], thread_id: "member", project_id: "proj-1", title: "Project chat" })
   mount()
   await history().findByRole("link", { name: "Analysis" })
-  await menu("No project")
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Research" }))
+  await menu("Select project")
+  fireEvent.click(await screen.findByRole("button", { name: "Research", pressed: false }))
   expect(await screen.findByRole("link", { name: "Project chat" })).toBeTruthy()
   expect(history().queryByRole("link", { name: "Project chat" })).toBeNull()
   expect(listThreads).toHaveBeenCalledWith(expect.objectContaining({ unassigned: true }))
