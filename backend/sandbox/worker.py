@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
 from arq.connections import RedisSettings
@@ -9,7 +10,7 @@ from arq.worker import Worker
 
 from backend.configs import config
 from backend.database import postgres_manager
-from backend.sandbox import docker_runtime, service
+from backend.sandbox import docker_runtime, operations, service
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import (
     QUEUE_SECONDS,
@@ -22,6 +23,9 @@ from backend.sandbox.transport import (
     request_key,
     serialize,
 )
+
+if TYPE_CHECKING:
+    from backend.sandbox.providers.cube.provider_service import SandboxProviderService
 
 logger = logging.getLogger(__name__)
 REAP_INTERVAL_SECONDS = 30
@@ -66,11 +70,14 @@ async def startup(ctx: dict) -> None:
         ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"]))
         ctx["canceller"] = asyncio.create_task(_cancel_commands(ctx["provider"]))
         ctx["command_reaper"] = asyncio.create_task(_reconcile_commands(ctx["provider"]))
+    else:
+        cube = cast("SandboxProviderService", ctx["provider"])
+        ctx["operations"] = asyncio.create_task(operations.serve_operations(cube, ctx["locks"]))
 
 
 async def shutdown(ctx: dict) -> None:
     try:
-        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper", "canceller") if key in ctx]
+        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper", "canceller", "operations") if key in ctx]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

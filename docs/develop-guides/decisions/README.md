@@ -22,6 +22,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 项目目录、容器挂载和旧库兼容见[项目工作目录与运行容器](implemented/2026-12-26-project-workdir.md)。
 
+个人命令时限、空闲休眠与实例管理见[个人沙箱偏好与环境管理](implemented/2026-12-27-user-sandbox.md)。
+
 智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。
 
 按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。

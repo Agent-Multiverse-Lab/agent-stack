@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from cubesandbox import Config as CubeConfig
 from redis import Redis
+from redis.exceptions import LockError
 
 from backend.configs import config
 from backend.sandbox.providers.base import LaunchGuard, host_paths
@@ -61,7 +62,7 @@ class SandboxState:
 
 
 class SandboxProviderService:
-    """通过 Cube metadata 发现实例；Redis 仅串行化跨进程创建。"""
+    """通过 Cube metadata 发现实例，跨进程按挂载范围互斥创建、执行和重建。"""
 
     def __init__(self, *, client: CubeClient | None = None, redis_client=None):
         sdk_config = CubeConfig(
@@ -96,22 +97,24 @@ class SandboxProviderService:
                 self._scope_locks[key] = lock
             return lock
 
-    def _creation_lock(self, identity):
+    def _creation_lock(self, identity, *, blocking: bool = True):
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         return self._redis.lock(
             f"sandbox:acquire:{digest}",
-            timeout=config.cube_request_timeout_seconds * 4 + 60,
+            timeout=max(config.cube_request_timeout_seconds * 4, config.sandbox_execute_timeout_seconds) + 60,
+            blocking=blocking,
             blocking_timeout=config.cube_request_timeout_seconds,
         )
 
-    def acquire(self, uid: str, thread_id: str, *, skill_root: str | Path | None = None, workdir: str | None = None) -> str:
+    def acquire(self, uid: str, thread_id: str, *, skill_root: str | Path | None = None, workdir: str | None = None, idle_timeout: int | None = None) -> str:
         """重新发现并连接远端，返回一个必须 release 的本地引用。"""
         from .sandbox_backend import CubeSandboxBackend
 
         identity = scope_identity(uid, thread_id, skill_root, workdir)
         if not self._client.config.template_id:
             raise ValueError("CUBE_TEMPLATE_ID is required before using sandbox tools")
-        if config.sandbox_idle_timeout_seconds <= config.sandbox_execute_timeout_seconds + 10:
+        idle = min(idle_timeout, config.sandbox_idle_timeout_seconds) if idle_timeout is not None else config.sandbox_idle_timeout_seconds
+        if idle <= config.sandbox_execute_timeout_seconds + 10:
             raise ValueError("Sandbox idle timeout must exceed the command deadline")
         key = _scope_key(identity)
         mounts = _mounts(uid, thread_id, skill_root, workdir)
@@ -122,14 +125,14 @@ class SandboxProviderService:
             if match is not None:
                 if match["metadata"].get("mounts_sha256") != mounts_digest:
                     raise RuntimeError("Existing Cube sandbox mounts differ; destroy it explicitly before changing paths")
-                data = self._client.connect(match["sandboxID"], config.sandbox_idle_timeout_seconds)
+                data = self._client.connect(match["sandboxID"], idle)
             if data is None:
                 if not lease.owned():
                     raise RuntimeError("Sandbox creation lease expired")
                 # CubeAPI moves host-mount into annotations and removes it from returned metadata.
                 data = self._client.create(
                     {**identity, "host-mount": mounts, "mounts_sha256": mounts_digest},
-                    config.sandbox_idle_timeout_seconds,
+                    idle,
                 )
             if not lease.owned():
                 raise RuntimeError("Sandbox creation lease expired; remote result must be rediscovered")
@@ -157,6 +160,33 @@ class SandboxProviderService:
                 self._by_scope[key] = sandbox_id
             return sandbox_id
 
+    def user_environments(self, uid: str) -> list[dict]:
+        """仅查询远端状态，不调用 connect，避免设置页唤醒实例。"""
+        from .management import describe, owned_instances
+
+        items = []
+        for instance in owned_instances(self._client, uid):
+            item = describe(self._client, instance)
+            item["busy"] = self._creation_lock(instance.identity).locked()
+            items.append(item)
+        return items
+
+    def manage_environment(self, uid: str, generation: str, action: str, idle: int, deadline: float) -> dict:
+        """查询磁盘与删除都必须命中原实例，并与发现、创建和命令执行互斥。"""
+        from .management import manage, owned_instances
+
+        for instance in owned_instances(self._client, uid):
+            if instance.generation != generation:
+                continue
+            try:
+                with self._creation_lock(instance.identity, blocking=False) as lease:
+                    if self.get(instance.sid) is not None or not lease.owned():
+                        raise BlockingIOError("Sandbox is busy")
+                    return manage(self._client, instance, action, idle, deadline)
+            except LockError as exc:
+                raise BlockingIOError("Sandbox is busy") from exc
+        raise LookupError("Sandbox is no longer available")
+
     async def acquire_async(self, uid: str, thread_id: str, **kwargs) -> str:
         task = asyncio.create_task(asyncio.to_thread(self.acquire, uid, thread_id, **kwargs))
         try:
@@ -171,16 +201,31 @@ class SandboxProviderService:
             raise
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, workdir: str | None = None):
-        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root, workdir=workdir)
+    async def prepare(
+        self,
+        uid: str,
+        thread_id: str,
+        *,
+        run_id: str,
+        skill_root: Path,
+        command: str,
+        timeout: int,
+        workdir: str | None = None,
+        idle_timeout: int | None = None,
+    ):
+        sid = await self.acquire_async(uid, thread_id, skill_root=skill_root, workdir=workdir, idle_timeout=idle_timeout)
         try:
             backend = self.get(sid)
             if backend is None:
                 raise RuntimeError("Sandbox connection was released")
 
+            def execute_command():
+                # 取消异步等待不代表 SDK 线程已退出。锁由执行线程持有，避免跨进程重建中断命令。
+                with self._creation_lock(scope_identity(uid, thread_id, skill_root, workdir), blocking=False):
+                    return backend.execute(command, timeout=timeout)
+
             async def start(_guard: LaunchGuard):
-                # Cube 领取后直接调用同步 SDK，没有独立的启动握手。
-                return await asyncio.to_thread(backend.execute, command, timeout=timeout)
+                return await asyncio.to_thread(execute_command)
 
             yield start
         finally:

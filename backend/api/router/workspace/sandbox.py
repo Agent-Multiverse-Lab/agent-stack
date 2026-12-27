@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.service import docker_sandbox_service, sandbox_service
 from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
 
+from .sandbox_settings import router as settings_router
 from .schemas import (
     DockerRuntimeResponse,
     SandboxFileContentResponse,
@@ -21,6 +22,7 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
+router.include_router(settings_router)
 
 
 @router.get("/runtime", response_model=list[DockerRuntimeResponse])

@@ -33,6 +33,8 @@ from backend.agents.models.messages import Message as Message
 from backend.agents.models.messages import ToolCall as ToolCall
 from backend.agents.models.runs import AgentRun as AgentRun
 from backend.agents.models.runs import AgentRunExecution as AgentRunExecution
+from backend.agents.models.sandbox_settings import SandboxOperation as SandboxOperation
+from backend.agents.models.sandbox_settings import SandboxSettings as SandboxSettings
 from backend.agents.models.sessions import AgentSession as AgentSession
 from backend.agents.models.sessions import AgentSessionRelation as AgentSessionRelation
 from backend.agents.models.turns import AgentTurn as AgentTurn
