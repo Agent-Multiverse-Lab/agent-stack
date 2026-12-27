@@ -1,12 +1,15 @@
 import { useEffect, useId, useState } from "react"
+import { ExternalLink } from "lucide-react"
+import { Link } from "react-router"
 
 import { getAgentContext } from "@/api/agent"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
 
@@ -17,6 +20,7 @@ type AgentConfigurationProps = {
 
 export function AgentConfiguration({ agentId, section }: AgentConfigurationProps) {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const id = useId()
   const [configuration, setConfiguration] = useState<AgentContext | null>(null)
   const [error, setError] = useState("")
@@ -126,7 +130,20 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
   }
 
   if (section === "skills") {
-    return <ResourceList title={t("Assigned skills")} items={configuration.skills} empty={empty} />
+    return (
+      <div className="space-y-4">
+        <ResourceList title={t("Assigned skills")} items={configuration.skills} empty={empty} />
+        <Link
+          to={`/agent?tab=skills&agent=${encodeURIComponent(agentId)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+        >
+          {t("Manage skills")}
+          <ExternalLink aria-hidden />
+        </Link>
+      </div>
+    )
   }
 
   return (
@@ -141,7 +158,9 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
           </pre>
         </section>
       )}
-      <ResourceList title={t("MCP servers")} items={configuration.mcps} empty={t("All configured servers")} />
+      {!user?.is_admin && (
+        <ResourceList title={t("MCP servers")} items={configuration.mcps} empty={t("All configured servers")} />
+      )}
     </div>
   )
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Bot, Plus, RefreshCw, Search, X } from "lucide-react"
+import { useSearchParams } from "react-router"
 
 import { listAgents } from "@/api/agent"
 import { Button } from "@/components/ui/button"
@@ -27,7 +28,20 @@ type Visibility = "All" | "Public" | "Internal"
 export default function AgentPage() {
   const { t } = useTranslation()
   const { user } = useAuth()
-  const [activeTab, setActiveTab] = useState<AgentPageTab>("agents")
+  const [params, setParams] = useSearchParams()
+  const tab = params.get("tab")
+  const activeTab = tab === "providers" ? "models" : tabs.find(({ key }) => key === tab)?.key ?? "agents"
+  const focusedAgent = params.get("agent") ?? ""
+  const skillProps = { isAdmin: user?.is_admin, initialSearch: focusedAgent }
+
+  function showTab(key: AgentPageTab, agentId?: string) {
+    const next = new URLSearchParams(params)
+    next.set("tab", key)
+    if (agentId) next.set("agent", agentId)
+    else next.delete("agent")
+    setParams(next, { replace: true })
+  }
+
   const [createProviderOpen, setCreateProviderOpen] = useState(false)
   const [modelsRefreshVersion, setModelsRefreshVersion] = useState(0)
   const [modelsLoading, setModelsLoading] = useState(false)
@@ -73,6 +87,7 @@ export default function AgentPage() {
   ] as const
   const query = agentSearch.trim().toLowerCase()
   const visibleAgents = allAgents.filter((agent) => {
+    if (agent.id === focusedAgent) return true
     if (visibility !== "All" && agent.internal_only !== (visibility === "Internal")) return false
     return !query || [agent.name, agent.id, agent.description].some((value) => value.toLowerCase().includes(query))
   })
@@ -102,7 +117,7 @@ export default function AgentPage() {
                 "h-7 rounded-md px-2.5 font-medium text-muted-foreground",
                 activeTab === key && "bg-selection text-selection-foreground hover:bg-selection hover:text-selection-foreground"
               )}
-              onClick={() => setActiveTab(key)}
+              onClick={() => showTab(key)}
             >
               {t(label)}
             </Button>
@@ -156,7 +171,7 @@ export default function AgentPage() {
           </div>
         )}
         {activeTab === "skills" ? (
-          <Skill key={user?.uid} isAdmin={user?.is_admin} />
+          <Skill key={`${user?.uid}:${focusedAgent}`} {...skillProps} />
         ) : activeTab === "mcp" ? (
           <Mcp key={user?.uid} isAdmin={user?.is_admin} />
         ) : activeTab === "models" ? (
@@ -185,6 +200,14 @@ export default function AgentPage() {
           </Empty>
         ) : (
           <section className="space-y-4" aria-labelledby="agents-heading">
+            {focusedAgent && !allAgents.some((agent) => agent.id === focusedAgent) && (
+              <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
+                {t("This agent is unavailable.")}
+                <Button variant="ghost" size="icon-sm" aria-label={t("Close")} onClick={() => showTab("agents")}>
+                  <X aria-hidden />
+                </Button>
+              </div>
+            )}
             <h2 id="agents-heading" className="sr-only">{t("Agents")}</h2>
             <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Visibility")}>
               {filters.map(({ label, count }) => (
@@ -208,7 +231,12 @@ export default function AgentPage() {
               <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4">
                 {visibleAgents.map((agent) => (
                   <li key={agent.id} className="min-w-0">
-                    <AgentCard agent={agent} onUpdated={handleAgentUpdated} />
+                    <AgentCard
+                      agent={agent}
+                      open={agent.id === focusedAgent}
+                      onOpenChange={(open) => showTab("agents", open ? agent.id : undefined)}
+                      onUpdated={handleAgentUpdated}
+                    />
                   </li>
                 ))}
               </ul>
