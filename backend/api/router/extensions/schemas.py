@@ -3,6 +3,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.extensions.skills.service import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
+from backend.extensions.skills.tool_receipts import SkillToolReview
 from backend.extensions.skills.versions import SkillComparison, SkillHistory, SkillVersionSummary
 from backend.extensions.tools.service import ToolArgumentItem, ToolCatalogItem, ToolOptionItem
 
@@ -31,6 +32,7 @@ __all__ = [
     "SkillInstall",
     "SkillPatch",
     "SkillSummary",
+    "SkillToolReview",
     "SkillVersionRequest",
     "SkillVersionSummary",
     "ToolArgumentItem",

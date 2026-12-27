@@ -178,6 +178,23 @@ class SkillAgent(Base):
     agent_id: Mapped[int] = mapped_column(Integer, ForeignKey("agent.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
+class SkillToolReceipt(Base):
+    """安装待审与改进线索由执行段持有，重放沿用同一条记录。"""
+
+    __tablename__ = "skill_tool_receipt"
+    __table_args__ = (UniqueConstraint("run_id", "tool_call_id", name="uq_skill_tool_receipt_call"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    run_id: Mapped[str] = mapped_column(String(64), ForeignKey("agent_run.id", ondelete="CASCADE"))
+    tool_call_id: Mapped[str] = mapped_column(String(256))
+    action: Mapped[str] = mapped_column(String(32))
+    arguments: Mapped[dict] = mapped_column(JSON)
+    slug: Mapped[str | None] = mapped_column(String(64))
+    draft_id: Mapped[str | None] = mapped_column(String(32))
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class SkillInstallDraft(Base):
     __tablename__ = "skill_install_draft"
 

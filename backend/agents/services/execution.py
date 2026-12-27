@@ -44,6 +44,7 @@ async def _build_agent_runtime(
     run_type: str = "chat",
     skills: list[str] | None = None,
     preload_skills: list[str] | None = None,
+    worker_id: str = "",
 ) -> tuple[AgentSession, Agent, BaseAgent, BaseContext]:
     """按角色 slug 读取数据库属性，并为本次 Run 创建执行实例。"""
     agent_repo = AgentRepository(db)
@@ -87,6 +88,7 @@ async def _build_agent_runtime(
         defaults=snapshot if isinstance(snapshot, dict) else agent_record.agent_config,
         created_by_run_id=created_by_run_id,
     )
+    context.worker_id = worker_id
     context.workdir_path = getattr(current_thread, "workdir_path", None)
     await require_workdir(str(user.uid), context.workdir_path)
     context.skill_runtime = await SkillService(db).prepare_for_run(
@@ -327,6 +329,7 @@ async def stream_agent_response(
             model_spec=runtime_metadata["model_spec"],
             skills=runtime_metadata.get("skills"),
             preload_skills=runtime_metadata.get("preload_skills"),
+            worker_id=runtime_metadata.get("worker_id", ""),
         )
         file_ids = thread_input_message.msg_metadata.get("attachment_file_ids")
         if file_ids and getattr(agent_context, "workdir_path", None):
@@ -492,6 +495,7 @@ async def resume_agent_response(
                 model_spec=runtime_metadata["model_spec"],
                 skills=runtime_metadata.get("skills"),
                 preload_skills=runtime_metadata.get("preload_skills"),
+                worker_id=runtime_metadata.get("worker_id", ""),
             )
         audit = _build_message_audit_collector(
             runtime_metadata,

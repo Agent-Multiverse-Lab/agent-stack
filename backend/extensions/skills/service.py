@@ -193,6 +193,12 @@ class SkillService:
 
     async def prepare(self, user: User, filename: str, data: bytes) -> SkillDraft:
         package = await asyncio.to_thread(SkillPackage.upload, filename, data)
+        result = await self.stage_draft(user, package)
+        await self.db.commit()
+        return result
+
+    async def stage_draft(self, user: User, package: SkillPackage) -> SkillDraft:
+        """由调用方将草稿与同一事务的工具回执一起提交。"""
         now = datetime.now(UTC)
         await self.repo.expire_drafts(now)
         draft = SkillInstallDraft(
@@ -203,7 +209,7 @@ class SkillService:
         )
         self.db.add(draft)
         await self.db.flush()
-        result = SkillDraft(
+        return SkillDraft(
             id=draft.id,
             slug=package.slug,
             description=package.description,
@@ -213,8 +219,6 @@ class SkillService:
             files=sorted(package.assets),
             expires_at=draft.expires_at,
         )
-        await self.db.commit()
-        return result
 
     async def install(self, user: User, draft_id: str, options: SkillInstall, *, shared: bool) -> SkillDetail:
         if shared and not is_admin_user(user):

@@ -12,6 +12,7 @@ from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
 from backend.database import get_db
 from backend.extensions.skills.package import MAX_BYTES
 from backend.extensions.skills.service import BuiltinSkillSummary, ExpiredDraft, SkillConflict, SkillService
+from backend.extensions.skills.tool_receipts import review_skill_tool
 
 from .schemas import (
     SkillComparison,
@@ -21,6 +22,7 @@ from .schemas import (
     SkillInstall,
     SkillPatch,
     SkillSummary,
+    SkillToolReview,
     SkillVersionRequest,
     SkillVersionSummary,
 )
@@ -86,6 +88,21 @@ async def install_shared(
     draft_id: str, options: SkillInstall, current_user: AdminUser, service: Service
 ) -> SkillDetail:
     return await service.install(current_user, draft_id, options, shared=True)
+
+
+@router.get("/tools/receipts/{receipt_id}")
+async def review_receipt(
+    receipt_id: str, current_user: AuthenticatedUser, service: Service, response: Response,
+) -> SkillToolReview:
+    response.headers["Cache-Control"] = "no-store"
+    return await review_skill_tool(service, current_user, receipt_id)
+
+
+@router.post("/tools/receipts/{receipt_id}/confirm")
+async def confirm_receipt(
+    receipt_id: str, current_user: AuthenticatedUser, service: Service,
+) -> SkillToolReview:
+    return await review_skill_tool(service, current_user, receipt_id, confirm=True)
 
 
 @router.get("/{slug}/content")

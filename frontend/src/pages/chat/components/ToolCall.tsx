@@ -5,6 +5,7 @@ import { useTranslation } from "@/i18n"
 import { toolLabels } from "@/pages/chat/tool-labels"
 import { cooperationAction } from "@/pages/chat/cooperation-tools"
 import { CooperationTool } from "./CooperationTool"
+import { SkillSessionTool } from "./SkillSessionTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
 import { formatValue, ToolDetails } from "./tool-results/ToolDetails"
 import { commandFooter, fields, parseJson, text, textBlock, toolSummary } from "./tool-results/tool-output"
@@ -115,6 +116,12 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         aria-hidden="true"
       />
     )
+  }
+
+  if (rawName === "install_skill" || rawName === "mark_for_improvement") {
+    return <SkillSessionTool key={rawName + ":" + text(fields(parseJson(textBlock(output))).id)}
+      action={rawName} input={input} output={output} status={status} statusLabel={statusLabel}
+      error={error || wrapper.status === "error"} />
   }
 
   return (
