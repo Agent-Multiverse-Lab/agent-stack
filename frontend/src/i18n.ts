@@ -689,6 +689,7 @@ const translations = {
   "Chunk": "分块",
   "Similarity": "相似度",
   "Rerank score": "重排分数",
+  "Relevance {{value}}": "相关度 {{value}}",
   "No chunk content": "暂无分块内容",
   "Expand full chunk": "展开完整分块",
   "Collapse chunk": "收起分块",

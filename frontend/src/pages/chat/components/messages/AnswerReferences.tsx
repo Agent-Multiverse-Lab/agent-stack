@@ -124,6 +124,9 @@ export function AnswerReferences({ content, sources }: { content: string; source
                       </a>
                     ) : source.title}
                   </div>
+                  {source.kind === "web" && source.relevance && (
+                    <span className="text-muted-foreground">{t("Relevance {{value}}", { value: source.relevance })}</span>
+                  )}
                   <p className="whitespace-pre-wrap">{source.excerpt}</p>
                   {source.kind === "knowledge" && (
                     <SourceButton kbId={source.kbId} fileId={source.fileId} source={source.source} />

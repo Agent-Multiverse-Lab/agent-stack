@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next"
-import { webUrl } from "@/pages/chat/answer-sources"
+import { webEvidence, webUrl } from "@/pages/chat/answer-sources"
 import { fields, parseJson, text } from "./tool-output"
 
 function knowledgeHit(row: Record<string, unknown>, t: TFunction) {
@@ -21,10 +21,10 @@ function knowledgeHit(row: Record<string, unknown>, t: TFunction) {
   </>
 }
 
-function webHit(row: Record<string, unknown>) {
+function webHit(row: Record<string, unknown>, t: TFunction) {
   const url = webUrl(row.url)
   const title = text(row.title) || text(row.url)
-  const excerpt = text(row.content) || text(row.raw_content) || text(row.content_preview)
+  const { excerpt, relevance } = webEvidence(row)
   if (!title || (!url && !excerpt)) return null
   return <>
     {url ? (
@@ -32,6 +32,7 @@ function webHit(row: Record<string, unknown>) {
         {title} <span className="font-normal text-muted-foreground">· {new URL(url).hostname}</span>
       </a>
     ) : <span className="font-medium">{title}</span>}
+    {relevance && <span className="ml-2 text-muted-foreground">{t("Relevance {{value}}", { value: relevance })}</span>}
     {excerpt && <p className="whitespace-pre-wrap">{excerpt}</p>}
   </>
 }
@@ -53,7 +54,7 @@ export function renderSearchResult(name: string, value: unknown, t: TFunction) {
   const rows = knowledge ? data.hits ?? data.citations
     : name === "web_fetch" ? [data] : Array.isArray(parsed) ? parsed : data.results
   if (!Array.isArray(rows) || rows.length > 100) return null
-  const items = rows.map((row) => knowledge ? knowledgeHit(fields(row), t) : webHit(fields(row)))
+  const items = rows.map((row) => knowledge ? knowledgeHit(fields(row), t) : webHit(fields(row), t))
   if (items.some((item) => !item)) return null
   return <>
     <p className="text-muted-foreground">

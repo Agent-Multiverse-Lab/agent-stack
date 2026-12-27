@@ -35,6 +35,16 @@ function answer(content: string, overrides: Record<string, unknown> = {}): ChatM
   return { type: "ai", payload: { type: "text", event: { run, content, ...overrides } } }
 }
 
+it("keeps web snippets and scores attached to the same reference number", () => {
+  render(<AgentSessionMessages {...props} messages={[
+    tool({ results: [{ ...result, content: undefined, snippet: "Snippets are evidence.", score: 0.89, score_max: 1 }] }),
+    answer("Snippets are evidence."),
+  ]} />)
+  fireEvent.click(screen.getByRole("button", { name: show }))
+  expect(screen.getByText(/0\.89 \/ 1$/)).toBeTruthy()
+  expect(screen.getByRole("link", { name: "1. Web page" })).toBeTruthy()
+})
+
 it("marks explicit links and exact prose, preserves code and deduplicates repeated results", () => {
   const { container } = render(<AgentSessionMessages {...props} messages={[
     tool({ content: JSON.stringify({ results: [result, { ...result, url: "javascript:alert(1)" }] }) }),

@@ -126,6 +126,20 @@ it("shows knowledge hits, choices, scores and business errors from recorded payl
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it("shows web snippets and finite relevance scores, including zero", () => {
+  open("web_search", { results: [
+    { title: "A", snippet: "Short result", content: "Long text", score: 0, score_max: 5 },
+    { title: "B", relevant_content: "Another result", score: Number.NaN },
+    { title: "C", content: "Third result", score: 0.125, score_max: 0 },
+  ] })
+  expect(screen.getByText("Short result")).toBeTruthy()
+  expect(screen.queryByText("Long text")).toBeNull()
+  expect(screen.getByText("Another result")).toBeTruthy()
+  expect(screen.getByText("Relevance 0.00 / 5")).toBeTruthy()
+  expect(screen.getByText("Relevance 0.13")).toBeTruthy()
+  expect(screen.getAllByText(/^Relevance /)).toHaveLength(2)
+})
+
 it("only links safe web sources and never mounts images, iframes or HTML", () => {
   const fetch = vi.fn()
   vi.stubGlobal("fetch", fetch)
