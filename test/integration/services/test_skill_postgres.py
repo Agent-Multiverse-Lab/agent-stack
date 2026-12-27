@@ -13,10 +13,11 @@ from uuid import uuid4
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.configs import config
-from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
+from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, SkillVersion, User
 from backend.extensions.skills.service import SkillConflict, SkillInstall, SkillPatch, SkillService
 from test.support.schema import create_test_tables
 
@@ -72,6 +73,35 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
 
+    async def test_version_migration_preserves_packages_and_guards_downgrade(self):
+        migration = importlib.import_module("migrate.versions.0058_skill_versions")
+
+        def migrate(conn):
+            conn.execute(text("CREATE TABLE skill (id int PRIMARY KEY, instruction text)"))
+            conn.execute(text("INSERT INTO skill VALUES (1, 'keep'), (2, 'other')"))
+            with Operations.context(MigrationContext.configure(conn)):
+                migration.upgrade()
+                columns = inspect(conn).get_columns("skill_version")
+                self.assertEqual({c["name"] for c in columns}, set(SkillVersion.__table__.columns.keys()))
+                self.assertEqual(conn.scalar(text("SELECT count(*) FROM skill_version")), 0)
+                insert = SkillVersion.__table__.insert().values(instruction="body", skill_assets={})
+                for skill_id in (1, 2):
+                    conn.execute(insert.values(skill_id=skill_id, version="v1", content_hash="a"))
+                for version, digest in (("v1", "b"), ("v2", "a")):
+                    with self.assertRaises(IntegrityError), conn.begin_nested():
+                        conn.execute(insert.values(skill_id=1, version=version, content_hash=digest))
+                with self.assertRaisesRegex(RuntimeError, "技能历史版本"):
+                    migration.downgrade()
+                conn.execute(text("DELETE FROM skill WHERE id=2"))
+                self.assertEqual(conn.scalars(text("SELECT skill_id FROM skill_version")).all(), [1])
+                conn.execute(text("DELETE FROM skill_version"))
+                migration.downgrade()
+                self.assertFalse(inspect(conn).has_table("skill_version"))
+                self.assertEqual(conn.scalar(text("SELECT instruction FROM skill")), "keep")
+
+        async with self.engine.begin() as conn:
+            await conn.run_sync(migrate)
+
     async def test_concurrent_installs_and_compare_and_swap(self):
         async with self.engine.begin() as conn:
             await conn.run_sync(create_test_tables, User, Agent, Skill, SkillAgent, SkillInstallDraft)
@@ -121,3 +151,43 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manifest.exists())
         await refresh()
         self.assertFalse(manifest.exists())
+
+    async def test_concurrent_release_then_restore_and_edit(self):
+        async with self.engine.begin() as conn:
+            await conn.run_sync(create_test_tables, User, Agent, Skill, SkillAgent, SkillInstallDraft, SkillVersion)
+        async with self.sessions() as db:
+            db.add(User(uid="alice", email=self.user.email, password_hash="-"))
+            service = SkillService(db)
+            draft = await service.prepare(self.user, "SKILL.md", b"---\nname: demo\ndescription: Check\n---\noriginal")
+            original = await service.install(self.user, draft.id, SkillInstall(agent_slugs=[]), shared=False)
+
+        async def publish():
+            async with self.sessions() as db:
+                return await SkillService(db).release_version(self.user, "demo", original.revision)
+
+        results = await asyncio.gather(publish(), publish(), return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, SkillConflict) for r in results), 1, results)
+        version = next(r.version for r in results if not isinstance(r, Exception))
+        async with self.sessions() as db:
+            edited = await SkillService(db).update(
+                self.user, "demo", SkillPatch(expected_revision=original.revision, content=original.content + " change")
+            )
+
+        async def change(restore):
+            async with self.sessions() as db:
+                service = SkillService(db)
+                if restore:
+                    return await service.restore_version(self.user, "demo", version, edited.revision)
+                return await service.update(
+                    self.user, "demo", SkillPatch(expected_revision=edited.revision, content=edited.content + " again")
+                )
+
+        results = await asyncio.gather(change(True), change(False), return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, SkillConflict) for r in results), 1, results)
+        winner = next(r for r in results if not isinstance(r, Exception))
+        async with self.sessions() as db:
+            service = SkillService(db)
+            self.assertEqual(await service.detail(self.user, "demo"), winner)
+            history = await service.list_versions(self.user, "demo")
+            self.assertEqual(history.revision, winner.revision)
+            self.assertEqual([v.content_hash for v in history.versions], [original.content_hash])

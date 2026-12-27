@@ -203,6 +203,10 @@ class PostgreManger:
                         f"AND attname = '{column}' AND NOT attisdropped)"
                     )):
                         raise RuntimeError("缺少工作目录字段，请先执行 alembic upgrade head 完成 0057_workspace_binding 迁移")
+            if await connection.scalar(text(
+                "SELECT to_regclass('skill') IS NOT NULL AND to_regclass('skill_version') IS NULL"
+            )):
+                raise RuntimeError("缺少技能历史版本表，请先执行 alembic upgrade head 完成 0058_skill_versions 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,

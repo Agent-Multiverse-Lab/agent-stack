@@ -171,6 +171,15 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
 
+    async def test_existing_skills_require_version_migration_before_bootstrap(self):
+        self.db.execute("CREATE TABLE skill (id INTEGER PRIMARY KEY)")
+        with self.assertRaisesRegex(RuntimeError, "0058_skill_versions"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+        self.db.execute("CREATE TABLE skill_version (id INTEGER PRIMARY KEY)")
+        await self.manager.ensure_tables_exist()
+        self.create_all.assert_called_once()
+
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)

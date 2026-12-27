@@ -6,17 +6,26 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.configs import config
-from backend.database.models import Agent, Skill, SkillInstallDraft, User
+from backend.database.models import Agent, Skill, SkillInstallDraft, SkillVersion, User
 from backend.extensions.skills import projection as skill_projection
 from backend.extensions.skills.package import MAX_BYTES, SkillPackage
 from backend.extensions.skills.repository import SkillRepository
 from backend.extensions.skills.runtime import RuntimeSkill, SkillRuntime
+from backend.extensions.skills.versions import (
+    MAX_VERSIONS,
+    SkillComparison,
+    SkillHistory,
+    SkillVersionSummary,
+    checked_package,
+    compare_packages,
+)
 from backend.utils.auth import is_admin_user
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
@@ -130,6 +139,15 @@ def _detail(skill: Skill, user: User) -> SkillDetail:
     )
 
 
+def _version_summary(snapshot: SkillVersion) -> SkillVersionSummary:
+    created = snapshot.created_at
+    return SkillVersionSummary(
+        version=snapshot.version,
+        created_at=created if created.tzinfo else created.replace(tzinfo=UTC),
+        content_hash=snapshot.content_hash,
+    )
+
+
 def _set_package(skill: Skill, package: SkillPackage) -> None:
     if skill.slug != package.slug:
         raise ValueError("已安装 Skill 的 name 不能修改")
@@ -235,15 +253,18 @@ class SkillService:
             raise SkillConflict("Skill 名称已被使用，请修改 name 后重新上传") from exc
         return result
 
-    async def _get(self, user: User, slug: str, *, expected_revision: str | None = None) -> Skill:
-        write = expected_revision is not None
-        row = await self.repo.get(slug, write=write)
+    async def _get(
+        self, user: User, slug: str, *, expected_revision: str | None = None,
+        management_read: bool = False, metadata_only: bool = False,
+    ) -> Skill:
+        write = expected_revision is not None and not management_read
+        row = await self.repo.get(slug, write=write, metadata_only=metadata_only)
         if not row or not (_can_manage(row, user) or (row.enabled and _can_read(row, str(user.uid)))):
             raise LookupError("Skill 不存在")
-        if write:
+        if write or management_read:
             if not _can_manage(row, user) or row.source_type == "builtin":
                 raise PermissionError("无权修改此 Skill")
-            if row.revision != expected_revision:
+            if expected_revision is not None and row.revision != expected_revision:
                 raise SkillConflict("Skill 已变化，请重新加载后再操作")
         return row
 
@@ -253,6 +274,69 @@ class SkillService:
     async def package(self, user: User, slug: str) -> SkillPackage:
         row = await self._get(user, slug)
         return await asyncio.to_thread(SkillPackage.parse, row.instruction, row.skill_assets)
+
+    async def list_versions(self, user: User, slug: str) -> SkillHistory:
+        row = await self._get(user, slug, management_read=True, metadata_only=True)
+        versions = await self.repo.versions(row.id)
+        return SkillHistory(revision=row.revision, versions=[_version_summary(v) for v in versions])
+
+    async def release_version(self, user: User, slug: str, expected_revision: str) -> SkillVersionSummary:
+        row = await self._get(user, slug, expected_revision=expected_revision)
+        package = await asyncio.to_thread(checked_package, slug, row.instruction, row.skill_assets, row.content_hash)
+        versions = await self.repo.versions(row.id)
+        if any(v.content_hash == package.content_hash for v in versions):
+            raise SkillConflict("当前内容已有历史版本")
+        if len(versions) >= MAX_VERSIONS:
+            raise ValueError(f"每个 Skill 最多保留 {MAX_VERSIONS} 个版本，请先删除不再需要的版本")
+        now = datetime.now(UTC)
+        snapshot = SkillVersion(
+            skill_id=row.id,
+            version=f"{now.astimezone(ZoneInfo('Asia/Shanghai')):%Y%m%d}-{uuid4().hex[:8]}",
+            created_at=now,
+            instruction=package.content,
+            skill_assets=package.assets,
+            content_hash=package.content_hash,
+        )
+        self.db.add(snapshot)
+        try:
+            await self.db.flush()
+        except IntegrityError as exc:
+            await self.db.rollback()
+            if getattr(exc.orig, "sqlstate", None) != "23505" and "UNIQUE constraint failed: skill_version." not in str(exc.orig):
+                raise
+            raise SkillConflict("历史版本冲突，请刷新后重试") from exc
+        result = _version_summary(snapshot)
+        await self.db.commit()
+        return result
+
+    async def _version_package(self, row: Skill, version: str) -> SkillPackage:
+        snapshot = await self.repo.version(row.id, version)
+        return await asyncio.to_thread(
+            checked_package, row.slug, snapshot.instruction, snapshot.skill_assets, snapshot.content_hash
+        )
+
+    async def compare_version(
+        self, user: User, slug: str, version: str, expected_revision: str, target: str | None = None
+    ) -> SkillComparison:
+        row = await self._get(
+            user, slug, expected_revision=expected_revision, management_read=True, metadata_only=target is not None
+        )
+        source = await self._version_package(row, version)
+        if target is None:
+            other = await asyncio.to_thread(checked_package, slug, row.instruction, row.skill_assets, row.content_hash)
+        else:
+            other = await self._version_package(row, target)
+        return await asyncio.to_thread(compare_packages, source, other)
+
+    async def restore_version(self, user: User, slug: str, version: str, expected_revision: str) -> SkillDetail:
+        row = await self._get(user, slug, expected_revision=expected_revision)
+        _set_package(row, await self._version_package(row, version))
+        return await self._commit_update(user, row)
+
+    async def delete_version(self, user: User, slug: str, version: str, expected_revision: str) -> None:
+        row = await self._get(user, slug, expected_revision=expected_revision, metadata_only=True)
+        await self.db.delete(await self.repo.version(row.id, version))
+        await self.db.commit()
 
     async def update(self, user: User, slug: str, patch: SkillPatch) -> SkillDetail:
         fields = patch.model_fields_set - {"expected_revision"}
@@ -279,11 +363,14 @@ class SkillService:
                     assets[path] = base64.b64encode(content.encode()).decode("ascii")
             content = patch.content if patch.content is not None else row.instruction
             _set_package(row, await asyncio.to_thread(SkillPackage.parse, content, assets))
+        return await self._commit_update(user, row, invalidate=bool(fields & {"agent_slugs", "enabled", "allowed_uids"}))
+
+    async def _commit_update(self, user: User, row: Skill, *, invalidate: bool = False) -> SkillDetail:
         row.updated_by = str(user.uid)
         row.revision = uuid4().hex
         await self.db.flush()
         await self.db.refresh(row, ["updated_at"])
-        if fields & {"agent_slugs", "enabled", "allowed_uids"}:
+        if invalidate:
             await self._invalidate(row, retain_access=True)
         result = _detail(row, user)
         await self.db.commit()

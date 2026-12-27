@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
 import type { Agent } from "@/types/agent"
+import { SkillHistory } from "./SkillHistory"
 
 interface Props {
   item: SkillDraft | SkillDetail
@@ -148,6 +149,10 @@ export function SkillEditor({ item, agents, isAdmin, onReload, onClose, onSaved 
               <ul className="mt-2 space-y-1 font-mono">{item.files.map((path) => <li className="break-all" key={path}>{path}</li>)}</ul>
               </CollapsibleContent>
             </Collapsible>
+          )}
+          {installed?.can_manage && installed.source_type !== "builtin" && (
+            <SkillHistory item={installed} isDirty={!!isDirty} isBusy={isBusy} isConflict={isConflict}
+              onSubmit={submit} onRestored={onSaved} />
           )}
         </div>
         {error && <div className="flex items-center justify-between gap-2 text-sm text-destructive" role="alert">

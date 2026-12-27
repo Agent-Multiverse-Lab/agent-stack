@@ -152,6 +152,24 @@ class Skill(Base):
     agents: Mapped[list[Agent]] = relationship("Agent", secondary="skill_agent", order_by="Agent.slug", lazy="raise")
 
 
+class SkillVersion(Base):
+    """某次发版的完整文件树，归属与访问权限由当前 Skill 决定。"""
+
+    __tablename__ = "skill_version"
+    __table_args__ = (
+        UniqueConstraint("skill_id", "version", name="uq_skill_version_version"),
+        UniqueConstraint("skill_id", "content_hash", name="uq_skill_version_content_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    skill_id: Mapped[int] = mapped_column(Integer, ForeignKey("skill.id", ondelete="CASCADE"), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_assets: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class SkillAgent(Base):
     __tablename__ = "skill_agent"
 
