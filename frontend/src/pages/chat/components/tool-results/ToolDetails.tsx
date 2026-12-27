@@ -5,6 +5,7 @@ import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { renderFileResult } from "./FileResult"
 import { renderKnowledgeDocumentResult } from "./KnowledgeDocumentResult"
+import { renderMysqlResult } from "./MysqlResult"
 import { renderSearchResult } from "./SearchResult"
 import { textBlock, toolSummary } from "./tool-output"
 
@@ -33,6 +34,10 @@ export function ToolDetails({ name, args, output, completed, sections }: Props) 
       case "web_fetch":
       case "knowledge_search":
         return renderSearchResult(name, value, t)
+      case "mysql_list_tables":
+      case "mysql_describe_table":
+      case "mysql_query":
+        return renderMysqlResult(name, args, value)
       case "list_kbs":
       case "search_file":
       case "find_kb_document":

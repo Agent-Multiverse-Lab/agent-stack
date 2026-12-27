@@ -57,6 +57,11 @@ export function toolSummary(name: string, args: Fields) {
     }
     case "glob":
     case "grep": return [text(args.pattern), text(args.path), text(args.output_mode)].filter(Boolean).join(" · ")
+    case "mysql_describe_table": return text(args.table_name)
+    case "mysql_query": {
+      const sql = (text(args.sql) || text(args.query)).replace(/\s+/g, " ").trim()
+      return sql.length <= 50 ? sql : sql.slice(0, 50) + "…"
+    }
     case "execute": return text(args.command)
     case "knowledge_search":
     case "web_search": return [text(args.query), text(args.kb_id)].filter(Boolean).join(" · ")

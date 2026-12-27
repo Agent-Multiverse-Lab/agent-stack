@@ -25,6 +25,7 @@ from backend.extensions.tools.builtin.knowledge import (
     search_file,
     web_search,
 )
+from backend.extensions.tools.builtin.mysql import mysql_tools_for
 from backend.model import load_chat_model
 
 
@@ -37,7 +38,7 @@ async def _create_tools(context: SubAgentContext):
             list_mcp_servers(),
             get_mcp_server_errors(),
         )
-    tools = [*SubAgentGraph.builtin_tools, *mcp_tools]
+    tools = [*SubAgentGraph.builtin_tools, *mysql_tools_for(context.uid), *mcp_tools]
     return tools, {tool.name for tool in mcp_tools}
 
 

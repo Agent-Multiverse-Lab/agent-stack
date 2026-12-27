@@ -31,6 +31,7 @@ from backend.extensions.tools.builtin.ask_user import ask_user
 from backend.extensions.tools.builtin.calculator import calculator
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.extensions.tools.builtin.knowledge import web_search
+from backend.extensions.tools.builtin.mysql import mysql_tools_for
 from backend.extensions.tools.builtin.present_artifacts import present_artifacts
 from backend.model import load_chat_model
 
@@ -78,7 +79,7 @@ class LeaderAgent(BaseAgent):
         )
         return await self._build_agent(
             runtime_context,
-            tools=[*self.builtin_tools, *mcp_tools],
+            tools=[*self.builtin_tools, *mysql_tools_for(runtime_context.uid), *mcp_tools],
             chat_model=chat_model,
         )
 

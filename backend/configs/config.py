@@ -151,6 +151,9 @@ class Config(BaseSettings):
         description="Neo4j 知识图谱配置",
     )
 
+    # ---------- MySQL 只读报表 ----------
+    mysql_report_source: SecretStr = Field(default=SecretStr(""), repr=False)
+
     # ---------- Search ----------
     tavily_api_key: str = Field(default="", description="Tavily Web Search API Key")
     search_max_concurrency: int = Field(default=4, description="并行搜索最大任务数")
