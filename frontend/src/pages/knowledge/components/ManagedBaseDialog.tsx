@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
+import { DepartmentChoices, useDepartmentOptions } from "./DepartmentChoices"
 
 type DescriptionAssist =
   | { kind: "pending" }
@@ -37,7 +38,8 @@ function parseScope({ level, members }: ScopeDraft): ShareScope | null {
   return { access_level: level, department_ids: ids.map(Number) }
 }
 
-function ScopeField({ value, onChange, readLevel }: {
+function ScopeField({ value, onChange, readLevel, directory }: {
+  directory: ReturnType<typeof useDepartmentOptions>
   value: ScopeDraft
   onChange: (next: ScopeDraft) => void
   readLevel?: ScopeDraft["level"]
@@ -52,7 +54,6 @@ function ScopeField({ value, onChange, readLevel }: {
   }
   const levels: ScopeDraft["level"][] = readLevel && readLevel !== "global"
     ? ["private", readLevel] : ["private", "global", "user", "department"]
-  const placeholder = value.level === "user" ? t("User IDs, comma-separated") : t("Department IDs, comma-separated")
   return (
     <div className="grid min-w-0 gap-2">
       <Label htmlFor={id}>{readLevel ? t("Management access") : t("Read access")}</Label>
@@ -60,8 +61,12 @@ function ScopeField({ value, onChange, readLevel }: {
         <SelectTrigger id={id} className="w-full"><SelectValue>{labels[value.level]}</SelectValue></SelectTrigger>
         <SelectContent>{levels.map(level => <SelectItem key={level} value={level}>{labels[level]}</SelectItem>)}</SelectContent>
       </Select>
-      {(value.level === "user" || value.level === "department") && (
-        <Input aria-label={readLevel ? t("Manager IDs") : t("Reader IDs")} placeholder={placeholder} required
+      {value.level === "department" && (
+        <DepartmentChoices directory={directory} label={readLevel ? t("Management access") : t("Read access")}
+          members={value.members} onChange={members => onChange({ ...value, members })} />
+      )}
+      {value.level === "user" && (
+        <Input aria-label={readLevel ? t("Manager IDs") : t("Reader IDs")} placeholder={t("User IDs, comma-separated")} required
           value={value.members} onChange={event => onChange({ ...value, members: event.target.value })} />
       )}
     </div>
@@ -83,6 +88,7 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
   const [params, setParams] = useState<Record<string, string>>({})
   const [read, setRead] = useState(() => scopeDraft(base?.share_config?.read_scope))
   const [manage, setManage] = useState(() => scopeDraft(base?.share_config?.manage_scope))
+  const directory = useDepartmentOptions(read.level === "department" || manage.level === "department")
   const [models, setModels] = useState<string[]>([])
   const [model, setModel] = useState("")
   const [modelError, setModelError] = useState("")
@@ -166,7 +172,7 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
       const readers = parseScope(read)
       const managers = parseScope(manage)
       if ((!readers && read.level !== "private") || (!managers && manage.level !== "private")) {
-        setError(t("Enter user IDs or numeric department IDs."))
+        setError(t("Enter user IDs or select at least one department."))
         return
       }
       if (managers && readers?.access_level !== "global" && (
@@ -283,11 +289,11 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
               </div>
             ))}
             <div className="grid items-start gap-3 sm:grid-cols-2">
-              <ScopeField value={read} onChange={value => {
+              <ScopeField directory={directory} value={read} onChange={value => {
                 if (read.level !== value.level && value.level !== "global" && value.level !== manage.level) setManage(scopeDraft())
                 setRead(value)
               }} />
-              {read.level !== "private" && <ScopeField value={manage} readLevel={read.level} onChange={setManage} />}
+              {read.level !== "private" && <ScopeField directory={directory} value={manage} readLevel={read.level} onChange={setManage} />}
             </div>
           </fieldset>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

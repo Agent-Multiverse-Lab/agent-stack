@@ -152,6 +152,13 @@ class WorkspaceFiles:
         with self._file(path, parents=parents) as (parent, name):
             os.mkdir(name, dir_fd=parent)
 
+    def publish_directory(self, source: Path, target: str) -> None:
+        """将同卷私有暂存目录整体移入工作区，目标父目录沿用无链接边界。"""
+        with self._file(target, parents=True) as (parent, name):
+            if not stat.S_ISDIR(source.lstat().st_mode):
+                raise ValueError("Expected a staged directory")
+            os.rename(source, name, dst_dir_fd=parent)
+
     def ensure_directory(self, path: str) -> None:
         with self._directory(path, create=True):
             pass

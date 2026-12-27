@@ -17,7 +17,8 @@ interface SettingsModelOptionProps {
   onSelectedChange?: (isSelected: boolean) => void;
 }
 
-const categoryLabels: Record<"embedding" | "rerank", string> = {
+const categoryLabels: Record<"embedding" | "rerank" | "image", string> = {
+  image: "Image generation and editing",
   embedding: "Embedding",
   rerank: "Rerank",
 };
@@ -72,7 +73,7 @@ export function SettingsModelOption({
             </Badge>
           )}
         </div>
-        <ModelCapabilities capabilities={model.capabilities} />
+        {model.category !== "image" && <ModelCapabilities capabilities={model.capabilities} />}
       </ItemContent>
     </Item>
   );

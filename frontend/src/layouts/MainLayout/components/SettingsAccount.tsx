@@ -11,6 +11,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useAccountName } from "@/context/useAccountName";
 import { useTranslation } from "@/i18n";
 import { AccountActivity } from "./AccountActivity";
+import { AccountMemory } from "./AccountMemory";
 import { AccountPassword } from "./AccountPassword";
 
 export function SettingsAccount({ user }: { user: UserResponse | null }) {
@@ -131,6 +132,7 @@ export function SettingsAccount({ user }: { user: UserResponse | null }) {
       </div>
       {user && accountToken && (
         <>
+          <AccountMemory key={accountToken} accessToken={accountToken} />
           <AccountPassword email={user.email} />
           <AccountActivity revision={revision} accessToken={accountToken} />
         </>

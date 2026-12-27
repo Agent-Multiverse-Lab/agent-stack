@@ -13,6 +13,7 @@ from backend.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
+    Department,
     KnowledgeBase,
     KnowledgeFile,
     KnowledgeIdentity,
@@ -26,7 +27,7 @@ class AgentKnowledgeToolsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        for model in (User, AgentSession, AgentRun, AgentSessionRelation, KnowledgeBase, KnowledgeFile, KnowledgeIdentity):
+        for model in (User, AgentSession, AgentRun, AgentSessionRelation, KnowledgeBase, KnowledgeFile, Department, KnowledgeIdentity):
             model.__table__.create(engine)
         self.db = self.enterContext(Session(engine))
         self.owner = User(uid="owner", email="user@test", password_hash="unused")
@@ -128,6 +129,19 @@ class AgentKnowledgeToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("error", await self.call(tools.search_file, kb_id="kb"))
             self.assertIn("error", await self.call(tools.open_kb_document, kb_id="kb", file_id="a"))
         self.download.assert_not_called()
+
+    async def test_disabled_department_revokes_existing_agent_selection(self):
+        department = Department(id=2, name="研发")
+        self.db.add(department)
+        self.db.add(KnowledgeIdentity(uid="owner", department_id=2, is_department_admin=True))
+        self.base.settings = {"_managed": True}
+        self.assertTrue((await self.call(tools.list_kbs))["knowledge_bases"])
+        department.is_active = False
+        self.assertEqual((await self.call(tools.list_kbs))["knowledge_bases"], [])
+        self.assertIn("error", await self.call(tools.open_kb_document, kb_id="kb", file_id="a"))
+        self.download.assert_not_called()
+        department.is_active = True
+        self.assertTrue((await self.call(tools.list_kbs))["knowledge_bases"])
 
     async def test_each_call_rechecks_identity_run_relation_and_parent_selection(self):
         for target, key, value in [

@@ -15,6 +15,7 @@ import { CreateAgentDialog } from "@/pages/agent/components/CreateAgentDialog"
 import { McpCatalog } from "@/pages/agent/components/extensions/McpCatalog"
 import { Skill } from "@/pages/agent/components/extensions/Skill"
 import { ToolCatalog } from "@/pages/agent/components/extensions/ToolCatalog"
+import { ApiIntegrationPanel } from "@/pages/agent/components/integration/ApiIntegrationPanel"
 import { ModelProviderCards } from "@/pages/agent/components/ModelProviderCards"
 import type { Agent } from "@/types/agent"
 
@@ -24,6 +25,7 @@ const tabs = [
   { key: "tools", label: "Tools" },
   { key: "skills", label: "Skills" },
   { key: "mcp", label: "MCP" },
+  { key: "integration", label: "API integration" },
 ] as const
 type AgentPageTab = (typeof tabs)[number]["key"]
 type Visibility = "All" | "Public" | "Internal"
@@ -186,6 +188,8 @@ export default function AgentPage() {
           <Skill key={`${user?.uid}:${focusedAgent}`} {...skillProps} />
         ) : activeTab === "mcp" ? (
           <McpCatalog key={user?.uid} isAdmin={user?.is_admin} />
+        ) : activeTab === "integration" ? (
+          <ApiIntegrationPanel key={user?.uid} agents={allAgents} loadingAgents={loading} agentError={error} refreshAgents={refresh} />
         ) : activeTab === "models" ? (
           <ModelProviderCards
             createOpen={createProviderOpen}

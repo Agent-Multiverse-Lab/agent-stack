@@ -56,6 +56,8 @@ class AgentSessionApiTest(unittest.TestCase):
                 "/api/agent/settings/mcp", "/api/agent/{agent_id}/mcp",
                 "/api/agent/{agent_id}/model", "/api/agent/{agent_id}/prompt",
                 "/api/agent/settings/mcp/catalog",
+                "/api/agent/settings/web-search", "/api/agent/settings/web-search/defaults/{operation}",
+                "/api/agent/settings/web-search/keys/{provider}", "/api/agent/settings/web-search/test",
                 "/api/agent/{agent_id}/summary",
             },
         )

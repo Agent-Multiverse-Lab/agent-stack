@@ -5,13 +5,14 @@ import json
 import shutil
 from collections.abc import Callable
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from backend.configs import config
 from backend.extensions.skills.package import MANIFEST, SLUG, SkillPackage
 from backend.extensions.skills.runtime import RuntimeSkill, SkillRuntime, builtin_skill
+from backend.workspace.filesystem import WORKSPACE_PATH, WorkspaceFiles, normalize_workspace_path
 from backend.workspace.paths import is_skill_view, skill_view_path, validate_identity, workspace_paths
 
 
@@ -33,6 +34,21 @@ def _locked(root: Path):
     with root.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def download_skill_file(uid: str, thread_id: str, runtime: SkillRuntime | None, path: str, *, max_bytes: int) -> bytes:
+    """在发布锁内核对本次选择与修订，避免校验后读到同名新版本。"""
+    if runtime is None or not path.startswith("/skill/"):
+        raise PermissionError
+    _, root = workspace_paths(uid, thread_id, runtime.root)
+    virtual = normalize_workspace_path(f"{WORKSPACE_PATH}/{path.removeprefix('/skill/')}")
+    parts = PurePosixPath(virtual).relative_to(WORKSPACE_PATH).parts
+    if len(parts) < 2 or not is_skill_view(root, uid) or not root.is_dir():
+        raise PermissionError
+    with _locked(root):
+        if not any(skill.slug == parts[0] for skill in runtime.current()):
+            raise PermissionError
+        return WorkspaceFiles(root).download(virtual, max_bytes=max_bytes)
 
 
 def builtin_catalog(uid: str, builtin_root: str | Path | None) -> dict[str, RuntimeSkill]:

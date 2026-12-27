@@ -128,6 +128,10 @@ class Config(BaseSettings):
     run_stream_max_len: int = Field(default=10000, description="单个 run 事件流保留长度")
 
     # ---------- JWT ----------
+    knowledge_mcp_allowed_hosts: str = Field(
+        default="localhost,localhost:*,127.0.0.1,127.0.0.1:*,[::1],[::1]:*,api,api:*",
+        description="知识库 MCP 可用 Host（逗号分隔，可指定端口或 :*）",
+    )
     jwt_secret: str = Field(default="", description="JWT 签名密钥")
     jwt_algorithm: str = Field(default="HS256", description="JWT 加密算法")
     jwt_expire_minutes: int = Field(default=10080, description="Token 有效期（分钟），默认 7 天")
@@ -151,13 +155,21 @@ class Config(BaseSettings):
         description="Neo4j 知识图谱配置",
     )
 
+    # ---------- MySQL 只读报表 ----------
+    mysql_report_source: SecretStr = Field(default=SecretStr(""), repr=False)
+
     # ---------- Search ----------
-    tavily_api_key: str = Field(default="", description="Tavily Web Search API Key")
+    tavily_api_key: str = Field(default="", repr=False, description="Tavily Web Search API Key")
+    doubao_search_api_key: str = Field(default="", repr=False, description="豆包 Custom 搜索 API Key")
     search_max_concurrency: int = Field(default=4, description="并行搜索最大任务数")
     search_route_timeout_seconds: float = Field(default=8.0, description="单路搜索超时时间")
     local_reference_root: str = Field(default="", description="本地参考资料搜索根目录")
 
     # ---------- MCP ----------
+    mcp_personal_endpoints: dict[str, dict[str, str]] = Field(
+        default_factory=dict,
+        description="个人 MCP 的 HTTPS 端点白名单，按地址指定 SSE 回传地址或 OAuth 公共客户端配置",
+    )
     mcp_servers: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
         description="MCP 服务器连接配置",
@@ -243,7 +255,7 @@ class Config(BaseSettings):
     openai_api_key: str = Field(default="", description="OpenAI API Key")
     anthropic_api_key: str = Field(default="", description="Anthropic API Key")
     gemini_api_key: str = Field(default="", description="Gemini API Key")
-    deepseek_api_key: str = Field(default="", description="DeepSeek API Key")
+    deepseek_api_key: str = Field(default="", repr=False, description="DeepSeek API Key")
 
 
 config = Config()

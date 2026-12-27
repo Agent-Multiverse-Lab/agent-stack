@@ -70,7 +70,10 @@ def _activity(db: AsyncSession, start: datetime, end: datetime):
         _messages(
             start, end, _day(db, Message.created_at).label("day"), AgentSession.uid,
             func.count().label("messages"),
-            func.count().filter(Message.role.in_(("user", "human"))).label("inputs"),
+            func.count().filter(
+                Message.role.in_(("user", "human")),
+                ~AgentSession.uid.in_(select(User.uid).where(User.is_app_user.is_(True))),
+            ).label("inputs"),
         )
         .where(
             Message.status == "completed",
@@ -158,7 +161,7 @@ async def usage_stats(db: AsyncSession, start: datetime, end: datetime) -> Usage
     daily = {day.isoformat(): DailyUsage(date=day) for day in dates}
     created = User.created_at
     total_users, new_users = (await db.execute(
-        select(func.count(User.id), func.count().filter(created >= start, created < end))
+        select(func.count(User.id), func.count().filter(created >= start, created < end)).where(User.is_app_user.is_(False))
     )).one()
 
     created = AgentSession.created_at

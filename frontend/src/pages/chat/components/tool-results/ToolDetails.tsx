@@ -3,8 +3,12 @@ import { ChevronRight } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
+import type { ImagePreview } from "@/pages/chat/image-result"
+import { ImageTool } from "./ImageTool"
 import { renderFileResult } from "./FileResult"
 import { renderKnowledgeDocumentResult } from "./KnowledgeDocumentResult"
+import { renderMysqlResult } from "./MysqlResult"
+import { renderOcrParseFileTool } from "./OcrParseFileTool"
 import { renderSearchResult } from "./SearchResult"
 import { textBlock, toolSummary } from "./tool-output"
 
@@ -14,6 +18,7 @@ export function formatValue(value: unknown): string {
 }
 
 interface Props {
+  image?: ImagePreview
   name: string
   args: Record<string, unknown>
   output: unknown
@@ -21,23 +26,38 @@ interface Props {
   sections: { label: string; value: unknown }[]
 }
 
-export function ToolDetails({ name, args, output, completed, sections }: Props) {
+export function ToolDetails({ image, name, args, output, completed, sections }: Props) {
   const { t } = useTranslation()
   const [showDetails, setShowDetails] = useState(false)
 
   function renderResult() {
     if (!completed || output == null) return null
+    if (image) {
+      return (
+        <ImageTool
+          key={`${image.threadId}:${image.path}`}
+          image={image}
+          prompt={typeof args.prompt === "string" ? args.prompt : ""}
+        />
+      )
+    }
     const value = textBlock(output)
     switch (name) {
       case "web_search":
       case "web_fetch":
       case "knowledge_search":
         return renderSearchResult(name, value, t)
+      case "mysql_list_tables":
+      case "mysql_describe_table":
+      case "mysql_query":
+        return renderMysqlResult(name, args, value)
       case "list_kbs":
       case "search_file":
       case "find_kb_document":
       case "open_kb_document":
         return renderKnowledgeDocumentResult(name, value, t)
+      case "ocr_parse_file":
+        return renderOcrParseFileTool(value, args, t)
       case "calculator": {
         const number = typeof value === "number" ? String(value) : value
         if (typeof number !== "string" || !/^-?\d+$/.test(number)) return null

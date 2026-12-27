@@ -15,16 +15,23 @@ import {
   QuestionnaireTitle,
 } from "@/components/ui/questionnaire";
 import type { InteractionRequired } from "@/pages/chat/types";
+import { HumanApprovalModal } from "./HumanApprovalModal";
 
 interface AskUserProps {
   interaction: InteractionRequired;
+  actor?: string;
+  initiallyOpen?: boolean;
   disabled?: boolean;
   submit: (answers: Record<string, string>) => void;
 }
 
-export function AskUser({ interaction, disabled = false, submit }: AskUserProps) {
+export function AskUser({ interaction, actor, initiallyOpen, disabled = false, submit }: AskUserProps) {
   const { t } = useTranslation();
   if (interaction.questions.length === 0) return null;
+  if (interaction.name === "tool_approval") {
+    return <HumanApprovalModal key={interaction.created_by_run_id} interaction={interaction}
+      actor={actor} initiallyOpen={initiallyOpen} disabled={disabled} submit={submit} />;
+  }
 
   const items = interaction.questions.map((question) => ({
     name: question.question_id,

@@ -10,26 +10,32 @@ from typing import TYPE_CHECKING, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.models.sandbox_settings import SandboxSettings
 from backend.agents.repositories import AgentRunRepository
+from backend.agents.repositories.sandbox_settings import SandboxLimits, effective_limits
 from backend.configs import config
 from backend.database import get_session_maker
 from backend.database.models import AgentRun, AgentSession
 from backend.sandbox import docker_runtime
+from backend.sandbox.environment import redact_environment, validate_environment
 from backend.sandbox.providers.base import SandboxProvider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, SETUP_SECONDS, ExecutionRequest
 from backend.workspace.paths import is_skill_view, skill_view_path, workspace_paths
 
 if TYPE_CHECKING:
+    from backend.sandbox.providers.cube.provider_service import SandboxProviderService
     from backend.sandbox.providers.docker.provider import DockerProvider
 
 logger = logging.getLogger(__name__)
 
 
-async def _session_workdir(db: AsyncSession, request: ExecutionRequest) -> str | None:
-    """按已授权的运行查会话绑定。空值保留旧目录，查不到行不能回退。"""
+async def _session_settings(db: AsyncSession, request: ExecutionRequest) -> tuple[str | None, SandboxLimits]:
+    """从已授权会话取挂载和本人偏好。缺少偏好用部署上限，缺少会话拒绝执行。"""
     result = await db.execute(
-        select(AgentSession.workdir_path)
+        select(AgentSession.workdir_path, SandboxSettings)
+        .select_from(AgentSession)
         .join(AgentRun, AgentRun.agent_session_id == AgentSession.id)
+        .outerjoin(SandboxSettings, SandboxSettings.uid == AgentSession.uid)
         .where(
             AgentRun.id == request.run_id,
             AgentSession.uid == request.uid,
@@ -40,7 +46,7 @@ async def _session_workdir(db: AsyncSession, request: ExecutionRequest) -> str |
     row = result.one_or_none()
     if row is None:
         raise PermissionError("Sandbox session unavailable")
-    return row.workdir_path
+    return row.workdir_path, effective_limits(row.SandboxSettings)
 
 
 async def _active(repo: AgentRunRepository, request: ExecutionRequest, *, lock: bool = False) -> bool:
@@ -70,12 +76,12 @@ async def _guard_start(request: ExecutionRequest, *, container_id: str | None = 
 
 
 async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
+    validate_environment(request.environment)
     save = Path(config.save_dir).resolve()
     root = save / "skill-views" / request.uid if request.skill_view else save / "skills"
     _, skills = workspace_paths(request.uid, request.thread_id, root / request.skill_dir)
     if is_skill_view(skills, request.uid) != request.skill_view:
         raise ValueError("Invalid skill mount")
-    timeout = min(request.timeout, config.sandbox_execute_timeout_seconds)
     # Docker 按 Run 隔离容器，名额由数据库协调。Cube 保持原来的用户锁。
     lock = nullcontext() if config.sandbox_provider == "docker" else locks.setdefault(request.uid, asyncio.Lock())
     async with asyncio.timeout(SETUP_SECONDS) as setup, lock:
@@ -88,6 +94,8 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                     entry = await docker_runtime.lock_entry(db, request.run_id)
                     if entry and entry.cleanup_requested:
                         raise RuntimeError("Docker sandbox is busy or awaiting cleanup")
+                    workdir, limits = await _session_settings(db, request)
+                    timeout = min(request.timeout, limits.execute_seconds)
                     launch = await stack.enter_async_context(
                         docker.prepare(
                             request.uid,
@@ -95,11 +103,12 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                             run_id=request.run_id,
                             owner=request.owner,
                             db=db,
-                            workdir=await _session_workdir(db, request),
+                            workdir=workdir,
                             command_id=request.command_id,
                             expected_id=entry.container_id if entry else None,
                             skill_root=skills,
                             command=request.command,
+                            environment=request.environment,
                             timeout=timeout,
                         )
                     )
@@ -119,16 +128,19 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                     await docker_runtime.finish(request, launch.container_id, confirmed=confirmed)
             else:
                 async with get_session_maker()() as db:
-                    workdir = await _session_workdir(db, request)
+                    workdir, limits = await _session_settings(db, request)
+                cube = cast("SandboxProviderService", provider)
                 start = await stack.enter_async_context(
-                    provider.prepare(
+                    cube.prepare(
                         request.uid,
                         request.thread_id,
                         run_id=request.run_id,
                         workdir=workdir,
                         skill_root=skills,
                         command=request.command,
-                        timeout=timeout,
+                        environment=request.environment,
+                        timeout=min(request.timeout, limits.execute_seconds),
+                        idle_timeout=limits.idle_seconds,
                     )
                 )
                 if not await _authorized(request):
@@ -136,7 +148,7 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                 await claim()
                 setup.reschedule(None)
                 result = await start(_guard_start(request))
-    data = result.output.encode("utf-8")
+    data = redact_environment(result.output, request.environment).encode("utf-8")
     return {
         "command_id": request.command_id,
         "output": data[:MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore"),

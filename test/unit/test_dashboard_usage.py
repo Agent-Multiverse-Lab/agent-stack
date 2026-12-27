@@ -76,6 +76,18 @@ class DashboardUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, stats.model_calls)
         self.assertNotIn("private", stats.model_dump_json())
 
+    async def test_app_end_users_count_towards_workload_only(self):
+        self.session.add(User(
+            uid="app-client", email="app-user:client", password_hash="!", is_active=False, is_app_user=True, created_at=START,
+        ))
+        self.session.add(AgentSession(
+            id=1, uid="app-client", thread_id="app-thread", title="app", agent_id="agent", created_at=START,
+        ))
+        self.message("user")
+        stats = await usage_stats(self.db, START, END)
+        self.assertEqual((0, 0, 0), (stats.total_users, stats.new_users, stats.active_users))
+        self.assertEqual((1, 1), (stats.new_sessions, stats.messages))
+
     async def test_promoted_output_and_incomplete_reports(self):
         self.seed()
         for operation, usage in enumerate([None, {}, *[dict(USAGE, total_tokens=value) for value in (-1, True, "21", 1.1, 10**20)]]):

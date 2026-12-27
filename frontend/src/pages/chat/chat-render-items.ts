@@ -10,6 +10,7 @@ import type {
   ToolExecutionStatus,
 } from "@/pages/chat/types"
 import { inspectMessages } from "./message-inspection"
+import { deliveredImage } from "./image-result"
 import { collectAnswerSources, type AnswerSource } from "./answer-sources"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
 import type { AnswerFeedback } from "@/api/answer-feedback"
@@ -64,7 +65,7 @@ function extractRunId(message: Message): string | null {
   return typeof id === "string" ? id : null
 }
 
-function toContentBlock(message: Message, indexFallback: number): AgentContentBlock {
+function toContentBlock(message: Message, indexFallback: number, threadId?: string): AgentContentBlock {
   const event = isRecord(message.payload.event) ? message.payload.event : {}
   const messageId = extractMessageId(event, `block-${indexFallback}`)
   const content = typeof event.content === "string" ? event.content : ""
@@ -96,8 +97,10 @@ function toContentBlock(message: Message, indexFallback: number): AgentContentBl
         ? event.output_deltas.map(formatValue).join("")
         : undefined
 
+      const image = deliveredImage(event, threadId)
       const toolBlock: ToolCallBlock = {
         kind: "tool_call",
+        ...(threadId && image ? { imagePreview: { threadId, ...image } } : {}),
         messageId,
         toolCallId,
         name,
@@ -242,7 +245,7 @@ export function buildChatRenderItems(
       (!lastEvent.thread_id || lastEvent.thread_id === options.threadId)
 
     const processMessages = hasAnswer ? visible.slice(0, -1) : visible
-    const processBlocks = processMessages.map((m, idx) => toContentBlock(m, idx))
+    const processBlocks = processMessages.map((m, idx) => toContentBlock(m, idx, options.threadId))
 
     // A waiting turn may resume in another run. Only explicit turn IDs join runs.
     const turnId = typeof metadata.turn_id === "string" ? metadata.turn_id : null

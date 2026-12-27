@@ -20,7 +20,7 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
-已有 0050 至 `0058_implicit_projects` 的数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 已到 `0061_parity_merge` 后启动新版服务。技能版本、定时任务及回答反馈的迁移按[并行功能的迁移汇合](decisions/implemented/2026-12-27-parity-migrations.md)升级。技能历史的降级条件见[Skill 安装与运行验证](#skill-安装与运行验证)。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+已有 0050 至 `0061_parity_merge` 或已启用部分后续专题迁移的数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 已到 `0079_capabilities` 后启动新版服务。个人设置、工具授权与集成的十项并行迁移及回退限制见[组合部署](decisions/implemented/2026-12-27-capabilities.md)。技能版本、定时任务及回答反馈的迁移按[并行功能的迁移汇合](decisions/implemented/2026-12-27-parity-migrations.md)升级。技能历史的降级条件见[Skill 安装与运行验证](#skill-安装与运行验证)。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
 
 管理员可在“设置 → 通用 → 会话协作”调整最大深度和每棵树的并发上限。保存后，新建子会话和下一次任务认领会读取最新设置，无需重启。恢复部署默认值时，API 和 Worker 分别读取启动时加载的 `MAX_COOPERATION_DEPTH` 和 `MAX_COOPERATION_CONCURRENCY`，请保持两端一致。详见[协作限制和模型上下文](decisions/implemented/2026-12-23-session-cooperation.md#协作限制和模型上下文)。
 
@@ -62,8 +62,9 @@ uv run --no-sync python -m pytest -q test/integration/services test/unit/test_ag
 
 [工作台决策](decisions/implemented/2026-12-21-knowledge-workbench.md)列出业务边界。
 先备份并排空旧写任务，按上节升级至 `0045_knowledge_workbench`，让 API 和任务进程使用相同版本。
-在可信数据库管理通道为已核验的用户维护 `knowledge_identity(uid, role, department_id)`。
-无记录默认 `user`。工作台要求 `admin` 或 `superadmin`，再按库校验读取或管理权限。
+升级至包含 [0071 部门目录](../../migrate/versions/0071_departments.py) 的版本后，站点管理员在“设置 → 部门管理”维护成员与部门授权。
+独立知识角色仍由可信数据库管理通道维护。无记录默认 `user`。工作台要求有效角色为 `admin` 或 `superadmin`，再按库校验读取或管理权限。
+迁移产生的部门名称、停用引用与回退影响见[部门授权决策](decisions/implemented/2026-12-27-departments.md)。
 `GET /api/knowledge/knowledge-bases/accessible` 对已登录成员返回授权库简表。
 
 1. 向 `POST /api/knowledge/knowledge-bases` 提交库名和已启用的 `embedding_model_spec`。使用显式 `share_config` 开放读取或管理范围。
@@ -194,7 +195,9 @@ description: 检查表格列名与缺失值
 
 ## 网页搜索
 
-`web_search` 使用 Tavily，读取 `.env` 中的 `TAVILY_API_KEY`，每次返回最多 5 条搜索结果。
+管理员在「设置 → 网页检索」分别选择搜索与正文抓取服务。自动选择按 Tavily、DeepSeek、豆包 Custom 的顺序使用首个已配置且支持该操作的服务。豆包仅支持搜索。`web_search` 默认返回 5 条结果，`web_fetch` 读取公开网页正文。测试会向供应商发出请求并消耗额度，草稿不会保存。
+
+API 与 Agent Worker 使用相同的 `MODEL_CREDENTIAL_KEY` 和部署配置。设置页保存的密钥优先，清除后读取对应的 `TAVILY_API_KEY`、`DEEPSEEK_API_KEY` 或 `DOUBAO_SEARCH_API_KEY`。部署变量变化需重启相应进程。已有数据库先执行迁移，降级 0073 前先备份、清除已保存的网页服务密钥，并将两项服务恢复为自动选择。详见[网页搜索与正文抓取](decisions/implemented/2026-12-27-web-search.md)。
 
 ## 业务日志
 

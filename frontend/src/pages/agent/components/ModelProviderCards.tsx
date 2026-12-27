@@ -261,6 +261,8 @@ export function ModelProviderCards({
 
   const provider = providers.find((item) => item.provider_id === selected)
   const blocked = detailLoading || detailError || busy !== null || !provider
+  const imageModel = provider?.image_model_option
+  const otherModels = draft.models.filter((model) => model.model_id !== imageModel)
   const isDirty = isDraftDirty(draft, baseline)
   const urlsChanged =
     draft.initialized &&
@@ -447,10 +449,10 @@ export function ModelProviderCards({
         if (current !== version.current) return
         setCandidates([
           ...new Map(
-            [...body.models, ...result].map((model) => [model.model_id, model])
+            [...otherModels, ...result].map((model) => [model.model_id, model])
           ).values(),
         ])
-        setChosen(body.models.map((model) => model.model_id))
+        setChosen(otherModels.map((model) => model.model_id))
         setSearch("")
       } else {
         const result = await testProviderConnection(selected, body)
@@ -1041,10 +1043,22 @@ export function ModelProviderCards({
                 </Button>
               </div>
 
-              {draft.models.length ? (
+              {imageModel && (
+                <SettingsModelOption
+                  model={{ model_id: imageModel, category: "image", capabilities: [] }}
+                  isSelected={draft.models.some((model) => model.model_id === imageModel && model.category === "image")}
+                  isDisabled={blocked || draft.base_url !== baseline.base_url}
+                  onSelectedChange={(checked) => edit({
+                    models: checked
+                      ? [...otherModels, { model_id: imageModel, category: "image", capabilities: [] }]
+                      : otherModels,
+                  })}
+                />
+              )}
+              {otherModels.length ? (
                 <ScrollArea className="max-h-60">
                   <ItemGroup aria-label={t("Configured models")} className="gap-2 pr-2">
-                    {draft.models.map((model) => (
+                    {otherModels.map((model) => (
                       <SettingsModelOption
                         key={model.model_id}
                         model={model}
@@ -1053,7 +1067,7 @@ export function ModelProviderCards({
                     ))}
                   </ItemGroup>
                 </ScrollArea>
-              ) : (
+              ) : !imageModel && (
                 <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-xs text-muted-foreground">
                   {t("No models available")}
                 </p>
@@ -1194,9 +1208,10 @@ export function ModelProviderCards({
               className="rounded-md px-4 py-2 text-sm"
               onClick={() => {
                 edit({
-                  models: (candidates ?? []).filter((model) =>
-                    chosen.includes(model.model_id)
-                  ),
+                  models: [
+                    ...(candidates ?? []).filter((model) => chosen.includes(model.model_id)),
+                    ...draft.models.filter((model) => model.model_id === imageModel),
+                  ],
                 })
                 setCandidates(null)
               }}

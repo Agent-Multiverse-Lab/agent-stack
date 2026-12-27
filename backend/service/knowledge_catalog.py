@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from backend.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile, KnowledgeFolder
 from backend.database.repositories.knowledge_workspace_repository import translate_name_conflict
-from backend.knowledge.access import normalize_share_config, permission, principal
+from backend.knowledge.access import normalize_share_config, permission, principal, validate_departments
 from backend.knowledge.connectors import CONNECTORS, seal
 from backend.knowledge.query_options import retrieval_config_options
 from backend.knowledge.retrieval import validate_retrieval
@@ -84,6 +84,7 @@ async def create(db, uid, payload):
     if payload.kb_type == "milvus" and not (payload.embedding_model_spec or "").strip():
         raise ValueError("embedding_model_spec 不能为空")
     settings = configure(payload, actor, payload.kb_type)
+    await validate_departments(db, settings.get("_share"))
     settings["_managed"] = True
     base = await service.create_knowledge_base(db, uid=uid, name=payload.name, description=payload.description, embedding_model_spec=payload.embedding_model_spec if payload.kb_type == "milvus" else None, settings=settings)
     result = summary(base, "manage")
@@ -94,6 +95,8 @@ async def create(db, uid, payload):
 async def update(db, scope, payload):
     base, actor, level = scope
     settings = configure(payload, actor, base.settings.get("kb_type", "milvus"), base.settings)
+    if "share_config" in payload.model_fields_set:
+        await validate_departments(db, settings.get("_share"))
     base.settings = {**settings, "_revision": settings.get("_revision", 0) + 1}
     base.name = payload.name
     base.description = payload.description

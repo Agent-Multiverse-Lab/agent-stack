@@ -1,31 +1,10 @@
 from typing import Any
 
 from langchain.tools import ToolRuntime
-from langchain_tavily import TavilySearch
 
-from backend.configs import config as sys_config
 from backend.database import get_session_maker
-from backend.extensions.tools.registry import ToolMetadata, register, register_tool
+from backend.extensions.tools.registry import register
 from backend.service.knowledge_service import agent_document, agent_list_bases, agent_search, agent_search_files
-
-
-def _build_tavily_tool(max_results: int = 5) -> TavilySearch:
-    return TavilySearch(
-        name="web_search",
-        max_results=max_results,
-        tavily_api_key=sys_config.tavily_api_key or None,
-    )
-
-
-web_search = register_tool(
-    _build_tavily_tool(max_results=5),
-    ToolMetadata(
-        category="knowledge",
-        tags=["搜索"],
-        display_name="网络搜索",
-        config_guide="在服务端配置 TAVILY_API_KEY。",
-    ),
-)
 
 
 @register(

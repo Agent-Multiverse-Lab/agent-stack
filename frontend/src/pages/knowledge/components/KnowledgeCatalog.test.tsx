@@ -39,7 +39,7 @@ it("falls back only on a management 403 and never exposes actions from a member 
   expect(screen.queryByText("Personal")).toBeNull()
   expect(screen.queryByRole("link")).toBeNull()
   expect(screen.getByRole("button", { name: "Copy ID" })).toBeTruthy()
-  for (const name of ["Create managed knowledge base", "Edit knowledge base", "Delete knowledge base", "Search", "Files", "Import"]) {
+  for (const name of ["Create managed knowledge base", "Edit knowledge base", "Delete knowledge base", "Search", "Files", "Import", "MCP access"]) {
     expect(screen.queryByRole("button", { name })).toBeNull()
   }
 })
@@ -73,6 +73,8 @@ it("separates owned managed libraries, gates document operations and requires de
   const reader = within(screen.getByText("Read").closest("li")!)
   expect(reader.getByRole("button", { name: "Files" })).toBeTruthy()
   expect(reader.queryByRole("button", { name: "Edit knowledge base" })).toBeNull()
+  expect(reader.queryByRole("button", { name: "MCP access" })).toBeNull()
+  expect(screen.getAllByRole("button", { name: "MCP access" })).toHaveLength(2)
   expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1)
   const external = within(screen.getByText("Wiki").closest("li")!)
   expect(external.queryByRole("button", { name: "Files" })).toBeNull()

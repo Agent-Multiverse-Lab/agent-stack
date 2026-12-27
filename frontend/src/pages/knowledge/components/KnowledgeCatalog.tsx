@@ -19,6 +19,7 @@ import { CatalogDocumentsDialog } from "./CatalogDocumentsDialog"
 import { CatalogImportDialog } from "./CatalogImportDialog"
 import { CatalogOcrDialog } from "./CatalogOcrDialog"
 import { CatalogSearchDialog } from "./CatalogSearchDialog"
+import { KnowledgeMcpButton } from "./KnowledgeMcpDialog"
 import { ManagedBaseDialog } from "./ManagedBaseDialog"
 
 type Action =
@@ -173,6 +174,7 @@ export function KnowledgeCatalog({ personal }: { personal: KnowledgeBase[] }) {
                     <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={base.name}>{base.name}</h3>
                     <Button variant="ghost" size="icon-sm" aria-label={t("Copy ID")} title={base.kb_id} onClick={() => copyId(base.kb_id)}><Copy /></Button>
                     {manage && <>
+                      <KnowledgeMcpButton kbId={base.kb_id} name={base.name} />
                       <Button variant="ghost" size="icon-sm" aria-label={t("Edit knowledge base")} title={t("Edit knowledge base")} onClick={() => setAction({ kind: "edit", base })}><Pencil /></Button>
                       <Button variant="ghost" size="icon-sm" className="text-destructive" aria-label={t("Delete knowledge base")} title={t("Delete knowledge base")} onClick={() => setAction({ kind: "delete", base })}><Trash2 /></Button>
                     </>}

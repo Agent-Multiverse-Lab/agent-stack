@@ -65,7 +65,7 @@ export function AccountPassword({ email }: { email: string }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="grid gap-1">
             <p className="text-[13px] font-medium">{t("Password")}</p>
-            <FieldDescription>{t("Changing your password signs you out on all devices.")}</FieldDescription>
+            <FieldDescription>{t("Changing your password signs you out on all devices and invalidates your personal API keys.")}</FieldDescription>
           </div>
           {!editing && (
             <Button variant="outline" onClick={() => setEditing(true)}>{t("Change password")}</Button>

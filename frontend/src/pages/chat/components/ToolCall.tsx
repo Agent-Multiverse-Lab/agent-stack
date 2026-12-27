@@ -5,7 +5,11 @@ import { useTranslation } from "@/i18n"
 import { toolLabels } from "@/pages/chat/tool-labels"
 import { cooperationAction } from "@/pages/chat/cooperation-tools"
 import { CooperationTool } from "./CooperationTool"
+import { SkillSessionTool } from "./SkillSessionTool"
+import { ThreadMessagesTool } from "./ThreadMessagesTool"
+import { RememberMemoryTool } from "./RememberMemoryTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
+import { ocrSummary } from "./tool-results/OcrParseFileTool"
 import { formatValue, ToolDetails } from "./tool-results/ToolDetails"
 import { commandFooter, fields, parseJson, text, textBlock, toolSummary } from "./tool-results/tool-output"
 
@@ -60,11 +64,14 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         : ""
 
   const error = block?.error ?? event?.error ?? ("content" in wrapper ? wrapper.error : undefined)
+    ?? (rawName === "ocr_parse_file" && wrapper.status === "error" ? text(output) : undefined)
   const args = block?.args !== undefined ? block.args : event?.args
 
   const input = useMemo(() => fields(parseJson(args)), [args])
-  const summary = useMemo(() => toolSummary(rawName, input).slice(0, 240), [rawName, input])
   const completed = status === "completed" && !error && wrapper.status !== "error"
+  const summary = useMemo(() => (
+    rawName === "ocr_parse_file" ? ocrSummary(input, completed ? output : undefined) : toolSummary(rawName, input)
+  ).slice(0, 240), [rawName, input, completed, output])
   const exitCode = rawName === "execute" && completed
     ? commandFooter(text(textBlock(output)))?.[2] : undefined
   const commandFailed = exitCode !== undefined && exitCode !== "0"
@@ -75,6 +82,11 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
     { label: "Output", value: error && error === output ? undefined : output },
     { label: "Error", value: error },
   ].filter((item) => item.value !== undefined)
+
+  if (rawName === "search_thread_messages" || rawName === "read_thread_messages") {
+    return <ThreadMessagesTool search={rawName === "search_thread_messages"} label={name} input={input} output={output}
+      status={status === "completed" && !completed ? "error" : status} statusLabel={statusLabel} />
+  }
 
   const renderStatusIcon = () => {
     if (status === "completed" && !commandFailed) {
@@ -117,9 +129,19 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
     )
   }
 
+  if (rawName === "install_skill" || rawName === "mark_for_improvement") {
+    return <SkillSessionTool key={rawName + ":" + text(fields(parseJson(textBlock(output))).id)}
+      action={rawName} input={input} output={output} status={status} statusLabel={statusLabel}
+      error={error || wrapper.status === "error"} />
+  }
+
   return (
     <div className="w-full min-w-0">
-      {action ? (
+      {rawName === "remember_memory" ? (
+        <RememberMemoryTool args={input} output={output} error={error}
+          status={wrapper.status === "error" ? "error" : status} statusLabel={statusLabel}
+          open={open} onToggle={() => setOpen((current) => !current)} />
+      ) : action ? (
         <CooperationTool
           runId={runId ?? (typeof event?.run_id === "string" ? event.run_id : undefined)}
           action={action} name={rawName} label={name} args={args} output={output}
@@ -179,6 +201,7 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         <div className="overflow-hidden">
           {open && sections.length > 0 && (
             <ToolDetails
+              image={block?.imagePreview}
               name={rawName}
               args={input}
               output={structured ?? output}

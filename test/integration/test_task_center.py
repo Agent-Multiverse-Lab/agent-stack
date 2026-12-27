@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.tasks.background_jobs import router
 from backend.database import get_db
-from backend.database.models import KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeTask, User
+from backend.database.models import Department, KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeTask, User
 from test.integration.test_knowledge_workspace import AsyncSessionAdapter
 
 
@@ -19,7 +19,7 @@ class TaskCenterTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        models = (User, KnowledgeIdentity, KnowledgeBase, KnowledgeFile, KnowledgeTask)
+        models = (User, Department, KnowledgeIdentity, KnowledgeBase, KnowledgeFile, KnowledgeTask)
         KnowledgeBase.metadata.create_all(engine, tables=[model.__table__ for model in models])
         session = Session(engine, expire_on_commit=False)
         self.addCleanup(session.close)

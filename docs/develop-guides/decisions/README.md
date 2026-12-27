@@ -10,9 +10,16 @@
 
 聊天资源的访问范围与证据关联见[聊天资源提及、文件副本与回答引用](implemented/2026-12-23-chat-resources.md)。
 
+会话提及后的读取、历史搜索与结果展示见[主智能体查询历史消息](implemented/2026-12-27-thread-messages.md)。
+
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
-工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。
+工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。执行命令与写入文件的确认时机见[会话工具调用审批](implemented/2026-12-27-tool-approval.md)。全站服务选择、密钥和调用边界见[网页搜索与正文抓取](implemented/2026-12-27-web-search.md)。
+
+用户和表的授权、查询限制与结果保留见[会话中的 MySQL 只读报表工具](implemented/2026-12-27-mysql-tools.md)。
+图片模型的选用、文件归属和预览权限见[会话图片的生成、编辑和交付](implemented/2026-12-27-image-tools.md)。
+
+会话文件的读取权限和解析产物见[会话文件的本地 OCR 与解析结果](implemented/2026-12-27-ocr-parse-file.md)。
 
 成员间通信、用户接管和整树控制见[协作会话的访问、通信与停止](implemented/2026-12-23-session-cooperation.md)。
 
@@ -22,13 +29,19 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 项目目录、容器挂载和旧库兼容见[项目工作目录与运行容器](implemented/2026-12-26-project-workdir.md)。
 
+个人命令时限、空闲休眠与实例管理见[个人沙箱偏好与环境管理](implemented/2026-12-27-user-sandbox.md)。
+
 智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。
 
-按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。
+按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。知识库向外部客户端开放检索见[单库只读 MCP 接入](implemented/2026-12-27-knowledge-mcp.md)。个人端点登记、连接测试与授权见[个人 MCP 服务、凭据和运行身份](implemented/2026-12-27-personal-mcp.md)。
 
 技能发版、文件比较和恢复见[Skill 历史版本与恢复](implemented/2026-12-27-skill-versions.md)。
 
 账户资料、个人消息活动和令牌失效规则见[账户资料与本人改密](implemented/2026-12-27-account-security.md)。
+
+个人集成的授权范围和撤销方式见[个人 API 密钥与只读调用](implemented/2026-12-27-personal-api-keys.md)。
+
+跨项目偏好的读写、关闭与清空见[主会话的个人长期记忆](implemented/2026-12-27-user-memory.md)。
 
 全站聚合统计的权限和时间范围见[管理员数据总览](implemented/2026-12-27-admin-dashboard.md)。
 
@@ -40,13 +53,21 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 账号查询范围、管理员保护与停用后的访问行为见[管理员查看与启停用户](implemented/2026-12-27-user-admin.md)。
 
+外部服务的授权、密钥轮换和会话归属见[应用密钥与终端用户的隔离](implemented/2026-12-27-api-apps.md)。
+
+成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。
+
 技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
 
 首页路由与一次性输入交接见 [AM 首页与新对话草稿](implemented/2026-12-27-home.md)。
 
+工作区技能安装、用户确认和改进记录见[对话内的技能审核与改进线索](implemented/2026-12-27-skill-tools.md)。
+
 技能编辑的离开确认与登录回跳见[技能编辑的站内导航确认](implemented/2026-12-27-skill-navigation.md)。
 
 管理员请求日志、运行参数和调试范围见[系统诊断与对话调试](implemented/2026-12-27-diagnostics.md)。
+
+不同凭据的用途、账号统计口径和迁移依赖见[个人设置与工具授权的组合部署](implemented/2026-12-27-capabilities.md)。
 
 ## 生命周期目录
 

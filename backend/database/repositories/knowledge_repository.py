@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -6,6 +6,7 @@ from backend.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
+    Department,
     Knowledge,
     KnowledgeBase,
     KnowledgeEmbeddingBinding,
@@ -15,8 +16,24 @@ from backend.database.models import (
 )
 
 
+def effective_identity(uid):
+    """工作台、个人库和工具都只采用当前启用的部门授权。"""
+    role = case(
+        (KnowledgeIdentity.role.in_(["admin", "superadmin"]), KnowledgeIdentity.role),
+        (KnowledgeIdentity.is_department_admin.is_(True) & Department.id.is_not(None), "admin"),
+        else_="user",
+    )
+    return (
+        select(User.uid, role.label("role"), Department.id.label("department_id"))
+        .outerjoin(KnowledgeIdentity, User.uid == KnowledgeIdentity.uid)
+        .outerjoin(Department, (Department.id == KnowledgeIdentity.department_id) & Department.is_active.is_(True))
+        .where(User.uid == uid, User.is_active.is_(True))
+    )
+
+
 def personal_access(uid):
-    role = select(KnowledgeIdentity.uid).where(KnowledgeIdentity.uid == uid, KnowledgeIdentity.role.in_(["admin", "superadmin"])).exists()
+    identity = effective_identity(uid)
+    role = identity.where(identity.selected_columns.role.in_(["admin", "superadmin"])).correlate(None).exists()
     return (KnowledgeBase.uid == uid) & (KnowledgeBase.settings["_managed"].as_boolean().is_not(True) | role)
 
 
@@ -230,13 +247,25 @@ class KnowledgeFileRepository:
         ).where(KnowledgeFile.file_id == file_id)
         return (await self.session.execute(query)).one_or_none()
 
-    async def search_published_files(self, uid: str, kb_id: str, query: str, offset: int, limit: int):
-        statement = (
-            self._published_documents(uid, kb_id)
-            .where(KnowledgeFile.original_file_name.icontains(query, autoescape=True))
-            .order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id)
-            .offset(offset).limit(limit)
+    def _matching_documents(self, uid: str, kb_id: str, query: str):
+        return self._published_documents(uid, kb_id).where(
+            KnowledgeFile.original_file_name.icontains(query, autoescape=True)
         )
+
+    async def count_published_files(self, uid: str, kb_id: str, query: str):
+        documents = self._matching_documents(uid, kb_id, query).subquery()
+        return await self.session.scalar(select(func.count()).select_from(documents))
+
+    async def search_published_files(
+        self, uid: str, kb_id: str, query: str, offset: int, limit: int, *, details: bool = False
+    ):
+        statement = self._matching_documents(uid, kb_id, query)
+        if details:
+            statement = statement.add_columns(
+                KnowledgeFile.content_type, KnowledgeFile.status, KnowledgeFile.file_size,
+                KnowledgeFile.created_at, KnowledgeFile.updated_at,
+            )
+        statement = statement.order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id).offset(offset).limit(limit)
         return (await self.session.execute(statement)).all()
 
     async def published(self, uid, kb_id, file_ids, *, graph=False):

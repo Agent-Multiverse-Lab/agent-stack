@@ -14,21 +14,24 @@ import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { SettingsExtensions } from "../SettingsExtensions"
 import { Mcp } from "./Mcp"
+import { PersonalMcpList } from "./PersonalMcpList"
 
 const transports = { streamable_http: "Streamable HTTP", sse: "SSE", websocket: "WebSocket" }
 const views = [
   { key: "servers", label: "By server", icon: Plug },
   { key: "agents", label: "By agent", icon: Bot },
+  { key: "personal", label: "My connections", icon: LockKeyhole },
 ] as const
 
 export function McpCatalog({ isAdmin = false }: { isAdmin?: boolean }) {
   const { t } = useTranslation()
-  const [view, setView] = useState<(typeof views)[number]["key"]>("servers")
+  const [view, setView] = useState<(typeof views)[number]["key"]>(() =>
+    new URLSearchParams(window.location.search).get("personal") === "1" ? "personal" : "servers")
   const [search, setSearch] = useState("")
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-1" role="group" aria-label={t("MCP servers")}>
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("MCP servers")}>
         {views.map(({ key, label, icon: Icon }) => (
           <Button key={key} variant="ghost" aria-pressed={view === key} onClick={() => setView(key)}
             className={cn("px-3 text-xs text-muted-foreground", view === key && "bg-secondary text-secondary-foreground")}>
@@ -36,7 +39,7 @@ export function McpCatalog({ isAdmin = false }: { isAdmin?: boolean }) {
           </Button>
         ))}
       </div>
-      {view === "agents" ? <Mcp isAdmin={isAdmin} /> : <ServerList search={search} onSearch={setSearch} />}
+      {view === "personal" ? <PersonalMcpList /> : view === "agents" ? <Mcp isAdmin={isAdmin} /> : <ServerList search={search} onSearch={setSearch} />}
     </div>
   )
 }

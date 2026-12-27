@@ -1,4 +1,5 @@
 import type { RunInspection } from "./message-inspection"
+import type { ImagePreview } from "./image-result"
 import type {
   ThreadMessageAttachmentResponse,
   UploadedAttachmentResponse,
@@ -6,6 +7,7 @@ import type {
 import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
+  ToolApprovalMode,
 } from "@/api/agent-run"
 import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { AnswerSource } from "./answer-sources"
@@ -48,6 +50,7 @@ export interface AgentRunCreateInput {
   threadId: string
   attachmentFileIds: string[]
   modelSpec?: string
+  toolApprovalMode?: ToolApprovalMode
 }
 
 export type ChatAttachment =
@@ -81,6 +84,7 @@ export interface ReasoningBlock extends BaseContentBlock {
 export interface ToolCallBlock extends BaseContentBlock {
   kind: "tool_call"
   toolCallId: string
+  imagePreview?: ImagePreview
   name: string
   status: ToolExecutionStatus
   index?: number

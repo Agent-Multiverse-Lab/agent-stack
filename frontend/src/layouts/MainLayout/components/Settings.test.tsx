@@ -264,7 +264,9 @@ it.each([false, true])("only opens answer feedback for admins with is_admin=%s",
 
   const sidebar = within(screen.getByLabelText("Settings sections"));
   expect(sidebar.getAllByRole("button").map((item) => item.textContent))
-    .toEqual(isAdmin ? ["General", "Account", "User management", "Answer feedback", "Diagnostics"] : ["General", "Account"]);
+    .toEqual(isAdmin
+      ? ["General", "Account", "API keys", "Environment variables", "Sandbox", "User management", "Department management", "Answer feedback", "Diagnostics", "Web search"]
+      : ["General", "Account", "API keys", "Environment variables", "Sandbox"]);
   expect(listAnswerFeedback).not.toHaveBeenCalled();
   if (isAdmin) {
     vi.mocked(listAnswerFeedback).mockResolvedValue({ items: [], next_before: null });

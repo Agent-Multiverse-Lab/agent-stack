@@ -25,12 +25,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.agents.models.docker_sandbox import DockerCommand, DockerSandbox
+from backend.agents.models.sandbox_settings import SandboxSettings
 from backend.agents.repositories import AgentRunRepository
+from backend.agents.repositories.sandbox_settings import effective_limits
 from backend.agents.services import runtime_cleanup
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.workspace.sandbox import router as sandbox_router
 from backend.configs import config
-from backend.database import get_db
+from backend.database import User, get_db
 from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
 from backend.sandbox import client, docker_runtime, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
@@ -151,8 +153,8 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                                     skill_dir="tool", command="echo '$USER'", timeout=99)
         self.authorize_from_db = service._authorized
         self.guard_from_db = service._guard_start
-        self.workdir_from_db = service._session_workdir
-        self.enterContext(patch.object(service, "_session_workdir", AsyncMock(return_value=None)))
+        self.settings_from_db = service._session_settings
+        self.enterContext(patch.object(service, "_session_settings", AsyncMock(return_value=(None, effective_limits(None)))))
         self.enterContext(patch.object(service, "docker_runtime", SimpleNamespace(
             reserve=AsyncMock(), finish=AsyncMock(), lock_entry=AsyncMock(return_value=None),
         )))
@@ -175,6 +177,14 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
                 for cid in (await self.provider.run_containers(rid)).values():
                     await self.provider.client.remove(cid)
         self.addAsyncCleanup(cleanup)
+
+    async def test_personal_timeout_controls_docker_and_cleanup_deadline(self):
+        limits = effective_limits(SandboxSettings(uid=self.req.uid, execute_seconds=4))
+        with patch.object(service, "_session_settings", AsyncMock(return_value=(None, limits))):
+            await self.execute()
+        command, = self.engine.commands.values()
+        self.assertIn("4s", command["spec"]["Cmd"])
+        self.assertEqual(service.docker_runtime.reserve.await_args.args[-1], 4)
 
     async def test_two_execs_one_container_next_run_new_container(self):
         first = await self.execute()
@@ -413,7 +423,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(db_engine.dispose)
         sessions = async_sessionmaker(db_engine, expire_on_commit=False)
         async with db_engine.begin() as conn:
-            await conn.run_sync(create_test_tables, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution, DockerSandbox, DockerCommand)
+            await conn.run_sync(create_test_tables, User, SandboxSettings, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution, DockerSandbox, DockerCommand)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
             db.add(AgentSession(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))
@@ -426,7 +436,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(service, "get_session_maker", return_value=sessions))
         self.enterContext(patch.object(service, "_authorized", self.authorize_from_db))
         self.enterContext(patch.object(service, "_guard_start", self.guard_from_db))
-        self.enterContext(patch.object(service, "_session_workdir", self.workdir_from_db))
+        self.enterContext(patch.object(service, "_session_settings", self.settings_from_db))
         return sessions, url, schema, rid
 
     async def sandbox_api(self, sessions):

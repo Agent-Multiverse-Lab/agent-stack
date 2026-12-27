@@ -16,9 +16,11 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from backend.agents.models.agent_env import AgentEnvironment as AgentEnvironment
 from backend.agents.models.cooperation_events import CooperationEvent as CooperationEvent
 from backend.agents.models.cooperation_settings import CooperationSettings as CooperationSettings
 from backend.agents.models.docker_sandbox import DockerCommand as DockerCommand
@@ -33,10 +35,18 @@ from backend.agents.models.messages import Message as Message
 from backend.agents.models.messages import ToolCall as ToolCall
 from backend.agents.models.runs import AgentRun as AgentRun
 from backend.agents.models.runs import AgentRunExecution as AgentRunExecution
+from backend.agents.models.sandbox_settings import SandboxOperation as SandboxOperation
+from backend.agents.models.sandbox_settings import SandboxSettings as SandboxSettings
 from backend.agents.models.sessions import AgentSession as AgentSession
 from backend.agents.models.sessions import AgentSessionRelation as AgentSessionRelation
 from backend.agents.models.turns import AgentTurn as AgentTurn
+from backend.database.api_apps import ApiApplication as ApiApplication
+from backend.database.api_apps import AppEndUser as AppEndUser
+from backend.database.api_apps import AppKey as AppKey
 from backend.database.base import Base
+from backend.database.personal_keys import PersonalApiKey as PersonalApiKey
+from backend.extensions.mcp.models import PersonalMcp as PersonalMcp
+from backend.extensions.web.models import WebSearchSettings as WebSearchSettings
 
 
 class ModelProvider(Base):
@@ -84,10 +94,22 @@ class User(Base):
     uid = Column(String, nullable=False, unique=True, index=True, comment="登录标识")  
 
     password_hash = Column(String(255), nullable=False, comment="密码哈希")
+    is_app_user = Column(Boolean, nullable=False, default=False, server_default=false())
     is_active = Column(Boolean, nullable=False, default=True, comment="是否启用")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(
         ), comment="创建时间")
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
+
+
+class UserMemory(Base):
+    """每个账户独立维护一份长期记忆及其启用状态。"""
+
+    __tablename__ = "user_memory"
+
+    uid = Column(String, ForeignKey("user.uid", ondelete="CASCADE"), primary_key=True)
+    enable_memory = Column(Boolean, nullable=False, default=True)
+    content = Column(Text, nullable=False, default="")
+    revision = Column(Integer, nullable=False, default=0)
 
 
 class Project(Base):
@@ -176,6 +198,23 @@ class SkillAgent(Base):
 
     skill_id: Mapped[int] = mapped_column(Integer, ForeignKey("skill.id", ondelete="CASCADE"), primary_key=True)
     agent_id: Mapped[int] = mapped_column(Integer, ForeignKey("agent.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class SkillToolReceipt(Base):
+    """安装待审与改进线索由执行段持有，重放沿用同一条记录。"""
+
+    __tablename__ = "skill_tool_receipt"
+    __table_args__ = (UniqueConstraint("run_id", "tool_call_id", name="uq_skill_tool_receipt_call"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    run_id: Mapped[str] = mapped_column(String(64), ForeignKey("agent_run.id", ondelete="CASCADE"))
+    tool_call_id: Mapped[str] = mapped_column(String(256))
+    action: Mapped[str] = mapped_column(String(32))
+    arguments: Mapped[dict] = mapped_column(JSON)
+    slug: Mapped[str | None] = mapped_column(String(64))
+    draft_id: Mapped[str | None] = mapped_column(String(32))
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class SkillInstallDraft(Base):
@@ -347,15 +386,48 @@ class KnowledgeFile(Base):
     __table_args__ = (Index("uq_knowledge_file_sibling", kb_id, func.coalesce(folder_id, ""), original_file_name, unique=True),)
 
 
+class KnowledgeMcpKey(Base):
+    """只读单库 MCP 授权。仅签发响应包含明文。"""
+
+    __tablename__ = "knowledge_mcp_key"
+
+    id = Column(String(32), primary_key=True)
+    kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=False, index=True)
+    uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False)
+    name = Column(String(80), nullable=False)
+    prefix = Column(String(16), nullable=False)
+    digest = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class Department(Base):
+    """部门的启停状态决定成员能否使用部门授权。"""
+
+    __tablename__ = "department"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(50), unique=True, nullable=False)
+    description = Column(String(255), nullable=False, server_default="")
+    is_active = Column(Boolean, nullable=False, server_default=true())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class KnowledgeIdentity(Base):
-    """运维配置知识库角色和部门，缺省账号无跨库管理权限。"""
+    """独立知识角色与可撤销的部门授权分开保存。"""
 
     __tablename__ = "knowledge_identity"
 
     uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), primary_key=True)
     role = Column(String(16), nullable=False, server_default="user")
-    department_id = Column(Integer)
-    __table_args__ = (CheckConstraint("role IN ('user', 'admin', 'superadmin')", name="ck_knowledge_role"),)
+    department_id = Column(
+        Integer, ForeignKey("department.id", name="fk_knowledge_identity_department", ondelete="RESTRICT"), index=True
+    )
+    is_department_admin = Column(Boolean, nullable=False, server_default=false())
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'admin', 'superadmin')", name="ck_knowledge_role"),
+        CheckConstraint("NOT is_department_admin OR department_id IS NOT NULL", name="ck_department_admin"),
+    )
 
 
 class KnowledgeStage(Base):

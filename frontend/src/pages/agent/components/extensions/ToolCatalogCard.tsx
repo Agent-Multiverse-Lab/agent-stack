@@ -1,6 +1,6 @@
 import {
   BookOpen, Bot, Calculator, ChevronRight, CircleHelp, CirclePlus, Clock, FileCheck,
-  FileText, FolderOutput, Globe, Network, Send, Square, Wrench, type LucideIcon,
+  FileText, FolderOutput, Globe, ImageIcon, ImagePlus, Network, Send, Square, Wrench, type LucideIcon,
 } from "lucide-react"
 
 import type { ToolCatalogItem } from "@/api/tool"
@@ -17,6 +17,8 @@ const toolIcons = new Map<string, LucideIcon>([
   ["knowledge_search", BookOpen],
   ["web_search", Globe],
   ["present_artifacts", FolderOutput],
+  ["generate_image", ImagePlus],
+  ["edit_image", ImageIcon],
   ["list_agents", Bot],
   ["list_sessions", Network],
   ["create_session", CirclePlus],

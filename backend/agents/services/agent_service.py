@@ -9,6 +9,7 @@ from backend.agents.schemas import AgentContext
 from backend.database.models import User
 from backend.extensions.mcp.service import list_mcp_servers
 from backend.extensions.skills.service import SkillService
+from backend.extensions.tools.builtin.mysql import mysql_tools_for
 from backend.model.service import get_enabled_model
 
 
@@ -29,7 +30,7 @@ async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> Agen
     agent_class = AGENT_CLASSES.get(record.backend_id)
     if agent_class is not None:
         tools = list(values["tools"] or [])
-        for tool in agent_class.builtin_tools:
+        for tool in (*agent_class.builtin_tools, *mysql_tools_for(str(user.uid))):
             if tool.name not in tools:
                 tools.append(tool.name)
         values["tools"] = tools

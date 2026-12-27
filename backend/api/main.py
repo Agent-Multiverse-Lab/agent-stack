@@ -4,14 +4,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 
+from backend.api.knowledge_mcp import KnowledgeMcpTransport
 from backend.api.lifespan import lifespan
 from backend.api.middleware import AuthMiddleware
+from backend.api.middleware.auth import PERSONAL_KEY_OPERATIONS
 from backend.api.middleware.diagnostics import DiagnosticsMiddleware
 from backend.api.router import api_router
 
 SWAGGER_UI_PARAMETERS = {
     "displayRequestDuration": True,
-    "persistAuthorization": True,
+    # Swagger 同时支持个人密钥，不在浏览器持久保存认证输入。
+    "persistAuthorization": False,
 }
 
 PUBLIC_OPENAPI_OPERATIONS = {
@@ -38,6 +41,7 @@ app.add_middleware(
 )
 app.add_middleware(AuthMiddleware)
 app.add_middleware(DiagnosticsMiddleware)
+app.add_middleware(KnowledgeMcpTransport)
 
 app.include_router(api_router, prefix="/api")
 
@@ -60,6 +64,13 @@ def custom_openapi():
         "description": "Use the access_token returned by /api/auth/login.",
     }
 
+    security_schemes["PersonalApiKey"] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "amk_…",
+        "description": "仅支持对应权限的个人 API 密钥。可在设置中创建和撤销。",
+    }
+
     for path, operations in openapi_schema.get("paths", {}).items():
         if not path.startswith("/api/"):
             continue
@@ -69,8 +80,13 @@ def custom_openapi():
             if (path, method.lower()) in PUBLIC_OPENAPI_OPERATIONS:
                 continue
             security = operation.setdefault("security", [])
+            if {"AppKey": []} in security:
+                continue
             if {"BearerAuth": []} not in security:
                 security.append({"BearerAuth": []})
+            if scope := PERSONAL_KEY_OPERATIONS.get((method.upper(), path)):
+                security.append({"PersonalApiKey": []})
+                operation["x-personal-key-access"] = scope
 
     app.openapi_schema = openapi_schema
     return app.openapi_schema

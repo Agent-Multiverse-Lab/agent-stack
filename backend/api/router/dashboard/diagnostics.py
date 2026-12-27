@@ -4,19 +4,14 @@ import platform
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel
 
 from backend.api.dependencies.auth import AdminUser
-from backend.api.middleware.diagnostics import RequestEvent, recent_requests
+from backend.api.middleware.diagnostics import recent_requests
 from backend.configs import config
 
+from .schemas import Diagnostics
+
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
-
-
-class Diagnostics(BaseModel):
-    sampled_at: datetime
-    settings: dict[str, bool | int | str]
-    events: list[RequestEvent]
 
 
 @router.get("/diagnostics")

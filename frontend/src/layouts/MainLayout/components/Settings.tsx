@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { cn } from "cn";
-import { CircleUserIcon, MessageSquareTextIcon, SettingsIcon, UsersIcon, XIcon } from "lucide-react";
+import { BoxIcon, Building2Icon, CircleUserIcon, GlobeIcon, KeyRoundIcon, MessageSquareTextIcon, SettingsIcon, UsersIcon, VariableIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { Bug, Maximize2, Minimize2 } from "lucide-react";
 import { SettingsDiagnostics } from "./SettingsDiagnostics";
@@ -22,18 +22,28 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useTranslation } from "@/i18n";
+import { AgentEnvSettingsCard } from "./AgentEnvSettingsCard";
 import { SettingsAccount } from "./SettingsAccount";
+import { SettingsApiKeys } from "./SettingsApiKeys";
 import { SettingsCooperation } from "./SettingsCooperation";
+import { SettingsDepartments } from "./SettingsDepartments";
 import { SettingsFeedback } from "./SettingsFeedback";
 import { SettingsFields, SettingsRow } from "./SettingsFields";
 import { SettingsUsers } from "./SettingsUsers";
+import { UserSandboxSettingsCard } from "./UserSandboxSettingsCard";
+import { WebSearchSettingsSection } from "./WebSearchSettingsSection";
 
 const sections = [
   { id: "general", name: "General", icon: SettingsIcon },
   { id: "account", name: "Account", icon: CircleUserIcon },
+  { id: "api-keys", name: "API keys", icon: KeyRoundIcon },
+  { id: "environment", name: "Environment variables", icon: VariableIcon },
+  { id: "sandbox", name: "Sandbox", icon: BoxIcon },
   { id: "users", name: "User management", icon: UsersIcon },
+  { id: "departments", name: "Department management", icon: Building2Icon },
   { id: "feedback", name: "Answer feedback", icon: MessageSquareTextIcon },
   { id: "diagnostics", name: "Diagnostics", icon: Bug },
+  { id: "web-search", name: "Web search", icon: GlobeIcon },
 ] as const;
 type Section = (typeof sections)[number]["id"];
 
@@ -50,7 +60,11 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
   const [full, setFull] = useState(false);
   const selected = selectedSection ?? initialSection;
   const canManageUsers = user?.is_admin && user.is_active;
-  const visibleSections = sections.filter(({ id }) => (id !== "users" && id !== "feedback" && id !== "diagnostics") || canManageUsers);
+  const visibleSections = sections.filter(({ id }) => {
+    if (id === "general" || id === "account") return true;
+    if (id === "api-keys" || id === "environment" || id === "sandbox") return user?.is_active;
+    return canManageUsers;
+  });
   const section = visibleSections.find(({ id }) => id === selected) ?? sections[0];
 
   useEffect(() => {
@@ -95,10 +109,10 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
         <nav
           aria-label={t("Settings sections")}
           className={cn(
-            canManageUsers ? "w-52" : "w-44",
+            canManageUsers ? "w-64" : user?.is_active ? "w-60" : "w-44",
             "shrink-0 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2.5 pt-13 pb-3 text-sidebar-foreground",
-            "max-[901px]:w-full max-[901px]:overflow-x-auto max-[901px]:border-r-0 max-[901px]:border-b",
-            "max-[901px]:bg-background max-[901px]:py-0 max-[901px]:pl-13",
+            "max-[901px]:ml-13 max-[901px]:w-[calc(100%-3.25rem)] max-[901px]:overflow-x-auto max-[901px]:border-r-0 max-[901px]:border-b",
+            "max-[901px]:bg-background max-[901px]:py-0 max-[901px]:pl-0",
           )}
         >
           <ul className="flex flex-col gap-2 max-[901px]:flex-row max-[901px]:gap-0">
@@ -147,9 +161,14 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
             </>
           )}
           {open && section.id === "account" && <SettingsAccount key={user?.uid} user={user} />}
+          {open && section.id === "api-keys" && user?.is_active && <SettingsApiKeys key={user.uid} />}
+          {open && section.id === "environment" && user?.is_active && <AgentEnvSettingsCard key={user.uid} />}
+          {open && section.id === "sandbox" && user?.is_active && <UserSandboxSettingsCard key={user.uid} />}
           {open && section.id === "users" && user && <SettingsUsers key={user.uid} currentUserId={user.id} />}
           {open && section.id === "diagnostics" && user?.is_active && user.is_admin && <SettingsDiagnostics key={user.uid} user={user} />}
+          {open && section.id === "departments" && user?.is_admin && <SettingsDepartments key={user.uid} />}
           {open && section.id === "feedback" && user?.is_admin && <SettingsFeedback key={user.uid} />}
+          {open && section.id === "web-search" && user?.is_admin && <WebSearchSettingsSection key={user.uid} />}
         </section>
       </DialogContent>
     </Dialog>
