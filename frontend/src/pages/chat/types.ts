@@ -1,4 +1,5 @@
 import type { RunInspection } from "./message-inspection"
+import type { ImagePreview } from "./image-result"
 import type {
   ThreadMessageAttachmentResponse,
   UploadedAttachmentResponse,
@@ -81,6 +82,7 @@ export interface ReasoningBlock extends BaseContentBlock {
 export interface ToolCallBlock extends BaseContentBlock {
   kind: "tool_call"
   toolCallId: string
+  imagePreview?: ImagePreview
   name: string
   status: ToolExecutionStatus
   index?: number

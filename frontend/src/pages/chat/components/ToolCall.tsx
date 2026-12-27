@@ -179,6 +179,7 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         <div className="overflow-hidden">
           {open && sections.length > 0 && (
             <ToolDetails
+              image={block?.imagePreview}
               name={rawName}
               args={input}
               output={structured ?? output}

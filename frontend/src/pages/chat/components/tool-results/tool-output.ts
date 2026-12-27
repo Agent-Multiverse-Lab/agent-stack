@@ -33,6 +33,9 @@ function lineCount(value: unknown) {
 export function toolSummary(name: string, args: Fields) {
   const path = text(args.file_path) || text(args.path)
   switch (name) {
+    case "generate_image":
+    case "text_to_img_qwen_image":
+    case "edit_image": return text(args.prompt)
     case "ls": return path || "/"
     case "read_file": {
       const skill = /(?:^|\/)([^/]+)\/SKILL\.md$/.exec(path)
