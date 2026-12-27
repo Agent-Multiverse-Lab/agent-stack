@@ -12,12 +12,14 @@ import { cn } from "@/lib/utils"
 import { AgentCard } from "@/pages/agent/components/AgentCard"
 import { Mcp } from "@/pages/agent/components/extensions/Mcp"
 import { Skill } from "@/pages/agent/components/extensions/Skill"
+import { ToolCatalog } from "@/pages/agent/components/extensions/ToolCatalog"
 import { ModelProviderCards } from "@/pages/agent/components/ModelProviderCards"
 import type { Agent } from "@/types/agent"
 
 const tabs = [
   { key: "agents", label: "Agents" },
   { key: "models", label: "Models" },
+  { key: "tools", label: "Tools" },
   { key: "skills", label: "Skills" },
   { key: "mcp", label: "MCP" },
 ] as const
@@ -155,7 +157,9 @@ export default function AgentPage() {
             </div>
           </div>
         )}
-        {activeTab === "skills" ? (
+        {activeTab === "tools" ? (
+          <ToolCatalog key={user?.uid} />
+        ) : activeTab === "skills" ? (
           <Skill key={user?.uid} isAdmin={user?.is_admin} />
         ) : activeTab === "mcp" ? (
           <Mcp key={user?.uid} isAdmin={user?.is_admin} />
