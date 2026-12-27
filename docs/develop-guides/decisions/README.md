@@ -14,6 +14,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 取消收尾、任务补投和定时触发恢复见[Agent 取消、故障收尾与重启恢复](implemented/2026-12-24-run-recovery.md)。
 
+个人空间的搜索范围、目录上传与删除保护见[个人工作区的文件管理和搜索](implemented/2026-12-27-workspace-files.md)。
+
 项目目录、容器挂载和旧库兼容见[项目工作目录与运行容器](implemented/2026-12-26-project-workdir.md)。
 
 智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。

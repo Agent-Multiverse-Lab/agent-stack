@@ -23,6 +23,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import i18n, { useTranslation } from "@/i18n";
+import { WorkspaceHtmlPreview } from "@/pages/sandbox/components/WorkspaceHtmlPreview";
 import WorkspaceImagePreview from "@/pages/sandbox/components/WorkspaceImagePreview";
 import type { WorkspaceEntry } from "@/pages/sandbox/types";
 
@@ -49,6 +50,14 @@ export function isBinaryPath(path: string): boolean {
 
 export function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
+  try {
+    downloadUrl(url, filename);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function downloadUrl(url: string, filename: string) {
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -57,7 +66,6 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
     link.click();
   } finally {
     link.remove();
-    URL.revokeObjectURL(url);
   }
 }
 
@@ -87,7 +95,7 @@ export default function WorkspacePreview({
     path: "",
     editable: false,
     content: "",
-    imageUrl: "",
+    objectUrl: "",
     error: "",
     loading: false,
     truncated: false,
@@ -104,6 +112,8 @@ export default function WorkspacePreview({
   const path = entry?.path ?? "";
   const isImage = Boolean(path && (isImagePath(path) || entry?.fileType === "image"));
   const isBinary = Boolean(path && !isImage && isBinaryPath(path));
+  const previewPdf = isBinary && /\.pdf$/i.test(path) && navigator.pdfViewerEnabled;
+  const isHtml = /\.html?$/i.test(path);
 
   const revokeCurrentObjectUrl = useCallback(() => {
     if (objectUrlRef.current) {
@@ -136,13 +146,13 @@ export default function WorkspacePreview({
     setSaveError("");
     setDraft("");
 
-    if (isBinary) {
+    if (isBinary && !previewPdf) {
       setFile({
         loadId: loadGeneration,
         path,
         editable: false,
         content: "",
-        imageUrl: "",
+        objectUrl: "",
         error: "",
         loading: false,
         truncated: false,
@@ -159,24 +169,29 @@ export default function WorkspacePreview({
       path,
       editable: editing,
       content: "",
-      imageUrl: "",
+      objectUrl: "",
       error: "",
       loading: true,
       truncated: false,
     });
 
-    if (isImage) {
+    if (isImage || previewPdf) {
       void downloadSandboxFile(threadId, path, controller.signal)
-        .then((blob) => {
+        .then(async (blob) => {
+          if (previewPdf && await blob.slice(0, 5).text() !== "%PDF-") {
+            throw new Error(i18n.t("Unable to preview file"));
+          }
           if (controller.signal.aborted || generation.current !== loadGeneration) return;
-          const url = createImageObjectUrl(blob, path);
+          const url = previewPdf
+            ? URL.createObjectURL(blob.slice(0, blob.size, "application/pdf"))
+            : createImageObjectUrl(blob, path);
           objectUrlRef.current = url;
           setFile({
             loadId: loadGeneration,
             path,
             editable: false,
             content: "",
-            imageUrl: url,
+            objectUrl: url,
             error: "",
             loading: false,
             truncated: false,
@@ -189,7 +204,7 @@ export default function WorkspacePreview({
             path,
             editable: false,
             content: "",
-            imageUrl: "",
+            objectUrl: "",
             error: caught instanceof Error ? caught.message : i18n.t("Request failed"),
             loading: false,
             truncated: false,
@@ -214,7 +229,7 @@ export default function WorkspacePreview({
           path,
           editable: editing,
           content: response.content,
-          imageUrl: "",
+          objectUrl: "",
           error: "",
           loading: false,
           truncated: response.truncated,
@@ -228,7 +243,7 @@ export default function WorkspacePreview({
           path,
           editable: editing,
           content: "",
-          imageUrl: "",
+          objectUrl: "",
           error: caught instanceof Error ? caught.message : i18n.t("Request failed"),
           loading: false,
           truncated: false,
@@ -239,7 +254,7 @@ export default function WorkspacePreview({
       controller.abort();
       abortActiveDownload();
     };
-  }, [path, threadId, editing, isImage, isBinary, abortActiveDownload, revokeCurrentObjectUrl]);
+  }, [path, threadId, editing, isImage, isBinary, previewPdf, abortActiveDownload, revokeCurrentObjectUrl]);
 
   const current = file.path === path && (isImage || isBinary || file.editable === editing);
   const canOpenEditor = !isImage && !isBinary && current && !file.loading && !file.error;
@@ -251,6 +266,10 @@ export default function WorkspacePreview({
 
   async function handleDownload() {
     if (!entry || downloading) return;
+    if (current && file.objectUrl) {
+      downloadUrl(file.objectUrl, entry.name);
+      return;
+    }
     downloadAbortRef.current?.abort();
     const controller = new AbortController();
     downloadAbortRef.current = controller;
@@ -344,7 +363,7 @@ export default function WorkspacePreview({
             <X />
           </SheetClose>
         </SheetHeader>
-        {!editing && !isBinary && isMarkdownPath(path) && (
+        {!editing && !isBinary && (isMarkdownPath(path) || isHtml) && (
           <Tabs value={viewMode} onValueChange={(value) => setViewMode(value as "preview" | "source")}
             className="shrink-0 px-4 py-2">
             <TabsList className="gap-1">
@@ -383,10 +402,16 @@ export default function WorkspacePreview({
             <WorkspaceImagePreview
               key={path}
               name={entry?.name ?? (path.split("/").pop() || path)}
-              imageUrl={current ? file.imageUrl : ""}
+              imageUrl={current ? file.objectUrl : ""}
               loading={!current || file.loading}
               error={current ? file.error : ""}
             />
+          ) : previewPdf && (!current || file.loading) ? (
+            <FileContentViewer path={path} content="" loading />
+          ) : previewPdf && file.objectUrl ? (
+            <object type="application/pdf" data={file.objectUrl} title={entry?.name} className="min-h-56 w-full flex-1">
+              {t("Download this file to view its contents.")}
+            </object>
           ) : isBinary ? (
             <Empty className="min-h-56 flex-1">
               <EmptyHeader>
@@ -394,6 +419,9 @@ export default function WorkspacePreview({
                   <File aria-hidden="true" />
                 </EmptyMedia>
                 <EmptyTitle>{t("Unable to preview file")}</EmptyTitle>
+                {current && file.error && file.error !== t("Unable to preview file") && (
+                  <EmptyDescription role="alert">{file.error}</EmptyDescription>
+                )}
                 <EmptyDescription>{t("Download this file to view its contents.")}</EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -403,6 +431,8 @@ export default function WorkspacePreview({
                 </Button>
               </EmptyContent>
             </Empty>
+          ) : isHtml && viewMode === "preview" && current && file.content && !file.truncated ? (
+            <WorkspaceHtmlPreview name={entry?.name ?? path} content={file.content} />
           ) : (
             <FileContentViewer path={path} content={current ? file.content : ""}
               loading={!current || file.loading} error={current ? file.error : ""}

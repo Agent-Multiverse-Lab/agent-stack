@@ -10,15 +10,20 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentSessionRepository
 from backend.configs import config
+from backend.database.models import AgentSession, Project
 from backend.service.attachment_service import download_attachment
+from backend.service.project_service import lock_workspace_bindings
 from backend.workspace.bindings import workspace_root_for
 from backend.workspace.filesystem import (
     MAX_FILE_PREVIEW_CHARS,
     MAX_FILE_PREVIEW_LINES,
+    MAX_FOLDER_DEPTH,
+    WORKSPACE_PATH,
     WorkspaceFiles,
     normalize_workspace_path,
 )
@@ -239,6 +244,20 @@ async def mutate_workspace_file(
     return workspace_path
 
 
+def _upload_subdirs(parent: str, filename: str, relative_path: str) -> tuple[str, ...]:
+    parts = relative_path.split("/")
+    if (
+        parts[-1] != filename
+        or any(part in {"", ".", ".."} or part[-1].isspace() or len(part.encode()) > 255 for part in parts)
+        or (len(parts[0]) == 2 and parts[0][0].isalpha() and parts[0][1] == ":")
+    ):
+        raise ValueError("Invalid upload path or file name")
+    path = normalize_workspace_path(f"{parent}/{relative_path}")
+    if len(path.encode()) > 4096 or len(PurePosixPath(path).relative_to(WORKSPACE_PATH).parts) > MAX_FOLDER_DEPTH:
+        raise ValueError("Upload path is too long or too deep")
+    return tuple(parts[:-1])
+
+
 async def upload_workspace_file(
     db: AsyncSession,
     *,
@@ -247,12 +266,22 @@ async def upload_workspace_file(
     path: str,
     filename: str,
     content: bytes,
+    relative_path: str | None = None,
 ) -> SandboxWorkspaceEntry:
     target_dir = normalize_workspace_path(path)
-    clean_filename = filename.strip()
+    subdirs = ()
+    if relative_path is not None:
+        if thread_id.strip() != "@personal":
+            raise ValueError("Relative uploads require the personal workspace")
+        subdirs = _upload_subdirs(target_dir, filename, relative_path)
+        clean_filename = filename
+    else:
+        clean_filename = filename.strip()
     files = await _owned_workspace(db, uid, thread_id.strip())
-    await asyncio.to_thread(files.upload, target_dir, clean_filename, content)
-    destination_path = posixpath.join(target_dir, clean_filename)
+    await asyncio.to_thread(
+        files.upload, target_dir, clean_filename, content, subdirs=subdirs, create_only=relative_path is not None,
+    )
+    destination_path = posixpath.join(target_dir, *subdirs, clean_filename)
     return SandboxWorkspaceEntry(
         name=clean_filename,
         path=destination_path,
@@ -268,3 +297,24 @@ async def create_directory(db: AsyncSession, *, uid: str, path: str) -> str:
     files = await _owned_workspace(db, uid, "@personal")
     await asyncio.to_thread(files.mkdir, directory)
     return directory
+
+
+async def delete_directory(db: AsyncSession, *, uid: str, path: str) -> None:
+    directory = normalize_workspace_path(path)
+    if directory in {WORKSPACE_PATH, f"{WORKSPACE_PATH}/outputs"}:
+        raise ValueError("Cannot delete a reserved workspace directory")
+    relative = directory.removeprefix(WORKSPACE_PATH + "/")
+    prefix = relative + "/"
+    await lock_workspace_bindings(db, uid)
+    # 以完整路径段匹配，目录名中的 % 和 _ 必须按字面处理。隐式项目也受保护。
+    bindings = [
+        exists().where(
+            model.uid == uid, model.deleted_at.is_(None),
+            or_(model.workdir_path == relative, func.substr(model.workdir_path, 1, len(prefix)) == prefix),
+        )
+        for model in (Project, AgentSession)
+    ]
+    if await db.scalar(select(or_(*bindings))):
+        raise FileExistsError("This folder contains a project or session working directory")
+    files = await _owned_workspace(db, uid, "@personal")
+    await asyncio.to_thread(files.delete_directory, directory)

@@ -25,7 +25,7 @@ from backend.api.router.public_v1.agents import public_agents_router
 from backend.api.router.workspace.projects import router as project_router
 from backend.configs import config
 from backend.database import get_db
-from backend.database.models import AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project
+from backend.database.models import AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, User
 from backend.database.repositories import ProjectRepository
 from backend.service import attachment_service, mention_file_service, project_service, sandbox_service
 from backend.workspace.bindings import WorkdirUnavailable, workspace_root_for
@@ -37,7 +37,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = sa.create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        for model in (Project, AgentSession, AgentTurn, AgentRun, AgentRunRequest, Message, AgentSessionRelation):
+        for model in (User, Project, AgentSession, AgentTurn, AgentRun, AgentRunRequest, Message, AgentSessionRelation):
             model.__table__.create(self.engine)
         self.session = Session(self.engine, expire_on_commit=False)
         self.addCleanup(self.session.close)
