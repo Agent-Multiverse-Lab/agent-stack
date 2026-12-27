@@ -11,6 +11,7 @@ import ChatPage from "@/pages/chat/ChatPage";
 import KnowledgePage from "@/pages/knowledge/KnowledgePage";
 import KnowledgeBaseDetailPage from "@/pages/knowledge/KnowledgeBaseDetailPage";
 import AgentPage from "@/pages/agent/AgentPage";
+import SchedulesPage from "@/pages/schedules/SchedulesPage";
 import SandboxPage from "@/pages/sandbox/SandboxPage";
 
 function useRestoredSession() {
@@ -74,6 +75,7 @@ export default function AppRoutes() {
           <Route path="knowledge" element={<KnowledgePage />} />
           <Route path="knowledge/:kbId" element={<KnowledgeBaseDetailPage />} />
           <Route path="agent" element={<AgentPage />} />
+          <Route path="schedules" element={<SchedulesPage />} />
           <Route path="sandbox" element={<SandboxPage />} />
         </Route>
       </Route>

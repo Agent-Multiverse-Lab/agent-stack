@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from backend.agents.services.schedule_service import ScheduleCreate as ScheduleCreate
+from backend.agents.services.schedule_service import ScheduleUpdate as ScheduleUpdate
 
 TaskStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
 
@@ -34,14 +35,11 @@ class TaskDetail(TaskView):
     report: dict[str, Any] | None
 
 
-class ScheduleUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool
-
-
 class ScheduleOccurrenceView(BaseModel):
     occurrence_id: str
     scheduled_for: datetime
+    trigger: Literal["scheduled", "manual"]
+    session_available: bool
     status: Literal["dispatching", "submitted", "skipped", "cancelled", "failed"]
     error: str | None
     request_id: str | None
@@ -56,7 +54,10 @@ class ScheduleOccurrenceView(BaseModel):
 class ScheduleView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     schedule_id: str
+    name: str | None
     thread_id: str
+    thread_title: str | None
+    session_available: bool
     agent_id: str
     query: str
     model_spec: str | None

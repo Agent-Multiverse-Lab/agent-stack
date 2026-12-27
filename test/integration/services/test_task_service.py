@@ -3,10 +3,12 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+from uuid import uuid4
 
 from sqlalchemy import func, select, update
 
 from backend.agents.services import schedule_service
+from backend.configs import config
 from backend.database.models import (
     AgentRun,
     AgentRunRequest,
@@ -167,6 +169,80 @@ class TaskIntegrationTests(TaskCase):
         self.assertIsNone((await self.client.get(path)).json()["next_fire_at"])
         self.assertEqual((await self.client.delete(path)).status_code, 204)
 
+    async def test_schedule_create_retry_edit_and_archive(self):
+        key = {"Idempotency-Key": str(uuid4())}
+        data = {"name": " Morning ", "query": "Report", "thread_id": "thread", "start_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()}
+        requests = [self.client.post("/scheduled-tasks", json=data, headers=key) for _ in range(2)]
+        first, second = await asyncio.gather(*requests)
+        self.assertEqual((first.status_code, second.status_code), (201, 201))
+        self.assertEqual(first.json(), second.json())
+        row = first.json()
+        self.assertEqual((row["thread_title"], row["session_available"], row["name"]), ("Thread", True, "Morning"))
+        self.assertNotIn("create_key", row)
+        self.assertEqual((await self.client.get("/scheduled-tasks")).json(), [row])
+        path = "/scheduled-tasks/" + row["schedule_id"]
+        self.uid = "other"
+        self.assertEqual((await self.client.patch(path, json={"query": "other"})).status_code, 404)
+        self.assertEqual((await self.client.post(path + "/run-now", headers=key)).status_code, 404)
+        self.assertEqual((await self.client.get("/scheduled-tasks")).json(), [])
+        self.uid = "owner"
+        self.assertEqual((await self.client.patch(path, json={"thread_id": "other"})).status_code, 422)
+        changed = await self.client.patch(path, json={"name": None, "query": "Weekly", "interval_minutes": 10080})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["next_fire_at"], row["next_fire_at"])
+        self.assertIsNone(changed.json()["name"])
+        self.assertEqual((await self.client.post("/scheduled-tasks", json=data, headers=key)).json(), changed.json())
+        self.assertEqual((await self.client.post("/scheduled-tasks", json={**data, "query": "changed"}, headers=key)).status_code, 409)
+        async with self.sessions.begin() as db:
+            await db.execute(update(AgentSession).where(AgentSession.thread_id == "thread").values(deleted_at=datetime.now(UTC)))
+        archived = (await self.client.get(path)).json()
+        self.assertEqual((archived["thread_title"], archived["session_available"]), (None, False))
+        self.assertEqual((await self.client.post(path + "/run-now", headers=key)).status_code, 404)
+        self.assertEqual((await self.client.patch(path, json={"enabled": False})).status_code, 200)
+        self.assertEqual((await self.client.patch(path, json={"enabled": True})).status_code, 404)
+        self.assertEqual((await self.client.delete(path)).status_code, 204)
+
+    async def test_schedule_manual_run_is_idempotent_and_preserves_paused_clock(self):
+        sid, _ = await self.create_schedule(30)
+        path = f"/scheduled-tasks/{sid}"
+        paused = (await self.client.patch(path, json={"enabled": False})).json()
+        key = {"Idempotency-Key": str(uuid4())}
+        with patch.object(config, "enable_run_queue", False):
+            self.assertEqual((await self.client.post(path + "/run-now", headers=key)).status_code, 503)
+            self.assertEqual((await self.client.patch(path, json={"enabled": True})).status_code, 503)
+        self.assertEqual((await self.client.post(path + "/run-now")).status_code, 422)
+        responses = await asyncio.gather(*(self.client.post(path + "/run-now", headers=key) for _ in range(2)))
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        first, second = (response.json() for response in responses)
+        self.assertEqual(first["occurrence_id"], second["occurrence_id"])
+        current = (await self.client.get(path)).json()
+        self.assertFalse(current["enabled"])
+        self.assertEqual(current["next_fire_at"], paused["next_fire_at"])
+        self.assertEqual(current["last_request_id"], first["occurrence_id"])
+        another = await self.client.post(path + "/run-now", headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(another.json()["status"], "skipped")
+        self.assertFalse(another.json()["session_available"])
+        previous = (await self.client.post(path + "/run-now", headers=key)).json()
+        self.assertEqual((previous["trigger"], previous["status"], previous["session_available"]), ("manual", "submitted", True))
+        self.assertEqual((await self.client.get(path + "/occurrences")).json(), [another.json(), previous])
+        self.enqueue.assert_awaited_once()
+        async with self.sessions.begin() as db:
+            await db.execute(update(AgentSession).where(AgentSession.thread_id == "thread").values(deleted_at=datetime.now(UTC)))
+        self.assertFalse((await self.client.get(path + "/occurrences")).json()[1]["session_available"])
+
+    async def test_schedule_pending_manual_dispatch_recovers_original_instructions(self):
+        sid, _ = await self.create_schedule()
+        path = f"/scheduled-tasks/{sid}"
+        with patch.object(schedule_service, "submit_agent_run_request", side_effect=RuntimeError("temporary")):
+            response = await self.client.post(path + "/run-now", headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(response.json()["status"], "dispatching")
+        self.assertEqual((await self.client.patch(path, json={"query": "different"})).status_code, 409)
+        await self.age_dispatches()
+        with patch.object(schedule_service, "get_session_maker", return_value=self.sessions):
+            self.assertEqual(await schedule_service.recover_scheduled_dispatches(), 1)
+        self.assertEqual((await self.client.get(path + "/occurrences")).json()[0]["status"], "submitted")
+        self.enqueue.assert_awaited_once()
+
     async def test_disabled_owner_is_not_dispatched(self):
         sid, due = await self.create_schedule(30)
         async with self.sessions.begin() as db:
@@ -186,13 +262,16 @@ class TaskIntegrationTests(TaskCase):
 
         migration = importlib.import_module("migrate.versions.0039_task_service_schedules")
         occurrences = importlib.import_module("migrate.versions.0052_schedule_occurrences")
+        management = importlib.import_module("migrate.versions.0059_schedule_management")
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
+                management.downgrade()
                 occurrences.downgrade()
                 migration.downgrade()
                 migration.upgrade()
                 occurrences.upgrade()
+                management.upgrade()
 
         data = await self.upload()
         async with self.engine.begin() as conn:
@@ -208,11 +287,14 @@ class TaskIntegrationTests(TaskCase):
         from alembic.operations import Operations
 
         occurrences = importlib.import_module("migrate.versions.0052_schedule_occurrences")
+        management = importlib.import_module("migrate.versions.0059_schedule_management")
 
         def migrate(conn):
             with Operations.context(MigrationContext.configure(conn)):
+                management.downgrade()
                 occurrences.downgrade()
                 occurrences.upgrade()
+                management.upgrade()
 
         sid, due = await self.create_schedule()
         async with self.engine.begin() as conn:

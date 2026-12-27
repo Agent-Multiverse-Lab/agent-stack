@@ -500,9 +500,15 @@ class AgentSchedule(Base):
     """定时向已有会话提交普通 Agent 请求。"""
 
     __tablename__ = "agent_schedule"
-    __table_args__ = (Index("ix_agent_schedule_due", "enabled", "next_fire_at"),)
+    __table_args__ = (
+        Index("ix_agent_schedule_due", "enabled", "next_fire_at"),
+        Index("uq_agent_schedule_create_key", "uid", "create_key", unique=True),
+    )
 
     schedule_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(255))
+    create_key: Mapped[str | None] = mapped_column(String(36))
+    create_signature: Mapped[str | None] = mapped_column(String(64))
     uid: Mapped[str] = mapped_column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
     thread_id: Mapped[str] = mapped_column(String(64), nullable=False)
     agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -533,6 +539,7 @@ class AgentScheduleOccurrence(Base):
     occurrence_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     schedule_id: Mapped[str] = mapped_column(String(32), ForeignKey("agent_schedule.schedule_id", ondelete="CASCADE"), nullable=False)
     scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False, server_default="scheduled")
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

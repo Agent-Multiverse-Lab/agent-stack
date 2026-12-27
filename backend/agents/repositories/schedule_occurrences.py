@@ -2,10 +2,31 @@
 
 from datetime import datetime
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.models import AgentRun, AgentRunRequest, AgentSchedule, AgentScheduleOccurrence, AgentTurn
+from backend.database.models import AgentRun, AgentRunRequest, AgentSchedule, AgentScheduleOccurrence, AgentSession, AgentTurn
+
+
+def _live_session():
+    return and_(
+        AgentSession.uid == AgentSchedule.uid,
+        AgentSession.thread_id == AgentSchedule.thread_id,
+        AgentSession.deleted_at.is_(None),
+    )
+
+
+def schedule_views(uid: str):
+    """保留会话已归档的计划，便于用户检查、暂停和删除。"""
+    return (
+        select(
+            AgentSchedule.__table__,
+            AgentSession.title.label("thread_title"),
+            AgentSession.id.is_not(None).label("session_available"),
+        )
+        .outerjoin(AgentSession, _live_session())
+        .where(AgentSchedule.uid == uid)
+    )
 
 
 async def lock_due_schedule(db: AsyncSession, now: datetime) -> AgentSchedule | None:
@@ -18,13 +39,17 @@ async def lock_due_schedule(db: AsyncSession, now: datetime) -> AgentSchedule | 
     )
 
 
-async def previous_work_active(db: AsyncSession, schedule: AgentSchedule) -> bool:
-    """同一计划只允许一个未完成的触发。跳过时保留上次实际提交的请求标识。"""
+async def has_pending_dispatch(db: AsyncSession, schedule_id: str) -> bool:
     pending = select(AgentScheduleOccurrence.occurrence_id).where(
-        AgentScheduleOccurrence.schedule_id == schedule.schedule_id,
+        AgentScheduleOccurrence.schedule_id == schedule_id,
         AgentScheduleOccurrence.status == "dispatching",
     )
-    if await db.scalar(select(pending.exists())):
+    return bool(await db.scalar(select(pending.exists())))
+
+
+async def previous_work_active(db: AsyncSession, schedule: AgentSchedule) -> bool:
+    """同一计划只允许一个未完成的触发。跳过时保留上次实际提交的请求标识。"""
+    if await has_pending_dispatch(db, schedule.schedule_id):
         return True
     if not schedule.last_request_id:
         return False
@@ -82,17 +107,20 @@ async def stale_dispatches(db: AsyncSession, before: datetime, limit: int):
     )).all()
 
 
-async def occurrence_history(db: AsyncSession, uid: str, schedule_id: str, *, limit: int, offset: int):
+async def occurrence_history(db: AsyncSession, uid: str, schedule_id: str, *, limit: int, offset: int, occurrence_id: str | None = None):
     item = AgentScheduleOccurrence
     query = (
         select(
-            item.occurrence_id, item.scheduled_for, item.created_at, item.updated_at, item.status, item.error,
+            item.occurrence_id, item.scheduled_for, item.created_at, item.updated_at, item.status, item.trigger,
+            func.coalesce(item.error, AgentRunRequest.error).label("error"),
+            and_(AgentSession.id.is_not(None), AgentRunRequest.request_id.is_not(None)).label("session_available"),
             AgentRunRequest.request_id, AgentRunRequest.status.label("request_status"),
             AgentTurn.id.label("turn_id"), AgentTurn.status.label("turn_status"),
             AgentTurn.current_run_id.label("run_id"),
         )
         .select_from(item)
         .join(AgentSchedule, AgentSchedule.schedule_id == item.schedule_id)
+        .outerjoin(AgentSession, _live_session())
         .outerjoin(AgentRunRequest, and_(
             AgentRunRequest.request_id == item.occurrence_id, AgentRunRequest.uid == uid,
             AgentRunRequest.thread_id == AgentSchedule.thread_id,
@@ -103,4 +131,6 @@ async def occurrence_history(db: AsyncSession, uid: str, schedule_id: str, *, li
         .order_by(item.scheduled_for.desc())
         .limit(limit).offset(offset)
     )
+    if occurrence_id:
+        query = query.where(item.occurrence_id == occurrence_id)
     return (await db.execute(query)).mappings().all()
