@@ -130,7 +130,12 @@ it("shows the secret only in the issuance dialog and confirms rotation and perma
     ["DELETE", base + "/app01/keys/key01", undefined],
   ])
   fireEvent.click(screen.getByRole("button", { name: "Python example" }))
-  expect(screen.getByText(/os.environ\["AM_APP_KEY"\]/)).toBeTruthy()
+  const snippet = screen.getByText(/os.environ\["AM_APP_KEY"\]/).textContent
+  expect(screen.getByText("/api/app/v1/sessions/{session_id}/inputs/{input_id}/answers")).toBeTruthy()
+  expect(snippet).toContain('review(result["pending_interaction"])')
+  expect(snippet).toContain('input("Choose a number')
+  expect(snippet).toContain('pending["waitpoint_id"]')
+  expect(snippet).not.toContain("always_trust")
   expect(screen.queryByText(/offline-secret/)).toBeNull()
 })
 

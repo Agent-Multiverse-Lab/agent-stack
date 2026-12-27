@@ -12,8 +12,7 @@ from langgraph.types import Command
 from PIL import Image, ImageOps
 from pydantic import Field
 
-from backend.agents.repositories import AgentRunRepository, AgentSessionRepository
-from backend.database import session_context
+from backend.extensions.tools.builtin.media_execution import MediaExecutionExpired, require_media_execution
 from backend.extensions.tools.builtin.present_artifacts import ARTIFACTS_VIRTUAL_ROOT
 from backend.extensions.tools.registry import register
 from backend.model.model_provider.image import MAX_IMAGE_BYTES, ImageError, request_image
@@ -57,21 +56,23 @@ async def _deliver(runtime: ToolRuntime, prompt: str, size: Size, source_path: s
     try:
         if not prompt.strip():
             raise ImageError("请提供图片生成或编辑要求。")
-        execution = await _require_execution(context)
+        execution = await require_media_execution(context)
         root = await asyncio.to_thread(workspace_root_for, context.uid, context.thread_id, context.workdir_path)
         files = WorkspaceFiles(root)
         await asyncio.to_thread(files.require_directory, ARTIFACTS_VIRTUAL_ROOT)
         source = None if source_path is None else await asyncio.to_thread(_read_source, files, source_path)
+        await require_media_execution(context, execution)
         result = await request_image(model_ref=context.image_model, prompt=prompt, size=size, source_png=source)
         try:
             fmt, width, height = await asyncio.to_thread(verify_image, result, formats=_FORMATS)
         except (ValueError, SyntaxError, OSError, Image.DecompressionBombError):
             raise ImageError("供应商返回的图片无法完整解码或超出单帧大小限制。") from None
 
-        if await _require_execution(context) != execution:
-            raise ImageError("运行归属已变化，结果未交付。")
+        await require_media_execution(context, execution)
         name = f"image-{uuid4().hex}.{fmt.lower()}"
         await asyncio.to_thread(files.upload, ARTIFACTS_VIRTUAL_ROOT, name, result, create_only=True)
+    except MediaExecutionExpired:
+        error = "当前会话或运行已不可用，无法生成或编辑图片。"
     except ImageError as exc:
         error = str(exc)
     except (ValueError, OSError):
@@ -90,23 +91,6 @@ async def _deliver(runtime: ToolRuntime, prompt: str, size: Size, source_path: s
             "messages": [ToolMessage(tool_call_id=call_id, content=content)],
         })
     return Command(update={"messages": [ToolMessage(tool_call_id=call_id, status="error", content=error)]})
-
-
-async def _require_execution(context) -> str:
-    """在外发和交付前检查用户、会话绑定与当前 Run 租约，不跨网络请求持有数据库连接。"""
-    denied = "当前会话或运行已不可用，无法生成或编辑图片。"
-    async with session_context() as db:
-        runs = AgentRunRepository(db)
-        run = await runs.get_user_run(run_id=context.run_id, uid=context.uid, thread_id=context.thread_id)
-        if not run or run.agent_status != "running" or not run.worker_id:
-            raise ImageError(denied)
-        session = await AgentSessionRepository(db).get_agent_session_by_thread_id_for_user(context.thread_id, context.uid)
-        if not session or session.id != run.agent_session_id or session.workdir_path != context.workdir_path:
-            raise ImageError(denied)
-        state = await runs.check_run_stopped(context.run_id, worker_id=run.worker_id)
-        if state.stopped or not state.execution_id:
-            raise ImageError(denied)
-        return state.execution_id
 
 
 def _read_source(files: WorkspaceFiles, path: str) -> bytes:

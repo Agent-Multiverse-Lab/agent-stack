@@ -34,8 +34,8 @@ from backend.api.router.models.schemas import ModelProviderResponse
 from backend.api.router.workspace.sandbox import router
 from backend.configs import config
 from backend.database import get_db
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, ModelProvider
-from backend.extensions.tools.builtin import image
+from backend.database.models import Agent, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, ModelProvider, User
+from backend.extensions.tools.builtin import image, media_execution
 from backend.extensions.tools.service import list_tools
 from backend.model import repository, service
 from backend.model.model_provider import image as provider
@@ -60,20 +60,31 @@ class ImageToolTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(config, "dashscope_api_key", ""))
         self.root = Path(temp) / "workspaces" / "user" / "project"
         self.root.mkdir(parents=True)
-        self.context = LeaderAgentContext(uid="user", thread_id="thread", run_id="run", image_model=config.image_model)
+        self.context = LeaderAgentContext(
+            uid="user", thread_id="thread", run_id="run", request_id="request", image_model=config.image_model,
+        )
+        self.context.worker_id = "worker"
         self.context.workdir_path = "project"
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        AgentRun.metadata.create_all(engine, tables=[m.__table__ for m in (AgentRun, AgentSession, AgentRunExecution, ModelProvider)])
+        models = (AgentRun, AgentSession, AgentRunExecution, ModelProvider, Agent, AgentSessionRelation, User)
+        AgentRun.metadata.create_all(engine, tables=[m.__table__ for m in models])
         self.session = self.enterContext(Session(engine, expire_on_commit=False))
         self.db = AsyncSessionAdapter(self.session)
-        self.thread = AgentSession(id=1, uid="user", thread_id="thread", agent_id="leader", title="test", workdir_path="project")
-        self.run = AgentRun(id="run", uid="user", agent_session_id=1, thread_id="thread", agent_id="leader", agent_status="running", worker_id="worker")
+        self.thread = AgentSession(
+            id=1, uid="user", thread_id="thread", agent_id="leader", title="test", workdir_path="project", deleted_at=None,
+        )
+        self.run = AgentRun(
+            id="run", uid="user", agent_session_id=1, thread_id="thread", agent_id="leader", request_id="request",
+            agent_status="running", worker_id="worker",
+        )
         self.dash = ModelProvider(
             provider_id="dashscope", name="Qwen", base_url=DASH_URL, api_key="mock-key", is_enabled=True,
             protocol="openai_compatible", enabled_models=[{"model_id": QWEN, "category": "image"}],
         )
-        self.session.add_all([self.thread, self.run, self.dash])
+        self.user = User(uid="user", email="user@example.com", password_hash="unused")
+        self.agent = Agent(slug="leader", backend_id="leader", name="Leader", internal_only=False)
+        self.session.add_all([self.thread, self.run, self.dash, self.user, self.agent])
         self.execution = await AgentRunExecutionRepository(self.db).create_execution("run", worker_id="worker", lease_seconds=300)
         self.session.commit()
 
@@ -81,7 +92,7 @@ class ImageToolTest(unittest.IsolatedAsyncioTestCase):
         async def session_context():
             yield self.db
 
-        for module in (image, repository):
+        for module in (media_execution, repository):
             self.enterContext(patch.object(module, "session_context", session_context))
 
         self.requests = []
@@ -210,11 +221,24 @@ class ImageToolTest(unittest.IsolatedAsyncioTestCase):
     async def test_user_thread_run_and_workdir_must_agree_and_lease_must_be_live(self):
         for owner, field, forged in [
             (self.context, "uid", "other"), (self.context, "thread_id", "other"), (self.context, "run_id", "other"),
+            (self.context, "worker_id", "former"), (self.context, "request_id", "other"),
+            (self.user, "is_active", False), (self.agent, "enabled", False), (self.thread, "cooperation_stopped", True),
+            (self.execution, "worker_id", "new"), (self.run, "worker_id", "new"),
             (self.context, "workdir_path", None), (self.thread, "deleted_at", datetime.now(UTC)),
             (self.run, "agent_status", "cancel_requested"), (self.execution, "lease_expires_at", datetime.now(UTC) - timedelta(seconds=1)),
         ]:
             with self.subTest(field=field), patch.object(owner, field, forged):
                 self.assertIn("会话或运行", (await self.invoke()).content)
+        self.assertFalse(self.requests)
+
+    async def test_replaced_execution_during_source_read_prevents_transfer(self):
+        def replace_execution(*_):
+            self.execution.id = "replacement"
+            return PNG
+
+        with patch.object(image, "_read_source", side_effect=replace_execution):
+            result = await self.invoke("edit_image", source_path="/workspace/image.png")
+        self.assertIn("会话或运行", result.content)
         self.assertFalse(self.requests)
 
     async def test_untrusted_or_disabled_model_and_missing_key_do_not_send_requests(self):

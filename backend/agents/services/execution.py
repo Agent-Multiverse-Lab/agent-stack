@@ -534,7 +534,9 @@ async def resume_agent_response(
             },
         )
         stream_events = agent_instance.stream_message_by_resume(
-            Command(resume=resume_decisions(pending, resume_input)),
+            Command(resume=resume_decisions(
+                pending, resume_input, image_model=getattr(agent_context, "image_model", None),
+            )),
             runtime_context=agent_context,
             graph=graph,
             **langfuse_config,

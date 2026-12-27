@@ -14,7 +14,7 @@
 
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
-工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。执行命令与写入文件的确认时机见[会话工具调用审批](implemented/2026-12-27-tool-approval.md)。全站服务选择、密钥和调用边界见[网页搜索与正文抓取](implemented/2026-12-27-web-search.md)。
+工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。执行命令与写入文件的确认时机见[会话工具调用审批](implemented/2026-12-27-tool-approval.md)。全站服务选择、密钥和调用边界见[网页搜索与正文抓取](implemented/2026-12-27-web-search.md)。图片生成、编辑和本地 OCR 见[图片外发审批与媒体工具的执行归属](implemented/2026-12-27-media-approval.md)。
 
 用户和表的授权、查询限制与结果保留见[会话中的 MySQL 只读报表工具](implemented/2026-12-27-mysql-tools.md)。
 图片模型的选用、文件归属和预览权限见[会话图片的生成、编辑和交付](implemented/2026-12-27-image-tools.md)。
@@ -41,6 +41,7 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 个人集成的授权范围和撤销方式见[个人 API 密钥与只读调用](implemented/2026-12-27-personal-api-keys.md)。
 
+应用的等待点范围与恢复方式见[应用输入的人工回答与工具审批](implemented/2026-12-27-app-answers.md)。
 跨项目偏好的读写、关闭与清空见[主会话的个人长期记忆](implemented/2026-12-27-user-memory.md)。
 
 全站聚合统计的权限和时间范围见[管理员数据总览](implemented/2026-12-27-admin-dashboard.md)。
@@ -55,7 +56,7 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 外部服务的授权、密钥轮换和会话归属见[应用密钥与终端用户的隔离](implemented/2026-12-27-api-apps.md)。
 
-成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。
+成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。存量库启动条件见[身份表升级和空库初始化](implemented/2026-12-27-identity-bootstrap.md)。
 
 技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
 

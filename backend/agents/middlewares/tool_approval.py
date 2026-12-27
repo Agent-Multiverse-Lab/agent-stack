@@ -6,9 +6,19 @@ from typing import Any
 
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 
+from backend.model.image_models import IMAGE_MODELS
 from backend.workspace.filesystem import normalize_workspace_path
 
-SENSITIVE_TOOLS = ("execute", "write_file", "edit_file")
+IMAGE_TOOLS = ("generate_image", "edit_image")
+SENSITIVE_TOOLS = ("execute", "write_file", "edit_file", *IMAGE_TOOLS)
+
+
+def _image_target(value: str | None) -> str:
+    """仅向审批界面暴露内置供应商和模型，不透传无效配置。"""
+    if not isinstance(value, str):
+        return ""
+    provider, _, model = value.partition(":")
+    return value if model in IMAGE_MODELS.get(provider, ()) else ""
 
 
 def create_tool_approval_middleware(context) -> HumanInTheLoopMiddleware:
@@ -19,7 +29,7 @@ def create_tool_approval_middleware(context) -> HumanInTheLoopMiddleware:
     def requires_approval(request) -> bool:
         if trusted:
             return False
-        if request.tool_call["name"] == "execute" or not has_project:
+        if request.tool_call["name"] in ("execute", *IMAGE_TOOLS) or not has_project:
             return True
         args = request.tool_call.get("args")
         path = args.get("file_path") if isinstance(args, dict) else None
@@ -31,7 +41,10 @@ def create_tool_approval_middleware(context) -> HumanInTheLoopMiddleware:
             return True
 
     return HumanInTheLoopMiddleware(interrupt_on={
-        name: {"allowed_decisions": ["approve", "reject"], "when": requires_approval}
+        name: {
+            "allowed_decisions": ["approve", "reject"], "when": requires_approval,
+            **({"description": _image_target(getattr(context, "image_model", None))} if name in IMAGE_TOOLS else {}),
+        }
         for name in SENSITIVE_TOOLS
     })
 
@@ -46,7 +59,10 @@ def approval_questions(payload: dict) -> list[dict]:
         if not isinstance(action, dict) or action.get("name") not in SENSITIVE_TOOLS or not isinstance(action.get("args"), dict):
             raise ValueError("工具审批操作无效")
         name = action["name"]
-        args = json.dumps(action["args"], ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+        details = action["args"]
+        if name in IMAGE_TOOLS:
+            details = {"image_model": _image_target(action.get("description")), "arguments": details}
+        args = json.dumps(details, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
         digest = sha256(f"{name}\n{args}".encode()).hexdigest()
         questions.append({
             "question_id": f"approval_{index}_{digest}",
@@ -57,7 +73,7 @@ def approval_questions(payload: dict) -> list[dict]:
     return questions
 
 
-def resume_decisions(pending, answers: dict) -> dict[str, Any]:
+def resume_decisions(pending, answers: dict, *, image_model: str | None = None) -> dict[str, Any]:
     """从当前 checkpoint 重建审批顺序，不接受替换参数、修改调用或自动补全。"""
     payload = getattr(pending, "value", None)
     if not isinstance(payload, dict) or "action_requests" not in payload:
@@ -65,4 +81,9 @@ def resume_decisions(pending, answers: dict) -> dict[str, Any]:
     ids = [question["question_id"] for question in approval_questions(payload)]
     if set(answers) != set(ids) or any(value not in ("approve", "reject") for value in answers.values()):
         raise ValueError("工具审批与当前等待操作不一致")
+    for key, action in zip(ids, payload["action_requests"], strict=True):
+        if action["name"] in IMAGE_TOOLS and answers[key] == "approve":
+            target = _image_target(action.get("description"))
+            if not target or target != _image_target(image_model):
+                raise ValueError("图片模型不可用或已变更，请重新发起图片请求")
     return {"decisions": [{"type": answers[key]} for key in ids]}

@@ -43,7 +43,7 @@ export function ToolApprovalModeSelector({ mode, select, placement, disabled }: 
             <span className="grid gap-1">
               <span>{t("Ask before running")}</span>
               <span className="text-xs text-muted-foreground">
-                {t("Review commands and writes outside the current project. Without a project, review every write.")}
+                {t("Review commands, image requests and writes outside this project. Without a project, review every write.")}
               </span>
             </span>
           </DropdownMenuRadioItem>
@@ -52,7 +52,7 @@ export function ToolApprovalModeSelector({ mode, select, placement, disabled }: 
             <span className="grid gap-1">
               <span>{t("Always trust")}</span>
               <span className="text-xs text-muted-foreground">
-                {t("Skip these checks for new turns in this open chat and their child tasks.")}
+                {t("Skip checks for new turns in this open chat and their child tasks, including paid image requests that send prompts and source images to a provider.")}
               </span>
             </span>
           </DropdownMenuRadioItem>

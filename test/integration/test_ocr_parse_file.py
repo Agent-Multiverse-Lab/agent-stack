@@ -19,6 +19,7 @@ from backend.agents.buildin.leader.agent import LeaderAgent
 from backend.agents.buildin.subagents.subagent_graph import SubAgentGraph
 from backend.configs import config
 from backend.extensions.skills.runtime import RuntimeSkill, SkillRuntime
+from backend.extensions.tools.builtin.media_execution import MediaExecutionExpired
 from backend.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
 from backend.extensions.tools.service import list_tools
 from backend.knowledge.parsing import OCRException
@@ -31,6 +32,9 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(config, "save_dir", temp))
+        self.guard = self.enterContext(patch(
+            "backend.extensions.tools.builtin.ocr_parse_file.require_media_execution", return_value="execution",
+        ))
         self.context = BaseContext(uid="u1", thread_id="t1")
         self.context.workdir_path = "projects/demo"
         self.root, _ = workspace_paths("u1", "t1")
@@ -54,6 +58,24 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ocr_parse_file, SubAgentGraph.builtin_tools)
         item = next(tool for tool in list_tools("builtin") if tool.slug == "ocr_parse_file")
         self.assertEqual({arg.name: arg.required for arg in item.args}, {"file_path": True, "ocr_engine": False})
+
+    async def test_no_source_read_or_published_result_after_execution_revocation(self):
+        path = "/workspace/secret.docx"
+        self.guard.side_effect = MediaExecutionExpired
+        with patch("backend.extensions.tools.builtin.ocr_parse_file._download") as read:
+            self.assertEqual((await self.invoke(path)).status, "error")
+            read.assert_not_called()
+
+        doc = Document()
+        doc.add_paragraph("private text")
+        doc.save(self.project / "secret.docx")
+        self.guard.side_effect = ["execution", MediaExecutionExpired()]
+        message = await self.invoke(path)
+        self.guard.assert_awaited_with(self.context, "execution")
+        self.assertEqual(message.status, "error")
+        self.assertIn("未交付", message.content)
+        self.assertNotIn("private text", message.content)
+        self.assertFalse((self.project / "outputs").exists())
 
     async def test_real_docx_and_its_picture_are_readable_from_the_bound_workspace(self):
         image = self.root / "photo.png"

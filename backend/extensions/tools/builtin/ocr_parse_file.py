@@ -11,6 +11,7 @@ from langchain_core.messages import ToolMessage
 from pydantic import BaseModel, Field
 
 from backend.extensions.skills.projection import download_skill_file
+from backend.extensions.tools.builtin.media_execution import MediaExecutionExpired, require_media_execution
 from backend.extensions.tools.registry import register
 from backend.workspace.bindings import open_workdir
 from backend.workspace.filesystem import WORKSPACE_PATH, WorkspaceFiles
@@ -67,8 +68,11 @@ async def ocr_parse_file(file_path: str, runtime: ToolRuntime, ocr_engine: str |
         return failure("本地 OCR 不支持此图片格式，请转换为 PNG 或 JPEG。")
 
     try:
+        execution = await require_media_execution(runtime.context)
         files, staging_root, content = await await_io(asyncio.to_thread(_download, runtime.context, source_path))
-    except (ValueError, OSError, AttributeError, TypeError):
+    except MediaExecutionExpired:
+        return failure("当前会话或运行已不可用，无法解析文件。")
+    except Exception:
         return failure("无法读取文件。请确认路径已授权、文件为普通文件且不超过 100 MiB。")
 
     try:
@@ -83,10 +87,13 @@ async def ocr_parse_file(file_path: str, runtime: ToolRuntime, ocr_engine: str |
             markdown = await await_io(asyncio.to_thread(result.markdown_path.read_text, encoding="utf-8"))
             stem = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "_", source.stem)[:64].strip("._-") or "document"
             output = f"{WORKSPACE_PATH}/outputs/ocr/{stem}_{uuid4().hex}"
+            await require_media_execution(runtime.context, execution)
             try:
                 await await_io(asyncio.to_thread(files.publish_directory, result.directory, output))
             except (ValueError, OSError):
                 return failure("无法保存解析结果，请检查工作区 outputs/ocr 目录和可用空间。")
+    except MediaExecutionExpired:
+        return failure("当前会话或运行已不可用，未交付解析结果。")
     except DocumentProcessorException as exc:
         if exc.status_code == "encrypted_pdf":
             return failure("PDF 已加密，请提供解密后的文件。")

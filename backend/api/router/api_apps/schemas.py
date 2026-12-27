@@ -1,7 +1,7 @@
 """应用管理和只面向终端身份的调用协议。"""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -86,7 +86,35 @@ class SessionList(BaseModel):
     next_cursor: str | None
 
 
+class AnswerInput(BaseModel, extra="forbid"):
+    waitpoint_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    answers: dict[
+        Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\x00]+$")],
+        Annotated[str, StringConstraints(min_length=1, max_length=4096, pattern=r"^[^\x00]+$")],
+    ] = Field(min_length=1, max_length=128)
+
+
+class Choice(BaseModel):
+    label: str
+    value: str
+
+
+class Question(BaseModel):
+    question_id: str
+    question: str
+    tool_name: str | None = None
+    options: list[Choice]
+
+
+class PendingInteraction(BaseModel):
+    waitpoint_id: str
+    name: Literal["ask_user", "tool_approval"]
+    source: Literal["agent", "subagent"]
+    questions: list[Question]
+
+
 class InputResult(BaseModel):
     input_id: str
     status: str
     output: str | None = None
+    pending_interaction: PendingInteraction | None = None

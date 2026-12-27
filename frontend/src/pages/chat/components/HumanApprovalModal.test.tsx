@@ -47,11 +47,35 @@ it("never opens a background chat automatically or reuses answers from another i
   expect(submit).not.toHaveBeenCalled();
 });
 
+it("identifies the external recipient and possible charges and only allows rejecting an unknown target", async () => {
+  const submit = vi.fn();
+  const questions = interaction.questions.map((item, i) => ({
+    ...item,
+    tool_name: i ? "generate_image" : "edit_image",
+    question: JSON.stringify({
+      image_model: i ? "" : "openai:gpt-image-1",
+      arguments: { image_model: "dashscope:qwen-image-2.0", prompt: "edit" },
+    }),
+  }));
+  render(<AskUser interaction={{ ...interaction, questions }} submit={submit} />);
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(/selected image’s pixels to OpenAI .*may charge/)).toBeTruthy();
+  expect(dialog.getByText(/Image provider unavailable/)).toBeTruthy();
+  const [edit, generate] = dialog.getAllByRole("button", { name: "Approve" });
+  expect(generate.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(edit);
+  fireEvent.click(dialog.getAllByRole("button", { name: "Reject" })[1]);
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: /Submit decisions/ }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ 0: "approve", 1: "reject" });
+});
+
 it("shows the scope before opting in to trusted tool execution", () => {
   const select = vi.fn();
   render(<ToolApprovalModeSelector mode="default" disabled={false} select={select} placement="top" />);
   fireEvent.click(screen.getByRole("button", { name: "Tool approval mode" }));
   expect(screen.getByRole("menuitemradio", { name: /Ask before running/ }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(/paid image requests/)).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitemradio", { name: /Always trust/ }));
   expect(select).toHaveBeenCalledWith("always_trust");
 });
