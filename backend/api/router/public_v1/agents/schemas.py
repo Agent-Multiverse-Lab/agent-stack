@@ -43,6 +43,7 @@ class MessageOptions(WireModel):
     attachment_file_ids: list[Identifier] = Field(default_factory=list)
     skills: list[Identifier] | None = None
     preload_skills: list[Identifier] | None = None
+    tool_approval_mode: Literal["default", "always_trust"] | None = None
 
 
 class MessageEvent(WireModel):
@@ -179,7 +180,7 @@ class ThreadRunMetadataResponse(BaseModel):
 
 
 class InteractionRequired(BaseModel):
-    """等待当前用户回答的 ask_user 问题。"""
+    """等待当前用户回答的提问或工具审批。"""
 
     name: str = "ask_user"
     created_by_run_id: str

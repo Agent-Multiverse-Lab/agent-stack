@@ -39,6 +39,31 @@ vi.mock("@/api/agent-run", () => ({
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it("sends explicit tool trust only for new turns and routes a streamed approval to its waitpoint", async () => {
+  const request = {
+    query: "hello", agentId: "leader", threadId: "t", attachmentFileIds: [], toolApprovalMode: "always_trust" as const,
+  };
+  mocks.createRun.mockResolvedValue({ run_id: "r", thread_id: "t", status: "pending", stream_url: "/events" });
+  mocks.consumeStream.mockImplementationOnce(async (_url, _signal, callback) => {
+    await callback({
+      type: "agent.session.turn.interaction.required", run_id: "r", name: "tool_approval",
+      created_by_run_id: "r", interrupt_id: "approval",
+      questions: [{ question_id: "q", tool_name: "execute", question: "{}", options: [{ label: "批准", value: "approve" }] }],
+    });
+    return { type: "agent.session.turn.interrupted", run_id: "r", status: "interrupted" };
+  });
+  const { result } = renderHook(() => useAgentRun());
+  await act(async () => {
+    await result.current.createRun({ ...request, dispatchPolicy: "steer" });
+    await result.current.createRun(request);
+    await result.current.consumeRunStream(new AbortController().signal, vi.fn());
+  });
+  expect(mocks.createRun.mock.calls[0].at(-1)).not.toHaveProperty("tool_approval_mode");
+  expect(mocks.createRun.mock.calls[1].at(-1)).toMatchObject({ tool_approval_mode: "always_trust" });
+  expect(result.current.state.pendingInteraction).toMatchObject({ name: "tool_approval", created_by_run_id: "r" });
+  expect(result.current.state.waitpointId).toBe("approval");
+});
+
 it("sends only current agent slugs and deduplicates explicit skill mentions", async () => {
   mocks.skills.mockResolvedValueOnce([{ slug: "demo", description: "private" }, { slug: "shared" }]);
   mocks.createRun.mockResolvedValue({ run_id: null });

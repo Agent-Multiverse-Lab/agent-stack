@@ -102,6 +102,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const modelCatalog = useModel();
   const { models, loading: modelsLoading, selectModel: selectPageModel } = modelCatalog;
   const [localModel, setLocalModel] = useState<string>();
+  const [trustedThread, setTrustedThread] = useState<string | null>(null);
+  const toolApprovalMode = trustedThread === (threadId ?? "") ? "always_trust" : "default";
   const follow = useRef(true);
   const attachments = useAttachments(errorText);
   const { clearAttachmentError } = attachments;
@@ -445,6 +447,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   /** 根据路由进入新会话空白页，或加载被打开的已有会话。 */
   const onRouteChange = useEffectEvent((id?: string) => {
     setKnowledgeBaseIds([]);
+    if (!id || id !== thread.getState().thread?.thread_id) setTrustedThread(null);
     if (!id) {
       invalidate();
       run.clearRun();
@@ -656,6 +659,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         attachmentFileIds: packet.attachments.map((item) => item.file_id),
         modelSpec: selectedModelId || undefined,
         dispatchPolicy: packet.dispatchPolicy,
+        toolApprovalMode,
       });
       if (threadVersion.current !== submittedThreadVersion) return false;
       cooperation.refresh();
@@ -742,6 +746,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
           : await createThread(...sessionArgs);
         if (operation.current !== expected) return;
         currentThread = created;
+        if (toolApprovalMode === "always_trust") setTrustedThread(created.thread_id);
         thread.setThread(currentThread);
         window.dispatchEvent(new Event("thread-title-updated"));
         if (threadId !== created.thread_id) props.onCreated(created.thread_id);
@@ -752,6 +757,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         agentId: currentThread.agent_id,
         threadId: currentThread.thread_id,
         attachmentFileIds: submission.attachments.map((item) => item.file_id),
+        toolApprovalMode,
         modelSpec: selectedModelId || undefined,
       });
       if (operation.current !== expected) return;
@@ -1244,6 +1250,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 <AskUser
                   key={pending.created_by_run_id}
                   interaction={pending}
+                  actor={session?.path ?? threadState.thread?.agent_id}
+                  initiallyOpen={focused && (embedded || !cooperation.visible)}
                   disabled={runState.resuming}
                   submit={(answers) => void submitResume(answers)}
                 />
@@ -1290,6 +1298,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   threadId={threadState.thread?.thread_id}
                   agentId={threadState.thread?.agent_id ?? entryAgentId}
                   selectModel={selectModel}
+                  toolApprovalMode={toolApprovalMode}
+                  selectToolApproval={(value) => setTrustedThread(value === "always_trust" ? threadId ?? "" : null)}
                   upload={(files) => {
                     setErrorState("");
                     void attachments.uploadFiles(files);

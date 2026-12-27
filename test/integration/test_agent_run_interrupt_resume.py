@@ -152,6 +152,24 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.repo.parent.agent_status, "interrupted")
         self.enqueue.assert_awaited_once_with(run.id)
 
+    async def test_approval_requires_current_owner_and_never_accepts_mode_override(self):
+        interrupt = build_agent_interrupt_message({
+            "action_requests": [{"name": "execute", "args": {"command": "demo"}}],
+        }, thread_id="thread-1", run_id="parent-run")
+        self.repo.parent.run_metadata.update(interrupt=interrupt, tool_approval_mode="default")
+        answers = {interrupt["questions"][0]["question_id"]: "approve"}
+        with self.assertRaises(LookupError):
+            await self.submit(answers, uid="other")
+        with self.assertRaises(ValueError):
+            await self.submit({next(iter(answers)): "edit"})
+        self.enqueue.assert_not_awaited()
+        await agent_run_service.create_resume_agent_run(
+            db=self.db, current_user=SimpleNamespace(uid="user-1"), interrupted_run_id="parent-run",
+            agent_id="LeaderAgent", thread_id="thread-1",
+            request_metadata={"type": "resume", "resume": {"answers": answers}, "tool_approval_mode": "always_trust"},
+        )
+        self.assertEqual(self.repo.create_arguments["run_metadata"]["tool_approval_mode"], "default")
+
     async def test_stale_waitpoint_cannot_resume_a_different_segment(self):
         self.turn.waitpoint["run_id"] = "old-run"
         with self.assertRaisesRegex(agent_run_service.AgentRunConflictError, "等待点"):

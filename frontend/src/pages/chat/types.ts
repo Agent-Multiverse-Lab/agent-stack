@@ -6,6 +6,7 @@ import type {
 import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
+  ToolApprovalMode,
 } from "@/api/agent-run"
 import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { AnswerSource } from "./answer-sources"
@@ -48,6 +49,7 @@ export interface AgentRunCreateInput {
   threadId: string
   attachmentFileIds: string[]
   modelSpec?: string
+  toolApprovalMode?: ToolApprovalMode
 }
 
 export type ChatAttachment =

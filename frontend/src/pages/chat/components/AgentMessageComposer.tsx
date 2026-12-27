@@ -57,6 +57,8 @@ import { useReceiveChatEntry } from "@/context/ChatEntry";
 import { useTranslation } from "@/i18n";
 import { Attachment } from "@/pages/chat/components/Attachment";
 import { ChatAgentPicker } from "./ChatAgentPicker";
+import { ToolApprovalModeSelector } from "./ToolApprovalModeSelector";
+import type { ToolApprovalMode } from "@/api/agent-run";
 import ModelSelector from "@/pages/chat/components/ModelSelector";
 import {
   expandMentionDeletionRange,
@@ -92,6 +94,8 @@ type AgentMessageComposerProps = {
   selectAgent?: (id: string) => void;
   mention?: MentionSources;
   selectModel: (id: string) => void;
+  toolApprovalMode?: ToolApprovalMode;
+  selectToolApproval?: (mode: ToolApprovalMode) => void;
   upload: (files: File[]) => void;
   removeAttachment: (id: string) => void;
   submit: (policy?: "enqueue" | "steer") => void;
@@ -211,6 +215,8 @@ export function AgentMessageComposer({
   selectAgent,
   mention,
   selectModel,
+  toolApprovalMode,
+  selectToolApproval,
   upload,
   removeAttachment,
   submit,
@@ -880,6 +886,10 @@ export function AgentMessageComposer({
                 {resourceStatus}
               </DropdownMenuContent>
             </DropdownMenu>
+            {toolApprovalMode && selectToolApproval && (
+              <ToolApprovalModeSelector mode={toolApprovalMode} select={selectToolApproval}
+                placement={placement} disabled={disabled} />
+            )}
             {agents?.length && selectAgent ? (
               <ChatAgentPicker
                 agents={agents}

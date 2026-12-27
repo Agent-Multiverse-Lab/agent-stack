@@ -25,6 +25,7 @@ from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.summary_middleware import (
     create_summary_middleware_from_context,
 )
+from backend.agents.middlewares.tool_approval import create_tool_approval_middleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.extensions.mcp.service import get_mcp_tools
 from backend.extensions.tools.builtin.ask_user import ask_user
@@ -48,6 +49,7 @@ class LeaderAgent(BaseAgent):
         backend = create_composite_backend(context)
         return [
             ToolLifecycleMiddleware(),
+            create_tool_approval_middleware(context),
             SteerStopMiddleware(),
             CooperationMiddleware(),
             create_sandbox_middleware(),

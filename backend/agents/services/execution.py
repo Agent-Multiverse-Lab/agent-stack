@@ -16,6 +16,7 @@ from backend.agents import AgentStateDTO, BaseAgent
 from backend.agents.base_agent import build_agent_input_config
 from backend.agents.base_context import BaseContext
 from backend.agents.event_types import AgentSessionEventType as EventType
+from backend.agents.middlewares.tool_approval import resume_decisions
 from backend.agents.repositories import AgentMessageRepository, AgentRepository, AgentRunRepository, AgentSessionRepository
 from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
 from backend.agents.services.checkpoint_messages import save_message_from_langgraph_state, save_partial_message
@@ -359,6 +360,7 @@ async def stream_agent_response(
 
     graph = None
     try:
+        agent_context.tool_approval_mode = runtime_metadata.get("tool_approval_mode", "default")
         graph = await agent_instance.get_agent(agent_context)
         attachment_file_ids = thread_input_message.msg_metadata.get(
             "attachment_file_ids", []
@@ -500,6 +502,7 @@ async def resume_agent_response(
             agent_session=agent_session,
         )
         runtime_metadata.update({"thread_id": thread_id, "uid": current_user.uid})
+        agent_context.tool_approval_mode = runtime_metadata.get("tool_approval_mode", "default")
         graph = await agent_instance.get_agent(agent_context)
         checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
         pending = _resolve_agent_interrupt(checkpoint)
@@ -527,7 +530,7 @@ async def resume_agent_response(
             },
         )
         stream_events = agent_instance.stream_message_by_resume(
-            Command(resume=resume_input),
+            Command(resume=resume_decisions(pending, resume_input)),
             runtime_context=agent_context,
             graph=graph,
             **langfuse_config,

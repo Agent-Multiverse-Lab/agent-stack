@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from backend.agents.middlewares.tool_approval import approval_questions
 from backend.utils.interrupt_utils import AskHumanPayload, parse_interrupt_questions
 
 
@@ -45,6 +46,8 @@ def build_agent_interrupt_message(
 ) -> dict[str, Any]:
     """将 AskHuman 实体转换为事件和线程详情使用的字典。"""
     interrupt_payload = _format_interrupt_payload(interrupt_value)
+    if "action_requests" in interrupt_payload:
+        interrupt_payload = {"name": "tool_approval", "questions": approval_questions(interrupt_payload)}
     ask_human = _build_ask_human_interrupt(
         interrupt_payload, thread_id=thread_id, run_id=run_id
     )

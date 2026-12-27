@@ -14,6 +14,7 @@ from backend.agents.middlewares.model_retry_middleware import create_model_retry
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
+from backend.agents.middlewares.tool_approval import create_tool_approval_middleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
@@ -45,6 +46,7 @@ def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
     backend = create_composite_backend(context, include_memory=False)
     return [
         ToolLifecycleMiddleware(),
+        create_tool_approval_middleware(context),
         create_sandbox_middleware(),
         *([SteerStopMiddleware()] if context.request_id else []),
         CooperationMiddleware(),
