@@ -11,7 +11,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { useTranslation } from "@/i18n"
-import { SettingsExtensions } from "../SettingsExtensions"
+import { SkillCatalog } from "./SkillCatalog"
 import { SkillBatch } from "./SkillBatch"
 import { SkillEditor } from "./SkillEditor"
 import type { SkillUpload } from "./SkillInstallPreview"
@@ -33,7 +33,6 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
   const [search, setSearch] = useState(initialSearch)
   const [isToggling, setIsToggling] = useState(false)
   const [isBatchOpen, setIsBatchOpen] = useState(false)
-  const [isPreview, setIsPreview] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [isOpening, setIsOpening] = useState(false)
   const [error, setError] = useState<{ message: string; retry?: () => void } | null>(null)
@@ -113,8 +112,6 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
     }
   }
 
-  if (isPreview) return <SettingsExtensions kind="skills" onExit={() => setIsPreview(false)} />
-
   const query = search.trim().toLowerCase()
   const names = new Map(agents.map((agent) => [agent.id, agent.name]))
   const assignedNames = (skill: SkillSummary) => skill.agent_slugs.map((id) => names.get(id) ?? id)
@@ -158,6 +155,10 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
         {error.message}
         <Button size="sm" variant="outline" onClick={error.retry ?? (() => setGeneration((v) => v + 1))}>{t("Retry")}</Button>
       </div>}
+      {!isLoading && !isOpening && !error && (
+        <SkillCatalog installed={skills} query={search === initialSearch ? "" : query}
+          disabled={isToggling} onPrepare={(files) => void open(files)} />
+      )}
       {isLoading || isOpening ? <p role="status" className="text-sm text-muted-foreground">{t("Loading…")}</p>
         : results.length ? (
           <ul aria-label={t("Installed skills")} className="space-y-5">
@@ -204,8 +205,7 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
               <EmptyTitle>{t(query ? "No matching skills" : "No installed skills")}</EmptyTitle>
               {!query && <EmptyDescription>{t("Import SKILL.md or a ZIP package, then choose which agents can use it.")}</EmptyDescription>}
             </EmptyHeader>
-            {query ? <Button variant="outline" onClick={() => setSearch("")}>{t("Clear filters")}</Button>
-              : <Button variant="outline" onClick={() => setIsPreview(true)}>{t("Explore local preview")}</Button>}
+            {query && <Button variant="outline" onClick={() => setSearch("")}>{t("Clear filters")}</Button>}
           </Empty>
         )}
       {isBatchOpen && <SkillBatch skills={manageable} agents={agents} onClose={() => setIsBatchOpen(false)}
