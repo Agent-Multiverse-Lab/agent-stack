@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { cn } from "cn";
 import { CircleUserIcon, MessageSquareTextIcon, SettingsIcon, UsersIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
+import { Bug, Maximize2, Minimize2 } from "lucide-react";
+import { SettingsDiagnostics } from "./SettingsDiagnostics";
 
 import type { UserResponse } from "@/api/auth";
 import { Button } from "@/components/ui/button";
@@ -31,6 +33,7 @@ const sections = [
   { id: "account", name: "Account", icon: CircleUserIcon },
   { id: "users", name: "User management", icon: UsersIcon },
   { id: "feedback", name: "Answer feedback", icon: MessageSquareTextIcon },
+  { id: "diagnostics", name: "Diagnostics", icon: Bug },
 ] as const;
 type Section = (typeof sections)[number]["id"];
 
@@ -44,13 +47,17 @@ type SettingsProps = {
 export function Settings({ open, close, user, initialSection = "general" }: SettingsProps) {
   const { t } = useTranslation();
   const [selectedSection, setSection] = useState<Section | null>(null);
+  const [full, setFull] = useState(false);
   const selected = selectedSection ?? initialSection;
   const canManageUsers = user?.is_admin && user.is_active;
-  const visibleSections = sections.filter(({ id }) => (id !== "users" && id !== "feedback") || canManageUsers);
+  const visibleSections = sections.filter(({ id }) => (id !== "users" && id !== "feedback" && id !== "diagnostics") || canManageUsers);
   const section = visibleSections.find(({ id }) => id === selected) ?? sections[0];
 
   useEffect(() => {
-    if (!open) setSection(null);
+    if (!open) {
+      setSection(null);
+      setFull(false);
+    }
   }, [open]);
 
   return (
@@ -63,7 +70,10 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
       <DialogContent
         showCloseButton={false}
         overlayClassName="z-[100]"
-        className="top-[5dvh] z-[101] flex h-[min(84dvh,840px)] w-[90vw] max-w-[980px] translate-y-0 gap-0 overflow-hidden bg-background p-0 text-foreground max-[901px]:flex-col"
+        className={cn(
+          "top-[5dvh] z-[101] flex h-[min(84dvh,840px)] w-[90vw] max-w-[980px] translate-y-0 gap-0 overflow-hidden bg-background p-0 text-foreground max-[901px]:flex-col",
+          full && section.id === "diagnostics" && "top-0 h-dvh w-screen max-w-none rounded-none",
+        )}
       >
         <DialogTitle className="sr-only">{t("Settings")}</DialogTitle>
         <DialogDescription className="sr-only">
@@ -125,6 +135,10 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
         >
           <h2 id="settings-section-title" className="mb-3 text-[16px] leading-snug font-semibold">
             {t(section.name)}
+            {section.id === "diagnostics" && (
+              <Button variant="ghost" size="icon-sm" className="float-right" aria-label={t(full ? "Restore size" : "Expand diagnostics")}
+                onClick={() => setFull(!full)}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
+            )}
           </h2>
           {section.id === "general" && (
             <>
@@ -134,6 +148,7 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
           )}
           {open && section.id === "account" && <SettingsAccount key={user?.uid} user={user} />}
           {open && section.id === "users" && user && <SettingsUsers key={user.uid} currentUserId={user.id} />}
+          {open && section.id === "diagnostics" && user?.is_active && user.is_admin && <SettingsDiagnostics key={user.uid} user={user} />}
           {open && section.id === "feedback" && user?.is_admin && <SettingsFeedback key={user.uid} />}
         </section>
       </DialogContent>

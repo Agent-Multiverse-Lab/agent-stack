@@ -6,6 +6,7 @@ from fastapi.openapi.utils import get_openapi
 
 from backend.api.lifespan import lifespan
 from backend.api.middleware import AuthMiddleware
+from backend.api.middleware.diagnostics import DiagnosticsMiddleware
 from backend.api.router import api_router
 
 SWAGGER_UI_PARAMETERS = {
@@ -36,6 +37,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(AuthMiddleware)
+app.add_middleware(DiagnosticsMiddleware)
 
 app.include_router(api_router, prefix="/api")
 

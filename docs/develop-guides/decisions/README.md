@@ -46,6 +46,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 技能编辑的离开确认与登录回跳见[技能编辑的站内导航确认](implemented/2026-12-27-skill-navigation.md)。
 
+管理员请求日志、运行参数和调试范围见[系统诊断与对话调试](implemented/2026-12-27-diagnostics.md)。
+
 ## 生命周期目录
 
 按需在 `docs/develop-guides/decisions/` 下创建对应子目录（仅在存在记录时创建空目录以外的文件）：

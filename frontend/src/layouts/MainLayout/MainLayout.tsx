@@ -1,5 +1,6 @@
 import { type CSSProperties, useEffect, useState } from "react";
 import { Outlet } from "react-router";
+import { ChatDiagnostics } from "@/context/ChatDiagnostics";
 
 import { AppSidebar } from "@/components/app-sidebar";
 import { ProjectProvider } from "@/context/ProjectProvider";
@@ -16,6 +17,7 @@ export default function MainLayout() {
   const { t } = useTranslation();
   const { user } = useAuth();
   const [settings, setSettings] = useState<"general" | "account" | null>(null);
+  const [debugUid, setDebugUid] = useState<string>();
   const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
@@ -31,6 +33,10 @@ export default function MainLayout() {
 
   return (
     <ProjectProvider key={user?.uid}>
+      <ChatDiagnostics.Provider value={{
+        enabled: !!user?.is_active && user.is_admin && debugUid === user.uid,
+        change: (enabled) => setDebugUid(enabled ? user?.uid : undefined),
+      }}>
       <SidebarProvider
         className="h-dvh min-h-0 overflow-hidden"
         style={{ "--sidebar-width": "230px" } as CSSProperties}
@@ -55,6 +61,7 @@ export default function MainLayout() {
         user={user}
       />
       <SearchChat open={searchOpen} close={() => setSearchOpen(false)} />
+      </ChatDiagnostics.Provider>
     </ProjectProvider>
   );
 }

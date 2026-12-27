@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { useContext, useState } from "react"
+import { ChatDiagnostics } from "@/context/ChatDiagnostics"
 import { ChevronDown, CircleAlert, Clock3, Copy } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -93,13 +94,13 @@ function Timeline({ inspection }: { inspection: RunInspection }) {
   )
 }
 
-function Details({ inspection }: { inspection: RunInspection }) {
+function Details({ inspection, expanded }: { inspection: RunInspection; expanded: boolean }) {
   const { t } = useTranslation()
   const { start, end, summary, model, loaded } = inspection
   const sum = summary.input + summary.output
   const elapsed = start !== null && end !== null && end >= start ? duration(end - start) : null
   return (
-    <Collapsible className="min-w-0 text-xs text-muted-foreground tabular-nums">
+    <Collapsible defaultOpen={expanded} className="min-w-0 text-xs text-muted-foreground tabular-nums">
       <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="max-w-full gap-2 px-1 text-muted-foreground" />}>
         {sum > 0 ? (
           <svg className="size-4 text-primary" viewBox="0 0 16 16" role="img"
@@ -144,6 +145,7 @@ function Details({ inspection }: { inspection: RunInspection }) {
 
 export function MessageInspector({ inspection, status }: { inspection?: RunInspection; status: string | null }) {
   const { t } = useTranslation()
+  const { enabled } = useContext(ChatDiagnostics)
   return (
     <>
       {status === "failed" && (
@@ -152,7 +154,7 @@ export function MessageInspector({ inspection, status }: { inspection?: RunInspe
           <span>{t(failureHints.get(inspection?.failureKind ?? "") ?? "Execution failed. The answer may be incomplete.")}</span>
         </div>
       )}
-      {inspection && <Details inspection={inspection} />}
+      {inspection && <Details key={String(enabled)} expanded={enabled} inspection={inspection} />}
     </>
   )
 }
