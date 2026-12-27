@@ -12,7 +12,12 @@ import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { useTranslation } from "@/i18n"
 import { SettingsExtensions } from "../SettingsExtensions"
+import { SkillBatch } from "./SkillBatch"
 import { SkillEditor } from "./SkillEditor"
+
+function canManage(skill: SkillSummary) {
+  return skill.can_manage && skill.source_type !== "builtin"
+}
 
 export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boolean; initialSearch?: string }) {
   const { t } = useTranslation()
@@ -22,6 +27,7 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
   const [selection, setSelection] = useState<SkillDraft | SkillDetail | null>(null)
   const [search, setSearch] = useState(initialSearch)
   const [isToggling, setIsToggling] = useState(false)
+  const [isBatchOpen, setIsBatchOpen] = useState(false)
   const [isPreview, setIsPreview] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [isOpening, setIsOpening] = useState(false)
@@ -91,6 +97,8 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
       .some((text) => text.toLowerCase().includes(query))
   })
 
+  const manageable = results.filter(canManage)
+
   return (
     <div className="flex min-w-0 flex-col gap-4" aria-busy={isOpening || isLoading || isToggling}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -109,6 +117,10 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
           <Button disabled={isOpening || isLoading || isToggling} variant="outline" size="icon"
             aria-label={t("Refresh skills")} onClick={() => setGeneration((v) => v + 1)}>
             <RefreshCwIcon aria-hidden="true" />
+          </Button>
+          <Button variant="outline" aria-haspopup="dialog" disabled={isOpening || isLoading || isToggling || !manageable.length}
+            onClick={() => { setError(null); setIsBatchOpen(true) }}>
+            {t("Manage skills in bulk")}
           </Button>
           <Button disabled={isOpening || isLoading || isToggling} onClick={() => input.current?.click()}>
             <UploadIcon aria-hidden="true" />{t("Import skill")}
@@ -146,7 +158,7 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
                             {assignedNames(item).join(" · ") || t("No agents assigned")}
                           </span>
                         </Button>
-                        {item.can_manage && item.source_type !== "builtin" ? (
+                        {canManage(item) ? (
                           <Switch className="absolute top-4 right-4" checked={item.enabled} disabled={isToggling}
                             aria-label={t(item.enabled ? "Disable {{name}}" : "Enable {{name}}", { name: item.name })}
                             onCheckedChange={() => void toggle(item)} />
@@ -169,6 +181,9 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
               : <Button variant="outline" onClick={() => setIsPreview(true)}>{t("Explore local preview")}</Button>}
           </Empty>
         )}
+      {isBatchOpen && <SkillBatch skills={manageable} agents={agents} onClose={() => setIsBatchOpen(false)}
+        onUpdate={(updated) => setSkills((old) => old.map((item) => updated.get(item.slug) ?? item))}
+        onRefresh={setSkills} />}
       {selection && <SkillEditor key={"id" in selection ? selection.id : selection.revision}
         item={selection} agents={agents} isAdmin={isAdmin} onReload={setSelection}
         defaultAgentId={search === initialSearch ? initialSearch : undefined}

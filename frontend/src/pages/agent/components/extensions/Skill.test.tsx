@@ -210,6 +210,106 @@ it("cancels stale reads and confirms discarding only the selected file", async (
   expect(request).toHaveBeenCalledTimes(4)
 })
 
+async function openBatch() {
+  render(<Skill />)
+  const button = screen.getByRole("button", { name: "Manage skills in bulk" })
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false))
+  fireEvent.click(button)
+  const dialog = within(await screen.findByRole("dialog", { name: "Manage skills in bulk" }))
+  const click = (name: string) => fireEvent.click(dialog.getByRole("button", { name }))
+  return { dialog, click }
+}
+
+it("limits bulk changes to manageable search results and skips unchanged skills", async () => {
+  const other = { ...item, name: "Visible A", slug: "other", enabled: false }
+  const shared = { ...item, name: "Visible B", slug: "shared", visibility: "shared" }
+  reply([item, other, shared, { ...item, name: "Visible built-in", slug: "system", source_type: "builtin" },
+    { ...shared, name: "Visible read-only", slug: "read-only", can_manage: false }])
+  reply(agents)
+  reply({ ...shared, enabled: false, revision: "v2" })
+  render(<Skill />)
+  await screen.findByRole("button", { name: item.name })
+  fireEvent.change(screen.getByRole("textbox", { name: "Search skills" }), { target: { value: "Visible" } })
+  fireEvent.click(screen.getByRole("button", { name: "Manage skills in bulk" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getAllByRole("checkbox")).toHaveLength(2)
+  const click = (name: string) => fireEvent.click(dialog.getByRole("button", { name }))
+  click("Select all skills")
+  click("Clear selection")
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Visible A\b/ }))
+  click("Invert selection")
+  expect(dialog.getByRole("checkbox", { name: /^Visible B\b/ }).getAttribute("aria-checked")).toBe("true")
+  expect(dialog.getByRole("checkbox", { name: /^Visible A\b/ }).getAttribute("aria-checked")).toBe("false")
+  click("Select all skills")
+  click("Disable skills")
+  expect(dialog.getByText(/Changes apply to everyone with access/)).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(2)
+  click("Apply changes (1)")
+  await dialog.findByText(/Updated 1 · Failed 0/)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request.mock.calls[2][0]).toBe("/api/skills/shared")
+  expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({ expected_revision: item.revision, enabled: false })
+})
+
+it("adds agents without changing sharing and retries only reviewed failures against fresh revisions", async () => {
+  const shared = { ...item, name: "Shared", slug: "shared", visibility: "shared", agent_slugs: ["Original"], enabled: false }
+  const assigned = { ...item, name: "Assigned", slug: "assigned", agent_slugs: ["Child"] }
+  const revoked = { ...shared, name: "Revoked", slug: "revoked" }
+  const updated = { ...item, agent_slugs: ["LeaderAgent", "Child"], revision: "v2" }
+  const latest = { ...shared, agent_slugs: ["Original", "AddedElsewhere"], revision: "s2" }
+  reply([item, shared, assigned, revoked])
+  reply(agents)
+  reply(updated)
+  reply({ detail: "Revision changed" }, 409)
+  reply({ detail: "No permission" }, 403)
+  reply({ detail: "Network down" }, 503)
+  reply([updated, latest, assigned, { ...revoked, can_manage: false }])
+  reply({ ...latest, agent_slugs: [...latest.agent_slugs, "Child"], revision: "s3" })
+  const { dialog, click } = await openBatch()
+  click("Select all skills")
+  click("Assign to agents")
+  fireEvent.click(dialog.getByRole("checkbox", { name: "Child agent" }))
+  click("Apply changes (3)")
+  await dialog.findByText("Updated 1 · Failed 2")
+  expect(dialog.getByRole("alert").textContent).toContain("Revision changed")
+  expect(dialog.getByRole("alert").textContent).toContain("No permission")
+  expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({ expected_revision: "rev-1", agent_slugs: ["LeaderAgent", "Child"] })
+  expect(JSON.parse(request.mock.calls[3][1].body)).toEqual({ expected_revision: "rev-1", agent_slugs: ["Original", "Child"] })
+  click("Review failed skills")
+  await dialog.findByText("Network down")
+  click("Review failed skills")
+  await dialog.findByText(/Review the latest assignments/)
+  expect(dialog.queryByRole("checkbox", { name: /^Revoked\b/ })).toBeNull()
+  expect(dialog.getByRole("checkbox", { name: /^Shared\b/ }).getAttribute("aria-checked")).toBe("true")
+  expect(dialog.getByRole("checkbox", { name: /^data-check\b/ }).getAttribute("aria-checked")).toBe("false")
+  expect(request).toHaveBeenCalledTimes(7)
+  click("Apply changes (1)")
+  await dialog.findByText("Updated 1 · Failed 0")
+  expect(request).toHaveBeenCalledTimes(8)
+  expect(request.mock.calls[7][0]).toBe("/api/skills/shared")
+  expect(JSON.parse(request.mock.calls[7][1].body)).toEqual({ expected_revision: "s2", agent_slugs: ["Original", "AddedElsewhere", "Child"] })
+})
+
+it("prevents duplicate bulk requests and stops dispatch after leaving the page", async () => {
+  const disabled = { ...item, enabled: false }
+  reply([disabled, { ...disabled, name: "Second", slug: "second" }])
+  reply(agents)
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { finish = resolve })
+  request.mockReturnValueOnce(pending)
+  const { dialog, click } = await openBatch()
+  click("Select all skills")
+  click("Enable skills")
+  click("Apply changes (2)")
+  expect(dialog.getByRole("button", { name: "Saving..." }).hasAttribute("disabled")).toBe(true)
+  expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({ expected_revision: item.revision, enabled: true })
+  cleanup()
+  finish(new Response(JSON.stringify(item), { headers: { "Content-Type": "application/json" } }))
+  await pending
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
 it("groups by scope, searches assigned agents, and only toggles manageable skills", async () => {
   const shared = { ...item, slug: "public", name: "Public", description: "LeaderAgent", visibility: "shared", can_manage: false, agent_slugs: ["Child"] }
   reply([shared, item])
