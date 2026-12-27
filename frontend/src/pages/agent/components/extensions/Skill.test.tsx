@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 import { installBrowserStubs } from "@/test/browserStubs"
@@ -21,6 +22,7 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   request.mockReset()
 })
 
@@ -161,11 +163,49 @@ it("rejects unsupported uploads locally and retries the same package without ins
   expect(request.mock.calls[3][1].body.get("file").name).toBe("retry.zip")
 })
 
-it("keeps a stale edit visible until the user explicitly reloads the latest revision", async () => {
+async function editInRouter() {
+  reply([item])
+  reply(agents)
+  reply(item)
+  const router = createMemoryRouter([
+    { path: "/agent", element: <Skill /> },
+    { path: "/knowledge", element: <p>Knowledge page</p> },
+    { path: "/login", element: <p>Login page</p> },
+  ], { initialEntries: ["/knowledge", "/agent?tab=skills"] })
+  render(<RouterProvider router={router} />)
+  fireEvent.click(await screen.findByRole("button", { name: item.name }))
+  fireEvent.change(await screen.findByRole("textbox", { name: "SKILL.md" }), { target: { value: "Unsaved draft" } })
+  return router
+}
+
+it("keeps the draft on a cancelled Back and proceeds to the original destination only on discard", async () => {
+  const router = await editInRouter()
+  await act(async () => { await router.navigate(-1) })
+  const confirm = within(await screen.findByRole("dialog", { name: "Discard unsaved changes?" }))
+  expect(router.state.location.pathname).toBe("/agent")
+  fireEvent.click(confirm.getByRole("button", { name: "Keep editing" }))
+  expect(await screen.findByDisplayValue("Unsaved draft")).toBeTruthy()
+  await act(async () => { await router.navigate(-1) })
+  fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }))
+  await screen.findByText("Knowledge page")
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it("does not block the login redirect once the session is cleared", async () => {
+  const router = await editInRouter()
+  localStorage.removeItem("au.access_token")
+  await act(async () => { await router.navigate("/login", { replace: true }) })
+  expect(await screen.findByText("Login page")).toBeTruthy()
+  expect(screen.queryByText("Discard unsaved changes?")).toBeNull()
+})
+
+it("keeps reload available after exporting a conflicted skill and confirms before discarding the draft", async () => {
+  const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
   reply([item])
   reply(agents)
   reply(item)
   reply({ detail: "Revision changed" }, 409)
+  reply("archive")
   reply({ ...item, revision: "rev-2", content: "Updated elsewhere" })
   render(<Skill />)
   fireEvent.click(await screen.findByRole("button", { name: item.name }))
@@ -175,6 +215,11 @@ it("keeps a stale edit visible until the user explicitly reloads the latest revi
   expect((await screen.findByRole("alert")).textContent).toContain("Revision changed")
   expect(JSON.parse(request.mock.calls[3][1].body)).toMatchObject({ expected_revision: "rev-1", content: "My edit" })
   expect((field as HTMLTextAreaElement).value).toBe("My edit")
+  fireEvent.click(screen.getByRole("button", { name: "Export ZIP" }))
+  await waitFor(() => expect(download).toHaveBeenCalledOnce())
+  expect(request.mock.calls[4][0]).toBe("/api/skills/data-check/export")
+  expect(screen.getByRole("alert").textContent).toContain("Revision changed")
+  expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", true)
   fireEvent.click(screen.getByRole("button", { name: "Reload from server" }))
   const confirm = within(await screen.findByRole("dialog", { name: "Discard changes" }))
   expect((field as HTMLTextAreaElement).value).toBe("My edit")

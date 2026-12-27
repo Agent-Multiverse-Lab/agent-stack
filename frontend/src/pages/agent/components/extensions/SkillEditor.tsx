@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { SkillFiles } from "./SkillFiles"
+import { SkillNavigationGuard } from "./SkillNavigationGuard"
 import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -64,7 +65,8 @@ export function SkillEditor({ item, agents, isAdmin, defaultAgentId, existingSlu
   })
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState("")
-  const [isConflict, setIsConflict] = useState(false)
+  const [conflictMessage, setConflictMessage] = useState("")
+  const isConflict = !!conflictMessage
   const [confirmation, setConfirmation] = useState<"delete" | "discard" | "reload" | { path: string; discard: () => void } | null>(null)
   const allowed = isShared && isRestricted ? users.split(/[,，\s]+/).filter(Boolean) : null
   const rolesChanged = installed && JSON.stringify(roles) !== JSON.stringify(installed.agent_slugs)
@@ -95,7 +97,7 @@ export function SkillEditor({ item, agents, isAdmin, defaultAgentId, existingSlu
       await action()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("Request failed"))
-      if (cause instanceof ApiError && cause.status === 409 && installed) setIsConflict(true)
+      if (cause instanceof ApiError && cause.status === 409 && installed) setConflictMessage(cause.message || t("Request failed"))
     } finally {
       setIsBusy(false)
     }
@@ -202,8 +204,8 @@ export function SkillEditor({ item, agents, isAdmin, defaultAgentId, existingSlu
               onDiscardFile={(path, discard) => setConfirmation({ path, discard })} />
           )}
         </div>
-        {error && <div className="flex items-center justify-between gap-2 text-sm text-destructive" role="alert">
-          {error}
+        {(error || isConflict) && <div className="flex items-center justify-between gap-2 text-sm text-destructive" role="alert">
+          {error || conflictMessage}
           {isConflict && installed && <Button variant="outline" disabled={isBusy} onClick={() => {
             if (isDirty) setConfirmation("reload")
             else void submit(async () => onReload(await getSkill(installed.slug)))
@@ -227,6 +229,7 @@ export function SkillEditor({ item, agents, isAdmin, defaultAgentId, existingSlu
             {t(installed ? "Save changes" : "Confirm installation")}
           </Button>}
         </DialogFooter>
+        {isDirty && <SkillNavigationGuard isBusy={isBusy} />}
         {confirmation && installed && <Dialog open onOpenChange={(open) => { if (!open) setConfirmation(null) }}>
           <DialogContent overlayClassName="z-[120]" className="z-[121] max-w-sm" forceRenderOverlay>
             <DialogTitle>{t(confirmation === "delete" ? "Delete skill" : "Discard changes")}</DialogTitle>
