@@ -11,6 +11,7 @@ export type KnowledgeFileStatus =
   | "failed"
 
 export interface KnowledgeBase {
+  is_managed?: boolean
   kb_id: string
   name: string
   description: string

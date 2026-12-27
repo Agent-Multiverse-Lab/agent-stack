@@ -32,6 +32,7 @@ class KnowledgeBaseResponse(BaseModel):
     name: str
     description: str
     status: str
+    is_managed: bool = False
     settings: dict[str, Any] = Field(default_factory=dict)
     embedding_model_spec: str | None = None
 
