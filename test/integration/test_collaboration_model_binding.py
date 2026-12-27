@@ -77,6 +77,15 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get(Message, run.trigger_message_id).agent_run_id, run.id)
         self.enqueue.assert_awaited_once_with(record["run_id"])
 
+    async def test_only_scoped_children_inherit_this_turns_tool_trust(self):
+        self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False))
+        self.parent.run_metadata = {**self.parent.run_metadata, "tool_approval_mode": "always_trust"}
+        self.db.commit()
+        child = await self.create()
+        root = await self.service.submit(mode="root", tool_call_id="root", description="独立")
+        self.assertEqual(self.db.get(AgentRun, child["run_id"]).run_metadata["tool_approval_mode"], "always_trust")
+        self.assertNotIn("tool_approval_mode", self.db.get(AgentRun, root["run_id"]).run_metadata)
+
     async def test_replayed_tool_call_cannot_change_the_task(self):
         await self.create()
         with self.assertRaisesRegex(ValueError, "工具调用标识冲突"):

@@ -12,8 +12,20 @@ from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
 from backend.database import get_db
 from backend.extensions.skills.package import MAX_BYTES
 from backend.extensions.skills.service import BuiltinSkillSummary, ExpiredDraft, SkillConflict, SkillService
+from backend.extensions.skills.tool_receipts import review_skill_tool
 
-from .schemas import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
+from .schemas import (
+    SkillComparison,
+    SkillDetail,
+    SkillDraft,
+    SkillHistory,
+    SkillInstall,
+    SkillPatch,
+    SkillSummary,
+    SkillToolReview,
+    SkillVersionRequest,
+    SkillVersionSummary,
+)
 
 router = APIRouter(prefix="/skills", tags=["Skills"])
 
@@ -36,6 +48,7 @@ async def _service(db: AsyncSession = Depends(get_db)):
 
 
 Service = Annotated[SkillService, Depends(_service)]
+ExpectedRevision = Annotated[str, Query(min_length=1, max_length=32)]
 
 
 @router.get("")
@@ -77,9 +90,66 @@ async def install_shared(
     return await service.install(current_user, draft_id, options, shared=True)
 
 
+@router.get("/tools/receipts/{receipt_id}")
+async def review_receipt(
+    receipt_id: str, current_user: AuthenticatedUser, service: Service, response: Response,
+) -> SkillToolReview:
+    response.headers["Cache-Control"] = "no-store"
+    return await review_skill_tool(service, current_user, receipt_id)
+
+
+@router.post("/tools/receipts/{receipt_id}/confirm")
+async def confirm_receipt(
+    receipt_id: str, current_user: AuthenticatedUser, service: Service,
+) -> SkillToolReview:
+    return await review_skill_tool(service, current_user, receipt_id, confirm=True)
+
+
 @router.get("/{slug}/content")
 async def detail(slug: str, current_user: AuthenticatedUser, service: Service) -> SkillDetail:
     return await service.detail(current_user, slug)
+
+
+@router.get("/{slug}/versions")
+async def list_versions(slug: str, current_user: AuthenticatedUser, service: Service, response: Response) -> SkillHistory:
+    response.headers["Cache-Control"] = "no-store"
+    return await service.list_versions(current_user, slug)
+
+
+@router.post("/{slug}/versions", status_code=201)
+async def release_version(
+    slug: str, body: SkillVersionRequest, current_user: AuthenticatedUser, service: Service
+) -> SkillVersionSummary:
+    return await service.release_version(current_user, slug, body.expected_revision)
+
+
+@router.get("/{slug}/versions/{version}/compare")
+async def compare_version(
+    slug: str,
+    version: str,
+    expected_revision: ExpectedRevision,
+    current_user: AuthenticatedUser,
+    service: Service,
+    response: Response,
+    target: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+) -> SkillComparison:
+    response.headers["Cache-Control"] = "no-store"
+    return await service.compare_version(current_user, slug, version, expected_revision, target)
+
+
+@router.post("/{slug}/versions/{version}/restore")
+async def restore_version(
+    slug: str, version: str, body: SkillVersionRequest, current_user: AuthenticatedUser, service: Service
+) -> SkillDetail:
+    return await service.restore_version(current_user, slug, version, body.expected_revision)
+
+
+@router.delete("/{slug}/versions/{version}", status_code=204)
+async def delete_version(
+    slug: str, version: str, expected_revision: ExpectedRevision, current_user: AuthenticatedUser, service: Service
+) -> Response:
+    await service.delete_version(current_user, slug, version, expected_revision)
+    return Response(status_code=204)
 
 
 @router.get("/{slug}/file", response_class=Response)
@@ -110,7 +180,7 @@ async def update(slug: str, patch: SkillPatch, current_user: AuthenticatedUser, 
 @router.delete("/{slug}", status_code=204)
 async def delete(
     slug: str,
-    expected_revision: Annotated[str, Query(min_length=1, max_length=32)],
+    expected_revision: ExpectedRevision,
     current_user: AuthenticatedUser,
     service: Service,
 ) -> Response:

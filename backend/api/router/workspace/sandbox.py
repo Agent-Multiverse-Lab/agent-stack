@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.service import docker_sandbox_service, sandbox_service
 from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
 
+from .sandbox_settings import router as settings_router
 from .schemas import (
     DockerRuntimeResponse,
     SandboxFileContentResponse,
@@ -21,6 +22,7 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
+router.include_router(settings_router)
 
 
 @router.get("/runtime", response_model=list[DockerRuntimeResponse])
@@ -202,13 +204,19 @@ async def delete_workspace_file(
 
 @router.post("/workspace/upload", response_model=SandboxWorkspaceEntry)
 async def upload_workspace_file(
+    request: Request,
     current_user: AuthenticatedUser,
     thread_id: str = Form(min_length=1),
     path: str = Form(default="/workspace"),
+    relative_path: str | None = Form(default=None, max_length=4096),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ) -> SandboxWorkspaceEntry:
     try:
+        # FastAPI 会把空表单字段折叠为默认值，不能让无效路径退回可覆盖的旧上传。
+        values = (await request.form()).getlist("relative_path")
+        if len(values) > 1 or (values and relative_path is None):
+            raise ValueError("Invalid upload path")
         content = await file.read(MAX_ARTIFACT_DOWNLOAD_BYTES + 1)
         return await sandbox_service.upload_workspace_file(
             db,
@@ -217,6 +225,7 @@ async def upload_workspace_file(
             path=path,
             filename=file.filename or "uploaded_file",
             content=content,
+            relative_path=relative_path,
         )
     except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)
@@ -229,5 +238,18 @@ async def create_directory(
     try:
         path = await sandbox_service.create_directory(db, uid=current_user.uid, path=payload.path)
         return SandboxFileOperationResponse(path=path)
+    except (LookupError, ValueError, RuntimeError, OSError) as exc:
+        _raise_sandbox_http_error(exc)
+
+
+@router.delete("/workspace/directory", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_directory(
+    current_user: AuthenticatedUser,
+    path: str = Query(min_length=1, max_length=4096),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    try:
+        await sandbox_service.delete_directory(db, uid=current_user.uid, path=path)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)

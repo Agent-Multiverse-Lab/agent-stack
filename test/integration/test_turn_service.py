@@ -125,6 +125,16 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         successor = self.sql.get(AgentRun, result.next_run_id)
         self.assertEqual((successor.turn_id, successor.run_metadata["model_spec"]), (self.turn_id, "test:model"))
 
+    async def test_promoted_input_cannot_elevate_tool_approval(self):
+        self.queue_steer()
+        self.sql.get(AgentRunRequest, "steer").agent_request_config = {
+            "model_spec": "test:model", "tool_approval_mode": "always_trust",
+        }
+        self.sql.commit()
+        result = await self.settle()
+        successor = self.sql.get(AgentRun, result.next_run_id)
+        self.assertNotIn("tool_approval_mode", successor.run_metadata)
+
     async def test_steer_rejects_another_sessions_input_and_rolls_back(self):
         message_id = self.queue_steer()
         self.sql.add(AgentSession(id=2, uid="other", thread_id="foreign", agent_id="leader", title="foreign"))

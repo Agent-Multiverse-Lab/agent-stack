@@ -13,6 +13,7 @@ from pydantic import SecretStr
 
 from backend.agents.backends.sandbox import SandboxServiceBackend
 from backend.agents.base_context import BaseContext
+from backend.agents.repositories.sandbox_settings import effective_limits
 from backend.configs import config
 from backend.sandbox import client, service, transport, worker
 from backend.sandbox.providers.cube.provider_service import SandboxProviderService
@@ -47,7 +48,7 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.pool = self.enterContext(patch.object(client, "create_pool", AsyncMock(return_value=self.redis)))
         self.auth = self.enterContext(patch.object(service, "_authorized", AsyncMock(return_value=True)))
         self.enterContext(patch.object(service, "get_session_maker", MagicMock()))
-        self.enterContext(patch.object(service, "_session_workdir", AsyncMock(return_value=None)))
+        self.enterContext(patch.object(service, "_session_settings", AsyncMock(return_value=(None, effective_limits(None)))))
         self.ctx = {"provider": self.provider, "locks": {}, "redis": self.redis}
 
     async def consume(self, **kwargs):
@@ -58,6 +59,30 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.ctx["job_id"] = options["_job_id"]
         self.assertEqual(self.redis.set.await_args.args[0], transport.request_key(args[1]))
         return await worker.execute_command(self.ctx, args[1])
+
+    async def test_fixed_probe_claims_encrypted_request_once_and_returns_only_flags(self):
+        request = transport.EnvironmentProbe(kind="environment", command_id="b" * 32, uid="u1", environment={"TOKEN": "probe-secret"})
+        self.execute.return_value = ExecuteResponse(output="[null]", exit_code=0, truncated=False)
+        reply = await client.submit(request)
+        self.assertEqual(reply, {"matches": {"TOKEN": False}})
+        self.assertNotIn(b"probe-secret", self.redis.set.await_args.args[1])
+        self.assertNotIn("probe-secret", self.execute.call_args.args[0])
+        self.assertEqual(self.execute.call_args.kwargs["environment"], {"TOKEN": "probe-secret"})
+        self.assertFalse(self.requests)
+        replay = await worker.execute_command(self.ctx, request.command_id)
+        self.assertEqual(replay["exit_code"], 1)
+        self.execute.assert_called_once()
+
+    async def test_environment_uses_encrypted_payload_and_masks_tool_output(self):
+        env = {"MY_SECRET": "offline-probe-value"}
+        token = transport.run_environment.set(("u1", env))
+        self.addCleanup(transport.run_environment.reset, token)
+        self.execute.return_value = ExecuteResponse(output="MY_SECRET=offline-probe-value", exit_code=0, truncated=False)
+        response = await self.backend.aexecute("env")
+        self.assertEqual(response.output, "MY_SECRET=••••")
+        self.execute.assert_called_once_with("env", timeout=180, environment=env)
+        self.assertNotIn(b"offline-probe-value", self.redis.set.await_args.args[1])
+        self.assertNotIn("offline-probe-value", str(self.redis.enqueue_job.call_args))
 
     async def test_release_notification_uses_sandbox_queue_only_in_docker_mode(self):
         with patch.object(config, "sandbox_provider", "cube"):
@@ -93,7 +118,9 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.execute.assert_called_once_with("private-command", timeout=180)
         self.assertNotIn("private-command", str(self.redis.enqueue_job.call_args))
         self.assertNotIn(b"private-command", self.redis.set.await_args.args[1])
-        self.provider.acquire_async.assert_awaited_once_with("u1", "t1", skill_root=self.root / "skills", workdir=None)
+        self.provider.acquire_async.assert_awaited_once_with(
+            "u1", "t1", skill_root=self.root / "skills", workdir=None, idle_timeout=config.sandbox_idle_timeout_seconds,
+        )
         self.provider.release.assert_called_once_with("vm1")
         self.assertEqual(self.auth.await_count, 2)
         key = self.redis.set.await_args.args[0]

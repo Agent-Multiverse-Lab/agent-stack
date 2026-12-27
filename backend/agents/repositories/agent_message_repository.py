@@ -1,7 +1,8 @@
 """正式消息、等待输入、执行状态与工具调用的持久化。"""
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,33 @@ class AgentMessageRepository:
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    async def count_daily_activity(self, *, uid: str, days: int, as_of: datetime) -> dict[date, int]:
+        """按上海日历日统计本人未删除会话的消息行，保留模型和工具审计，排除任务快照。"""
+        shanghai = ZoneInfo("Asia/Shanghai")
+        first = as_of.astimezone(shanghai).date() - timedelta(days=days - 1)
+        start = datetime.combine(first, time.min, tzinfo=shanghai).astimezone(UTC)
+        if self.session.get_bind().dialect.name == "sqlite":
+            day = func.date(Message.created_at, "+8 hours")
+        else:
+            day = func.date(func.timezone(shanghai.key, Message.created_at))
+
+        rows = await self.session.execute(
+            select(day, func.count(Message.id))
+            .join(AgentSession, Message.agent_session_id == AgentSession.id)
+            .where(
+                AgentSession.uid == uid,
+                AgentSession.deleted_at.is_(None),
+                Message.created_at >= start,
+                Message.created_at < as_of,
+                Message.role.in_(("user", "ai", "assistant", "tool")),
+                Message.message_type.is_distinct_from("agent_state"),
+            )
+            .group_by(day)
+        )
+        counts = {str(day): count for day, count in rows}
+        dates = (first + timedelta(days=offset) for offset in range(days))
+        return {day: counts.get(day.isoformat(), 0) for day in dates}
 
     async def list_messages(
         self,

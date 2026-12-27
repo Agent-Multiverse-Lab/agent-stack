@@ -139,6 +139,25 @@ def test_cube_reuses_only_the_same_users_agent_view(deployment):
     assert other in server.rows
 
 
+def test_personal_idle_limit_reaches_cube_create_and_connect(deployment, monkeypatch):
+    server, new = deployment
+    monkeypatch.setattr(service.config, "sandbox_idle_timeout_seconds", 600)
+    monkeypatch.setattr(service.config, "sandbox_execute_timeout_seconds", 180)
+    provider = new()
+    requests = []
+    provider._client.http.event_hooks["request"].append(
+        lambda req: requests.append(json.loads(req.content)["timeout"]) if req.method == "POST" else None
+    )
+    first = provider.acquire("alice", "first", idle_timeout=300)
+    provider.release(first)
+    assert provider.acquire("alice", "second", idle_timeout=400) == first
+    assert provider.acquire("bob", "second", idle_timeout=900) != first
+    with pytest.raises(ValueError):
+        provider.acquire("alice", "second", idle_timeout=190)
+    assert requests == [300, 400, 600]
+    assert server.creates == 2
+
+
 def test_cube_project_mount_does_not_reuse_legacy_or_sibling_view(deployment, tmp_path):
     server, new = deployment
     provider = new()

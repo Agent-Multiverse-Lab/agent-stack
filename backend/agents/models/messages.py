@@ -1,6 +1,6 @@
 """消息、模型审计和工具调用。"""
 
-from sqlalchemy import JSON, BigInteger, Column, DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import JSON, BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 
 from backend.database.base import Base
@@ -67,6 +67,23 @@ class Message(Base):
         cascade="all, delete-orphan",
         order_by="MessageAttachment.position",
     )
+
+
+class AnswerFeedback(Base):
+    """归属沿消息和会话解析，仅保存用户提交的当前值。"""
+
+    __tablename__ = "answer_feedback"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_answer_feedback_message"),
+        CheckConstraint("rating IN ('like', 'dislike')", name="ck_answer_feedback_rating"),
+        CheckConstraint("length(reason) <= 2000", name="ck_answer_feedback_reason"),
+        Index("ix_answer_feedback_rating_id", "rating", "id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    message_id = Column(Integer, ForeignKey("message.id", ondelete="CASCADE"), nullable=False)
+    rating = Column(String(7), nullable=False)
+    reason = Column(String(2000), nullable=False)
 
 
 class ToolCall(Base):

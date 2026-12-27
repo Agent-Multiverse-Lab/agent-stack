@@ -4,12 +4,30 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
+from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentTurnRepository
+from backend.agents.repositories.answer_feedback import page_feedback
 from backend.agents.services.public_resources import public_run, run_response
 from backend.database import AgentRun, AgentSession, Attachment, Message, MessageAttachment
 from backend.database.repositories import MessageAttachmentRepository
 from backend.storage import get_storage
 from backend.storage.minio import ATTACHMENT_BUCKET_NAME
+
+
+def model_usage(message: Message) -> dict[str, int] | None:
+    """仅投影已完成调用的可靠计数，保留真实零值并排除布尔值。"""
+    usage = message.usage
+    if not message.operation_id or message.execution_status != "completed" or not isinstance(usage, dict):
+        return None
+    keys = ("input_tokens", "output_tokens", "total_tokens")
+    if any(type(usage.get(key)) is not int or usage[key] < 0 for key in keys):
+        return None
+    result = {key: usage[key] for key in keys}
+    for side, key in (("input", "cache_read"), ("output", "reasoning")):
+        details = usage.get(f"{side}_token_details")
+        value = details.get(key) if isinstance(details, dict) else None
+        if type(value) is int and 0 <= value <= result[f"{side}_tokens"]:
+            result[f"{key}_tokens"] = value
+    return result
 
 
 async def list_session_items(
@@ -50,6 +68,15 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
         run_ids=run_ids,
         agent_session_id=int(agent_session.id),
     )
+    model_ids = set()
+    if any(message.message_type == "model_audit" or getattr(message, "operation_id", None) for message in messages):
+        model_ids = await AgentTurnRepository(db).list_model_operation_ids(
+            agent_session_id=int(agent_session.id), run_ids=list(runs),
+        )
+    feedback = await page_feedback(db, agent_session, [
+        message.id for message in messages
+        if (run := runs.get(str(message.agent_run_id))) and getattr(run, "output_message_id", None) == message.id
+    ])
     attachment_rows = await MessageAttachmentRepository(
         db
     ).list_attachments_by_message_ids([int(message.id) for message in messages])
@@ -61,6 +88,8 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
     return [
         {
             "message_id": int(message.id),
+            "can_rate": message.id in feedback,
+            "feedback": feedback.get(message.id),
             "role": str(message.role),
             "content": str(message.content),
             **_message_process_response(message, audited_tool_ids, runs.get(str(message.agent_run_id))),
@@ -87,6 +116,8 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
             "finished_at": message.finished_at,
             "duration_ms": message.duration_ms,
             "execution_status": message.execution_status,
+            "is_model_operation": message.id in model_ids,
+            "usage": model_usage(message) if message.id in model_ids else None,
             "created_at": message.created_at,
             "updated_at": message.updated_at,
         }

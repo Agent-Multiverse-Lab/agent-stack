@@ -16,6 +16,7 @@ from backend.database.models import ModelProvider
 from backend.storage import get_async_redis_client
 from backend.utils import logger
 
+from .image_models import IMAGE_MODELS
 from .presets import MODEL_PROVIDER_PRESETS, get_builtin_api_key_env
 from .repository import ModelProviderRepository
 from .utils import resolve_provider_api_key
@@ -167,7 +168,7 @@ def _is_valid_catalog(parsed: Any) -> bool:
                 not isinstance(item, dict)
                 or not isinstance(item.get("model_id"), str)
                 or not item["model_id"]
-                or item.get("category") not in {"chat", "embedding", "rerank"}
+                or item.get("category") not in {"chat", "embedding", "rerank", "image"}
                 or not isinstance(item.get("capabilities"), list)
             ):
                 return False
@@ -533,7 +534,7 @@ async def discover_provider_models(
     api_key_provided: bool = False,
     protocol: str | None = None,
 ) -> list[dict[str, Any]]:
-    config = await _resolve_remote_config(
+    remote = await _resolve_remote_config(
         db,
         provider_id,
         base_url=base_url,
@@ -541,7 +542,9 @@ async def discover_provider_models(
         api_key_provided=api_key_provided,
         protocol=protocol,
     )
-    return await _discover_config_models(config)
+    # 部分供应商的聊天模型目录也列出图片型号，防止误选为对话模型。
+    discovered = await _discover_config_models(remote)
+    return [item for item in discovered if item["model_id"] not in IMAGE_MODELS.get(provider_id, ())]
 
 
 async def _discover_config_models(config: dict[str, Any]) -> list[dict[str, Any]]:

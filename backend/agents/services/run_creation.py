@@ -52,7 +52,7 @@ async def create_resume_run(
         raise AgentRunConflictError("恢复执行与当前轮次或会话不匹配")
     parent = previous.run_metadata or {}
     metadata = dict(metadata)
-    for key in ("skills", "preload_skills"):
+    for key in ("skills", "preload_skills", "tool_approval_mode"):
         metadata.pop(key, None)
         if key in parent:
             metadata[key] = parent[key]

@@ -172,6 +172,12 @@ class CollaborationService(CooperationEvents):
                     db, parent=parent, caller=caller, agent=agent, name=name if name is not None else f"task-{input_id[:12]}",
                     mode=mode, request_id=input_id, model=model, inherit=agent_slug is None,
                 )
+            # 只向同一协作树、同一目录的子任务传递本轮信任，独立会话保持默认审批。
+            same_scope = (
+                is_child and member.tree_root_thread_id == (parent.tree_root_thread_id or parent.thread_id)
+                and member.workdir_path == parent.workdir_path
+            )
+            approval_mode = (caller.run_metadata or {}).get("tool_approval_mode") if same_scope else None
             message = await AgentMessageRepository(db).create_agent_input_message(
                 agent_session_id=member.id, content=description, request_id=input_id,
             )
@@ -184,6 +190,7 @@ class CollaborationService(CooperationEvents):
                 agent_request_config={
                     "model_spec": model, "tool_call_id": tool_call_id, "intent": fingerprint,
                     "sender": self.thread_id, "delegated_by": caller.id if is_child else None,
+                    **({"tool_approval_mode": approval_mode} if approval_mode else {}),
                 },
             )
             run, _ = await dispatch_head_in_transaction(

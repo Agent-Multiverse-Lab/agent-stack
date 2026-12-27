@@ -1,9 +1,10 @@
 """管理入口，公开会话使用单独的 Agent 目录。"""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository
+from backend.agents.repositories.answer_feedback import list_feedback
 from backend.agents.repositories.cooperation_settings import (
     CooperationLimits,
     get_cooperation_limits,
@@ -13,17 +14,25 @@ from backend.agents.repositories.cooperation_settings import (
 from backend.agents.services import agent_service
 from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
 from backend.database import get_db
-from backend.extensions.mcp.service import list_mcp_servers
+from backend.extensions.mcp.service import list_mcp_servers, read_mcp_catalog, selected_mcp_servers
 
 from .schemas import (
     AgentContext,
     AgentMcpBinding,
     AgentMcpSettings,
     AgentMcpUpdate,
+    AgentModelUpdate,
+    AgentPromptUpdate,
     AgentResponse,
+    AgentSummaryUpdate,
     AgentUpdateRequest,
+    AnswerFeedbackPage,
     CooperationSettingsResponse,
     CooperationSettingsUpdate,
+    FeedbackRating,
+    McpAssignedAgent,
+    McpCatalog,
+    McpCatalogServer,
 )
 
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
@@ -47,6 +56,16 @@ async def list_agents(
         )
         for agent in agents
     ]
+
+
+@agent_router.get("/settings/answer-feedback", response_model=AnswerFeedbackPage)
+async def read_answer_feedback(
+    current_user: AdminUser, response: Response, db: AsyncSession = Depends(get_db),
+    rating: FeedbackRating | None = None, before: int | None = Query(None, gt=0, le=2_147_483_647),
+    limit: int = Query(20, ge=1, le=100),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await list_feedback(db, rating=rating, before=before, limit=limit)
 
 
 @agent_router.get("/settings/cooperation", response_model=CooperationSettingsResponse)
@@ -87,6 +106,81 @@ async def read_mcp_settings(
             AgentMcpBinding(id=a.slug, name=a.name, mcps=(a.agent_config or {}).get("mcps") or [])
             for a in agents
         ],
+    )
+
+
+@agent_router.put("/{agent_id}/model", status_code=status.HTTP_204_NO_CONTENT)
+async def update_agent_model(
+    agent_id: str, payload: AgentModelUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> None:
+    """管理员选择或清除角色的协作模型，不改写已有会话或请求。"""
+    try:
+        await agent_service.set_agent_model(
+            db, agent_id, expected=payload.expected_model_spec, model_spec=payload.model_spec,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_service.AgentConfigConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@agent_router.put("/{agent_id}/summary", status_code=status.HTTP_204_NO_CONTENT)
+async def update_agent_summary(
+    agent_id: str, payload: AgentSummaryUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> None:
+    """管理员修改新会话的摘要参数与模板。"""
+    try:
+        await agent_service.set_agent_summary(
+            db, agent_id, expected=payload.expected.model_dump(), summary=payload.summary.model_dump(),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_service.AgentConfigConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@agent_router.put("/{agent_id}/prompt", status_code=status.HTTP_204_NO_CONTENT)
+async def update_agent_prompt(
+    agent_id: str, payload: AgentPromptUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> None:
+    """管理员修改新会话使用的系统提示词，遇到并发编辑时要求重新读取。"""
+    try:
+        await agent_service.set_agent_prompt(
+            db, agent_id, expected=payload.expected_system_prompt, prompt=payload.system_prompt,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_service.AgentConfigConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@agent_router.get("/settings/mcp/catalog", response_model=McpCatalog)
+async def list_mcp_catalog(
+    current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+) -> McpCatalog:
+    """按启用的服务列出角色分配和最近发现的工具名。"""
+    transports, discovery = await read_mcp_catalog()
+    servers = {
+        name: McpCatalogServer(
+            name=name, transport=transport, agents=[],
+            tools=discovery.tools[name] if discovery else [],
+            discovery_failed=bool(discovery and name in discovery.failed),
+        )
+        for name, transport in transports.items()
+    }
+    if servers:
+        for agent in await AgentRepository(db).list_agents(include_disabled=True):
+            selected = selected_mcp_servers((agent.agent_config or {}).get("mcps"))
+            binding = McpAssignedAgent(
+                id=agent.slug, name=agent.name, enabled=agent.enabled, all_servers=not selected,
+            )
+            for name in selected or servers:
+                if name in servers:
+                    servers[name].agents.append(binding)
+    return McpCatalog(
+        discovered_at=discovery.discovered_at if discovery else None, servers=list(servers.values()),
     )
 
 

@@ -7,6 +7,13 @@ from pydantic import BaseModel, Field
 
 from backend.agents.session_urls import input_events_url
 
+FeedbackRating = Literal["like", "dislike"]
+
+
+class AnswerFeedbackValue(BaseModel, extra="forbid"):
+    rating: FeedbackRating
+    reason: str = Field(default="", max_length=2000, pattern=r"^[^\x00]*$")
+
 
 class AgentContext(BaseModel):
     """Agent 运行上下文配置。"""

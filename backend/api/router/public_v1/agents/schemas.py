@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from backend.agents.schemas import AgentResponse as AgentResponse
 from backend.agents.schemas import AgentRunRequestViewResponse as AgentRunRequestViewResponse
+from backend.agents.schemas import AnswerFeedbackValue as AnswerFeedbackValue
 from backend.agents.schemas import QueuedAgentRunResponse as QueuedAgentRunResponse
 from backend.agents.schemas import QueueStateResponse
 from backend.agents.schemas import RejectedAgentRunResponse as RejectedAgentRunResponse
@@ -42,6 +43,7 @@ class MessageOptions(WireModel):
     attachment_file_ids: list[Identifier] = Field(default_factory=list)
     skills: list[Identifier] | None = None
     preload_skills: list[Identifier] | None = None
+    tool_approval_mode: Literal["default", "always_trust"] | None = None
 
 
 class MessageEvent(WireModel):
@@ -178,7 +180,7 @@ class ThreadRunMetadataResponse(BaseModel):
 
 
 class InteractionRequired(BaseModel):
-    """等待当前用户回答的 ask_user 问题。"""
+    """等待当前用户回答的提问或工具审批。"""
 
     name: str = "ask_user"
     created_by_run_id: str
@@ -234,10 +236,22 @@ class ThreadToolCallResponse(BaseModel):
     error: str | None = None
 
 
+class ModelUsageResponse(BaseModel):
+    """单次模型调用的用量，明细已包含在对应的输入或输出中。"""
+
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    cache_read_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
 class ThreadMessageResponse(BaseModel):
     """指定对话中的持久化消息。"""
 
     message_id: int
+    can_rate: bool = False
+    feedback: AnswerFeedbackValue | None = None
     role: str
     content: str
     reasoning_content: str = ""
@@ -252,6 +266,8 @@ class ThreadMessageResponse(BaseModel):
     finished_at: datetime | None = None
     duration_ms: int | None = None
     execution_status: str | None = None
+    is_model_operation: bool = False
+    usage: ModelUsageResponse | None = None
     run: ThreadRunMetadataResponse | None
     attachments: list[ThreadMessageAttachmentResponse] = Field(
         default_factory=list

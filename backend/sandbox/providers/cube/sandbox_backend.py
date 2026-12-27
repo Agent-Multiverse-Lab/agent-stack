@@ -11,6 +11,7 @@ from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, 
 from deepagents.backends.sandbox import BaseSandbox
 
 from backend.configs import config
+from backend.sandbox.environment import validate_environment
 
 _CHUNK_SIZE = 64 * 1024
 _DOWNLOAD_SCRIPT = """
@@ -73,27 +74,31 @@ class CubeSandboxBackend(BaseSandbox):
             return client.sandbox_id
 
     @staticmethod
-    def _run(client, command: str, timeout: int | None = None):
+    def _run(client, command: str, timeout: int | None = None, environment: dict[str, str] | None = None):
         seconds = config.sandbox_execute_timeout_seconds if timeout is None else min(timeout, config.sandbox_execute_timeout_seconds)
         if seconds <= 0:
             raise ValueError("Command timeout must be positive")
         # SDK 读超时不负责终止子进程，使用 VM 内的进程组超时作为硬上限。
         wrapped = f"timeout --signal=TERM --kill-after=5s {int(seconds)}s bash -lc {shlex.quote(command)}"
+        if environment:
+            validate_environment(environment)
+            return client.commands.run(wrapped, cwd="/workspace", timeout=seconds + 10, envs=environment)
         return client.commands.run(wrapped, cwd="/workspace", timeout=seconds + 10)
 
-    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+    def execute(self, command: str, *, timeout: int | None = None, environment: dict[str, str] | None = None) -> ExecuteResponse:
         if not isinstance(command, str) or not command.strip():
             return ExecuteResponse(output="Error: command must not be empty", exit_code=1)
         try:
             with self._connection() as client, self._operation_lock:
-                result = self._run(client, command, timeout)
+                result = self._run(client, command, timeout, environment)
             output = result.stdout
             if result.stderr:
                 output += ("\n" if output and not output.endswith("\n") else "") + result.stderr
             # BaseSandbox 使用完整 JSON 解析文件结果，不能在这里截断。
             return ExecuteResponse(output=output, exit_code=result.exit_code, truncated=False)
         except Exception as exc:
-            return ExecuteResponse(output=f"Error executing command ({type(exc).__name__}): {exc}", exit_code=1)
+            detail = "" if environment else f": {exc}"
+            return ExecuteResponse(output=f"Error executing command ({type(exc).__name__}){detail}", exit_code=1)
 
     @staticmethod
     def _valid_path(path: str) -> bool:

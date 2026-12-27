@@ -6,12 +6,24 @@ from typing import Any
 from backend.agents.session_urls import run_events_url
 from backend.database.models import AgentRun, AgentSession, AgentTurn
 
+_FAILURE_KINDS = {
+    "ExecutionTimeout": "timeout",
+    "WorkerShutdownError": "unavailable",
+    "LeaseExpired": "unavailable",
+    "OrphanedExecution": "unavailable",
+    "output_persistence_error": "save",
+    "resume_error": "resume",
+}
+
 
 def run_response(run: AgentRun | None) -> dict[str, Any] | None:
     if run is None:
         return None
     metadata = dict(run.run_metadata or {})
     model_spec = metadata.get("model_spec")
+    visible = {key: metadata[key] for key in ("source", "stop_reason") if isinstance(metadata.get(key), str)}
+    if run.agent_status == "failed":
+        visible["failure_kind"] = _FAILURE_KINDS.get(getattr(run, "error_type", None), "unknown")
     return {
         "run_id": str(run.id),
         "turn_id": getattr(run, "turn_id", None),
@@ -24,7 +36,7 @@ def run_response(run: AgentRun | None) -> dict[str, Any] | None:
             str(run.created_by_run_id) if run.created_by_run_id is not None else None
         ),
         "model_spec": model_spec if isinstance(model_spec, str) else None,
-        "metadata": {key: metadata[key] for key in ("source", "stop_reason") if isinstance(metadata.get(key), str)},
+        "metadata": visible,
         "started_at": run.started_at,
         "finished_at": run.finished_at,
     }
@@ -50,7 +62,9 @@ def public_run(run: AgentRun | None) -> dict | None:
     """轮次资源只公开运行标识与时间，隐藏内部配置。"""
     result = run_response(run)
     if result:
-        result.pop("metadata")
+        metadata = result.pop("metadata")
+        if "failure_kind" in metadata:
+            result["metadata"] = {"failure_kind": metadata["failure_kind"]}
     return result
 
 

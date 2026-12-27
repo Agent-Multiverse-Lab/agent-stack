@@ -12,11 +12,13 @@ from backend.configs import config
 from backend.sandbox.transport import (
     QUEUE_SECONDS,
     SETUP_SECONDS,
+    EnvironmentProbe,
     ExecutionRequest,
     codec,
     deserialize,
     discard_request,
     request_key,
+    run_environment,
     run_owner,
     serialize,
 )
@@ -52,7 +54,11 @@ async def execute(context, command: str, timeout: int | None) -> dict:
     _, skills = workspace_paths(context.uid, context.thread_id, context.skill_root)
     projected = is_skill_view(skills, context.uid)
     command_id = uuid4().hex
+    snapshot = run_environment.get()
+    if snapshot is not None and snapshot[0] != context.uid:
+        raise PermissionError("Sandbox environment owner mismatch")
     request = ExecutionRequest(
+        environment=snapshot[1] if snapshot else {},
         command_id=command_id,
         run_id=context.run_id,
         owner=run_owner.get(),
@@ -63,6 +69,12 @@ async def execute(context, command: str, timeout: int | None) -> dict:
         skill_dir=skills.name if projected else skills.relative_to(Path(config.save_dir).resolve() / "skills").as_posix(),
         skill_view=projected,
     )
+    return await submit(request)
+
+
+async def submit(request: ExecutionRequest | EnvironmentProbe) -> dict:
+    """命令和验证共用加密请求、一次性领取和过期规则。"""
+    command_id = request.command_id
     payload = codec().encrypt(request.model_dump_json().encode())
     queue = config.sandbox_queue_name
     key = request_key(command_id)
@@ -88,7 +100,7 @@ async def execute(context, command: str, timeout: int | None) -> dict:
             return result
         finally:
             await discard_request(redis, key)
-            if submitted and not received and config.sandbox_provider == "docker":
+            if submitted and not received and isinstance(request, ExecutionRequest) and config.sandbox_provider == "docker":
                 from backend.sandbox import docker_runtime
 
                 try:

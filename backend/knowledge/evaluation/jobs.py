@@ -1,9 +1,10 @@
 """数据集生成和评估按题提交，租约接管跳过已保存的题目。"""
 
 import asyncio
+from typing import Annotated
 
 import json_repair
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from backend.database.models import KnowledgeBase, KnowledgeDataset
@@ -16,8 +17,9 @@ from backend.service import knowledge_service as service
 
 
 class Question(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     query: str = Field(min_length=1, max_length=2000)
-    gold_chunk_ids: list[str] = Field(default_factory=list, max_length=500)
+    gold_chunk_ids: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list, max_length=500)
     gold_answer: str | None = None
 
 

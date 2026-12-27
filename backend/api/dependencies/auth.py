@@ -5,14 +5,30 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api.middleware.auth import PERSONAL_KEY_OPERATIONS
 from backend.database import User, get_db
-from backend.utils.auth import is_admin_user
+from backend.service.personal_keys import authenticate_key
+from backend.utils.auth import is_admin_user, token_matches_user
 
 
 async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> User:
+    digest = getattr(request.state, "personal_key_digest", None)
+    if digest is not None:
+        # 按最终匹配的路由复核。个人密钥身份不写入通用登录缓存。
+        required = PERSONAL_KEY_OPERATIONS.get((request.method, request.scope["route"].path))
+        if required is None:
+            raise HTTPException(403, "此接口不接受个人密钥")
+        try:
+            user = await authenticate_key(db, digest, required)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        if user is None:
+            raise HTTPException(401, "密钥无效或已过期")
+        return user
+
     user = getattr(request.state, "user", None)
     if isinstance(user, User):
         return user
@@ -34,7 +50,7 @@ async def get_current_user(
 
     user = await db.get(User, user_id)
 
-    if user is None or not user.is_active or str(user.id) != str(payload["sub"]):
+    if user is None or not user.is_active or not token_matches_user(payload, user):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user was not found.",

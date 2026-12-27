@@ -79,7 +79,7 @@ class SessionController:
                     thread_id=session_id, agent_id=session.agent_id, idempotency_key=key, query=query,
                     request_metadata={
                         "type": "chat", "attachment_file_ids": options.attachment_file_ids,
-                        **options.model_dump(include={"skills", "preload_skills"}, exclude_none=True),
+                        **options.model_dump(include={"skills", "preload_skills", "tool_approval_mode"}, exclude_none=True),
                     },
                     model_spec=options.model, image_content=images[0] if images else None,
                     dispatch_policy="enqueue" if options.mode == "follow_up" else options.mode,

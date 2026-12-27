@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
+from backend.configs import config
+from backend.model.image_models import trusted_image_model
 from backend.model.presets import get_builtin_api_key_env
 from backend.model.utils import resolve_provider_api_key
 
@@ -34,6 +36,13 @@ class ModelProviderResponse(ModelProvider):
         ))
     )
     models: Any = Field(default_factory=list, validation_alias="enabled_models")
+    image_model_option: str | None = Field(
+        default_factory=lambda data: trusted_image_model(
+            data["provider_id"], data["base_url"], data["protocol"], config.image_model,
+        ),
+        exclude_if=lambda value: value is None,
+        description="部署允许选用的图片模型，是否已启用仍由 models 和 is_enabled 决定",
+    )
 
     @computed_field
     @property

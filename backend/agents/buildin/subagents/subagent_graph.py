@@ -14,15 +14,27 @@ from backend.agents.middlewares.model_retry_middleware import create_model_retry
 from backend.agents.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
+from backend.agents.middlewares.tool_approval import create_tool_approval_middleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
+from backend.extensions.mcp.personal_runtime import with_personal_tools
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
-from backend.extensions.tools.builtin.knowledge import knowledge_search, web_search
+from backend.extensions.tools.builtin.knowledge import (
+    find_kb_document,
+    knowledge_search,
+    list_kbs,
+    open_kb_document,
+    search_file,
+)
+from backend.extensions.tools.builtin.mysql import mysql_tools_for
+from backend.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
+from backend.extensions.tools.builtin.skill_tools import SKILL_TOOLS
+from backend.extensions.tools.builtin.web import web_fetch, web_search
 from backend.model import load_chat_model
 
 
 async def _create_tools(context: SubAgentContext):
-    mcp_tools = await get_mcp_tools(context.mcps)
+    mcp_tools = await with_personal_tools(context, await get_mcp_tools(context.mcps))
     if context.require_mcp_tools or context.mcps:
         ImageValidationMiddleware.validate_mcp_tools(
             mcp_tools,
@@ -30,7 +42,7 @@ async def _create_tools(context: SubAgentContext):
             list_mcp_servers(),
             get_mcp_server_errors(),
         )
-    tools = [*SubAgentGraph.builtin_tools, *mcp_tools]
+    tools = [*SubAgentGraph.builtin_tools, *mysql_tools_for(context.uid), *mcp_tools]
     return tools, {tool.name for tool in mcp_tools}
 
 
@@ -38,6 +50,7 @@ def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
     backend = create_composite_backend(context, include_memory=False)
     return [
         ToolLifecycleMiddleware(),
+        create_tool_approval_middleware(context),
         create_sandbox_middleware(),
         *([SteerStopMiddleware()] if context.request_id else []),
         CooperationMiddleware(),
@@ -52,7 +65,11 @@ class SubAgentGraph(BaseAgent):
     name: str = "专项任务"
     description: str = "按配置构建专项任务执行图"
     agent_context = SubAgentContext
-    builtin_tools = (knowledge_search, *COLLABORATION_TOOLS, web_search)
+    builtin_tools = (
+        *SKILL_TOOLS,
+        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, ocr_parse_file,
+        *COLLABORATION_TOOLS, web_search, web_fetch,
+    )
 
     async def get_agent(self, context: SubAgentContext):
         """使用当前会话的执行配置，专项 Agent 也可独立发起协作。"""

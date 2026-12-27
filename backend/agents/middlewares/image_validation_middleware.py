@@ -2,11 +2,12 @@
 
 import asyncio
 import base64
-from io import BytesIO
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from PIL import Image
+
+from backend.utils.image_validation import verify_image
 
 
 class ImageValidationMiddleware(AgentMiddleware):
@@ -69,20 +70,8 @@ class ImageValidationMiddleware(AgentMiddleware):
             if not isinstance(encoded, str) or len(encoded) > 28_000_000:
                 raise ValueError("图片编码类型无效或超过内嵌图片校验大小限制")
             data = base64.b64decode(encoded, validate=True)
-            with Image.open(BytesIO(data)) as image:
-                if image.width * image.height > 20_000_000:
-                    raise ValueError("图片超过 2000 万像素，需使用支持分块读取的远程校验工具")
-                if getattr(image, "n_frames", 1) != 1:
-                    raise ValueError("多帧图片需要使用支持逐帧检查的远程校验工具")
-                image_format = image.format
-                size = image.size
-                mime = Image.MIME.get(image_format)
-                if block.get("mime_type") and block["mime_type"] != mime:
-                    raise ValueError("声明的 MIME 类型与实际图片格式不一致")
-                image.verify()
-            with Image.open(BytesIO(data)) as image:
-                image.load()
-            checks.append(f"{image_format} {size[0]}×{size[1]} 文件可完整解码；内容是否符合任务仍需核验")
+            image_format, width, height = verify_image(data, mime_type=block.get("mime_type"))
+            checks.append(f"{image_format} {width}×{height} 文件可完整解码；内容是否符合任务仍需核验")
         return checks
 
 

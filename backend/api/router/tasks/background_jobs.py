@@ -10,26 +10,43 @@ from backend.api.errors import knowledge_response as respond
 from backend.database import get_db
 from backend.service import task_service as tasks
 
-from .schemas import TaskDetail, TaskStatus, TaskView
+from .schemas import TaskDetail, TaskListItem, TaskStatus, TaskSummary
 
 router = APIRouter(tags=["任务中心"])
 Database = Annotated[AsyncSession, Depends(get_db)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
+Search = Annotated[str | None, Query(max_length=128)]
+Operation = Literal["parse", "index", "extract", "delete", "evaluate", "benchmark", "evaluation_run"]
 
 
-@router.get("/tasks", response_model=list[TaskView])
+@router.get("/tasks", response_model=list[TaskListItem])
 async def list_tasks(
     user: AuthenticatedUser,
     db: Database,
     kb_id: str | None = None,
     status: TaskStatus | None = None,
-    operation: Literal["parse", "index", "extract", "delete", "evaluate", "benchmark", "evaluation_run"] | None = None,
+    operation: Operation | None = None,
+    q: Search = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ):
     """跨知识库查询当前用户的任务，completed 包含已处理的失败项。"""
-    return await respond(tasks.list_tasks(db, user.uid, kb_id, status=status, operation=operation, limit=limit, offset=offset))
+    return await respond(tasks.list_tasks(
+        db, user.uid, kb_id, status=status, operation=operation, limit=limit, offset=offset, q=q, include_kb_name=True
+    ))
+
+
+@router.get("/tasks/summary", response_model=TaskSummary)
+async def task_summary(
+    user: AuthenticatedUser,
+    db: Database,
+    kb_id: str | None = None,
+    operation: Operation | None = None,
+    q: Search = None,
+):
+    """统计同一检索范围内各状态的任务总数，不受分页影响。"""
+    return await respond(tasks.task_summary(db, user.uid, kb_id, operation=operation, q=q))
 
 
 @router.get("/tasks/{task_id}", response_model=TaskDetail)

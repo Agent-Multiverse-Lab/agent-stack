@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 
 from backend.database.models import KnowledgeBase, KnowledgeFile, KnowledgeTask
 from backend.database.repositories.knowledge_repository import personal_access
@@ -24,28 +24,38 @@ def _expired(row):
     return expires <= datetime.now(UTC)
 
 
-def visible_tasks(uid):
-    return select(KnowledgeTask).where(KnowledgeTask.uid == uid, KnowledgeTask.kb_id.in_(select(KnowledgeBase.kb_id).where(personal_access(uid))))
+def visible_tasks(uid, *, kb_id=None, operation=None, q=None):
+    query = select(KnowledgeTask).join(KnowledgeBase).where(KnowledgeTask.uid == uid, personal_access(uid))
+    if kb_id is not None:
+        query = query.where(KnowledgeTask.kb_id == kb_id)
+    if operation is not None:
+        query = query.where(KnowledgeTask.operation == operation)
+    if keyword := (q or "").strip():
+        query = query.where(or_(*(
+            column.icontains(keyword, autoescape=True)
+            for column in (KnowledgeTask.task_id, KnowledgeTask.kb_id, KnowledgeBase.name)
+        )))
+    return query
 
 
-async def list_owned(db, uid, kb_id, *, status, operation, limit, offset):
-    query = visible_tasks(uid)
-    for column, value in [
-        (KnowledgeTask.kb_id, kb_id),
-        (KnowledgeTask.status, status),
-        (KnowledgeTask.operation, operation),
-    ]:
-        if value is not None:
-            query = query.where(column == value)
-    rows = await db.scalars(query.order_by(KnowledgeTask.created_at.desc(), KnowledgeTask.task_id.desc()).limit(limit).offset(offset))
-    return list(rows)
+async def list_owned(db, uid, kb_id, *, status, operation, limit, offset, q=None):
+    query = visible_tasks(uid, kb_id=kb_id, operation=operation, q=q).add_columns(KnowledgeBase.name)
+    if status is not None:
+        query = query.where(KnowledgeTask.status == status)
+    return await db.execute(query.order_by(KnowledgeTask.created_at.desc(), KnowledgeTask.task_id.desc()).limit(limit).offset(offset))
+
+
+async def count_owned(db, uid, kb_id, *, operation, q):
+    query = visible_tasks(uid, kb_id=kb_id, operation=operation, q=q)
+    rows = await db.execute(query.with_only_columns(KnowledgeTask.status, func.count()).group_by(KnowledgeTask.status))
+    return {status: count for status, count in rows}
 
 
 async def require_owned(db, uid, task_id, *, kb_id=None, lock=False):
-    query = visible_tasks(uid).where(KnowledgeTask.task_id == task_id)
-    if kb_id is not None:
-        query = query.where(KnowledgeTask.kb_id == kb_id)
-    row = (await db.scalars(query.with_for_update().execution_options(populate_existing=True) if lock else query)).one_or_none()
+    query = visible_tasks(uid, kb_id=kb_id).where(KnowledgeTask.task_id == task_id)
+    if lock:
+        query = query.with_for_update(of=KnowledgeTask).execution_options(populate_existing=True)
+    row = (await db.scalars(query)).one_or_none()
     if row is None:
         raise LookupError("任务不存在")
     return row

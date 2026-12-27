@@ -47,8 +47,14 @@ class RunLifecycle:
             raise AgentRunConflictError("转向请求与当前执行段归属不一致")
         # 排队后提升为转向的输入也必须沿用当前段的模型。
         model_spec = (run.run_metadata or {}).get("model_spec") if run.turn_id else None
+        config = dict(head.agent_request_config or {})
         if model_spec:
-            head.agent_request_config = {**(head.agent_request_config or {}), "model_spec": model_spec}
+            config["model_spec"] = model_spec
+        # 转向接续同一轮任务，不能通过提升排队输入改变已授权的策略。
+        config.pop("tool_approval_mode", None)
+        if "tool_approval_mode" in (run.run_metadata or {}):
+            config["tool_approval_mode"] = run.run_metadata["tool_approval_mode"]
+        head.agent_request_config = config
         try:
             await get_enabled_model(self.db, (head.agent_request_config or {}).get("model_spec"), category="chat")
         except (LookupError, ValueError) as exc:

@@ -12,6 +12,7 @@ from sqlalchemy.exc import DisconnectionError, OperationalError
 from backend.agents.event_types import DELTA_EVENTS
 from backend.agents.event_types import AgentSessionEventType as EventType
 from backend.agents.repositories import AgentRunRepository
+from backend.agents.repositories.agent_env import read_environment
 from backend.agents.repositories.agent_run_repository import (
     AGENT_RUN_TERMINAL_STATUSES,
 )
@@ -25,7 +26,7 @@ from backend.agents.services.scheduler import (
 from backend.configs import config
 from backend.database import postgres_manager
 from backend.database.models import AgentRun, Message, User
-from backend.sandbox.transport import run_owner
+from backend.sandbox.transport import run_environment, run_owner
 from backend.service.arq_queue_servcie import clear_agent_run_cancel_signal
 from backend.utils import logger
 from backend.worker.lease import (
@@ -59,10 +60,13 @@ _PREPARATION_RETRY_ERRORS = (
 
 
 async def _get_user(uid: str) -> User | None:
-    """获取到当前前的user"""
+    """载入当前用户，独立绑定本次运行的命令环境，避免密钥进入用户对象和检查点。"""
     async with postgres_manager.get_async_session_context() as db:
-        result = await db.execute(select(User).where(User.uid == uid))
-        return result.scalar_one_or_none()
+        user = await db.scalar(select(User).where(User.uid == uid))
+        if user is not None:
+            saved = await read_environment(db, uid)
+            run_environment.set((uid, saved.variables))
+        return user
 
 
 async def _get_agent_input_msg(message_id: int | None) -> Message | None:
@@ -152,8 +156,12 @@ async def finalize_run(
 
 async def process_agent_run(ctx, run_id: str):
     """执行时限早于 ARQ 的保护超时，给数据库结算留出时间。"""
-    async with asyncio.timeout(config.arq_job_timeout_seconds) as deadline:
-        return await _process_agent_run(ctx, run_id, deadline)
+    token = run_environment.set(None)
+    try:
+        async with asyncio.timeout(config.arq_job_timeout_seconds) as deadline:
+            return await _process_agent_run(ctx, run_id, deadline)
+    finally:
+        run_environment.reset(token)
 
 
 async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):

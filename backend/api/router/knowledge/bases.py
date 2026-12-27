@@ -65,6 +65,17 @@ def serialize_knowledge_file(knowledge_file) -> KnowledgeFileResponse:
     )
 
 
+def serialize_knowledge_base(base) -> KnowledgeBaseResponse:
+    """区分本人创建的受管库与个人库，不公开连接凭证或共享配置。"""
+    return KnowledgeBaseResponse(
+        kb_id=base.kb_id,
+        name=base.name,
+        description=base.description,
+        status=base.status,
+        is_managed=base.settings.get("_managed") is True,
+    )
+
+
 @router.post("/bases", response_model=KnowledgeBaseResponse)
 async def create_knowledge_base(
     payload: KnowledgeBaseCreateRequest,
@@ -81,12 +92,7 @@ async def create_knowledge_base(
             embedding_model_spec=payload.embedding_model_spec,
         )
     )
-    return KnowledgeBaseResponse(
-        kb_id=knowledge_base.kb_id,
-        name=knowledge_base.name,
-        description=knowledge_base.description,
-        status=knowledge_base.status,
-    )
+    return serialize_knowledge_base(knowledge_base)
 
 
 @router.get("/bases", response_model=list[KnowledgeBaseResponse])
@@ -99,15 +105,7 @@ async def list_knowledge_bases(
         db,
         uid=current_user.uid,
     )
-    return [
-        KnowledgeBaseResponse(
-            kb_id=item.kb_id,
-            name=item.name,
-            description=item.description,
-            status=item.status,
-        )
-        for item in knowledge_bases
-    ]
+    return [serialize_knowledge_base(item) for item in knowledge_bases]
 
 
 @router.get("/bases/{kb_id}", response_model=KnowledgeBaseResponse)
@@ -124,12 +122,7 @@ async def get_knowledge_base(
             kb_id=kb_id,
         )
     )
-    return KnowledgeBaseResponse(
-        kb_id=knowledge_base.kb_id,
-        name=knowledge_base.name,
-        description=knowledge_base.description,
-        status=knowledge_base.status,
-    )
+    return serialize_knowledge_base(knowledge_base)
 
 
 @router.delete("/bases/{kb_id}", response_model=KnowledgeBaseDeleteResponse)

@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
+from backend.api.router.agents.management import agent_router
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.database import get_db
 from backend.database.models import (
@@ -22,6 +23,7 @@ from backend.database.models import (
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
+    AnswerFeedback,
     Attachment,
     CooperationEvent,
     Message,
@@ -39,7 +41,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         AgentRun.metadata.create_all(engine, tables=[
             model.__table__ for model in (
                 Project, AgentSession, AgentSessionRelation, AgentTurn, AgentRun, AgentRunRequest, AgentInputReceipt,
-                Message, Attachment, MessageAttachment, ToolCall, Agent, AgentRunExecution, CooperationEvent,
+                Message, AnswerFeedback, Attachment, MessageAttachment, ToolCall, Agent, AgentRunExecution, CooperationEvent,
             )
         ])
         self.db = Session(engine, expire_on_commit=False)
@@ -47,7 +49,9 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("backend.agents.services.public_items.get_storage"))
         app = FastAPI()
         app.include_router(public_agents_router)
-        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(uid="u", id=1)
+        app.include_router(agent_router)
+        self.user = SimpleNamespace(uid="u", id=1, email="user@example.test")
+        app.dependency_overrides[get_current_user] = lambda: self.user
         app.dependency_overrides[get_db] = lambda: AsyncSessionAdapter(self.db)
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
@@ -100,14 +104,46 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         data = response.json()
         self.assertEqual(["earlier", "last"], [item["run_id"] for item in data["runs"]])
         self.assertEqual(data["output"]["content"], "last")
+        self.assertFalse(data["output"]["is_model_operation"])
+        self.assertIsNone(data["output"]["usage"])
         self.assertNotIn("private", response.text)
         self.assertEqual(data["usage"], {
             "available": True, "complete": False, "operations": 1, "missing_operations": 1,
             "input_tokens": 3, "output_tokens": 4, "total_tokens": 7,
         })
+        page = (await self.client.get(self.path + "/b/items?message_limit=1")).json()
+        latest, = page["messages"]
+        self.assertEqual(latest["message_id"], 4)
+        self.assertTrue(latest["is_model_operation"])
+        self.assertEqual(latest["usage"]["total_tokens"], 7)
+        tail = (await self.client.get(self.path + "/b/items?before_message_id=4")).json()
+        older = {item["message_id"]: item for item in tail["messages"]}
+        self.assertFalse(older[2]["is_model_operation"])
+        self.assertIsNone(older[2]["usage"])
+        self.assertTrue(older[5]["is_model_operation"])
+        self.assertIsNone(older[5]["usage"])
+        self.assertFalse(older[3]["is_model_operation"])
         self.second.result_run_id = None
         self.db.commit()
         self.assertIsNone((await self.client.get(self.path + "/b")).json()["output"])
+
+    async def test_reconciled_intermediate_model_operations_keep_usage_without_owning_output(self):
+        self.db.add(Message(
+            id=6, agent_session_id=1, agent_run_id="last", message_type="text", role="assistant",
+            operation_id="intermediate", execution_status="completed", duration_ms=0,
+            usage={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
+                   "input_token_details": {"cache_read": 2}, "private": "hidden"},
+        ))
+        self.db.commit()
+        turn = (await self.client.get(self.path + "/b")).json()
+        self.assertEqual(turn["output"]["message_id"], 2)
+        self.assertEqual(turn["usage"]["total_tokens"], 15)
+        detail = await self.client.get("/v1/agents/sessions/thread")
+        operation = next(m for m in detail.json()["messages"] if m["message_id"] == 6)
+        self.assertTrue(operation["is_model_operation"])
+        self.assertEqual(operation["duration_ms"], 0)
+        self.assertEqual(operation["usage"]["cache_read_tokens"], 2)
+        self.assertNotIn("hidden", detail.text)
 
     async def test_result_message_cannot_be_borrowed_from_other_run(self):
         self.db.get(AgentRun, "last").output_message_id = 1
@@ -429,3 +465,83 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         listing = (await self.client.get("/v1/agents/sessions")).json()
         entry = next(row for row in listing["items"] if row["thread_id"] == "thread")
         self.assertEqual(entry["current_turn"], current)
+
+    async def test_feedback_ownership_final_answer_and_withdrawal(self):
+        url = "/v1/agents/sessions/thread/items/2/feedback"
+        value = {"rating": "like", "reason": "Clear"}
+        for invalid in [
+            {"rating": "other"}, {"rating": "like", "reason": "字" * 2001},
+            {"rating": "like", "reason": "a\0b"}, {**value, "uid": "v"}, {**value, "content": "hidden"},
+        ]:
+            self.assertEqual(422, (await self.client.put(url, json=invalid)).status_code)
+        for path in (url.replace("thread", "other"), url.replace("/2/", "/3/"), url.replace("/2/", "/999/")):
+            self.assertEqual(404, (await self.client.put(path, json=value)).status_code)
+            self.assertEqual(404, (await self.client.delete(path)).status_code)
+        result = await self.client.put(url, json={**value, "reason": " Clear "})
+        self.assertEqual(result.json(), value)
+        self.user.uid = "v"
+        self.assertEqual(404, (await self.client.put(url, json=value)).status_code)
+        self.assertEqual(404, (await self.client.delete(url)).status_code)
+        self.assertEqual(404, (await self.client.get("/v1/agents/sessions/thread")).status_code)
+        self.user.uid = "u"
+        history = (await self.client.get("/v1/agents/sessions/thread")).json()["messages"]
+        rows = {row["message_id"]: (row["can_rate"], row["feedback"]) for row in history}
+        self.assertEqual(rows, {1: (True, None), 2: (True, value), 3: (False, None)})
+        corrected = {"rating": "dislike", "reason": "改" * 2000}
+        self.assertEqual((await self.client.put(url, json=corrected)).json(), corrected)
+        self.assertEqual(self.db.query(AnswerFeedback).one().reason, corrected["reason"])
+        for _ in range(2):
+            self.assertEqual(204, (await self.client.delete(url)).status_code)
+        self.assertEqual(0, self.db.query(AnswerFeedback).count())
+
+    async def test_feedback_requires_access_to_the_member_session(self):
+        edge = self.make_member()
+        url = "/v1/agents/sessions/thread/items/2/feedback"
+        self.assertEqual(200, (await self.client.put(url, json={"rating": "like"})).status_code)
+        edge.deleted_at = self.start
+        self.db.commit()
+        self.assertEqual(404, (await self.client.put(url, json={"rating": "dislike"})).status_code)
+        self.assertEqual(404, (await self.client.delete(url)).status_code)
+
+    async def test_feedback_requires_consistent_completed_result(self):
+        url = "/v1/agents/sessions/thread/items/2/feedback"
+        run = self.db.get(AgentRun, "last")
+        message = self.db.get(Message, 2)
+        for entity, attr, invalid in (
+            (run, "uid", "v"), (run, "thread_id", "other"), (run, "agent_status", "failed"),
+            (run, "output_message_id", 3), (message, "role", "user"), (message, "agent_session_id", 2),
+            (message, "agent_run_id", "earlier"), (message, "message_type", "model_audit"),
+            (message, "execution_status", "interrupted"), (self.second, "result_run_id", None),
+        ):
+            with self.subTest(attr=attr):
+                original = getattr(entity, attr)
+                setattr(entity, attr, invalid)
+                self.db.flush()
+                self.assertEqual(404, (await self.client.put(url, json={"rating": "like"})).status_code)
+                setattr(entity, attr, original)
+        self.assertEqual(0, self.db.query(AnswerFeedback).count())
+
+    async def test_feedback_admin_list_is_bounded_and_excludes_conversation(self):
+        self.enterContext(patch("backend.utils.auth.config.admin_emails", "admin@example.test"))
+        path = "/agent/settings/answer-feedback"
+        target = "/v1/agents/sessions/thread/items/{}/feedback"
+        self.assertEqual(403, (await self.client.get(path)).status_code)
+        first = {"rating": "like", "reason": ""}
+        last = {"rating": "dislike", "reason": "Needs detail"}
+        for key, value in ((1, first), (2, last)):
+            self.assertEqual(200, (await self.client.put(target.format(key), json=value)).status_code)
+        self.user.uid, self.user.email = "v", "admin@example.test"
+        self.assertEqual(404, (await self.client.delete(target.format(1))).status_code)
+        result = await self.client.get(path, params={"limit": 1})
+        self.assertEqual(result.headers["Cache-Control"], "no-store")
+        page = result.json()
+        self.assertEqual(page["items"], [last])
+        self.assertIsInstance(page["next_before"], int)
+        second = await self.client.get(path, params={"before": page["next_before"]})
+        self.assertEqual(second.json(), {"items": [first], "next_before": None})
+        self.assertEqual((await self.client.get(path + "?rating=like")).json(), second.json())
+        self.assertEqual(422, (await self.client.get(path + "?limit=101")).status_code)
+        self.assertEqual(422, (await self.client.get(path + "?rating=invalid")).status_code)
+        self.db.get(AgentSession, 1).deleted_at = self.start
+        self.db.commit()
+        self.assertEqual((await self.client.get(path)).json(), {"items": [], "next_before": None})
