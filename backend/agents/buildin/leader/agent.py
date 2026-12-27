@@ -45,7 +45,8 @@ class LeaderAgent(BaseAgent):
     builtin_tools = (*COLLABORATION_TOOLS, ask_user, calculator, present_artifacts, web_search)
 
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):
-        backend = create_composite_backend(context)
+        memory = await create_memory_middleware(context)
+        backend = create_composite_backend(context, include_memory=memory is not None)
         return [
             ToolLifecycleMiddleware(),
             SteerStopMiddleware(),
@@ -61,7 +62,7 @@ class LeaderAgent(BaseAgent):
                 model=chat_model,
             ),
             SkillMiddleware(),
-            create_memory_middleware(),
+            *([memory] if memory is not None else []),
             PatchToolCallsMiddleware(),
             ModelRetryMiddleware(max_retries=3, on_failure="continue"),
             ToolRetryMiddleware(max_retries=5),

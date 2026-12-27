@@ -90,6 +90,17 @@ class User(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
 
 
+class UserMemory(Base):
+    """每个账户独立维护一份长期记忆及其启用状态。"""
+
+    __tablename__ = "user_memory"
+
+    uid = Column(String, ForeignKey("user.uid", ondelete="CASCADE"), primary_key=True)
+    enable_memory = Column(Boolean, nullable=False, default=True)
+    content = Column(Text, nullable=False, default="")
+    revision = Column(Integer, nullable=False, default=0)
+
+
 class Project(Base):
     """当前用户的会话归组。"""
 

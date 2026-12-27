@@ -1,6 +1,7 @@
 // Backend tool identifiers stay unchanged; these labels are presentation only.
 export const toolLabels = new Map<string, string>([
   ["calculator", "Calculate"],
+  ["remember_memory", "Update memory"],
   ["ask_user", "Ask user"],
   ["present_artifacts", "Present artifacts"],
   ["web_search", "Search the web"],

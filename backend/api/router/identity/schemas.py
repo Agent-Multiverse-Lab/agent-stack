@@ -81,3 +81,23 @@ class UserStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     is_active: bool = Field(strict=True)
+
+
+class MemoryResponse(BaseModel):
+    """只返回登录账户的当前版本。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    enable_memory: bool
+    content: str
+    revision: int
+
+
+class MemoryUpdate(BaseModel):
+    """管理请求不能指定账户、路径或绕过版本检查。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    revision: int = Field(ge=0)
+    enable_memory: bool | None = None
+    content: str | None = Field(default=None, max_length=131072)

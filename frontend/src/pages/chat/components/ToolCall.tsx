@@ -5,6 +5,7 @@ import { useTranslation } from "@/i18n"
 import { toolLabels } from "@/pages/chat/tool-labels"
 import { cooperationAction } from "@/pages/chat/cooperation-tools"
 import { CooperationTool } from "./CooperationTool"
+import { RememberMemoryTool } from "./RememberMemoryTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
 import { formatValue, ToolDetails } from "./tool-results/ToolDetails"
 import { commandFooter, fields, parseJson, text, textBlock, toolSummary } from "./tool-results/tool-output"
@@ -119,7 +120,11 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
 
   return (
     <div className="w-full min-w-0">
-      {action ? (
+      {rawName === "remember_memory" ? (
+        <RememberMemoryTool args={input} output={output} error={error}
+          status={wrapper.status === "error" ? "error" : status} statusLabel={statusLabel}
+          open={open} onToggle={() => setOpen((current) => !current)} />
+      ) : action ? (
         <CooperationTool
           runId={runId ?? (typeof event?.run_id === "string" ? event.run_id : undefined)}
           action={action} name={rawName} label={name} args={args} output={output}

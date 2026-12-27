@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.agents.services.memory import MemoryConflict, account_memory, manage_memory
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.database import get_db
 from backend.database.repositories import UserRepository
@@ -15,7 +16,15 @@ from backend.utils.auth import (
 )
 
 from .activity import router as activity_router
-from .schemas import ChangePasswordRequest, LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from .schemas import (
+    ChangePasswordRequest,
+    LoginRequest,
+    MemoryResponse,
+    MemoryUpdate,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
 
 class AuthRoute(APIRoute):
@@ -118,6 +127,33 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_db)):
 async def me(current_user: AuthenticatedUser):
     logger.info("Current user requested: user_id=%s.", current_user.id)
     return _user_response(current_user)
+
+
+@router.get("/me/memory", response_model=MemoryResponse)
+async def get_memory(response: Response, current_user: AuthenticatedUser, session: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await account_memory(session, current_user.uid)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from None
+
+
+@router.post("/me/memory", response_model=MemoryResponse)
+async def save_memory(
+    payload: MemoryUpdate, response: Response, current_user: AuthenticatedUser, session: AsyncSession = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        memory = await manage_memory(session, current_user.uid, **payload.model_dump())
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except MemoryConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    result = MemoryResponse.model_validate(memory)
+    await session.commit()
+    return result
 
 
 @router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)

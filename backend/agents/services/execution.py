@@ -42,6 +42,7 @@ async def _build_agent_runtime(
     model_spec: str,
     created_by_run_id: str | None = None,
     run_type: str = "chat",
+    worker_id: str = "",
     skills: list[str] | None = None,
     preload_skills: list[str] | None = None,
 ) -> tuple[AgentSession, Agent, BaseAgent, BaseContext]:
@@ -87,6 +88,7 @@ async def _build_agent_runtime(
         defaults=snapshot if isinstance(snapshot, dict) else agent_record.agent_config,
         created_by_run_id=created_by_run_id,
     )
+    context.worker_id = worker_id
     context.workdir_path = getattr(current_thread, "workdir_path", None)
     await require_workdir(str(user.uid), context.workdir_path)
     context.skill_runtime = await SkillService(db).prepare_for_run(
@@ -321,6 +323,7 @@ async def stream_agent_response(
             thread_id=thread_id,
             db=session,
             run_type=runtime_metadata.get("run_type", "chat"),
+            worker_id=runtime_metadata.get("worker_id", ""),
             run_id=run_id,
             request_id=runtime_metadata["request_id"],
             created_by_run_id=runtime_metadata.get("created_by_run_id"),
@@ -486,6 +489,7 @@ async def resume_agent_response(
                 thread_id=thread_id,
                 db=session,
                 run_type="resume",
+                worker_id=runtime_metadata.get("worker_id", ""),
                 created_by_run_id=runtime_metadata.get("created_by_run_id"),
                 run_id=run_id,
                 request_id=runtime_metadata["request_id"],
