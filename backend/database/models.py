@@ -37,6 +37,7 @@ from backend.agents.models.sessions import AgentSession as AgentSession
 from backend.agents.models.sessions import AgentSessionRelation as AgentSessionRelation
 from backend.agents.models.turns import AgentTurn as AgentTurn
 from backend.database.base import Base
+from backend.extensions.web.models import WebSearchSettings as WebSearchSettings
 
 
 class ModelProvider(Base):

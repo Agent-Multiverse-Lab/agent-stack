@@ -23,8 +23,8 @@ from backend.extensions.tools.builtin.knowledge import (
     list_kbs,
     open_kb_document,
     search_file,
-    web_search,
 )
+from backend.extensions.tools.builtin.web import web_fetch, web_search
 from backend.model import load_chat_model
 
 
@@ -60,7 +60,7 @@ class SubAgentGraph(BaseAgent):
     description: str = "按配置构建专项任务执行图"
     agent_context = SubAgentContext
     builtin_tools = (
-        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, *COLLABORATION_TOOLS, web_search,
+        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, *COLLABORATION_TOOLS, web_search, web_fetch,
     )
 
     async def get_agent(self, context: SubAgentContext):

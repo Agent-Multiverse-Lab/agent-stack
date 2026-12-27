@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ from backend.agents.base_context import BaseContext
 from backend.agents.middlewares.summary_middleware import (
     DEFAULT_SUMMARY_PROMPT,
     S2CSummarizationMiddleware,
+    _build_tool_result_preview,
     create_summary_middleware,
     create_summary_middleware_from_context,
 )
@@ -39,6 +41,17 @@ def _backend():
 
 
 class SummaryMiddlewareTest(unittest.TestCase):
+    def test_web_search_preview_retains_relevant_content_when_snippet_is_empty(self):
+        result = {"results": [{
+            "url": "https://example.org/page", "title": "Guide", "snippet": "",
+            "relevant_content": "Visible evidence", "raw_content": "long text " * 200,
+        }]}
+        preview, omitted = _build_tool_result_preview(
+            json.dumps(result), 128, tool_name="web_search", raw_content=result,
+        )
+        self.assertGreater(omitted, 0)
+        self.assertEqual(json.loads(preview)["results"][0]["content_preview"], "Visible evidence")
+
     def test_factory_uses_workspace_output_paths_and_disables_streaming(self):
         middleware = create_summary_middleware(
             model=_DummyModel(),

@@ -7,6 +7,7 @@ from .agents.mention_sessions import router as mention_resources_router
 from .dashboard.overview import router as dashboard_router
 from .extensions.skills import router as skill_router
 from .extensions.tools import router as tool_router
+from .extensions.web_search import router as web_search_router
 from .identity.auth import router as auth_router
 from .identity.user_admin import router as user_admin_router
 from .knowledge import knowledge_router
@@ -34,5 +35,6 @@ api_router.include_router(project_router)
 api_router.include_router(sandbox_router)
 api_router.include_router(skill_router)
 api_router.include_router(tool_router)
+api_router.include_router(web_search_router)
 
 __all__ = ["api_router"]

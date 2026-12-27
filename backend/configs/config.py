@@ -152,7 +152,8 @@ class Config(BaseSettings):
     )
 
     # ---------- Search ----------
-    tavily_api_key: str = Field(default="", description="Tavily Web Search API Key")
+    tavily_api_key: str = Field(default="", repr=False, description="Tavily Web Search API Key")
+    doubao_search_api_key: str = Field(default="", repr=False, description="豆包 Custom 搜索 API Key")
     search_max_concurrency: int = Field(default=4, description="并行搜索最大任务数")
     search_route_timeout_seconds: float = Field(default=8.0, description="单路搜索超时时间")
     local_reference_root: str = Field(default="", description="本地参考资料搜索根目录")
@@ -243,7 +244,7 @@ class Config(BaseSettings):
     openai_api_key: str = Field(default="", description="OpenAI API Key")
     anthropic_api_key: str = Field(default="", description="Anthropic API Key")
     gemini_api_key: str = Field(default="", description="Gemini API Key")
-    deepseek_api_key: str = Field(default="", description="DeepSeek API Key")
+    deepseek_api_key: str = Field(default="", repr=False, description="DeepSeek API Key")
 
 
 config = Config()

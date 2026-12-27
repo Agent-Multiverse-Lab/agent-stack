@@ -4,6 +4,7 @@ export const toolLabels = new Map<string, string>([
   ["ask_user", "Ask user"],
   ["present_artifacts", "Present artifacts"],
   ["web_search", "Search the web"],
+  ["web_fetch", "Read web page"],
   ["knowledge_search", "Search knowledge base"],
   ["list_kbs", "List selected knowledge bases"],
   ["search_file", "Search knowledge files"],

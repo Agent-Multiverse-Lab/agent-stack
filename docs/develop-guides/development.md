@@ -194,7 +194,9 @@ description: 检查表格列名与缺失值
 
 ## 网页搜索
 
-`web_search` 使用 Tavily，读取 `.env` 中的 `TAVILY_API_KEY`，每次返回最多 5 条搜索结果。
+管理员在「设置 → 网页检索」分别选择搜索与正文抓取服务。自动选择按 Tavily、DeepSeek、豆包 Custom 的顺序使用首个已配置且支持该操作的服务。豆包仅支持搜索。`web_search` 默认返回 5 条结果，`web_fetch` 读取公开网页正文。测试会向供应商发出请求并消耗额度，草稿不会保存。
+
+API 与 Agent Worker 使用相同的 `MODEL_CREDENTIAL_KEY` 和部署配置。设置页保存的密钥优先，清除后读取对应的 `TAVILY_API_KEY`、`DEEPSEEK_API_KEY` 或 `DOUBAO_SEARCH_API_KEY`。部署变量变化需重启相应进程。已有数据库先执行迁移，降级 0073 前先备份、清除已保存的网页服务密钥，并将两项服务恢复为自动选择。详见[网页搜索与正文抓取](decisions/implemented/2026-12-27-web-search.md)。
 
 ## 业务日志
 
