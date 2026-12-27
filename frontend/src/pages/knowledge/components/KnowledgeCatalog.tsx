@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react"
-import { BookOpen, Copy, Files, FolderInput, Pencil, Plus, RefreshCw, ScanText, Search, Trash2 } from "lucide-react"
+import { Link } from "react-router"
+import { BookOpen, ChartNoAxesCombined, Copy, Files, FolderInput, Pencil, Plus, RefreshCw, ScanText, Search, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import type { KnowledgeBase } from "@/api/knowledge"
 import { deleteCatalogBase, loadCatalogTypes, loadKnowledgeCatalog } from "@/api/knowledge-catalog"
 import type { CatalogBase, CatalogTypes } from "@/api/knowledge-catalog"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
@@ -186,6 +187,10 @@ export function KnowledgeCatalog({ personal }: { personal: KnowledgeBase[] }) {
                   {catalog.admin && <div className="flex flex-wrap items-center gap-1 border-t border-border pt-3">
                     <Button variant="ghost" size="sm" onClick={() => setAction({ kind: "search", bases: [base] })}><Search />{t("Search")}</Button>
                     {base.supports_documents && <Button variant="ghost" size="sm" onClick={() => setAction({ kind: "documents", base })}><Files />{t("Files")}</Button>}
+                    <Link className={buttonVariants({ variant: "ghost", size: "sm" })}
+                      to={`/knowledge/${encodeURIComponent(base.kb_id)}?tab=evaluation`}>
+                      <ChartNoAxesCombined />{t("Evaluation")}
+                    </Link>
                     {manage && <>
                       {base.supports_documents && base.kb_type === "milvus" && <Button variant="ghost" size="sm" onClick={() => setAction({ kind: "import", base })}><FolderInput />{t("Import")}</Button>}
                       <Button className="ml-auto" variant="ghost" size="icon-sm" aria-label={t("Edit knowledge base")} title={t("Edit knowledge base")} onClick={() => setAction({ kind: "edit", base })}><Pencil /></Button>

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { MemoryRouter } from "react-router"
+import { MemoryRouter, Route, Routes, useLocation } from "react-router"
 
 import { ApiError, apiClient } from "@/api/client"
 import KnowledgePage from "@/pages/knowledge/KnowledgePage"
@@ -82,6 +82,30 @@ it("separates owned managed libraries, gates document operations and requires de
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith(root + "/wiki", auth))
   expect(await screen.findByText("No shared collections yet")).toBeTruthy()
+})
+
+it("routes managed, read-only and external collections to the dedicated evaluation workspace", async () => {
+  const get = mockAdmin()
+  function Destination() {
+    const location = useLocation()
+    return <h1>{location.pathname + location.search}</h1>
+  }
+
+  render(<MemoryRouter initialEntries={["/knowledge"]}>
+    <Routes>
+      <Route path="/knowledge" element={<KnowledgePage />} />
+      <Route path="/knowledge/:kbId" element={<Destination />} />
+    </Routes>
+  </MemoryRouter>)
+  await screen.findByRole("link", { name: /Personal/ })
+  fireEvent.click(screen.getByRole("tab", { name: "Shared and managed" }))
+  await screen.findByText("Read")
+  const evaluation = (name: string) => within(screen.getByText(name).closest("li")!).getByRole("link", { name: "Evaluation" })
+  expect(evaluation("Managed").getAttribute("href")).toBe("/knowledge/managed?tab=evaluation")
+  expect(evaluation("Wiki").getAttribute("href")).toBe("/knowledge/wiki?tab=evaluation")
+  fireEvent.click(evaluation("Read"))
+  expect(await screen.findByRole("heading", { name: "/knowledge/shared?tab=evaluation" })).toBeTruthy()
+  expect(get).not.toHaveBeenCalledWith("/api/knowledge/bases/shared", auth)
 })
 
 it("keeps existing credentials and sharing untouched on a metadata edit", async () => {
