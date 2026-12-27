@@ -110,12 +110,10 @@ async def _search_files(db, base, request: SearchFile):
         raise ValueError
     if request.kb_name and request.kb_name != base.name:
         raise LookupError
-    files = KnowledgeFileRepository(db)
+    files = KnowledgeFileRepository(db).granted_documents(base)
     query = request.query or ""
-    total = await files.count_published_files(base.uid, base.kb_id, query)
-    rows = await files.search_published_files(
-        base.uid, base.kb_id, query, request.offset, request.limit, details=True
-    )
+    total = await files.count(query)
+    rows = await files.search(query, request.offset, request.limit, details=True)
     return {
         "files": [
             {
@@ -148,8 +146,8 @@ async def _document(db, base, request: OpenDocument | FindDocument):
                 base.kb_id, request.file_id, config=config, offset=offset, limit=request.window_size
             )
             return {**file, **window}
-    files = KnowledgeFileRepository(db)
-    document = await files.published_document(base.uid, base.kb_id, request.file_id)
+    files = KnowledgeFileRepository(db).granted_documents(base)
+    document = await files.document(request.file_id)
     if not document or not document.markdown_object_name:
         raise LookupError
     raw = await get_storage().adownload_file(
@@ -163,7 +161,7 @@ async def _document(db, base, request: OpenDocument | FindDocument):
         window = await asyncio.to_thread(
             build_find_file_windows, raw.decode("utf-8"), **request.model_dump(exclude={"kb_id", "file_id"})
         )
-    if document != await files.published_document(base.uid, base.kb_id, request.file_id):
+    if document != await files.document(request.file_id):
         raise LookupError
     return {**file, **window}
 

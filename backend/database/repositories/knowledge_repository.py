@@ -224,13 +224,13 @@ class KnowledgeFileRepository:
         )
         return list(result.scalars().all())
 
-    def _published_documents(self, uid: str, kb_id: str):
+    def _published_documents(self, kb_id: str, *, owner_filter):
         """文件名查询和原文读取共用同一发布边界，避免复用缓存中的旧状态。"""
-        return (
+        statement = (
             select(KnowledgeFile.file_id, KnowledgeFile.original_file_name)
             .join(KnowledgeBase, KnowledgeBase.kb_id == KnowledgeFile.kb_id)
             .where(
-                personal_access(uid),
+                owner_filter,
                 KnowledgeBase.status == "active",
                 func.coalesce(KnowledgeBase.settings["kb_type"].as_string(), "milvus") == "milvus",
                 KnowledgeFile.kb_id == kb_id,
@@ -240,33 +240,19 @@ class KnowledgeFileRepository:
                 | (KnowledgeFile.processing_params["_chunks"].as_string() == KnowledgeFile.index_generation),
             )
         )
+        return _PublishedDocuments(self.session, statement)
+
+    def granted_documents(self, base: KnowledgeBase):
+        """仅供已校验管理授权的单库使用。签发者的权限与库创建者的当前角色独立。"""
+        return self._published_documents(base.kb_id, owner_filter=KnowledgeBase.uid == base.uid)
 
     async def published_document(self, uid: str, kb_id: str, file_id: str):
-        query = self._published_documents(uid, kb_id).add_columns(
-            KnowledgeFile.markdown_object_name, KnowledgeFile.markdown_revision, KnowledgeFile.index_generation,
-        ).where(KnowledgeFile.file_id == file_id)
-        return (await self.session.execute(query)).one_or_none()
+        files = self._published_documents(kb_id, owner_filter=personal_access(uid))
+        return await files.document(file_id)
 
-    def _matching_documents(self, uid: str, kb_id: str, query: str):
-        return self._published_documents(uid, kb_id).where(
-            KnowledgeFile.original_file_name.icontains(query, autoescape=True)
-        )
-
-    async def count_published_files(self, uid: str, kb_id: str, query: str):
-        documents = self._matching_documents(uid, kb_id, query).subquery()
-        return await self.session.scalar(select(func.count()).select_from(documents))
-
-    async def search_published_files(
-        self, uid: str, kb_id: str, query: str, offset: int, limit: int, *, details: bool = False
-    ):
-        statement = self._matching_documents(uid, kb_id, query)
-        if details:
-            statement = statement.add_columns(
-                KnowledgeFile.content_type, KnowledgeFile.status, KnowledgeFile.file_size,
-                KnowledgeFile.created_at, KnowledgeFile.updated_at,
-            )
-        statement = statement.order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id).offset(offset).limit(limit)
-        return (await self.session.execute(statement)).all()
+    async def search_published_files(self, uid: str, kb_id: str, query: str, offset: int, limit: int):
+        files = self._published_documents(kb_id, owner_filter=personal_access(uid))
+        return await files.search(query, offset, limit)
 
     async def published(self, uid, kb_id, file_ids, *, graph=False):
         """按命中文件读取最新发布信息，不使用会话缓存中的 ORM 对象。"""
@@ -284,6 +270,39 @@ class KnowledgeFileRepository:
             )
         )
         return {row.file_id: row for row in await self.session.execute(query)}
+
+
+class _PublishedDocuments:
+    """仅能从构造时确定的单库范围继续筛选。每次查询重新检查发布状态。"""
+
+    def __init__(self, session: AsyncSession, statement):
+        self.session = session
+        self._statement = statement
+
+    async def document(self, file_id: str):
+        query = self._statement.add_columns(
+            KnowledgeFile.markdown_object_name, KnowledgeFile.markdown_revision, KnowledgeFile.index_generation,
+        ).where(KnowledgeFile.file_id == file_id)
+        return (await self.session.execute(query)).one_or_none()
+
+    def _matching_documents(self, query: str):
+        return self._statement.where(
+            KnowledgeFile.original_file_name.icontains(query, autoescape=True)
+        )
+
+    async def count(self, query: str):
+        documents = self._matching_documents(query).subquery()
+        return await self.session.scalar(select(func.count()).select_from(documents))
+
+    async def search(self, query: str, offset: int, limit: int, *, details: bool = False):
+        statement = self._matching_documents(query)
+        if details:
+            statement = statement.add_columns(
+                KnowledgeFile.content_type, KnowledgeFile.status, KnowledgeFile.file_size,
+                KnowledgeFile.created_at, KnowledgeFile.updated_at,
+            )
+        statement = statement.order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id).offset(offset).limit(limit)
+        return (await self.session.execute(statement)).all()
 
 
 class KnowledgeRepository:

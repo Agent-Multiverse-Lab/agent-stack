@@ -17,6 +17,7 @@ from backend.api.router.knowledge.mcp import router
 from backend.configs import config
 from backend.database import get_db
 from backend.database.models import Department, KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeMcpKey, User
+from backend.database.repositories import KnowledgeFileRepository
 from backend.service import knowledge_mcp
 from backend.utils.auth import create_access_token
 
@@ -165,6 +166,63 @@ class KnowledgeMcpTests(IsolatedAsyncioTestCase):
         await self.db.commit()
         assert (await self.rpc()).status_code == 401
         assert (await self.http.get(KEYS, headers=self.auth)).json() == []
+
+    @with_transport
+    async def test_managed_documents_follow_issuer_after_owner_loses_department_role(self):
+        owners = Department(id=1, name="Creators")
+        managers = Department(id=2, name="Editors")
+        self.db.add_all([owners, managers])
+        owner = KnowledgeIdentity(uid="owner", department_id=1, is_department_admin=True)
+        manager = KnowledgeIdentity(uid="reader", department_id=2, is_department_admin=True)
+        self.db.add_all([owner, manager])
+        access = {"access_level": "department", "department_ids": [2]}
+        self.base.settings = {"_managed": True, "_share": {"version": 2, "read_scope": access, "manage_scope": access}}
+        await self.db.commit()
+        await self.issue()
+        owner_key = self.key
+        await self.issue(self.login(self.reader))
+
+        owners.is_active = False
+        await self.db.commit()
+        assert (await self.rpc(headers=owner_key)).status_code == 401
+        personal = KnowledgeFileRepository(self.db)
+        assert await personal.published_document("owner", "books", "one") is None
+        assert await personal.search_published_files("owner", "books", "", 0, 10) == []
+
+        files = (await self.call("search_file", kb_id="books"))["structuredContent"]
+        assert files["total"] == 1 and [row["file_id"] for row in files["files"]] == ["one"]
+        args = {"kb_id": "books", "file_id": "one"}
+        with patch.object(knowledge_mcp, "get_storage") as storage:
+            download = AsyncMock(return_value=b"First\nSecond")
+            storage.return_value.adownload_file = download
+            for hidden in ("two", "x"):
+                assert (await self.call("open_kb_document", kb_id="books", file_id=hidden))["isError"]
+            download.assert_not_awaited()
+            opened = await self.call("open_kb_document", **args)
+            assert "Second" in opened["structuredContent"]["content"]
+            found = await self.call("find_kb_document", patterns=["second"], **args)
+            assert found["structuredContent"]["windows"][0]["matched_lines"] == [2]
+
+            async def replace_document(*args, **kwargs):
+                document = await self.db.get(KnowledgeFile, "one")
+                document.markdown_revision += 1
+                await self.db.commit()
+                return b"obsolete"
+
+            download.side_effect = replace_document
+            changed = await self.call("open_kb_document", **args)
+            assert changed["isError"] and "obsolete" not in str(changed)
+
+            async def demote_manager(*args, **kwargs):
+                manager.is_department_admin = False
+                await self.db.commit()
+                return b"restricted"
+
+            download.side_effect = demote_manager
+            denied = await self.call("open_kb_document", **args)
+            assert denied["isError"] and "restricted" not in str(denied)
+            assert (await self.rpc()).status_code == 401
+            assert (await self.http.get(KEYS, headers=self.login(self.reader))).status_code == 403
 
     @with_transport
     async def test_protocol_and_published_file_window(self):
