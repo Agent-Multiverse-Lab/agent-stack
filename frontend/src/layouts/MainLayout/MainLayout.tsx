@@ -9,15 +9,13 @@ import {
   SidebarProvider,
 } from "@/components/ui/sidebar";
 import { useTranslation } from "@/i18n";
-import { Profile } from "@/layouts/MainLayout/components/Profile";
 import { SearchChat } from "@/layouts/MainLayout/components/SearchChat";
 import { Settings } from "@/layouts/MainLayout/components/Settings";
 
 export default function MainLayout() {
   const { t } = useTranslation();
   const { user } = useAuth();
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<"general" | "account" | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
@@ -31,15 +29,6 @@ export default function MainLayout() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  const openProfile = () => {
-    setSettingsOpen(false);
-    setProfileOpen(true);
-  };
-  const openSettings = () => {
-    setProfileOpen(false);
-    setSettingsOpen(true);
-  };
-
   return (
     <ProjectProvider key={user?.uid}>
       <SidebarProvider
@@ -49,8 +38,8 @@ export default function MainLayout() {
         <AppSidebar
           variant="sidebar"
           aria-label={t("Application navigation")}
-          onProfile={openProfile}
-          onSettings={openSettings}
+          onProfile={() => setSettings("account")}
+          onSettings={() => setSettings("general")}
           onSearch={() => setSearchOpen(true)}
         />
         <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
@@ -59,14 +48,10 @@ export default function MainLayout() {
           </div>
         </SidebarInset>
       </SidebarProvider>
-      <Profile
-        open={profileOpen}
-        close={() => setProfileOpen(false)}
-        user={user}
-      />
       <Settings
-        open={settingsOpen}
-        close={() => setSettingsOpen(false)}
+        open={settings !== null}
+        initialSection={settings ?? "general"}
+        close={() => setSettings(null)}
         user={user}
       />
       <SearchChat open={searchOpen} close={() => setSearchOpen(false)} />

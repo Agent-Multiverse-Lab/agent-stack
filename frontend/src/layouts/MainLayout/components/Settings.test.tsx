@@ -7,6 +7,8 @@ import i18n from "@/i18n";
 import { Settings } from "@/layouts/MainLayout/components/Settings";
 import { installBrowserStubs } from "@/test/browserStubs";
 
+vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: null }) }));
+
 vi.mock("@/api/cooperation", () => ({
   getCooperationSettings: vi.fn(),
   resetCooperationSettings: vi.fn(),
@@ -134,7 +136,7 @@ it("shows translated preference descriptions and the signed-in administrator’s
   expect(general.getByRole("combobox", { name: "语言", description: "选择界面显示语言。" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "账户" }));
   const account = within(screen.getByRole("region", { name: "账户" }));
-  expect(account.getByText(admin.uid)).toBeTruthy();
+  expect(account.getByText("用户 UID").nextElementSibling?.textContent).toBe(admin.uid);
   expect(account.getByText("管理员")).toBeTruthy();
   expect(screen.queryByRole("form")).toBeNull();
 });

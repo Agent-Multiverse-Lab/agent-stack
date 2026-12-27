@@ -1,3 +1,4 @@
+import hmac
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
@@ -32,10 +33,28 @@ def verify_password(password: str, password_hash: str) -> bool:
     return password_context.verify(password, password_hash)
 
 
+def _password_version(password_hash: str) -> str:
+    """绑定当前密码版本，JWT 中不公开数据库的密码哈希。"""
+    return hmac.digest(get_jwt_key(), b"am:password-version\0" + password_hash.encode(), "sha256").hex()
+
+
+def token_matches_user(payload: dict[str, Any], user: User) -> bool:
+    version = payload.get("pwdv")
+    return (
+        payload.get("sub") == str(user.id)
+        and payload.get("uid") == user.uid
+        and isinstance(version, str)
+        and version.isascii()
+        and hmac.compare_digest(version, _password_version(user.password_hash))
+    )
+
+
 def create_access_token(
     user_id: int | str,
     uid: str,
     email: str,
+    *,
+    password_hash: str,
     is_active: bool = True,
 ) -> str:
     verify_required_auth_settings()
@@ -45,6 +64,7 @@ def create_access_token(
         "sub": str(user_id),
         "uid": uid,
         "email": email,
+        "pwdv": _password_version(password_hash),
         "is_active": is_active,
         "exp": expire_at,
     }

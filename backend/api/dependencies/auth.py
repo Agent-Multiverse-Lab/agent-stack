@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import User, get_db
-from backend.utils.auth import is_admin_user
+from backend.utils.auth import is_admin_user, token_matches_user
 
 
 async def get_current_user(
@@ -34,7 +34,7 @@ async def get_current_user(
 
     user = await db.get(User, user_id)
 
-    if user is None or not user.is_active or str(user.id) != str(payload["sub"]):
+    if user is None or not user.is_active or not token_matches_user(payload, user):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user was not found.",

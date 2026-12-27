@@ -1,6 +1,8 @@
 """认证接口的请求与响应。"""
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
 
 class RegisterRequest(BaseModel):
@@ -17,6 +19,15 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=6, max_length=128)
 
 
+class ChangePasswordRequest(BaseModel):
+    """仅允许本人提供当前密码与新密码。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: SecretStr = Field(min_length=6, max_length=128)
+    new_password: SecretStr = Field(min_length=6, max_length=128)
+
+
 class UserResponse(BaseModel):
     """认证接口返回的用户信息。"""
 
@@ -27,6 +38,7 @@ class UserResponse(BaseModel):
     email: EmailStr
     is_active: bool
     is_admin: bool
+    created_at: datetime
 
 
 class TokenResponse(BaseModel):
@@ -35,3 +47,16 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserResponse
+
+
+class MessageActivityDay(BaseModel):
+    """当前账户在一个上海日历日内的消息数。"""
+
+    date: date
+    message_count: int
+
+
+class MessageActivityResponse(BaseModel):
+    """按日期升序排列的近一年消息活动。"""
+
+    daily_message_counts: list[MessageActivityDay]

@@ -1,4 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
@@ -12,9 +14,27 @@ from backend.utils.auth import (
     verify_password,
 )
 
-from .schemas import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from .activity import router as activity_router
+from .schemas import ChangePasswordRequest, LoginRequest, RegisterRequest, TokenResponse, UserResponse
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+
+class AuthRoute(APIRoute):
+    """避免 FastAPI 默认的校验错误回显密码或完整请求体。"""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "Invalid authentication request.") from None
+
+        return handle
+
+
+router = APIRouter(prefix="/auth", tags=["auth"], route_class=AuthRoute)
+router.include_router(activity_router)
 
 
 def _user_response(user) -> UserResponse:
@@ -25,6 +45,7 @@ def _user_response(user) -> UserResponse:
             "email": user.email,
             "is_active": user.is_active,
             "is_admin": is_admin_user(user),
+            "created_at": user.created_at,
         }
     )
 
@@ -83,6 +104,7 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_db)):
         user_id=user.id,
         uid=user.uid,
         email=user.email,
+        password_hash=user.password_hash,
         is_active=user.is_active,
     )
     logger.info("Login succeeded: user_id=%s.", user.id)
@@ -96,3 +118,27 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_db)):
 async def me(current_user: AuthenticatedUser):
     logger.info("Current user requested: user_id=%s.", current_user.id)
     return _user_response(current_user)
+
+
+@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    payload: ChangePasswordRequest,
+    current_user: AuthenticatedUser,
+    session: AsyncSession = Depends(get_db),
+):
+    current = payload.current_password.get_secret_value()
+    new = payload.new_password.get_secret_value()
+    if not verify_password(current, current_user.password_hash):
+        raise HTTPException(400, "Incorrect current password.")
+    if not new.strip() or new == current:
+        raise HTTPException(422, "Choose a different, non-blank password.")
+
+    changed = await UserRepository(session).replace_password(
+        user_id=current_user.id,
+        uid=current_user.uid,
+        previous_hash=current_user.password_hash,
+        password_hash=hash_password(new),
+    )
+    if not changed:
+        raise HTTPException(409, "Account credentials changed. Sign in again.")
+    await session.commit()

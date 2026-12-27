@@ -4,7 +4,6 @@ import { CircleUserIcon, SettingsIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 
 import type { UserResponse } from "@/api/auth";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useTranslation } from "@/i18n";
+import { SettingsAccount } from "./SettingsAccount";
 import { SettingsCooperation } from "./SettingsCooperation";
 import { SettingsFields, SettingsRow } from "./SettingsFields";
 
@@ -31,17 +31,19 @@ const sections = [
 type Section = (typeof sections)[number]["id"];
 
 type SettingsProps = {
+  initialSection?: Section;
   open: boolean;
   close: () => void;
   user: UserResponse | null;
 };
 
-export function Settings({ open, close, user }: SettingsProps) {
+export function Settings({ open, close, user, initialSection = "general" }: SettingsProps) {
   const { t } = useTranslation();
-  const [section, setSection] = useState<Section>("general");
+  const [selectedSection, setSection] = useState<Section | null>(null);
+  const section = selectedSection ?? initialSection;
 
   useEffect(() => {
-    if (open) setSection("general");
+    if (!open) setSection(null);
   }, [open]);
 
   return (
@@ -122,7 +124,7 @@ export function Settings({ open, close, user }: SettingsProps) {
               {open && user?.is_admin && <SettingsCooperation key={user.uid} />}
             </>
           ) : (
-            <AccountSummary user={user} />
+            open && <SettingsAccount key={user?.uid} user={user} />
           )}
         </section>
       </DialogContent>
@@ -186,45 +188,5 @@ function Preferences() {
         </Select>
       </SettingsRow>
     </SettingsFields>
-  );
-}
-
-function AccountSummary({ user }: { user: UserResponse | null }) {
-  const { t } = useTranslation();
-
-  return (
-    <>
-      <p className="-mt-1.5 mb-4 text-xs text-muted-foreground">{t("Your account details.")}</p>
-      <div className="flex items-center gap-4 rounded-lg border border-border bg-muted p-4 @max-[521px]:flex-col @max-[521px]:items-start">
-        <Avatar aria-hidden="true" className="size-20 border-[3px] border-card">
-          <AvatarFallback className="bg-selection text-2xl font-semibold text-selection-foreground">
-            {user?.email.charAt(0).toUpperCase() || <CircleUserIcon className="size-8" />}
-          </AvatarFallback>
-        </Avatar>
-        <dl className={cn(
-          "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 text-sm font-medium wrap-anywhere",
-          "@max-[521px]:w-full [&>dt]:text-[13px] [&>dt]:font-normal [&>dt]:text-muted-foreground",
-        )}>
-          <dt>{t("Email")}</dt>
-          <dd>{user?.email ?? "—"}</dd>
-          {user && (
-            <>
-              <dt>{t("User ID")}</dt>
-              <dd className="font-mono text-[13px] font-normal select-text">{user.uid}</dd>
-              <dt>{t("Role")}</dt>
-              <dd>{t(user.is_admin ? "Administrator" : "Member")}</dd>
-            </>
-          )}
-          <dt>{t("Status")}</dt>
-          <dd className="flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className={user?.is_active ? "size-2 rounded-full bg-success" : "size-2 rounded-full bg-muted-foreground"}
-            />
-            {user ? t(user.is_active ? "Active" : "Inactive") : t("Not logged in")}
-          </dd>
-        </dl>
-      </div>
-    </>
   );
 }

@@ -30,6 +30,7 @@ import {
   useSidebar,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
+import { useAccountName } from "@/context/useAccountName";
 import { useAuth } from "@/context/AuthContext";
 import { useTranslation } from "@/i18n";
 
@@ -46,6 +47,7 @@ export function AppSidebar({
   ...props
 }: AppSidebarProps) {
   const { accessToken, user, logout } = useAuth();
+  const { name } = useAccountName(user);
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
@@ -126,7 +128,7 @@ export function AppSidebar({
       </SidebarContent>
       <SidebarFooter className="relative px-2 pt-0 pb-1.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-8 before:bg-linear-to-t before:from-sidebar before:to-transparent">
         <NavUser
-          user={{ name: user?.email.split("@")[0] || t("AM User"), email: user?.email ?? "", avatar: "" }}
+          user={{ name: name || t("AM User"), email: user?.email ?? "", avatar: "" }}
           onProfile={onProfile}
           onSettings={onSettings}
           onLogout={() => {
