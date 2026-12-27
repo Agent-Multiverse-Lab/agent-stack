@@ -109,6 +109,39 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.put(path, json={"servers": None})).json(), [])
             self.assertEqual((await self.repository.get_by_slug("LeaderAgent")).agent_config["mcps"], [])
 
+    async def test_only_admin_can_change_prompt_without_overwriting_other_edits(self):
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        path = "/api/agent/LeaderAgent/prompt"
+        payload = {"expected_system_prompt": "private-system-prompt", "system_prompt": "  第一行\n第二行  "}
+        record = await self.repository.get_by_slug("LeaderAgent")
+        record.agent_config = {**record.agent_config, "mcps": ["docs"], "summary_threshold": 64}
+        self.db.session.flush()
+        snapshot = record.agent_config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in (
+                {}, {"system_prompt": "unguarded"}, {**payload, "system_prompt": None},
+                {**payload, "system_prompt": "x" * 65537}, {**payload, "system_prompt": "bad\0text"},
+                {**payload, "tools": []}, {**payload, "model_spec": "override"},
+            ):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/prompt", json=payload)).status_code, 404)
+            self.assertEqual((await client.put(path, json=payload)).status_code, 204)
+            stale = await client.put(path, json={**payload, "system_prompt": "stale"})
+            self.assertEqual(stale.status_code, 409)
+            self.assertNotIn("第一行", stale.text)
+            self.assertEqual(snapshot["system_prompt"], "private-system-prompt")
+            self.assertEqual(record.agent_config, {**snapshot, "system_prompt": payload["system_prompt"]})
+            detail = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual(detail["system_prompt"], payload["system_prompt"])
+            reset = {"expected_system_prompt": detail["system_prompt"], "system_prompt": ""}
+            self.assertEqual((await client.put(path, json=reset)).status_code, 204)
+            self.assertEqual(record.agent_config, {**snapshot, "system_prompt": ""})
+
     async def test_visibility_and_enabled_are_independent_of_graph(self):
         agents = await self.repository.list_agents(include_disabled=True)
         self.assertEqual(len(agents), 6)

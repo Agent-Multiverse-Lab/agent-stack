@@ -44,6 +44,22 @@ async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> Agen
     return AgentContext(**values)
 
 
+class AgentPromptConflict(Exception):
+    """编辑期间其他管理员已经更新了同一提示词。"""
+
+
+async def set_agent_prompt(db: AsyncSession, agent_id: str, *, expected: str, prompt: str) -> None:
+    """只覆盖指定角色的自定义提示词，已有会话的配置快照保持不变。"""
+    agent = await AgentRepository(db).get_by_slug(agent_id, for_update=True)
+    if agent is None:
+        raise LookupError("Agent 不存在")
+    stored = agent.agent_config or {}
+    if stored.get("system_prompt", "") != expected:
+        raise AgentPromptConflict("系统提示词已更新，请重新加载后再保存")
+    agent.agent_config = {**stored, "system_prompt": prompt}
+    await db.commit()
+
+
 async def set_agent_mcps(db: AsyncSession, agent_id: str, servers: list[str] | None) -> list[str]:
     """仅显式选择全部时写入空列表，保持运行时及历史会话的配置语义。"""
     if servers is not None:

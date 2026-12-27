@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 
 import { createMemoryRouter, RouterProvider } from "react-router"
 
-import { getAgentContext, getMcpSettings, listAgents, saveMcpBinding, updateAgent } from "@/api/agent"
+import { getAgentContext, getMcpSettings, listAgents, saveAgentPrompt, saveMcpBinding, updateAgent } from "@/api/agent"
+import { ApiError } from "@/api/client"
 import { createModelProvider, deleteModelProvider, discoverProviderModels, getModelProvider, listModelProviders, saveModelProvider, testProviderConnection } from "@/api/model"
 import chatgptLogo from "@/assets/models/chatgpt-color.svg"
 import AgentPage from "@/pages/agent/AgentPage"
@@ -24,6 +25,7 @@ vi.mock("@/api/agent", () => ({
   getAgentContext: vi.fn(),
   updateAgent: vi.fn(),
   getMcpSettings: vi.fn(),
+  saveAgentPrompt: vi.fn(),
   saveMcpBinding: vi.fn(),
 }))
 vi.mock("@/api/model", () => ({
@@ -186,6 +188,33 @@ it("recovers from an unknown agent without requesting another agent's configurat
   fireEvent.click(alert.getByRole("button", { name: "Close" }))
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
   expect(router.state.location.search).toBe("?tab=agents")
+})
+
+it("compares prompt changes while retaining the administrator's draft until an explicit save", async () => {
+  testUser.is_admin = true
+  vi.mocked(saveAgentPrompt).mockRejectedValueOnce(new ApiError("stale", 409)).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Model settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit system prompt" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit system prompt" }))
+  const draft = editor.getByRole("textbox", { name: "Prompt draft" })
+  fireEvent.change(draft, { target: { value: " My draft\n" } })
+  fireEvent.keyDown(draft, { key: "Escape" })
+  expect(editor.getByRole("textbox", { name: "Prompt draft" })).toHaveProperty("value", " My draft\n")
+  fireEvent.click(editor.getByRole("button", { name: "Save prompt" }))
+  expect(await editor.findByRole("alert")).toBeTruthy()
+  expect(saveAgentPrompt).toHaveBeenCalledWith("LeaderAgent", "Persisted system prompt", " My draft\n")
+  const initial = await vi.mocked(getAgentContext).mock.results[0].value
+  vi.mocked(getAgentContext).mockResolvedValueOnce({ ...initial, system_prompt: "Updated elsewhere" })
+  fireEvent.click(editor.getByRole("button", { name: "Compare latest" }))
+  expect(await editor.findByText("Updated elsewhere")).toBeTruthy()
+  expect(draft).toHaveProperty("value", " My draft\n")
+  expect(saveAgentPrompt).toHaveBeenCalledTimes(1)
+  fireEvent.click(editor.getByRole("button", { name: "Save prompt" }))
+  await waitFor(() => expect(details.getByRole("textbox", { name: "System prompt" })).toHaveProperty("value", " My draft\n"))
+  expect(saveAgentPrompt).toHaveBeenLastCalledWith("LeaderAgent", "Updated elsewhere", " My draft\n")
+  expect(updateAgent).not.toHaveBeenCalled()
 })
 
 it("lets an administrator edit one agent's MCP bindings independently of the profile", async () => {
@@ -377,6 +406,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   const prompt = await mainDetails.findByRole("textbox", { name: "System prompt" }) as HTMLTextAreaElement
   expect(prompt.value).toBe("Persisted system prompt")
   expect(prompt.readOnly).toBe(true)
+  expect(mainDetails.queryByRole("button", { name: "Edit system prompt" })).toBeNull()
   fireEvent.click(menu.getByRole("button", { name: "Summary settings" }))
   expect(mainDetails.getByText("64 K tokens")).toBeTruthy()
   fireEvent.click(menu.getByRole("button", { name: "Tool settings" }))

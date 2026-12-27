@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
+import { AgentPromptEditor } from "./AgentPromptEditor"
 
 type AgentConfigurationProps = {
   agentId: string
@@ -86,7 +87,16 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
           />
         </Field>
         <Field>
-          <FieldLabel htmlFor={`${id}-prompt`}>{t("System prompt")}</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${id}-prompt`}>{t("System prompt")}</FieldLabel>
+            {user?.is_admin && (
+              <AgentPromptEditor
+                agentId={agentId}
+                value={configuration.system_prompt}
+                onChange={(prompt) => setConfiguration({ ...configuration, system_prompt: prompt })}
+              />
+            )}
+          </div>
           <Textarea
             id={`${id}-prompt`}
             value={configuration.system_prompt}

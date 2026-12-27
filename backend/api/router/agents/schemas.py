@@ -36,6 +36,15 @@ class AgentMcpSettings(BaseModel):
     agents: list[AgentMcpBinding]
 
 
+class AgentPromptUpdate(BaseModel):
+    """只接受编辑前后的提示词正文，保留空格和换行。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_system_prompt: str
+    system_prompt: str = Field(max_length=65536, pattern=r"^[^\x00]*$")
+
+
 class AgentMcpUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

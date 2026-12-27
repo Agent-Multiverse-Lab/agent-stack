@@ -20,6 +20,7 @@ from .schemas import (
     AgentMcpBinding,
     AgentMcpSettings,
     AgentMcpUpdate,
+    AgentPromptUpdate,
     AgentResponse,
     AgentUpdateRequest,
     CooperationSettingsResponse,
@@ -88,6 +89,21 @@ async def read_mcp_settings(
             for a in agents
         ],
     )
+
+
+@agent_router.put("/{agent_id}/prompt", status_code=status.HTTP_204_NO_CONTENT)
+async def update_agent_prompt(
+    agent_id: str, payload: AgentPromptUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> None:
+    """管理员修改新会话使用的系统提示词，遇到并发编辑时要求重新读取。"""
+    try:
+        await agent_service.set_agent_prompt(
+            db, agent_id, expected=payload.expected_system_prompt, prompt=payload.system_prompt,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_service.AgentPromptConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @agent_router.put("/{agent_id}/mcp", response_model=list[str])

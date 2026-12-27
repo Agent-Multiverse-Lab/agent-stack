@@ -25,6 +25,15 @@ export async function saveMcpBinding(agentId: string, servers: string[] | null):
   return response.json()
 }
 
+export async function saveAgentPrompt(agentId: string, expected: string, prompt: string) {
+  await apiClient.apiFetch(`/api/agent/${encodeURIComponent(agentId)}/prompt`, {
+    requiresAuth: true,
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_system_prompt: expected, system_prompt: prompt }),
+  })
+}
+
 export interface AgentUpdateRequest {
   name?: string
   description?: string
