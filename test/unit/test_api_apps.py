@@ -71,6 +71,159 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         key = response.json()
         return url, key["id"], {"X-App-Key": key["secret"], "X-End-User-Id": "alice"}
 
+    async def _input_with_waitpoint(self, *, child=False):
+        from backend.agents.services.waitpoints import build_agent_interrupt_message
+        from backend.database.models import AgentSessionRelation
+
+        headers = {**self.headers, "Idempotency-Key": "session"}
+        root = (await self.http.post(CALL + "/sessions", headers=headers, json={})).json()["session_id"]
+        inputs = f"{CALL}/sessions/{root}/inputs"
+        headers["Idempotency-Key"] = "input"
+        denied = await self.http.post(inputs, headers=headers, json={"text": "Task", "tool_approval_mode": "always_trust"})
+        self.assertEqual(denied.status_code, 422)
+        input_id = (await self.http.post(inputs, headers=headers, json={"text": "Task"})).json()["input_id"]
+        with Session(self.engine) as db, db.begin():
+            run = db.scalar(select(AgentRun).where(AgentRun.request_id == input_id))
+            self.assertEqual(run.run_metadata.get("tool_approval_mode", "default"), "default")
+            turn = db.get(AgentTurn, run.turn_id)
+            if child:
+                run.agent_status, run.error_type = "interrupted", "cooperation_wait"
+                turn.status, turn.waitpoint = "waiting", {"kind": "cooperation", "id": run.id, "run_id": run.id}
+                session = AgentSession(
+                    uid=run.uid, title="Worker", thread_id="worker", tree_root_thread_id=root, agent_id="internal",
+                )
+                db.add(session)
+                db.flush()
+                db.add(AgentSessionRelation(
+                    uid=run.uid, parent_agent_session_id=run.agent_session_id,
+                    child_agent_session_id=session.id, created_by_run_id=run.id,
+                ))
+                turn = AgentTurn(agent_session_id=session.id)
+                db.add(turn)
+                db.flush()
+                run = AgentRun(
+                    id="child-run", turn_id=turn.id, agent_session_id=session.id, uid=run.uid,
+                    thread_id=session.thread_id, agent_id="internal", run_type="subagent",
+                    created_by_run_id=run.id, run_metadata={"model_spec": "offline:stub"},
+                )
+                db.add(run)
+                turn.current_run_id = run.id
+            raw = {"action_requests": [{"name": "execute", "args": {"command": "demo"}}]}
+            interrupt = build_agent_interrupt_message(raw, thread_id=run.thread_id, run_id=run.id)
+            interrupt.update(interrupt_id="private-checkpoint", hidden="private-data")
+            interrupt["questions"][0]["options"][0]["metadata"] = "private-data"
+            run.agent_status, run.error_type = "interrupted", "tool_approval"
+            run.run_metadata = {**run.run_metadata, "interrupt": interrupt}
+            turn.status = "waiting"
+            turn.waitpoint = {"kind": "human", "id": "private-checkpoint", "run_id": run.id}
+        return f"{inputs}/{input_id}"
+
+    async def test_app_answer_is_scoped_idempotent_and_handles_sequential_waitpoints(self):
+        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run", new=AsyncMock()))
+        path = await self._input_with_waitpoint()
+        url = path + "/answers"
+        response = await self.http.get(path, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        for secret in ("offline:stub", "private-", "run_id", "thread_id", "uid", "model_spec"):
+            self.assertNotIn(secret, response.text)
+        state = response.json()
+        self.assertEqual(state["status"], "requires_action")
+        pending = state["pending_interaction"]
+        self.assertEqual((pending["source"], pending["name"]), ("agent", "tool_approval"))
+        question, = pending["questions"]
+        self.assertEqual(question["tool_name"], "execute")
+        self.assertIn("demo", question["question"])
+        key = question["question_id"]
+        body = {"waitpoint_id": pending["waitpoint_id"], "answers": {key: "reject"}}
+        headers = {**self.headers, "Idempotency-Key": "answer"}
+        _, _, other = await self.provision("另一应用")
+        await self.http.post(self.url + "/users", headers=self.owner, json={"external_id": "bob"})
+        for outsider in (other, {**self.headers, "X-End-User-Id": "bob"}):
+            self.assertEqual((await self.http.get(path, headers=outsider)).status_code, 404)
+            denied = await self.http.post(url, headers={**outsider, "Idempotency-Key": "other"}, json=body)
+            self.assertEqual(denied.status_code, 404)
+        for injected in (
+            {"model_spec": "other:model"}, {"tool_approval_mode": "always_trust"}, {"run_id": "other"},
+            {"answers": {}}, {"answers": {key: True}}, {"answers": {key: "edit"}},
+            {"answers": {key: "approve", "extra": "yes"}},
+        ):
+            self.assertEqual((await self.http.post(url, headers=headers, json={**body, **injected})).status_code, 422)
+        self.assertEqual((await self.http.post(url, headers=self.headers, json=body)).status_code, 422)
+        stale = await self.http.post(url, headers=headers, json={**body, "waitpoint_id": "a" * 64})
+        self.assertEqual(stale.status_code, 409)
+        with patch.object(config, "enable_run_queue", False):
+            self.assertEqual((await self.http.post(url, headers=headers, json=body)).status_code, 503)
+        enqueue.assert_not_awaited()
+        for _ in range(2):
+            accepted = await self.http.post(url, headers=headers, json=body)
+            self.assertEqual(accepted.status_code, 202, accepted.text)
+            self.assertEqual(accepted.json(), {"input_id": state["input_id"]})
+        self.assertEqual((await self.http.post(url, headers=headers, json={**body, "answers": {key: "approve"}})).status_code, 409)
+        enqueue.assert_awaited_once()
+        self.assertEqual((await self.http.get(path, headers=self.headers)).json()["status"], "queued")
+        with Session(self.engine) as db, db.begin():
+            run = db.scalar(select(AgentRun).where(AgentRun.run_type == "resume"))
+            self.assertEqual(run.run_metadata["resume"]["answers"], body["answers"])
+            self.assertEqual(run.run_metadata["model_spec"], "offline:stub")
+            self.assertEqual(run.run_metadata["tool_approval_mode"], "default")
+            turn = db.get(AgentTurn, run.turn_id)
+            run.agent_status = "interrupted"
+            run.run_metadata = {**run.run_metadata, "interrupt": {
+                "name": "ask_user", "interrupt_id": "second",
+                "questions": [{"question_id": "color", "question": "Color?", "options": [{"label": "Blue", "value": "blue"}]}],
+            }}
+            turn.status, turn.waitpoint = "waiting", {"kind": "human", "id": "second", "run_id": run.id}
+        next_action = (await self.http.get(path, headers=self.headers)).json()["pending_interaction"]
+        self.assertEqual(next_action["name"], "ask_user")
+        self.assertNotEqual(next_action["waitpoint_id"], body["waitpoint_id"])
+        headers["Idempotency-Key"] = "second-answer"
+        self.assertEqual((await self.http.post(url, headers=headers, json=body)).status_code, 409)
+        second = {"waitpoint_id": next_action["waitpoint_id"], "answers": {"color": "blue"}}
+        self.assertEqual((await self.http.post(url, headers=headers, json=second)).status_code, 202)
+        self.assertEqual(enqueue.await_count, 2)
+
+    async def test_app_answer_and_status_require_the_original_message_receipt(self):
+        from backend.database.models import AgentInputReceipt
+
+        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run", new=AsyncMock()))
+        path = await self._input_with_waitpoint()
+        pending = (await self.http.get(path, headers=self.headers)).json()["pending_interaction"]
+        with Session(self.engine) as db, db.begin():
+            db.scalar(select(AgentInputReceipt).where(AgentInputReceipt.event_type == "message")).event_type = "resume"
+        self.assertEqual((await self.http.get(path, headers=self.headers)).status_code, 404)
+        result = await self.http.post(
+            path + "/answers", headers={**self.headers, "Idempotency-Key": "answer"},
+            json={"waitpoint_id": pending["waitpoint_id"], "answers": {pending["questions"][0]["question_id"]: "reject"}},
+        )
+        self.assertEqual(result.status_code, 404)
+        enqueue.assert_not_awaited()
+
+    async def test_app_answer_follows_only_the_inputs_own_delegation_chain(self):
+        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run", new=AsyncMock()))
+        path = await self._input_with_waitpoint(child=True)
+        pending = (await self.http.get(path, headers=self.headers)).json()["pending_interaction"]
+        self.assertEqual(pending["source"], "subagent")
+        headers = {**self.headers, "Idempotency-Key": "task-answer"}
+        key = pending["questions"][0]["question_id"]
+        body = {"waitpoint_id": pending["waitpoint_id"], "answers": {key: "approve"}}
+        with Session(self.engine) as db, db.begin():
+            child = db.get(AgentRun, "child-run")
+            parent, child.created_by_run_id = child.created_by_run_id, "unrelated"
+        self.assertNotIn("pending_interaction", (await self.http.get(path, headers=self.headers)).json())
+        self.assertEqual((await self.http.post(path + "/answers", headers=headers, json=body)).status_code, 409)
+        enqueue.assert_not_awaited()
+        with Session(self.engine) as db, db.begin():
+            db.get(AgentRun, "child-run").created_by_run_id = parent
+        accepted = await self.http.post(path + "/answers", headers=headers, json=body)
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        enqueue.assert_awaited_once()
+        with Session(self.engine) as db:
+            successor = db.scalar(select(AgentRun).where(AgentRun.run_type == "resume"))
+            self.assertEqual((successor.thread_id, successor.created_by_run_id), ("worker", "child-run"))
+            self.assertEqual(successor.run_metadata["resume"]["answers"], body["answers"])
+            self.assertEqual(db.get(AgentRun, parent).agent_status, "interrupted")
+
     async def test_owner_management_and_no_web_identity_for_end_users(self):
         self.assertEqual((await self.http.get(MANAGE)).status_code, 401)
         self.assertEqual((await self.http.get(MANAGE, headers=self.other)).json(), [])

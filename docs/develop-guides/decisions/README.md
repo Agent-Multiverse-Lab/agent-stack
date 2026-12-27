@@ -41,6 +41,7 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 个人集成的授权范围和撤销方式见[个人 API 密钥与只读调用](implemented/2026-12-27-personal-api-keys.md)。
 
+应用的等待点范围与恢复方式见[应用输入的人工回答与工具审批](implemented/2026-12-27-app-answers.md)。
 跨项目偏好的读写、关闭与清空见[主会话的个人长期记忆](implemented/2026-12-27-user-memory.md)。
 
 全站聚合统计的权限和时间范围见[管理员数据总览](implemented/2026-12-27-admin-dashboard.md)。
