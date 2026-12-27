@@ -9,6 +9,7 @@ from backend.agents.schemas import AgentContext
 from backend.database.models import User
 from backend.extensions.mcp.service import list_mcp_servers
 from backend.extensions.skills.service import SkillService
+from backend.model.service import get_enabled_model
 
 
 async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> AgentContext | None:
@@ -44,8 +45,30 @@ async def get_agent_context(db: AsyncSession, agent_id: str, user: User) -> Agen
     return AgentContext(**values)
 
 
-class AgentPromptConflict(Exception):
-    """编辑期间其他管理员已经更新了同一提示词。"""
+class AgentConfigConflict(Exception):
+    """编辑期间其他管理员已经更新了同一配置项。"""
+
+
+async def set_agent_model(
+    db: AsyncSession, agent_id: str, *, expected: str | None, model_spec: str | None,
+) -> None:
+    """仅调整协作时选用的角色模型，普通聊天和已有模型快照沿用原来的选择。"""
+    agent = await AgentRepository(db).get_by_slug(agent_id, for_update=True)
+    if agent is None:
+        raise LookupError("Agent 不存在")
+    stored = dict(agent.agent_config or {})
+    if (stored.get("model_spec") or None) != expected:
+        raise AgentConfigConflict("协作模型已更新，请重新加载后再保存")
+    if model_spec is None:
+        stored.pop("model_spec", None)
+    else:
+        try:
+            model = await get_enabled_model(db, model_spec, category="chat")
+        except (LookupError, ValueError) as exc:
+            raise ValueError("请选择已启用的聊天模型") from exc
+        stored["model_spec"] = model.model_ref
+    agent.agent_config = stored
+    await db.commit()
 
 
 async def set_agent_prompt(db: AsyncSession, agent_id: str, *, expected: str, prompt: str) -> None:
@@ -55,7 +78,7 @@ async def set_agent_prompt(db: AsyncSession, agent_id: str, *, expected: str, pr
         raise LookupError("Agent 不存在")
     stored = agent.agent_config or {}
     if stored.get("system_prompt", "") != expected:
-        raise AgentPromptConflict("系统提示词已更新，请重新加载后再保存")
+        raise AgentConfigConflict("系统提示词已更新，请重新加载后再保存")
     agent.agent_config = {**stored, "system_prompt": prompt}
     await db.commit()
 

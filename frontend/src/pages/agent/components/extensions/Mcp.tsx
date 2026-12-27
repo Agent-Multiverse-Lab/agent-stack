@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useLayoutEffect, useState } from "react"
 import { Plug, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 
@@ -127,7 +127,8 @@ function BindingCard({
     saved.length !== selected.length || selected.some((item) => !saved.includes(item))
   ))
 
-  useEffect(() => {
+  // 在下一次键盘事件前同步父对话框，避免勾选后立刻按 Esc 时丢失草稿。
+  useLayoutEffect(() => {
     onDirtyChange?.(changed)
   }, [changed, onDirtyChange])
 

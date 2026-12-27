@@ -20,6 +20,7 @@ from .schemas import (
     AgentMcpBinding,
     AgentMcpSettings,
     AgentMcpUpdate,
+    AgentModelUpdate,
     AgentPromptUpdate,
     AgentResponse,
     AgentUpdateRequest,
@@ -91,6 +92,23 @@ async def read_mcp_settings(
     )
 
 
+@agent_router.put("/{agent_id}/model", status_code=status.HTTP_204_NO_CONTENT)
+async def update_agent_model(
+    agent_id: str, payload: AgentModelUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> None:
+    """管理员选择或清除角色的协作模型，不改写已有会话或请求。"""
+    try:
+        await agent_service.set_agent_model(
+            db, agent_id, expected=payload.expected_model_spec, model_spec=payload.model_spec,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_service.AgentConfigConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @agent_router.put("/{agent_id}/prompt", status_code=status.HTTP_204_NO_CONTENT)
 async def update_agent_prompt(
     agent_id: str, payload: AgentPromptUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
@@ -102,7 +120,7 @@ async def update_agent_prompt(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except agent_service.AgentPromptConflict as exc:
+    except agent_service.AgentConfigConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 

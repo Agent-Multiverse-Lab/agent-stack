@@ -36,6 +36,15 @@ class AgentMcpSettings(BaseModel):
     agents: list[AgentMcpBinding]
 
 
+class AgentModelUpdate(BaseModel):
+    """两个字段都必须明确提交。新值为 null 时清除协作模型绑定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_model_spec: str | None = Field(min_length=1)
+    model_spec: str | None = Field(pattern=r"^[^:\s\x00]+:[^\x00]+$")
+
+
 class AgentPromptUpdate(BaseModel):
     """只接受编辑前后的提示词正文，保留空格和换行。"""
 

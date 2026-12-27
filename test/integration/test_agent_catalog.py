@@ -14,7 +14,7 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.configs import config
 from backend.database import get_db
-from backend.database.models import Agent, Skill, SkillAgent
+from backend.database.models import Agent, ModelProvider, Skill, SkillAgent
 
 
 class SessionAdapter:
@@ -108,6 +108,55 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record.agent_config, {"system_prompt": "private-system-prompt", "mcps": ["docs"]})
             self.assertEqual((await client.put(path, json={"servers": None})).json(), [])
             self.assertEqual((await self.repository.get_by_slug("LeaderAgent")).agent_config["mcps"], [])
+
+    async def test_admin_can_bind_and_clear_enabled_collaboration_model(self):
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        ModelProvider.__table__.create(self.engine)
+        provider = ModelProvider(
+            provider_id="deepseek", name="DeepSeek", base_url="https://provider.example.invalid",
+            protocol="openai_compatible", is_enabled=True,
+            enabled_models=[
+                {"model_id": "deepseek-v4-flash", "category": "chat"},
+                {"model_id": "embedding", "category": "embedding"},
+            ],
+        )
+        self.db.session.add(provider)
+        self.db.session.flush()
+        path = "/api/agent/LeaderAgent/model"
+        spec = "deepseek:deepseek-v4-flash"
+        payload = {"expected_model_spec": None, "model_spec": spec}
+        record = await self.repository.get_by_slug("LeaderAgent")
+        snapshot = record.agent_config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in (
+                {"expected_model_spec": None}, {"model_spec": spec}, {**payload, "tools": []},
+                {**payload, "model_spec": "broken"}, {**payload, "model_spec": "deepseek:embedding"},
+                {**payload, "model_spec": "deepseek:unknown"}, {**payload, "model_spec": "unknown:chat"},
+            ):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/model", json=payload)).status_code, 404)
+            self.assertEqual((await client.put(path, json=payload)).status_code, 204)
+            self.assertNotIn("model_spec", snapshot)
+            self.assertEqual(record.agent_config, {**snapshot, "model_spec": spec})
+            detail = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual(f"{detail['provider_id']}:{detail['model']}", spec)
+            stale = await client.put(path, json={"expected_model_spec": None, "model_spec": None})
+            self.assertEqual(stale.status_code, 409)
+            self.assertNotIn(spec, stale.text)
+            provider.is_enabled = False
+            self.db.session.flush()
+            disabled = await client.put(path, json={**payload, "expected_model_spec": spec})
+            self.assertEqual(disabled.status_code, 422)
+            clear = await client.put(path, json={"expected_model_spec": spec, "model_spec": None})
+            self.assertEqual(clear.status_code, 204)
+            self.assertEqual(record.agent_config, snapshot)
+            detail = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual((detail["provider_id"], detail["model"]), ("", ""))
 
     async def test_only_admin_can_change_prompt_without_overwriting_other_edits(self):
         self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))

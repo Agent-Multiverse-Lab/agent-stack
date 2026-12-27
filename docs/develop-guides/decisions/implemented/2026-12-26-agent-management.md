@@ -26,7 +26,20 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 服务端锁定该角色，再比较保存前的正文。已被修改时返回 409，编辑器保留草稿，
 由管理员读取新版本、逐项核对后再次提交。空串清除自定义内容，执行图的内置提示仍然生效。
 
+### 协作模型
+
+管理员通过 `PUT /api/agent/{agent_id}/model` 提交 `expected_model_spec` 和 `model_spec`。
+两项都必须提供，未绑定或清除时显式提交 `null`。保存前锁定角色并比较原值。
+若原值已变化则返回 409，编辑器保留选择，待管理员核对最新值并再次确认。
+新值必须通过 `get_enabled_model` 的聊天模型校验。原供应商已经停用时仍允许清除。
+成功时只替换或移除 `agent_config.model_spec`，返回 204。
+
 ## 替代方案
+
+用角色模型覆盖聊天页选择会改变用户发起请求时的模型优先级。
+沿用[协作服务的模型选择顺序](../../../../backend/agents/services/collaboration_service.py)，
+既有成员优先使用会话保存的模型。明确指定角色的新协作或未保存模型的既有成员才读取该配置。
+未设置时继承调用方模型，普通聊天与未指定角色的新协作保持原行为。
 
 通用基础资料更新允许登录用户修改展示字段。复用这一入口保存提示词会扩大写权限。
 按提示词原文比较使 MCP 改动与提示词改动可以独立提交，无需给全量配置增加版本列。
@@ -45,8 +58,8 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 
 ## 验证
 
-- [提示词比较、管理员编辑与只读视图](../../../../frontend/src/pages/agent/AgentPage.test.tsx)
+- [协作模型、提示词比较、管理员编辑与只读视图](../../../../frontend/src/pages/agent/AgentPage.test.tsx)
 
-- [服务名与管理员权限](../../../../test/integration/test_agent_catalog.py)
+- [模型类别、服务名、并发更新与管理员权限](../../../../test/integration/test_agent_catalog.py)
 - [管理路由](../../../../test/unit/test_agent_session_api.py)
 - [个人设置](../../../../frontend/src/layouts/MainLayout/components/Settings.test.tsx)

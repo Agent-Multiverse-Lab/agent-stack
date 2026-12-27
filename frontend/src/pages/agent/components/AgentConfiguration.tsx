@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
+import { AgentModelEditor } from "./AgentModelEditor"
 import { AgentPromptEditor } from "./AgentPromptEditor"
 
 type AgentConfigurationProps = {
@@ -77,7 +78,16 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
     return (
       <section className="space-y-4" aria-label={t("Model and prompt")}>
         <Field>
-          <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
+            {user?.is_admin && (
+              <AgentModelEditor
+                agentId={agentId}
+                value={modelDisplay}
+                onChange={(provider_id, model) => setConfiguration({ ...configuration, provider_id, model })}
+              />
+            )}
+          </div>
           <Input
             id={`${id}-model`}
             value={modelDisplay}
@@ -85,6 +95,9 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
             placeholder={empty}
             className="bg-muted font-mono text-xs"
           />
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("This model applies when a collaboration selects this agent without a saved model. It leaves regular chats unchanged.")}
+          </p>
         </Field>
         <Field>
           <div className="flex items-center justify-between gap-2">
