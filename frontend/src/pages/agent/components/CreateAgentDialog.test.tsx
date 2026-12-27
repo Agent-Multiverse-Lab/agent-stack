@@ -77,6 +77,23 @@ it("validates IDs and refreshes the unfiltered directory after a new shared agen
   expect(screen.queryByRole("dialog")).toBeNull()
 })
 
+it("opens a disabled copy from the card without writing and clears it on cancel", async () => {
+  render(<MemoryRouter><AgentPage /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for Researcher" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Create a copy" }))
+  const copy = within(await screen.findByRole("dialog", { name: "New agent" }))
+  expect(copy.getByDisplayValue("Copy of Researcher")).toBeTruthy()
+  expect(copy.getByDisplayValue("research-copy")).toBeTruthy()
+  expect(copy.getByRole("switch", { name: "Enable agent" }).getAttribute("aria-checked")).toBe("false")
+  expect(copy.getByRole("switch", { name: "Public" }).hasAttribute("data-disabled")).toBe(true)
+  fireEvent.click(copy.getByRole("button", { name: "Cancel" }))
+  fireEvent.click(screen.getByRole("button", { name: "New agent" }))
+  const fresh = within(await screen.findByRole("dialog", { name: "New agent" }))
+  expect(fresh.getByRole<HTMLInputElement>("textbox", { name: "Agent ID" }).value).toBe("")
+  expect(fresh.getByRole("combobox", { name: /Agent type/ })).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
 it("copies by ID alone, locks visibility and keeps the draft on conflict", async () => {
   request.mockResolvedValueOnce(Response.json({ detail: "conflict" }, { status: 409 }))
   const dialog = await openDialog()

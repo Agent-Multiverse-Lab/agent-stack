@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react"
 import type { FormEvent } from "react"
-import { Bot, ChevronRight, Microscope, Settings2, SlidersHorizontal, Wrench, X } from "lucide-react"
+import { Bot, ChevronRight, Copy, CopyPlus, Ellipsis, Microscope, Settings2, SlidersHorizontal, SquarePen, Wrench, X } from "lucide-react"
 import { Link } from "react-router"
 import { toast } from "sonner"
 
@@ -19,6 +19,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
@@ -46,11 +47,13 @@ export function AgentCard({
   open,
   onOpenChange,
   onUpdated,
+  onDuplicate,
 }: {
   agent: Agent
   open: boolean
   onOpenChange: (open: boolean) => void
   onUpdated: (updated: Agent) => void
+  onDuplicate?: () => void
 }) {
   const { t } = useTranslation()
   const formId = useId()
@@ -92,6 +95,15 @@ export function AgentCard({
     onOpenChange(nextOpen)
   }
 
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(agent.id)
+      toast.success(t("Agent ID copied"))
+    } catch {
+      toast.error(t("Unable to copy agent ID"))
+    }
+  }
+
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSave) return
@@ -112,36 +124,56 @@ export function AgentCard({
   return (
     <article aria-label={agent.name} className="h-full">
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <Card className="relative h-full cursor-pointer p-4 hover:border-input hover:bg-muted">
+        <Card className="relative h-full cursor-pointer gap-2.5 rounded-lg p-4 hover:border-input hover:bg-muted/40">
           <div className="flex min-w-0 items-center gap-2.5">
             <AgentAvatar seed={agent.id} className="size-10" />
             <div className="min-w-0 flex-1">
-              <h3 className="truncate text-sm font-semibold">{agent.name}</h3>
-              <p className="truncate font-mono text-xs text-muted-foreground">{agent.id}</p>
+              <h3 title={agent.name} className="truncate text-sm font-semibold">{agent.name}</h3>
+              <p title={agent.id} className="truncate text-xs text-muted-foreground">{agent.id}</p>
             </div>
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <span
-                aria-hidden
-                className={cn("size-2 rounded-full", agent.enabled ? "bg-success" : "bg-muted-foreground/35")}
-              />
-              {t(agent.enabled ? "Enabled" : "Disabled")}
-            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                aria-label={t("Actions for {{name}}", { name: agent.name })}
+                render={<Button type="button" variant="ghost" size="icon-sm" className="relative z-10 self-start text-muted-foreground" />}
+              >
+                <Ellipsis aria-hidden />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-36">
+                <DropdownMenuItem onClick={() => handleOpenChange(true)}>
+                  <SquarePen aria-hidden />{t("Edit agent")}
+                </DropdownMenuItem>
+                {onDuplicate && (
+                  <DropdownMenuItem onClick={onDuplicate}>
+                    <CopyPlus aria-hidden />{t("Create a copy")}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onClick={() => void copyId()}>
+                  <Copy aria-hidden />{t("Copy ID")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
           <p className="line-clamp-2 min-h-10 text-[13px] leading-5 break-words text-muted-foreground">
             {agent.description || t("No description")}
           </p>
           <div className="mt-auto flex min-h-6 items-center justify-between gap-2">
-            <Badge variant="secondary" className="rounded-sm px-2 text-xs font-normal">{scopeLabel}</Badge>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <Badge variant="secondary" className="rounded-sm px-2 text-xs font-normal">{scopeLabel}</Badge>
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span aria-hidden className={cn("size-1.5 rounded-full", agent.enabled ? "bg-success" : "bg-muted-foreground/35")} />
+                {t(agent.enabled ? "Enabled" : "Disabled")}
+              </span>
+            </div>
             {agent.enabled && !agent.internal_only ? (
               <Link
                 to={`/?agent_id=${encodeURIComponent(agent.id)}`}
-                className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "relative z-10 px-1 text-muted-foreground hover:text-primary")}
+                className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "relative z-10 h-6 gap-1 rounded-sm px-0.5 text-xs text-muted-foreground hover:bg-transparent hover:text-primary")}
               >
                 {t("Go to chat")}
                 <ChevronRight aria-hidden className="size-3.5" />
               </Link>
             ) : (
-              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground group-hover/card:text-primary">
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground group-hover/card:text-primary">
                 {t("View details")}
                 <ChevronRight aria-hidden className="size-3.5" />
               </span>
@@ -194,10 +226,10 @@ export function AgentCard({
               <FieldError>{error}</FieldError>
             </div>
           )}
-          <div className="grid h-[min(78dvh,680px)] min-h-0 grid-rows-[auto_minmax(0,1fr)] md:h-[min(72dvh,640px)] md:grid-cols-[160px_minmax(0,1fr)] md:grid-rows-1">
+          <div className="grid h-[min(78dvh,680px)] min-h-0 grid-rows-[auto_minmax(0,1fr)] md:h-[min(72dvh,640px)] md:grid-cols-[144px_minmax(0,1fr)] md:grid-rows-1">
             <aside
               aria-label={t("Runtime configuration")}
-              className="flex min-h-0 min-w-0 gap-1 overflow-auto p-2 md:flex-col"
+              className="flex max-h-[30dvh] min-h-0 min-w-0 flex-wrap gap-1 overflow-auto p-2 [scrollbar-width:thin] md:max-h-none md:flex-col md:flex-nowrap"
             >
               {sections.map(({ key, label, icon: Icon }) => (
                 <Button
@@ -212,23 +244,23 @@ export function AgentCard({
                   }}
                   className={cn(
                     "h-auto min-h-[34px] justify-start px-2 py-1.5 text-left text-[13px] font-medium md:whitespace-normal",
-                    section === key && "bg-foreground/[0.06] font-semibold hover:bg-foreground/[0.06]"
+                    section === key && "bg-muted font-semibold text-foreground hover:bg-muted"
                   )}
                 >
-                  <Icon aria-hidden className="text-muted-foreground" />
+                  <Icon aria-hidden className="text-muted-foreground max-[420px]:hidden" />
                   {t(label)}
                 </Button>
               ))}
             </aside>
             <form
               id={formId}
-              className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-6 md:pr-6 md:pl-2"
+              className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-6 [scrollbar-width:thin] md:pr-6 md:pl-4"
               onSubmit={handleSave}
               aria-busy={busy}
             >
               {section === "basic" && (
                 <div className="space-y-5">
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-3">
                     <AgentAvatar seed={agent.id} className="size-14 rounded-xl" />
                     <Field data-invalid={Boolean(nameError) || undefined} className="min-w-0 flex-1">
                       <FieldLabel htmlFor={`${formId}-name`}>{t("Agent name")}</FieldLabel>

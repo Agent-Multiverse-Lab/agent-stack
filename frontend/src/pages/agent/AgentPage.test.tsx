@@ -165,6 +165,18 @@ it("links to a new chat only for enabled public agents and keeps details separat
   expect(router.state.location.search).toBe("?tab=agents&agent=agent%2Bresearch")
 })
 
+it("keeps card actions separate from chat and limits creation to administrators", async () => {
+  const router = renderAgentPage()
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for DB coordinator" }))
+  const edit = await screen.findByRole("menuitem", { name: "Edit agent" })
+  expect(screen.queryByRole("menuitem", { name: "Create a copy" })).toBeNull()
+  expect(screen.getByRole("menuitem", { name: "Copy ID" })).toBeTruthy()
+  expect(screen.queryByRole("dialog")).toBeNull()
+  fireEvent.click(edit)
+  expect(await screen.findByRole("dialog", { name: "DB coordinator" })).toBeTruthy()
+  expect(router.state.location.search).toBe("?tab=agents&agent=LeaderAgent")
+})
+
 it("restores agent details from a link and clears the selection without losing unrelated parameters", async () => {
   const router = renderAgentPage("/agent?ref=chat&agent=LeaderAgent")
   const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
