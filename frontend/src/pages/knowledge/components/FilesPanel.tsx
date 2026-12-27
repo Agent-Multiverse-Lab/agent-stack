@@ -1,7 +1,7 @@
 import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 import { Label } from "@/components/ui/label"
 import { useEffect, useRef, useState } from "react"
-import { ArrowUpRight, Check, Download, FileText, Filter, FolderUp, MoreHorizontal, Pencil, Rows3, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
+import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Check, Download, FileText, Filter, FolderUp, MoreHorizontal, Pencil, Rows3, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { deleteKnowledgeFile, downloadKnowledgeFile, getKnowledgeSettings, processPendingFiles, listKnowledgeFiles, listKnowledgeTasks, saveKnowledgeFolder, startKnowledgeTask, updateKnowledgeFile, uploadKnowledgeFile } from "@/api/knowledge"
@@ -35,6 +35,21 @@ const PROCESSING: KnowledgeFileStatus[] = ["parsing", "indexing", "extracting"]
 const canParse = (file: KnowledgeFile) => file.status === "uploaded" || file.status === "failed"
 const canExtract = (file: KnowledgeFile) => file.status === "indexed" || file.status === "extracted"
 
+type SortColumn = "name" | "size" | "status" | "updated"
+type FileSort = { column: SortColumn; direction: "ascending" | "descending" }
+
+const documentStatus = (file: KnowledgeFile) =>
+  file.status === "extracting" || file.status === "extracted" ? "indexed" : file.status
+
+function compareFiles(a: KnowledgeFile, b: KnowledgeFile, column: SortColumn) {
+  switch (column) {
+    case "name": return a.original_file_name.localeCompare(b.original_file_name, undefined, { numeric: true })
+    case "size": return a.file_size - b.file_size
+    case "status": return documentStatus(a).localeCompare(documentStatus(b))
+    case "updated":
+      return Date.parse(a.updated_at ?? a.created_at ?? "1970-01-01") - Date.parse(b.updated_at ?? b.created_at ?? "1970-01-01")
+  }
+}
 
 export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settingsVersion?: number }) {
   const { t } = useTranslation()
@@ -51,6 +66,7 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
   const [deleting, setDeleting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<KnowledgeFile | null>(null)
   const [chunksFile, setChunksFile] = useState<KnowledgeFile | null>(null)
+  const [sort, setSort] = useState<FileSort | null>(null)
   const [statusFilter, setStatusFilter] = useState("all")
   const [previewOpen, setPreviewOpen] = useState(false)
   const [folderId, setFolderId] = useState<string | null>(ALL_KNOWLEDGE_FILES)
@@ -286,6 +302,27 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
     file.status === "indexed" && !!file.error_message && lastOperations.get(file.file_id) !== "parse"
 
   const visibleFiles = files.filter((file) => (folderId === ALL_KNOWLEDGE_FILES || (file.folder_id ?? null) === folderId) && file.original_file_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) && statusMatches(file))
+  if (sort) {
+    const order = sort.direction === "ascending" ? 1 : -1
+    visibleFiles.sort((a, b) => order * compareFiles(a, b, sort.column))
+  }
+
+  function sortHeader(column: SortColumn, label: string, className: string) {
+    const direction = sort?.column === column ? sort.direction : undefined
+    const Icon = direction === "ascending" ? ArrowUp : direction === "descending" ? ArrowDown : ArrowUpDown
+    return (
+      <TableHead className={className} aria-sort={direction}>
+        <Button variant="ghost" size="sm" className="-ml-2 text-[11px] text-muted-foreground aria-pressed:text-foreground"
+          aria-pressed={!!direction}
+          onClick={() => setSort(direction === "descending" ? null : {
+            column, direction: direction === "ascending" ? "descending" : "ascending"
+          })}>
+          {label}<Icon className="size-3" />
+        </Button>
+      </TableHead>
+    )
+  }
+
   const isReading = previewOpen && !!selectedFile
   const indexedCount = files.filter((file) => ["indexed", "extracting", "extracted"].includes(file.status)).length
 
@@ -413,11 +450,11 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-9 px-2"><Checkbox aria-label={t("Select all visible files")} checked={visibleFiles.length > 0 && visibleFiles.every(file => selectedIds.includes(file.file_id))} onCheckedChange={value => setSelectedIds(value === true ? visibleFiles.map(file => file.file_id) : [])} /></TableHead>
-                    <TableHead className="h-11 px-4 text-[11px] font-normal text-muted-foreground">{t("Document")}</TableHead>
-                    <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Size")}</TableHead>
-                    <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Status")}</TableHead>
+                    {sortHeader("name", t("Document"), "h-11 px-4")}
+                    {sortHeader("size", t("Size"), "h-11 w-24 px-2")}
+                    {sortHeader("status", t("Status"), "h-11 w-24 px-2")}
                     <TableHead className="h-11 w-24 px-2 text-[11px] font-normal text-muted-foreground">{t("Graph")}</TableHead>
-                    {!isReading && <TableHead className="h-11 w-36 px-2 text-[11px] font-normal text-muted-foreground">{t("Updated")}</TableHead>}
+                    {!isReading && sortHeader("updated", t("Updated"), "h-11 w-36 px-2")}
                     <TableHead className="w-10 px-2"><span className="sr-only">{t("Actions")}</span></TableHead>
                   </TableRow>
                 </TableHeader>
@@ -453,7 +490,7 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
                           {formatFileSize(file.file_size)}
                         </TableCell>
                         <TableCell className="w-24 px-2">
-                          <StatusBadge file={["extracting", "extracted"].includes(fileStatus(file).status) ? { ...file, status: "indexed" } : fileStatus(file)} />
+                          <StatusBadge file={{ ...file, status: documentStatus(fileStatus(file)) }} />
                         </TableCell>
                         <TableCell className="w-24 px-2 text-xs text-muted-foreground">
                           {fileStatus(file).status === "extracting" ? t("Extracting…") : file.status === "extracted" ? t("Built") :

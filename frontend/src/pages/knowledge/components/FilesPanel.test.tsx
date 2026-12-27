@@ -208,3 +208,32 @@ it("silently refreshes knowledge settings when settingsVersion increments", asyn
   expect(await screen.findByText(/bound embedding model is disabled or unavailable/i)).toBeTruthy()
   expect(vi.mocked(listKnowledgeFiles).mock.calls.length).toBe(fileReadsBeforeSync)
 })
+
+it("sorts documents by the visible columns without changing selection or server order", async () => {
+  const files = [
+    makeFile({ file_id: "a", original_file_name: "page10.pdf", file_size: 300, status: "uploaded", created_at: "2026-01-01" }),
+    makeFile({ file_id: "b", original_file_name: "page2.pdf", file_size: 1200, status: "indexed", updated_at: "2026-02-01" })
+  ]
+  vi.mocked(listKnowledgeFiles).mockResolvedValue(files)
+  render(<FilesPanel kbId="kb-1" />)
+  const selected = await screen.findByRole("checkbox", { name: "Select page10.pdf" })
+  fireEvent.click(selected)
+  const first = () => screen.getAllByRole("row")[1]!.textContent
+  const sort = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
+  sort("Document")
+  expect(first()).toContain("page2.pdf")
+  expect(screen.getByRole("columnheader", { name: "Document" }).getAttribute("aria-sort")).toBe("ascending")
+  sort("Size")
+  expect(first()).toContain("page10.pdf")
+  sort("Size")
+  expect(first()).toContain("page2.pdf")
+  sort("Size")
+  expect(first()).toContain("page10.pdf")
+  sort("Status")
+  expect(first()).toContain("page2.pdf")
+  sort("Updated")
+  expect(first()).toContain("page10.pdf")
+  expect(selected.getAttribute("aria-checked")).toBe("true")
+  expect(listKnowledgeFiles).toHaveBeenCalledTimes(1)
+  expect(files[0]?.file_id).toBe("a")
+})
