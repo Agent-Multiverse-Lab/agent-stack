@@ -2,7 +2,9 @@
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
+from pydantic import UUID4, AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, SecretStr
+
+from backend.database.personal_keys import KeyAccess
 
 
 class RegisterRequest(BaseModel):
@@ -81,3 +83,44 @@ class UserStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     is_active: bool = Field(strict=True)
+
+
+class PersonalKeyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    request_id: UUID4
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
+    access_level: KeyAccess
+    expires_at: AwareDatetime | None = None
+
+
+class PersonalKeyStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_enabled: bool = Field(strict=True)
+
+
+class PersonalKeyScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    access_level: KeyAccess
+
+
+class PersonalKeySummary(BaseModel):
+    """只读元数据，排除摘要、密码版本及签发请求标识。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    key_prefix: str
+    access_level: KeyAccess
+    is_enabled: bool
+    created_at: datetime
+    expires_at: datetime | None
+    last_used_at: datetime | None
+
+
+class PersonalKeyIssued(BaseModel):
+    api_key: PersonalKeySummary
+    secret: str = Field(repr=False)

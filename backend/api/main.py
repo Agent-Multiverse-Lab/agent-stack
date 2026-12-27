@@ -6,11 +6,13 @@ from fastapi.openapi.utils import get_openapi
 
 from backend.api.lifespan import lifespan
 from backend.api.middleware import AuthMiddleware
+from backend.api.middleware.auth import PERSONAL_KEY_OPERATIONS
 from backend.api.router import api_router
 
 SWAGGER_UI_PARAMETERS = {
     "displayRequestDuration": True,
-    "persistAuthorization": True,
+    # Swagger 同时支持个人密钥，不在浏览器持久保存认证输入。
+    "persistAuthorization": False,
 }
 
 PUBLIC_OPENAPI_OPERATIONS = {
@@ -58,6 +60,13 @@ def custom_openapi():
         "description": "Use the access_token returned by /api/auth/login.",
     }
 
+    security_schemes["PersonalApiKey"] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "amk_…",
+        "description": "仅支持对应权限的个人 API 密钥。可在设置中创建和撤销。",
+    }
+
     for path, operations in openapi_schema.get("paths", {}).items():
         if not path.startswith("/api/"):
             continue
@@ -69,6 +78,9 @@ def custom_openapi():
             security = operation.setdefault("security", [])
             if {"BearerAuth": []} not in security:
                 security.append({"BearerAuth": []})
+            if scope := PERSONAL_KEY_OPERATIONS.get((method.upper(), path)):
+                security.append({"PersonalApiKey": []})
+                operation["x-personal-key-access"] = scope
 
     app.openapi_schema = openapi_schema
     return app.openapi_schema

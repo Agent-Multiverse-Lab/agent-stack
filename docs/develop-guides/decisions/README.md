@@ -30,6 +30,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 账户资料、个人消息活动和令牌失效规则见[账户资料与本人改密](implemented/2026-12-27-account-security.md)。
 
+个人集成的授权范围和撤销方式见[个人 API 密钥与只读调用](implemented/2026-12-27-personal-api-keys.md)。
+
 全站聚合统计的权限和时间范围见[管理员数据总览](implemented/2026-12-27-admin-dashboard.md)。
 
 定时任务的配置、手动运行及历史归属见[定时任务管理](implemented/2026-12-27-schedule-management.md)。
