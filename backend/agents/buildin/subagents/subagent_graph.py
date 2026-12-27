@@ -15,6 +15,7 @@ from backend.agents.middlewares.sandbox_middleware import create_sandbox_middlew
 from backend.agents.middlewares.skill_middleware import SkillMiddleware
 from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
+from backend.extensions.mcp.personal_runtime import with_personal_tools
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
 from backend.extensions.tools.builtin.knowledge import (
@@ -29,7 +30,7 @@ from backend.model import load_chat_model
 
 
 async def _create_tools(context: SubAgentContext):
-    mcp_tools = await get_mcp_tools(context.mcps)
+    mcp_tools = await with_personal_tools(context, await get_mcp_tools(context.mcps))
     if context.require_mcp_tools or context.mcps:
         ImageValidationMiddleware.validate_mcp_tools(
             mcp_tools,

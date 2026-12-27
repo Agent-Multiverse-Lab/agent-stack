@@ -26,6 +26,7 @@ from backend.agents.middlewares.summary_middleware import (
     create_summary_middleware_from_context,
 )
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
+from backend.extensions.mcp.personal_runtime import with_personal_tools
 from backend.extensions.mcp.service import get_mcp_tools
 from backend.extensions.tools.builtin.ask_user import ask_user
 from backend.extensions.tools.builtin.calculator import calculator
@@ -71,7 +72,7 @@ class LeaderAgent(BaseAgent):
     async def get_agent(self, context=None) -> CompiledStateGraph:
         """消费已组装的 Context；不在构图过程中重新解析运行配置。"""
         runtime_context = context or self.context()
-        mcp_tools = await get_mcp_tools(runtime_context.mcps)
+        mcp_tools = await with_personal_tools(runtime_context, await get_mcp_tools(runtime_context.mcps))
         chat_model = await load_chat_model(
             provider_id=runtime_context.provider_id,
             model_id=runtime_context.model,

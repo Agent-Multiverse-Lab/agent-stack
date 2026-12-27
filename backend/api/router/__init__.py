@@ -5,6 +5,7 @@ from .agents.management import agent_router
 from .agents.mention_files import router as mention_files_router
 from .agents.mention_sessions import router as mention_resources_router
 from .dashboard.overview import router as dashboard_router
+from .extensions.personal_mcp import router as personal_mcp_router
 from .extensions.skills import router as skill_router
 from .extensions.tools import router as tool_router
 from .identity.auth import router as auth_router
@@ -32,6 +33,7 @@ api_router.include_router(knowledge_router)
 api_router.include_router(model_provider_router)
 api_router.include_router(project_router)
 api_router.include_router(sandbox_router)
+api_router.include_router(personal_mcp_router)
 api_router.include_router(skill_router)
 api_router.include_router(tool_router)
 

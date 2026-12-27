@@ -8,6 +8,7 @@ from backend.agents.services.thread_access import dialog_run_type, require_threa
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response
 from backend.database import get_db
+from backend.extensions.mcp.personal import enabled_servers, server_name
 from backend.extensions.mcp.service import list_mcp_servers
 
 from .schemas import MentionSessionItem
@@ -54,4 +55,7 @@ async def list_mention_mcps(
         raise HTTPException(404, "智能体不存在")
     config = snapshot if isinstance(snapshot, dict) else agent.agent_config or {}
     selected = {str(name).strip() for name in config.get("mcps") or () if str(name).strip()}
-    return [name for name in list_mcp_servers() if not selected or name in selected]
+    if selected:
+        return [name for name in list_mcp_servers() if name in selected]
+    personal = await enabled_servers(db, str(current_user.uid))
+    return [*list_mcp_servers(), *(server_name(row.slug) for row in personal)]

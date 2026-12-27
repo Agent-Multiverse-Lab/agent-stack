@@ -158,6 +158,10 @@ class Config(BaseSettings):
     local_reference_root: str = Field(default="", description="本地参考资料搜索根目录")
 
     # ---------- MCP ----------
+    mcp_personal_endpoints: dict[str, dict[str, str]] = Field(
+        default_factory=dict,
+        description="个人 MCP 的 HTTPS 端点白名单，按地址指定 SSE 回传地址或 OAuth 公共客户端配置",
+    )
     mcp_servers: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
         description="MCP 服务器连接配置",
