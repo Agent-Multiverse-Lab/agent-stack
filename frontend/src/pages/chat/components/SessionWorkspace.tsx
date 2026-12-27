@@ -37,6 +37,7 @@ import { useAttachments } from "@/pages/chat/hooks/useAttachments";
 import { useModel } from "@/context/ModelContext";
 import { ProjectContext } from "@/context/projects";
 import { NewChatProject } from "@/components/new-chat-project";
+import { NewChatKnowledge } from "./NewChatKnowledge";
 import { useTranslation } from "@/i18n";
 
 /** 识别切换会话或卸载页面时主动中断请求产生的异常。 */
@@ -112,6 +113,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const submissionInFlight = useRef(false);
   const steeringInFlight = useRef<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [knowledgeBaseIds, setKnowledgeBaseIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [steeringRequestId, setSteeringRequestId] = useState<string | null>(null);
@@ -442,6 +444,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
 
   /** 根据路由进入新会话空白页，或加载被打开的已有会话。 */
   const onRouteChange = useEffectEvent((id?: string) => {
+    setKnowledgeBaseIds([]);
     if (!id) {
       invalidate();
       run.clearRun();
@@ -733,7 +736,10 @@ export function SessionWorkspace(props: WorkspaceProps) {
       if (!currentThread) {
         if (props.embedded) throw new Error(t("Session is unavailable"));
         if (!entryAgentId) throw new Error(t("No agent is available for chat"));
-        const created = await createThread(entryAgentId, selectedModelId || undefined, projectId);
+        const sessionArgs = [entryAgentId, selectedModelId || undefined, projectId] as const;
+        const created = knowledgeBaseIds.length
+          ? await createThread(...sessionArgs, undefined, knowledgeBaseIds)
+          : await createThread(...sessionArgs);
         if (operation.current !== expected) return;
         currentThread = created;
         thread.setThread(currentThread);
@@ -1258,7 +1264,12 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 />
               )}
               <div className="min-w-0">
-                {!embedded && !threadId && <NewChatProject projectId={projectId} disabled={submitting} />}
+                {!embedded && !threadId && (
+                  <div className="mx-3 -mb-0.5 flex min-h-9 items-start gap-1 rounded-t-2xl bg-muted px-3.5 pt-1 pb-0.5">
+                    <NewChatProject projectId={projectId} disabled={submitting} />
+                    <NewChatKnowledge disabled={submitting} selected={knowledgeBaseIds} setSelected={setKnowledgeBaseIds} />
+                  </div>
+                )}
                 <AgentMessageComposer
                   agents={threadId ? undefined : entryAgents}
                   selectAgent={props.embedded ? undefined : props.onSelectAgent}

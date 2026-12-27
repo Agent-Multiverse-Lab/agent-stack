@@ -199,12 +199,23 @@ export const deleteThread = (threadId: string) =>
  * @param agentId 绑定的 Agent 标识。
  * @param modelSpec 可选的 provider_id:model_id，写入会话初始 metadata.model_spec。
  * @param projectId 可选的归属项目 UUID。
+ * @param key 可选的创建幂等键。
+ * @param knowledgeBaseIds 用户为本会话选择的知识库 ID，检索时由服务端复查权限。
  * @returns 新建会话的完整元数据。
  */
-export const createThread = (agentId: string, modelSpec?: string, projectId?: string, key?: string) =>
+export const createThread = (
+  agentId: string, modelSpec?: string, projectId?: string, key?: string, knowledgeBaseIds?: string[],
+) =>
   postSessionCommand<ThreadResponse, CreateThreadRequest>(
     "/api/v1/agents/sessions",
-    { agent_id: agentId, metadata: modelSpec ? { model_spec: modelSpec } : {}, project_id: projectId },
+    {
+      agent_id: agentId,
+      project_id: projectId,
+      metadata: {
+        ...(modelSpec ? { model_spec: modelSpec } : {}),
+        ...(knowledgeBaseIds?.length ? { knowledge_base_ids: knowledgeBaseIds } : {}),
+      },
+    },
     key,
   );
 

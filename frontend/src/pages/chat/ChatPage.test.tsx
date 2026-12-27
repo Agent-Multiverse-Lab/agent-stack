@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 
+import { installBrowserStubs } from "@/test/browserStubs";
 import { ModelProvider } from "@/context/ModelContext";
 import { ProjectProvider } from "@/context/ProjectProvider";
 import { useProjects } from "@/context/projects";
@@ -21,6 +22,7 @@ import type { ChatModelOption } from "@/types/model";
 const mocks = vi.hoisted(() => ({
   t: (value: string) => value,
   listModels: vi.fn(),
+  listKnowledgeBases: vi.fn(),
   getThreadDetail: vi.fn(),
   createThread: vi.fn(),
   generateThreadTitle: vi.fn(),
@@ -37,6 +39,10 @@ vi.mock("@/api/cooperation", async (importOriginal) => ({
   getCooperationTree: async (threadId: string) => ({
     root_thread_id: threadId, sessions: [], stopped: false,
   }),
+}));
+vi.mock("@/api/knowledge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/knowledge")>()),
+  listKnowledgeBases: mocks.listKnowledgeBases,
 }));
 vi.mock("@/api/model", () => ({ listModels: mocks.listModels }));
 vi.mock("@/api/project", () => ({
@@ -171,7 +177,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function renderChat(path: string) {
   return render(
@@ -557,4 +563,52 @@ it("shows session actions only on existing chats and caps rename input at 255 ch
   fireEvent.click(screen.getByRole("button", { name: "Session" }));
   const titleInput = screen.getByLabelText("Session title") as HTMLInputElement;
   expect(titleInput.maxLength).toBe(255);
+});
+
+it("keeps explicit knowledge choices by ID across project changes and clears them after creation", async () => {
+  installBrowserStubs();
+  mocks.listKnowledgeBases.mockResolvedValue([
+    { kb_id: "kb-1", name: "Reports", description: "Finance", status: "active" },
+    { kb_id: "kb-2", name: "Reports", description: "Team", status: "active" },
+    { kb_id: "kb-3", name: "Archive", description: "", status: "inactive" },
+  ]);
+  renderChat("/");
+  await waitFor(() => expect(screen.getByLabelText("Model").textContent).toBe(qwen));
+  fireEvent.click(screen.getByRole("button", { name: "deepseek-flash" }));
+  expect(mocks.listKnowledgeBases).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Select knowledge bases" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Finance/ }));
+  expect(screen.queryByText("Archive")).toBeNull();
+  const search = screen.getByRole("searchbox", { name: "Search knowledge bases" });
+  fireEvent.change(search, { target: { value: "TEAM" } });
+  expect(screen.queryByRole("checkbox", { name: /Finance/ })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Team/ }));
+  fireEvent.keyDown(search, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("searchbox")).toBeNull());
+  fireEvent.click(screen.getByRole("link", { name: "Select a project" }));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Summarize the reports" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("LeaderAgent", deepseek, "proj-2", undefined, ["kb-1", "kb-2"]));
+  await waitFor(() => expect(mocks.createRun).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Reports/ })).toBeNull());
+  fireEvent.click(screen.getByRole("link", { name: "Select a project" }));
+  expect(await screen.findByRole("button", { name: "Select knowledge bases" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "@knowledge:Reports" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenLastCalledWith("LeaderAgent", deepseek, "proj-2"));
+});
+
+it("retries the knowledge catalog and lets users clear their choices", async () => {
+  installBrowserStubs();
+  mocks.listKnowledgeBases.mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValue([{ kb_id: "kb-1", name: "Guides", description: "", status: "active" }]);
+  renderChat("/");
+  fireEvent.click(screen.getByRole("button", { name: "Select knowledge bases" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  const choice = await screen.findByRole("checkbox", { name: /Guides/ });
+  fireEvent.click(choice);
+  expect(choice.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+  expect(choice.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("button", { name: "Clear selection" })).toHaveProperty("disabled", true);
 });

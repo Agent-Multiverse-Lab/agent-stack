@@ -184,3 +184,13 @@ it("parses Request SSE frames, skips heartbeat comments, and stops on terminal e
   ])
   expect(terminal).toEqual(received[1])
 })
+
+it("sets a knowledge scope only on explicit selection when creating a session", async () => {
+  await createThread("leader", "deepseek:deepseek-flash", "project-1", "my-key", ["a", "b"])
+  expect(apiClient.apiPost).toHaveBeenCalledWith("/api/v1/agents/sessions", {
+    agent_id: "leader", project_id: "project-1",
+    metadata: { model_spec: "deepseek:deepseek-flash", knowledge_base_ids: ["a", "b"] },
+  }, { requiresAuth: true, headers: { "Idempotency-Key": "my-key" } })
+  await createThread("leader", undefined, undefined, undefined, [])
+  expect(apiClient.apiPost).toHaveBeenLastCalledWith("/api/v1/agents/sessions", { agent_id: "leader", metadata: {} }, keyedOptions)
+})
