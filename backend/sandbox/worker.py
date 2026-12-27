@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING, cast
 from weakref import WeakValueDictionary
 
 from arq.connections import RedisSettings
@@ -9,19 +10,24 @@ from arq.worker import Worker
 
 from backend.configs import config
 from backend.database import postgres_manager
-from backend.sandbox import docker_runtime, service
+from backend.sandbox import docker_runtime, operations, service
+from backend.sandbox.probe import probe_environment
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import (
     QUEUE_SECONDS,
     RESULT_SECONDS,
     SETUP_SECONDS,
-    ExecutionRequest,
+    EnvironmentProbe,
     codec,
     deserialize,
     discard_request,
     request_key,
+    sandbox_request,
     serialize,
 )
+
+if TYPE_CHECKING:
+    from backend.sandbox.providers.cube.provider_service import SandboxProviderService
 
 logger = logging.getLogger(__name__)
 REAP_INTERVAL_SECONDS = 30
@@ -66,11 +72,14 @@ async def startup(ctx: dict) -> None:
         ctx["reaper"] = asyncio.create_task(_reap_sandboxes(ctx["provider"]))
         ctx["canceller"] = asyncio.create_task(_cancel_commands(ctx["provider"]))
         ctx["command_reaper"] = asyncio.create_task(_reconcile_commands(ctx["provider"]))
+    else:
+        cube = cast("SandboxProviderService", ctx["provider"])
+        ctx["operations"] = asyncio.create_task(operations.serve_operations(cube, ctx["locks"]))
 
 
 async def shutdown(ctx: dict) -> None:
     try:
-        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper", "canceller") if key in ctx]
+        tasks = [ctx.pop(key) for key in ("reaper", "command_reaper", "canceller", "operations") if key in ctx]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -91,7 +100,7 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
             payload = await ctx["redis"].getex(key, ex=SETUP_SECONDS)
         if not payload:
             raise ValueError("Missing or expired request")
-        request = ExecutionRequest.model_validate_json(codec().decrypt(payload, ttl=QUEUE_SECONDS))
+        request = sandbox_request.validate_json(codec().decrypt(payload, ttl=QUEUE_SECONDS))
         if request.command_id != command_id:
             raise ValueError("Invalid request identity")
 
@@ -103,6 +112,9 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
             if current != payload:
                 raise PermissionError("Request cancelled, expired or replaced")
 
+        if isinstance(request, EnvironmentProbe):
+            await claim()
+            return await probe_environment(request, ctx["provider"], ctx["locks"])
         return await service.execute(request, provider=ctx["provider"], locks=ctx["locks"], claim=claim)
     except Exception as exc:
         logger.warning("Sandbox command failed: id=%s error=%s", command_id, type(exc).__name__)

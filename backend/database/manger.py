@@ -203,12 +203,32 @@ class PostgreManger:
                         f"AND attname = '{column}' AND NOT attisdropped)"
                     )):
                         raise RuntimeError("缺少工作目录字段，请先执行 alembic upgrade head 完成 0057_workspace_binding 迁移")
+            if await connection.scalar(text(
+                "SELECT to_regclass('skill') IS NOT NULL AND to_regclass('skill_version') IS NULL"
+            )):
+                raise RuntimeError("缺少技能历史版本表，请先执行 alembic upgrade head 完成 0058_skill_versions 迁移")
+            new_directory = await connection.scalar(text("SELECT to_regclass('department') IS NULL"))
+            if await connection.scalar(text("SELECT to_regclass('knowledge_identity') IS NOT NULL")):
+                if new_directory or not await connection.scalar(text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('knowledge_identity') "
+                    "AND attname = 'is_department_admin' AND NOT attisdropped)"
+                )):
+                    raise RuntimeError("缺少部门授权结构，请先执行 alembic upgrade head 完成 0071_departments 迁移")
+            # create_all 不会为既有 user 表补列。提前创建 APP 表还会阻塞 0066 的正式迁移。
+            if await connection.scalar(text("SELECT to_regclass('\"user\"') IS NOT NULL")):
+                if not await connection.scalar(text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('\"user\"') "
+                    "AND attname = 'is_app_user' AND NOT attisdropped)"
+                )):
+                    raise RuntimeError("缺少应用终端身份字段，请先执行 alembic upgrade head 完成 0066_api_apps 迁移")
             await connection.run_sync(
                 lambda sync_connection: Base.metadata.create_all(
                     bind=sync_connection,
                     checkfirst=True,
                 )
             )
+            if new_directory:
+                await connection.execute(text("INSERT INTO department (name) VALUES ('默认部门')"))
             await connection.execute(
                 text(
                     "ALTER TABLE agent_run "

@@ -66,7 +66,7 @@ _DEFAULT_TOOL_ARG_MAX_LENGTH = 2000
 _TRUNCATED_TOOL_ARG_TEXT = "...(argument truncated for context view)"
 _TOOL_RESULT_SAVED_MARKER = "s2c_tool_result_saved"
 _STRUCTURED_SEARCH_TOOL_NAMES = {"query_kb", "web_search"}
-_SEARCH_CONTENT_KEYS = ("content", "text", "snippet", "summary")
+_SEARCH_CONTENT_KEYS = ("content", "text", "snippet", "relevant_content", "summary")
 _SUMMARY_COMPRESSION_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
     "s2c_summary_compression_state",
     default=None,
@@ -740,7 +740,7 @@ def _search_result_record(tool_name: str, result: Any) -> tuple[dict[str, Any], 
         selected_metadata = {key: _bounded_search_scalar(metadata[key]) for key in metadata_keys if metadata.get(key) is not None}
         if selected_metadata:
             record["metadata"] = selected_metadata
-    body = next((result[key] for key in _SEARCH_CONTENT_KEYS if isinstance(result.get(key), str)), "")
+    body = next((result[key] for key in _SEARCH_CONTENT_KEYS if isinstance(result.get(key), str) and result[key]), "")
     return record, body
 
 

@@ -208,6 +208,16 @@ class AgentRunRequestServiceTest(unittest.IsolatedAsyncioTestCase):
             for model in (AgentRunRequest, Message, AgentRun, MessageAttachment)
         )
 
+    async def test_approval_mode_is_a_run_option_and_not_message_metadata(self):
+        run = await self._submit(request_metadata={
+            "type": "chat", "request_id": "approval", "tool_approval_mode": "always_trust",
+        })
+        request = self.db.get(AgentRunRequest, "approval")
+        self.assertEqual(request.agent_request_config["tool_approval_mode"], "always_trust")
+        self.assertEqual(run.run_metadata["tool_approval_mode"], "always_trust")
+        message = self.db.get(Message, request.trigger_message_id)
+        self.assertNotIn("tool_approval_mode", message.msg_metadata or {})
+
     async def test_skill_selection_survives_dispatch_without_entering_the_message(self):
         run = await self._submit(request_metadata={
             "type": "chat", "request_id": "skills", "skills": ["demo", "demo"], "preload_skills": ["demo"],

@@ -19,7 +19,17 @@ from backend.agents.services import cancellation_cleanup
 from backend.agents.services.run_creation import RunCreation
 from backend.configs import config
 from backend.database import postgres_manager
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, User
+from backend.database.models import (
+    AgentEnvironment,
+    AgentRun,
+    AgentRunExecution,
+    AgentSession,
+    AgentSessionRelation,
+    AgentTurn,
+    Message,
+    Project,
+    User,
+)
 from backend.worker import lease
 from backend.worker.jobs import agent_run
 from test.support.schema import create_test_tables
@@ -81,7 +91,8 @@ class WorkerRecoveryTest(unittest.IsolatedAsyncioTestCase):
         async with engine.begin() as conn:
             await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
             await conn.run_sync(
-                create_test_tables, User, Project, AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution, AgentTurn, Message,
+                create_test_tables, User, AgentEnvironment, Project, AgentSession, AgentSessionRelation, AgentRun,
+                AgentRunExecution, AgentTurn, Message,
             )
             await conn.execute(text("CREATE TABLE effects (value integer)"))
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)

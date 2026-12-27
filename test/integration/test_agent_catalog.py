@@ -14,7 +14,7 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.configs import config
 from backend.database import get_db
-from backend.database.models import Agent, Skill, SkillAgent
+from backend.database.models import Agent, ModelProvider, Skill, SkillAgent
 
 
 class SessionAdapter:
@@ -109,6 +109,137 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.put(path, json={"servers": None})).json(), [])
             self.assertEqual((await self.repository.get_by_slug("LeaderAgent")).agent_config["mcps"], [])
 
+    async def test_admin_can_bind_and_clear_enabled_collaboration_model(self):
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        ModelProvider.__table__.create(self.engine)
+        provider = ModelProvider(
+            provider_id="deepseek", name="DeepSeek", base_url="https://provider.example.invalid",
+            protocol="openai_compatible", is_enabled=True,
+            enabled_models=[
+                {"model_id": "deepseek-v4-flash", "category": "chat"},
+                {"model_id": "embedding", "category": "embedding"},
+            ],
+        )
+        self.db.session.add(provider)
+        self.db.session.flush()
+        path = "/api/agent/LeaderAgent/model"
+        spec = "deepseek:deepseek-v4-flash"
+        payload = {"expected_model_spec": None, "model_spec": spec}
+        record = await self.repository.get_by_slug("LeaderAgent")
+        snapshot = record.agent_config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in (
+                {"expected_model_spec": None}, {"model_spec": spec}, {**payload, "tools": []},
+                {**payload, "model_spec": "broken"}, {**payload, "model_spec": "deepseek:embedding"},
+                {**payload, "model_spec": "deepseek:unknown"}, {**payload, "model_spec": "unknown:chat"},
+            ):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/model", json=payload)).status_code, 404)
+            self.assertEqual((await client.put(path, json=payload)).status_code, 204)
+            self.assertNotIn("model_spec", snapshot)
+            self.assertEqual(record.agent_config, {**snapshot, "model_spec": spec})
+            detail = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual(f"{detail['provider_id']}:{detail['model']}", spec)
+            stale = await client.put(path, json={"expected_model_spec": None, "model_spec": None})
+            self.assertEqual(stale.status_code, 409)
+            self.assertNotIn(spec, stale.text)
+            provider.is_enabled = False
+            self.db.session.flush()
+            disabled = await client.put(path, json={**payload, "expected_model_spec": spec})
+            self.assertEqual(disabled.status_code, 422)
+            clear = await client.put(path, json={"expected_model_spec": spec, "model_spec": None})
+            self.assertEqual(clear.status_code, 204)
+            self.assertEqual(record.agent_config, snapshot)
+            detail = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual((detail["provider_id"], detail["model"]), ("", ""))
+
+    async def test_admin_can_edit_summary_with_snapshot_and_template_validation(self):
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        path = "/api/agent/LeaderAgent/summary"
+        expected = {
+            "summary_threshold": 100, "summary_keep_messages": 10, "summary_tool_result_token_limit": 300,
+            "summary_prompt": "",
+        }
+        summary = {
+            "summary_threshold": 64, "summary_keep_messages": 8, "summary_tool_result_token_limit": 0,
+            "summary_prompt": "摘要 {{标签}}\n{messages}",
+        }
+        payload = {"expected": expected, "summary": summary}
+        record = await self.repository.get_by_slug("LeaderAgent")
+        record.agent_config = {**record.agent_config, "mcps": ["docs"], "model_spec": "deepseek:deepseek-v4-flash"}
+        self.db.session.flush()
+        snapshot = record.agent_config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in ({"summary": summary}, {"expected": expected}, {**payload, "system_prompt": "replace"}):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            for invalid in (
+                {"summary_threshold": 0}, {"summary_threshold": 2**31}, {"summary_keep_messages": 0},
+                {"summary_keep_messages": True}, {"summary_keep_messages": 2.5}, {"summary_keep_messages": "5"},
+                {"summary_tool_result_token_limit": -1}, {"model_spec": "override"}, {"mcps": []},
+                *({"summary_prompt": value} for value in (
+                    "missing", "{{messages}}", "{messages}{messages}", "{messages!r}", "{messages[0]}",
+                    "{messages:5000}", "{messages.__class__}", "{messages}\0", "{messages}{", "x" * 65536 + "{messages}",
+                )),
+            ):
+                bad = {**payload, "summary": {**summary, **invalid}}
+                self.assertEqual((await client.put(path, json=bad)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/summary", json=payload)).status_code, 404)
+            self.assertEqual((await client.put(path, json=payload)).status_code, 204)
+            self.assertNotIn("summary_prompt", snapshot)
+            self.assertEqual(record.agent_config, {**snapshot, **summary})
+            context = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual({key: context[key] for key in summary}, summary)
+            self.assertEqual(context["summary_prompt"].format(messages="历史"), "摘要 {标签}\n历史")
+            stale = await client.put(path, json={"expected": expected, "summary": expected})
+            self.assertEqual(stale.status_code, 409)
+            self.assertNotIn("标签", stale.text)
+            reset = await client.put(path, json={"expected": summary, "summary": expected})
+            self.assertEqual(reset.status_code, 204)
+            self.assertEqual(record.agent_config, {**snapshot, **expected})
+
+    async def test_only_admin_can_change_prompt_without_overwriting_other_edits(self):
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        path = "/api/agent/LeaderAgent/prompt"
+        payload = {"expected_system_prompt": "private-system-prompt", "system_prompt": "  第一行\n第二行  "}
+        record = await self.repository.get_by_slug("LeaderAgent")
+        record.agent_config = {**record.agent_config, "mcps": ["docs"], "summary_threshold": 64}
+        self.db.session.flush()
+        snapshot = record.agent_config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in (
+                {}, {"system_prompt": "unguarded"}, {**payload, "system_prompt": None},
+                {**payload, "system_prompt": "x" * 65537}, {**payload, "system_prompt": "bad\0text"},
+                {**payload, "tools": []}, {**payload, "model_spec": "override"},
+            ):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/prompt", json=payload)).status_code, 404)
+            self.assertEqual((await client.put(path, json=payload)).status_code, 204)
+            stale = await client.put(path, json={**payload, "system_prompt": "stale"})
+            self.assertEqual(stale.status_code, 409)
+            self.assertNotIn("第一行", stale.text)
+            self.assertEqual(snapshot["system_prompt"], "private-system-prompt")
+            self.assertEqual(record.agent_config, {**snapshot, "system_prompt": payload["system_prompt"]})
+            detail = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual(detail["system_prompt"], payload["system_prompt"])
+            reset = {"expected_system_prompt": detail["system_prompt"], "system_prompt": ""}
+            self.assertEqual((await client.put(path, json=reset)).status_code, 204)
+            self.assertEqual(record.agent_config, {**snapshot, "system_prompt": ""})
+
     async def test_visibility_and_enabled_are_independent_of_graph(self):
         agents = await self.repository.list_agents(include_disabled=True)
         self.assertEqual(len(agents), 6)
@@ -174,7 +305,8 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(context["tools"]), {
             "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs", "send_message", "wait_sessions",
             "list_agents", "spawn_agent", "send_task", "get_turn", "wait_for_turns", "cancel_turn",
-            "knowledge_search", "web_search",
+            "install_skill", "mark_for_improvement", "ocr_parse_file", "web_fetch",
+            "list_kbs", "knowledge_search", "search_file", "find_kb_document", "open_kb_document", "web_search",
         })
         self.assertNotIn("tools", row.agent_config)
         self.assertEqual(context["skill_root"], "/skill")

@@ -6,7 +6,7 @@ from sqlalchemy import and_, delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from backend.database.models import Agent, Skill, SkillInstallDraft
+from backend.database.models import Agent, Skill, SkillInstallDraft, SkillVersion
 
 
 class SkillRepository:
@@ -36,15 +36,34 @@ class SkillRepository:
         )
         return rows.scalar_one_or_none()
 
-    async def get(self, slug: str, *, write: bool) -> Skill | None:
+    async def get(self, slug: str, *, write: bool, metadata_only: bool = False) -> Skill | None:
+        query = select(Skill).where(Skill.slug == slug)
+        if metadata_only:
+            query = query.options(defer(Skill.instruction), defer(Skill.skill_assets))
+        else:
+            query = query.options(selectinload(Skill.agents))
+        result = await self.db.execute(query.with_for_update(read=not write).execution_options(populate_existing=True))
+        return result.scalar_one_or_none()
+
+    async def versions(self, skill_id: int) -> list[SkillVersion]:
         result = await self.db.execute(
-            select(Skill)
-            .options(selectinload(Skill.agents))
-            .where(Skill.slug == slug)
-            .with_for_update(read=not write)
+            select(SkillVersion)
+            .where(SkillVersion.skill_id == skill_id)
+            .options(defer(SkillVersion.instruction), defer(SkillVersion.skill_assets))
+            .order_by(SkillVersion.id.desc())
+        )
+        return list(result.scalars())
+
+    async def version(self, skill_id: int, version: str) -> SkillVersion:
+        result = await self.db.execute(
+            select(SkillVersion)
+            .where(SkillVersion.skill_id == skill_id, SkillVersion.version == version)
             .execution_options(populate_existing=True)
         )
-        return result.scalar_one_or_none()
+        row = result.scalar_one_or_none()
+        if row is None:
+            raise LookupError("历史版本不存在")
+        return row
 
     async def lock_view(self, uid: str, agent_slug: str) -> None:
         # 在查询前排队，避免较早读出的空集覆盖刚完成的新安装投影。

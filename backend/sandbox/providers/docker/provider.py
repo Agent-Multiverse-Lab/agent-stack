@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import os
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.configs import config
+from backend.database import get_session_maker
 from backend.sandbox.providers.base import LaunchGuard, StartCommand, host_paths
 
 from .client import DockerClient
@@ -60,6 +61,35 @@ class DockerProvider:
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('agent-stack:docker-capacity', 0))"))
         yield
 
+    async def _check_capacity(self, run_count: int) -> None:
+        """探测容器同样占用容量。在创建锁内回收启动前崩溃遗留的探测容器。"""
+        for row in await self.client.list_containers([f"{SCOPE_LABEL}=env-probe"]):
+            if row.get("State") == "created":
+                await self.client.remove(row["Id"])
+            else:
+                run_count += 1
+        if run_count >= config.sandbox_container_max_containers:
+            raise DockerCapacityError("Docker 容器数量已达上限，请稍后重试")
+
+    async def probe(self, command_id: str, command: str, timeout: int, env: dict[str, str]):
+        """验证无需 Run 或宿主挂载。服务异常退出时，短命容器仍会自行退出并删除。"""
+        spec = self._spec("", "", command_id, "env-probe")
+        spec["Labels"] = {SCOPE_LABEL: "env-probe"}
+        spec["HostConfig"].update(Mounts=[], AutoRemove=True)
+        spec["Cmd"] = [str(timeout + 15)]
+        cid = None
+        try:
+            async with get_session_maker().begin() as db, self._creation_slot(db):
+                await self._check_capacity(len(await self.run_containers()))
+                cid = await self.client.create(f"agent-stack-env-{command_id}", spec)
+                if cid is None:
+                    raise RuntimeError("Environment probe already exists")
+                await self.client.start(cid)
+            return await self.client.execute(cid, ["/bin/bash", "-lc", command], timeout, guard=nullcontext(), environment=env)
+        finally:
+            if cid:
+                await self.client.remove(cid)
+
     def _spec(self, workspace: str, skills: str, run_id: str, owner: str) -> dict:
         return {
             "Image": self.image,
@@ -97,8 +127,7 @@ class DockerProvider:
             async with self._creation_slot(db):
                 containers = await self.run_containers()
                 if run_id not in containers:
-                    if len(containers) >= config.sandbox_container_max_containers:
-                        raise DockerCapacityError("Docker 容器数量已达上限，请稍后重试")
+                    await self._check_capacity(len(containers))
                     cid = await self.client.create(name, self._spec(workspace, skills, run_id, owner))
                     if cid is not None:
                         return cid, True
@@ -128,6 +157,7 @@ class DockerProvider:
         skill_root: Path,
         command: str,
         timeout: int,
+        environment: dict[str, str] | None = None,
         owner: str = "",
         expected_id: str | None = None,
         command_id: str = "",
@@ -149,7 +179,7 @@ class DockerProvider:
             if needs_start:
                 await self.client.start(cid)
             args = command_args(command_id, command, timeout)
-            return await self.client.execute(cid, args, timeout, guard=guard, acknowledgement=command_id.encode("ascii"))
+            return await self.client.execute(cid, args, timeout, guard=guard, acknowledgement=command_id.encode("ascii"), environment=environment)
 
         yield DockerLaunch(cid, start_command)
 

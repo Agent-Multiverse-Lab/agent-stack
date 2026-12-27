@@ -83,7 +83,12 @@ async def create_agent_run_request(
     """在会话行锁事务内校验输入、准备消息与附件，并以 queued 或 rejected 落库。"""
     if model_spec is not None and model_spec != "" and not isinstance(model_spec, str):
         raise ValueError("所选模型必须是字符串")
-    selection = _skill_selection(request_metadata)
+    selection: dict[str, Any] = _skill_selection(request_metadata)
+    if "tool_approval_mode" in request_metadata:
+        mode = request_metadata["tool_approval_mode"]
+        if mode not in ("default", "always_trust") or dispatch_policy == "steer":
+            raise ValueError("请在新一轮输入中选择有效的工具审批模式")
+        selection["tool_approval_mode"] = mode
     msg_metadata = {
         key: value
         for key, value in request_metadata.items()

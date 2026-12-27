@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import select
 
-from backend.database.models import KnowledgeBase, KnowledgeIdentity, User
+from backend.database.models import Department, KnowledgeBase
+from backend.database.repositories.knowledge_repository import effective_identity
 
 DEFAULT_SCOPE = {"access_level": "global", "department_ids": [], "user_uids": []}
 
@@ -17,10 +18,10 @@ class Principal:
 
 
 async def principal(db, uid):
-    row = (await db.execute(select(User.uid, KnowledgeIdentity.role, KnowledgeIdentity.department_id).outerjoin(KnowledgeIdentity, User.uid == KnowledgeIdentity.uid).where(User.uid == uid, User.is_active.is_(True)))).one_or_none()
+    row = (await db.execute(effective_identity(uid))).one_or_none()
     if not row:
         raise LookupError("用户不存在或已停用")
-    return Principal(uid, row.role or "user", row.department_id)
+    return Principal(uid, row.role, row.department_id)
 
 
 def _normalize_scope(scope: dict | None) -> dict | None:
@@ -98,6 +99,32 @@ def normalize_share_config(config, actor=None):
         elif read["access_level"] == "user":
             read["user_uids"] = sorted({*read["user_uids"], actor.uid})
     return {"version": 2, "read_scope": read, "manage_scope": manage}
+
+
+def department_references(config):
+    """汇总同一库在读取和管理范围内引用的部门，保留停用引用。"""
+    ids = set()
+    if isinstance(config, dict):
+        for key in ("read_scope", "manage_scope"):
+            scope = config.get(key)
+            if isinstance(scope, dict) and scope.get("access_level") == "department":
+                ids.update(_normalize_scope(scope)["department_ids"])
+    return ids
+
+
+async def validate_departments(db, config):
+    """共享写入与部门删除、停用通过同一部门行锁串行化。"""
+    ids = department_references(config)
+    if not ids:
+        return
+    if min(ids) < 1 or max(ids) > 2_147_483_647:
+        raise ValueError("无效的部门编号")
+    active = await db.scalars(
+        select(Department.id).where(Department.id.in_(ids), Department.is_active.is_(True))
+        .order_by(Department.id).with_for_update(read=True)
+    )
+    if set(active) != ids:
+        raise ValueError("共享范围中存在已停用或不存在的部门")
 
 
 def matches(actor, scope):

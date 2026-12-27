@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from backend.api.knowledge_mcp import KnowledgeMcp
 from backend.database import postgres_manager
 from backend.model.service import (
     ensure_builtin_model_providers,
@@ -26,8 +27,10 @@ async def lifespan(app: FastAPI):
                 raise_on_database_error=True,
             ):
                 logger.warning("Provider 已补齐，但启动时模型列表缓存预热失败。")
-        logger.info("FastAPI 服务已启动。")
-        yield
+        app.state.knowledge_mcp = KnowledgeMcp()
+        async with app.state.knowledge_mcp.manager.run():
+            logger.info("FastAPI 服务已启动。")
+            yield
     finally:
         await close_async_redis_client()
         await postgres_manager.dispose()

@@ -17,6 +17,25 @@ from backend.service.knowledge_catalog import CreatableKnowledgeType as Creatabl
 from backend.service.knowledge_catalog import CreateBase as CreateBase
 
 
+class McpKeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]+$")
+    ttl_days: int = Field(default=30, ge=1, le=365)
+
+
+class McpKeyInfo(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    prefix: str
+    created_at: datetime
+    expires_at: datetime
+
+
+class IssuedMcpKey(McpKeyInfo):
+    token: str
+
+
 class KnowledgeBaseCreateRequest(BaseModel):
     """知识库创建请求。"""
 
@@ -32,6 +51,7 @@ class KnowledgeBaseResponse(BaseModel):
     name: str
     description: str
     status: str
+    is_managed: bool = False
     settings: dict[str, Any] = Field(default_factory=dict)
     embedding_model_spec: str | None = None
 
@@ -292,6 +312,7 @@ class KnowledgeTaskCreate(BaseModel):
 
 
 class Generate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(default="自动生成评估数据集", min_length=1, max_length=100)
     description: str = ""
     count: int = Field(10, ge=1, le=100)
@@ -303,7 +324,7 @@ class Generate(BaseModel):
 
 
 class Run(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True)
     dataset_id: str = Field(min_length=1)
     name: str | None = Field(None, min_length=1, max_length=100)
     retrieval_config: dict = Field(default_factory=dict, alias="model_config")

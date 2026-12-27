@@ -3,7 +3,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentSessionRepository, AgentTurnRepository
-from backend.agents.services.public_items import list_session_items, serialize_messages
+from backend.agents.services.public_items import list_session_items, model_usage, serialize_messages
 from backend.agents.services.public_resources import public_run, turn_core
 from backend.agents.services.run_creation import create_resume_run
 from backend.agents.services.runtime_cleanup import has_pending_cleanup
@@ -17,10 +17,8 @@ def _summarize_turn_usage(audits: list[Message]) -> dict:
     totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     counted = 0
     for audit in audits:
-        usage = audit.usage if isinstance(audit.usage, dict) else {}
-        if not audit.operation_id or audit.execution_status != "completed":
-            continue
-        if any(type(usage.get(key)) is not int or usage[key] < 0 for key in totals):
+        usage = model_usage(audit)
+        if usage is None:
             continue
         for key in totals:
             totals[key] += usage[key]

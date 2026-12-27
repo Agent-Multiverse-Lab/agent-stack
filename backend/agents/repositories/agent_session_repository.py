@@ -117,18 +117,24 @@ class AgentSessionRepository:
         ]
 
     @staticmethod
-    def accessible_sessions(uid: str, *, root_thread_id: str | None = None):
-        """从指定树根或全部可见根出发，沿同用户的有效关系查找会话。"""
+    def visible_root(uid: str):
+        """限定本人未删除的顶层会话，排除仍有父关系的旧记录。"""
         edge = aliased(AgentSessionRelation)
-        tree = select(
-            AgentSession.id, AgentSession.thread_id.label("root_id"),
-        ).where(
+        return and_(
             AgentSession.uid == uid, AgentSession.deleted_at.is_(None),
             or_(AgentSession.tree_root_thread_id.is_(None), AgentSession.tree_root_thread_id == AgentSession.thread_id),
             ~exists(select(edge.id).where(
                 edge.child_agent_session_id == AgentSession.id, edge.deleted_at.is_(None),
             )),
         )
+
+    @staticmethod
+    def accessible_sessions(uid: str, *, root_thread_id: str | None = None):
+        """从指定树根或全部可见根出发，沿同用户的有效关系查找会话。"""
+        edge = aliased(AgentSessionRelation)
+        tree = select(
+            AgentSession.id, AgentSession.thread_id.label("root_id"),
+        ).where(AgentSessionRepository.visible_root(uid))
         if root_thread_id is not None:
             tree = tree.where(AgentSession.thread_id == root_thread_id)
         tree = tree.cte("accessible_sessions", recursive=True)

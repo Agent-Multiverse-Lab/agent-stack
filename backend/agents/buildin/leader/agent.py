@@ -25,13 +25,20 @@ from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.summary_middleware import (
     create_summary_middleware_from_context,
 )
+from backend.agents.middlewares.tool_approval import create_tool_approval_middleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
+from backend.extensions.mcp.personal_runtime import with_personal_tools
 from backend.extensions.mcp.service import get_mcp_tools
 from backend.extensions.tools.builtin.ask_user import ask_user
 from backend.extensions.tools.builtin.calculator import calculator
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
-from backend.extensions.tools.builtin.knowledge import web_search
+from backend.extensions.tools.builtin.image import edit_image, generate_image
+from backend.extensions.tools.builtin.mysql import mysql_tools_for
+from backend.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
 from backend.extensions.tools.builtin.present_artifacts import present_artifacts
+from backend.extensions.tools.builtin.skill_tools import SKILL_TOOLS
+from backend.extensions.tools.builtin.thread_messages import thread_message_tools
+from backend.extensions.tools.builtin.web import web_fetch, web_search
 from backend.model import load_chat_model
 
 
@@ -42,12 +49,17 @@ class LeaderAgent(BaseAgent):
     description = "通用多智能体编排器"
     context = LeaderAgentContext
     agent_context = LeaderAgentContext
-    builtin_tools = (*COLLABORATION_TOOLS, ask_user, calculator, present_artifacts, web_search)
+    builtin_tools = (
+        *SKILL_TOOLS, *COLLABORATION_TOOLS, ask_user, calculator, ocr_parse_file, present_artifacts,
+        web_search, web_fetch, generate_image, edit_image,
+    )
 
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):
-        backend = create_composite_backend(context)
+        memory = await create_memory_middleware(context)
+        backend = create_composite_backend(context, include_memory=memory is not None)
         return [
             ToolLifecycleMiddleware(),
+            create_tool_approval_middleware(context),
             SteerStopMiddleware(),
             CooperationMiddleware(),
             create_sandbox_middleware(),
@@ -61,7 +73,7 @@ class LeaderAgent(BaseAgent):
                 model=chat_model,
             ),
             SkillMiddleware(),
-            create_memory_middleware(),
+            *([memory] if memory is not None else []),
             PatchToolCallsMiddleware(),
             ModelRetryMiddleware(max_retries=3, on_failure="continue"),
             ToolRetryMiddleware(max_retries=5),
@@ -71,14 +83,18 @@ class LeaderAgent(BaseAgent):
     async def get_agent(self, context=None) -> CompiledStateGraph:
         """消费已组装的 Context；不在构图过程中重新解析运行配置。"""
         runtime_context = context or self.context()
-        mcp_tools = await get_mcp_tools(runtime_context.mcps)
+        mcp_tools = await with_personal_tools(runtime_context, await get_mcp_tools(runtime_context.mcps))
         chat_model = await load_chat_model(
             provider_id=runtime_context.provider_id,
             model_id=runtime_context.model,
         )
+        history_tools = await thread_message_tools(runtime_context)
         return await self._build_agent(
             runtime_context,
-            tools=[*self.builtin_tools, *mcp_tools],
+            tools=[
+                *self.builtin_tools, *mysql_tools_for(runtime_context.uid),
+                *history_tools, *mcp_tools,
+            ],
             chat_model=chat_model,
         )
 

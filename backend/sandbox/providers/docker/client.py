@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack
 import httpx
 from deepagents.backends.protocol import ExecuteResponse
 
+from backend.sandbox.environment import validate_environment
 from backend.sandbox.providers.base import LaunchGuard
 from backend.sandbox.transport import MAX_OUTPUT_BYTES
 
@@ -90,10 +91,13 @@ class DockerClient:
         if response.status_code != 304:  # 另一个调用已启动同一实例。
             response.raise_for_status()
 
-    async def execute(self, cid: str, args: list[str], timeout: int, *, guard: LaunchGuard, acknowledgement: bytes = b"") -> ExecuteResponse:
+    async def execute(self, cid: str, args: list[str], timeout: int, *, guard: LaunchGuard, acknowledgement: bytes = b"", environment: dict[str, str] | None = None) -> ExecuteResponse:
         # 容器内监督器约束命令执行时间。即使连接断开也不重放可能已经启动的 exec。
         async with asyncio.timeout(timeout + 8):
             spec = {"AttachStdout": True, "AttachStderr": True, "Tty": False, "WorkingDir": "/workspace", "Cmd": args}
+            if environment:
+                validate_environment(environment)
+                spec["Env"] = [f"{key}={value}" for key, value in environment.items()]
             response = await self.http.post(f"containers/{cid}/exec", json=spec)
             exec_id = _docker_id(response.raise_for_status().json())
             async with AsyncExitStack() as stack:

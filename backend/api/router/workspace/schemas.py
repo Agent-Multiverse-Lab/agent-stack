@@ -12,6 +12,40 @@ from backend.service.sandbox_service import SandboxWorkspaceResponse as SandboxW
 ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
+class SandboxInstance(BaseModel):
+    generation: str
+    idle_seconds_left: int | None = None
+    scope: Literal["user", "user-agent", "workdir", "run"]
+    state: Literal["idle", "running", "releasing", "paused", "creating", "pausing", "resuming", "failed", "unknown"]
+
+
+class SandboxActiveRun(BaseModel):
+    id: str
+    thread_id: str
+    status: str
+
+
+class SandboxStatus(BaseModel):
+    provider: Literal["cube", "docker"]
+    active_runs: list[SandboxActiveRun]
+    busy: bool
+    active_operations: int
+    instances: list[SandboxInstance]
+    unavailable: bool
+
+
+class SandboxDisk(BaseModel):
+    used_bytes: int = Field(ge=0)
+    available_bytes: int = Field(ge=0)
+
+
+class SandboxPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    execute_seconds: int = Field(gt=0, le=2**31 - 1)
+    idle_seconds: int | None = Field(default=None, gt=0, le=2**31 - 1)
+
+
 class DockerCommandResponse(BaseModel):
     command_id: str
     deadline: datetime
