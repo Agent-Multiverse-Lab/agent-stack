@@ -6,9 +6,9 @@ from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AdminUser
-from backend.database import get_db
-from backend.extensions.web import providers, settings
-from backend.extensions.web.settings import Operation, ProviderId, WebSettings
+from backend.infrastructure.database import get_db
+from backend.services.extension_service.web import providers, settings
+from backend.services.extension_service.web.settings import Operation, ProviderId, WebSettings
 
 from .schemas import DefaultUpdate, KeyUpdate, Probe
 

@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
-from backend.agents.services import schedule_service
-from backend.agents.services.schedule_service import ScheduleCreate, ScheduleUpdate
-from backend.database.models import AgentSchedule
-from backend.exception import AgentRunConflictError
+from backend.infrastructure.database.models import AgentSchedule
+from backend.services.agent_service import schedules as schedule_service
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.schedules import ScheduleCreate, ScheduleUpdate
 
 
 class ScheduleTests(unittest.TestCase):

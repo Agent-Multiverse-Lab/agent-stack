@@ -6,9 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.database.models import KnowledgeBase
-from backend.service import knowledge_service
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import KnowledgeBase
+from backend.services.knowledge_service import operations as knowledge_service
 
 from .schemas import PersonalBase, PersonalQuery, PersonalResults
 

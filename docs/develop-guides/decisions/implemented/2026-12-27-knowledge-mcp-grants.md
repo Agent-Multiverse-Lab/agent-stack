@@ -8,7 +8,7 @@
 
 ## 决定
 
-[单库授权](../../../../backend/service/knowledge_mcp.py)继续按密钥签发者的当前身份、共享配置、部门状态和库状态鉴权。[文档仓储](../../../../backend/database/repositories/knowledge_repository.py)接收鉴权得到的库对象，按该库 ID 和所有者固定本次允许查询的文档集合。之后的文件名搜索、计数、定位和原文读取都在该集合内执行。会话 Agent 继续检查当前运行的选库范围和个人库访问权。
+[单库授权](../../../../backend/services/knowledge_service/mcp.py)继续按密钥签发者的当前身份、共享配置、部门状态和库状态鉴权。[文档仓储](../../../../backend/services/knowledge_service/repositories/knowledge_repository.py)接收鉴权得到的库对象，按该库 ID 和所有者固定本次允许查询的文档集合。之后的文件名搜索、计数、定位和原文读取都在该集合内执行。会话 Agent 继续检查当前运行的选库范围和个人库访问权。
 
 两条入口共用启用状态、库类型、文件状态、原文对象和索引代次条件。每次查询重新读取发布状态，下载后核对修订与代次，返回结果前复核密钥、签发者与库配置。签发者在下载期间失去管理权时丢弃读取结果。
 

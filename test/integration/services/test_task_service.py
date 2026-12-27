@@ -7,9 +7,8 @@ from uuid import uuid4
 
 from sqlalchemy import func, select, update
 
-from backend.agents.services import schedule_service
 from backend.configs import config
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     AgentRun,
     AgentRunRequest,
     AgentSchedule,
@@ -20,9 +19,10 @@ from backend.database.models import (
     KnowledgeTask,
     User,
 )
-from backend.database.repositories.task_repository import LeaseLost, TaskLease, claim_next
-from backend.service import knowledge_service
-from backend.worker import task_worker
+from backend.services.agent_service import schedules as schedule_service
+from backend.services.knowledge_service import operations as knowledge_service
+from backend.services.knowledge_service import task_execution
+from backend.services.knowledge_service.repositories.task_repository import LeaseLost, TaskLease, claim_next
 from test.integration.services.task_case import TaskCase
 
 
@@ -54,7 +54,7 @@ class TaskIntegrationTests(TaskCase):
         self.storage.adownload_file.side_effect = download
         self.storage.aupload_file.side_effect = save
         self.assertCountEqual(
-            await asyncio.gather(task_worker.work_once(), task_worker.work_once()), [True, False]
+            await asyncio.gather(task_execution.work_once(), task_execution.work_once()), [True, False]
         )
         self.assertEqual(stages, ["downloading", "saving"])
         detail = (await self.client.get(path)).json()
@@ -72,7 +72,7 @@ class TaskIntegrationTests(TaskCase):
             row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
             (await db.get(KnowledgeFile, data["file_id"])).status = "parsing"
             await db.commit()
-        self.assertTrue(await task_worker.work_once())
+        self.assertTrue(await task_execution.work_once())
         async with self.sessions() as db:
             row = await db.get(KnowledgeTask, data["task_id"])
             self.assertEqual((row.status, row.attempts), ("completed", 2))
@@ -276,7 +276,7 @@ class TaskIntegrationTests(TaskCase):
         data = await self.upload()
         async with self.engine.begin() as conn:
             await conn.run_sync(migrate)
-        self.assertTrue(await task_worker.work_once())
+        self.assertTrue(await task_execution.work_once())
         async with self.sessions() as db:
             self.assertEqual((await db.get(KnowledgeTask, data["task_id"])).status, "completed")
 
@@ -404,7 +404,7 @@ class TaskIntegrationTests(TaskCase):
 
     async def test_stop_at_file_boundary_then_retry_remaining(self):
         first, second = await self.upload(False), await self.upload(False, name="second.txt")
-        from backend.service import task_service
+        from backend.services.knowledge_service import tasks as task_service
 
         async with self.sessions() as db:
             task = await task_service.create_task(
@@ -418,7 +418,7 @@ class TaskIntegrationTests(TaskCase):
             return b"hello"
 
         self.storage.adownload_file.side_effect = cancel_during_read
-        await task_worker.work_once()
+        await task_execution.work_once()
         detail = (await self.client.get(path)).json()
         self.assertEqual((detail["status"], detail["completed"]), ("cancelled", 1))
         retry = await self.client.post(path + "/retry")
@@ -429,7 +429,7 @@ class TaskIntegrationTests(TaskCase):
     async def test_failure_is_visible_and_claims_stop_at_limit(self):
         data = await self.upload()
         self.storage.adownload_file.side_effect = ValueError("read failed")
-        await task_worker.work_once()
+        await task_execution.work_once()
         path = "/tasks/" + data["task_id"]
         detail = (await self.client.get(path)).json()
         self.assertEqual((detail["status"], detail["failed"]), ("failed", 1))
@@ -441,5 +441,5 @@ class TaskIntegrationTests(TaskCase):
             row.attempts = 3
             row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
             await db.commit()
-        self.assertFalse(await task_worker.work_once())
+        self.assertFalse(await task_execution.work_once())
         self.assertEqual((await self.client.get("/tasks/" + retry["task_id"])).json()["status"], "failed")

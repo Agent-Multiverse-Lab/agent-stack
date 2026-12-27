@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AdminUser
-from backend.database import get_db
-from backend.service.dashboard_knowledge import knowledge_stats
-from backend.service.dashboard_usage import agent_sessions, usage_stats
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.dashboard_usage import agent_sessions, usage_stats
+from backend.services.knowledge_service.dashboard import knowledge_stats
 
 from .schemas import DashboardStats
 

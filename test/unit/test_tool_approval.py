@@ -14,12 +14,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
-from backend.agents.base_context import BaseContext
-from backend.agents.buildin import LeaderAgent, SubAgentGraph
-from backend.agents.middlewares.tool_approval import create_tool_approval_middleware, resume_decisions
-from backend.agents.services.waitpoints import build_agent_interrupt_message
 from backend.api.router.public_v1.agents.schemas import MessageOptions
 from backend.configs import config
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.buildin import LeaderAgent, SubAgentGraph
+from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
+from backend.services.agent_service.middlewares.tool_approval import create_tool_approval_middleware, resume_decisions
 from backend.worker.stream import map_stream_event
 
 

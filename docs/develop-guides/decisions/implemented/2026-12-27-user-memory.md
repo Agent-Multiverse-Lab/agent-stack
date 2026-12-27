@@ -2,7 +2,7 @@
 
 状态：implemented
 类型：feature
-Owner：[记忆服务](../../../../backend/agents/services/memory.py)、[账户记忆设置](../../../../frontend/src/layouts/MainLayout/components/AccountMemory.tsx)
+Owner：[记忆服务](../../../../backend/services/agent_service/memory.py)、[账户记忆设置](../../../../frontend/src/layouts/MainLayout/components/AccountMemory.tsx)
 
 ## 问题
 
@@ -13,9 +13,9 @@ Owner：[记忆服务](../../../../backend/agents/services/memory.py)、[账户�
 
 - [记忆表](../../../../migrate/versions/0078_user_memory.py)以账户 UID 为主键。没有记录的有效账户默认开启，正文为空。首次变更才创建记录。
 - [本人接口](../../../../backend/api/router/identity/auth.py)通过 `GET /api/auth/me/memory` 读取正文、开关和版本。POST 使用当前版本提交开关或正文，空正文清空记忆。关闭仍允许本人整理，管理员没有代管入口。
-- [仓储](../../../../backend/agents/repositories/memory.py)按账户行锁串行写入，检查版本，冲突返回 409。工具还核对顶层会话、Run、请求、Worker、开放执行记录及租约。取消、删除、过期或关闭后拒绝写入。
+- [仓储](../../../../backend/services/agent_service/repositories/memory.py)按账户行锁串行写入，检查版本，冲突返回 409。工具还核对顶层会话、Run、请求、Worker、开放执行记录及租约。取消、删除、过期或关闭后拒绝写入。
 - 主会话构图时读取一次，按 UTF-8 边界截取转义后的前 24 KiB。正文仅作低信任参考，运行的系统提示不写回记忆。协作子会话和维护图不装配记忆。
-- [更新工具](../../../../backend/extensions/tools/builtin/memory.py)只接收新内容和可选精确原文。追加按空白归一化去重，纠正要求旧文本唯一匹配。两个参数各限 4 KiB，正文总量限 128 KiB。写入事务提交后返回状态、逻辑路径、行号和字节数。
+- [更新工具](../../../../backend/services/extension_service/tools/builtin/memory.py)只接收新内容和可选精确原文。追加按空白归一化去重，纠正要求旧文本唯一匹配。两个参数各限 4 KiB，正文总量限 128 KiB。写入事务提交后返回状态、逻辑路径、行号和字节数。
 - 用户明确要求才保存的规则通过工具说明和提示约束模型。服务端独立执行身份、作用域、开关和修改范围检查，不推断自然语言授权。
 
 ## 替代方案

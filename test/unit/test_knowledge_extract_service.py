@@ -5,8 +5,8 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend.knowledge.graph import GraphExtractionResult
-from backend.service import knowledge_service
+from backend.services.knowledge_service import operations as knowledge_service
+from backend.services.knowledge_service.graph import GraphExtractionResult
 
 
 class FakeSession:
@@ -138,7 +138,7 @@ class FakeGraphStore:
 
 def _build_result() -> GraphExtractionResult:
     """构造两实体一关系的固定抽取结果。"""
-    from backend.knowledge.graph import GraphEntity, GraphRelation
+    from backend.services.knowledge_service.graph import GraphEntity, GraphRelation
 
     return GraphExtractionResult(
         entities=[

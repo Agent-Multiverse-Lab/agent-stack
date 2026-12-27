@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.extensions.tools.service import list_tool_options, list_tools
+from backend.services.extension_service.tools import list_tool_options, list_tools
 
 from .schemas import ToolCatalogResponse, ToolOptionsResponse
 

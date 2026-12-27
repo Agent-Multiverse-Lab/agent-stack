@@ -3,12 +3,12 @@
 import json
 import unittest
 
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.services.public_items import model_usage
-from backend.agents.services.public_resources import public_run, run_response
-from backend.agents.services.turn_service import _summarize_turn_usage
-from backend.database.models import AgentRun, Message
-from backend.utils.agent_run_utils import format_agent_run_sse
+from backend.infrastructure.database.models import AgentRun, Message
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution.sse import format_agent_run_sse
+from backend.services.agent_service.execution.turns import _summarize_turn_usage
+from backend.services.agent_service.sessions.public_items import model_usage
+from backend.services.agent_service.sessions.public_resources import public_run, run_response
 
 
 class MessageInspectorTest(unittest.TestCase):

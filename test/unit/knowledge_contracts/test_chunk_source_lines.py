@@ -2,9 +2,9 @@
 
 import pytest
 
-from backend.knowledge.chunking.dispatcher import _build_chunk_records, chunk_markdown
-from backend.knowledge.chunking.ragflow_like.parsers import semantic
-from backend.knowledge.chunking.source_spans import LocatedText, SourceText
+from backend.services.knowledge_service.chunking.dispatcher import _build_chunk_records, chunk_markdown
+from backend.services.knowledge_service.chunking.ragflow_like.parsers import semantic
+from backend.services.knowledge_service.chunking.source_spans import LocatedText, SourceText
 
 
 def test_blank_lines_and_repeated_chunks_keep_distinct_source_locations():

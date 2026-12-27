@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from backend.knowledge.chunking.ragflow_like.parsers import semantic
+from backend.services.knowledge_service.chunking.ragflow_like.parsers import semantic
 
 
 def test_empty_heading_preserves_current_title_context():

@@ -5,8 +5,8 @@ from datetime import date, datetime
 from pydantic import BaseModel
 
 from backend.api.middleware.diagnostics import RequestEvent
-from backend.service.dashboard_knowledge import KnowledgeStats
-from backend.service.dashboard_usage import AgentSessions, UsageStats
+from backend.services.agent_service.dashboard_usage import AgentSessions, UsageStats
+from backend.services.knowledge_service.dashboard import KnowledgeStats
 
 
 class DashboardStats(BaseModel):

@@ -4,8 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from backend.service import sandbox_service
-from backend.workspace.filesystem import MAX_FILE_PREVIEW_CHARS, MAX_FILE_PREVIEW_LINES
+from backend.services.workspace_service import files as sandbox_service
+from backend.services.workspace_service.filesystem import MAX_FILE_PREVIEW_CHARS, MAX_FILE_PREVIEW_LINES
 
 
 class SandboxServiceReadFileTest(unittest.IsolatedAsyncioTestCase):

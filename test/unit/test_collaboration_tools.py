@@ -2,8 +2,8 @@ import unittest
 
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
-from backend.extensions.tools.service import list_tools
+from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
+from backend.services.extension_service.tools.service import list_tools
 
 
 class CollaborationToolsTest(unittest.TestCase):

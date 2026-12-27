@@ -2,9 +2,11 @@
 
 from fastapi import APIRouter, Response
 
-from backend.agents.services import request_queue_service, session_service, titles
-from backend.agents.services.public_resources import thread_summary
 from backend.api.errors import agent_response as respond
+from backend.services.agent_service.execution import request_queue as request_queue_service
+from backend.services.agent_service.sessions import management as session_service
+from backend.services.agent_service.sessions import titles
+from backend.services.agent_service.sessions.public_resources import thread_summary
 
 from .controllers import Context
 from .schemas import (

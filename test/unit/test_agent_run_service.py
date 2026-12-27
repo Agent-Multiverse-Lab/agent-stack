@@ -5,9 +5,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend.agents.services import run_service as agent_run_service
-from backend.service.arq_queue_servcie import build_agent_chunk_envolope
-from backend.utils.agent_run_utils import format_agent_run_sse
+from backend.infrastructure.queue.agent_runs import build_agent_chunk_envolope
+from backend.services.agent_service.execution import runs as agent_run_service
+from backend.services.agent_service.execution.sse import format_agent_run_sse
 
 
 class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
@@ -84,7 +84,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         fields = {b"event": json.dumps(envelope).encode()}
 
         with patch(
-            "backend.agents.services.run_service.read_recent_agent_run_stream_events",
+            "backend.services.agent_service.execution.runs.read_recent_agent_run_stream_events",
             return_value=[(b"1-0", fields)],
         ):
             progress = await agent_run_service.read_subagent_progress(run_id="r1")
@@ -110,7 +110,7 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         )
         db = SimpleNamespace(commit=AsyncMock())
         with patch(
-            "backend.agents.services.turn_service.AgentRunRepository",
+            "backend.services.agent_service.execution.turns.AgentRunRepository",
             return_value=repo,
         ):
             with self.assertRaisesRegex(
@@ -151,11 +151,11 @@ class AgentRunEventTest(unittest.IsolatedAsyncioTestCase):
         publish_mock = AsyncMock()
         with (
             patch(
-                "backend.agents.services.turn_service.AgentRunRepository",
+                "backend.services.agent_service.execution.turns.AgentRunRepository",
                 return_value=repo,
             ),
             patch(
-                "backend.agents.services.run_service.publish_agent_run_cancel_signal",
+                "backend.services.agent_service.execution.runs.publish_agent_run_cancel_signal",
                 publish_mock,
             ),
         ):

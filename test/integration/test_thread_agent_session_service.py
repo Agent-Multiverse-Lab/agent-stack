@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from backend.agents.services import session_service as thread_service
 from backend.api.router.public_v1.agents import public_agents_router as router
+from backend.services.agent_service.sessions import management as thread_service
 from test import PROJECT_ROOT
 
 FILE_ID_1 = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
@@ -245,9 +245,9 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.db = FakeSession()
-        self.enterContext(patch("backend.agents.services.session_service.AgentTurnRepository.list_current_views", AsyncMock(return_value={})))
-        self.enterContext(patch("backend.agents.services.public_items.AgentMessageRepository", side_effect=lambda _: self.agent_sessions))
-        self.enterContext(patch("backend.agents.services.public_items.AgentRunRepository", side_effect=lambda _: self.runs))
+        self.enterContext(patch("backend.services.agent_service.sessions.management.AgentTurnRepository.list_current_views", AsyncMock(return_value={})))
+        self.enterContext(patch("backend.services.agent_service.sessions.public_items.AgentMessageRepository", side_effect=lambda _: self.agent_sessions))
+        self.enterContext(patch("backend.services.agent_service.sessions.public_items.AgentRunRepository", side_effect=lambda _: self.runs))
         self.agent_sessions = FakeAgentSessionRepository()
         self.runs = FakeAgentRunRepository()
         self.requests = FakeAgentRunRequestQueueRepository()
@@ -266,31 +266,31 @@ class ThreadFunctionTest(unittest.IsolatedAsyncioTestCase):
                 project_id="implicit-1", workdir_path="projects/test",
             )),
             patch(
-                "backend.agents.services.session_service.AgentSessionRepository",
+                "backend.services.agent_service.sessions.management.AgentSessionRepository",
                 return_value=self.agent_sessions,
             ),
             patch(
-                "backend.agents.services.session_service.AgentRunRepository",
+                "backend.services.agent_service.sessions.management.AgentRunRepository",
                 return_value=self.runs,
             ),
             patch(
-                "backend.agents.services.session_service.AgentRunRequestQueueRepository",
+                "backend.services.agent_service.sessions.management.AgentRunRequestQueueRepository",
                 return_value=self.requests,
             ),
             patch(
-                "backend.agents.services.public_items.MessageAttachmentRepository",
+                "backend.services.agent_service.sessions.public_items.MessageAttachmentRepository",
                 return_value=self.message_attachments,
             ),
             patch(
-                "backend.agents.services.session_service.UserRepository",
+                "backend.services.identity_service.accounts.UserRepository",
                 return_value=self.users,
             ),
             patch(
-                "backend.agents.services.session_service.AgentRepository",
+                "backend.services.agent_service.sessions.management.AgentRepository",
                 return_value=self.agents,
             ),
             patch(
-                "backend.agents.services.public_items.get_storage",
+                "backend.services.agent_service.sessions.public_items.get_storage",
                 return_value=self.storage,
             ),
             patch.object(

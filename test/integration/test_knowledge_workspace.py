@@ -7,12 +7,12 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.database.models import Department, KnowledgeBase, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeIdentity, KnowledgeTask, User
-from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
-from backend.knowledge.schemas import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
-from backend.service import knowledge_workspace_service as service
-from backend.service import task_service
-from backend.worker import task_worker
+from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeFolder, KnowledgeIdentity, KnowledgeTask, User
+from backend.services.knowledge_service import task_execution
+from backend.services.knowledge_service import tasks as task_service
+from backend.services.knowledge_service import workspace as service
+from backend.services.knowledge_service.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.services.knowledge_service.schemas import KnowledgeBaseUpdate, KnowledgeFileUpdate, KnowledgeFolderCreate
 
 
 class AsyncSessionAdapter:
@@ -87,9 +87,9 @@ class KnowledgeWorkspaceTests(unittest.IsolatedAsyncioTestCase):
 
         storage = AsyncMock()
         storage.adownload_file.side_effect = [ValueError('broken PDF'), b"valid text"]
-        with patch.object(task_worker, 'get_session_maker', return_value=context), patch.object(task_worker.knowledge_service, 'get_storage', return_value=storage):
-            self.assertTrue(await task_worker.work_once())
-            self.assertFalse(await task_worker.work_once())
+        with patch.object(task_execution, 'get_session_maker', return_value=context), patch.object(task_execution.knowledge_service, 'get_storage', return_value=storage):
+            self.assertTrue(await task_execution.work_once())
+            self.assertFalse(await task_execution.work_once())
         row = await KnowledgeWorkspaceRepository(self.db).task(task['task_id'])
         self.assertEqual(row.status, 'failed')
         self.assertEqual([item['success'] for item in row.results], [False, True])

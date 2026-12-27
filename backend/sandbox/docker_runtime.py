@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.models.docker_sandbox import DockerCommand, DockerSandbox
-from backend.agents.repositories import AgentRunRepository
 from backend.configs import config
-from backend.database import get_session_maker
-from backend.database.models import AgentRun, AgentRunExecution
+from backend.infrastructure.database import get_session_maker
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution
 from backend.sandbox.transport import ExecutionRequest
+from backend.services.agent_service.models.docker_sandbox import DockerCommand, DockerSandbox
+from backend.services.agent_service.repositories import AgentRunRepository
 
 
 async def lock_entry(db: AsyncSession, run_id: str) -> DockerSandbox | None:

@@ -17,9 +17,10 @@ from backend.api.router.knowledge.schemas import (
     KnowledgeTaskCreate,
     TaskDetail,
 )
-from backend.database import get_db
-from backend.service import knowledge_service, task_service
-from backend.service import knowledge_workspace_service as workspace
+from backend.infrastructure.database import get_db
+from backend.services.knowledge_service import operations as knowledge_service
+from backend.services.knowledge_service import tasks as task_service
+from backend.services.knowledge_service import workspace
 
 router = APIRouter(dependencies=[Depends(check_personal_route)], prefix="/knowledge/bases/{kb_id}", tags=["knowledge"])
 

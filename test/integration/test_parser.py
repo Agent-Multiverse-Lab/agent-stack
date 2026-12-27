@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from backend.knowledge.file_parser import (
+from backend.services.knowledge_service.file_parser import (
     DocParser,
     DocxParser,
     ExcelParser,
@@ -17,9 +17,9 @@ from backend.knowledge.file_parser import (
     PptxParser,
     TextParser,
 )
-from backend.knowledge.file_parser.pdf_parser import OcrPdfParser, PdfParseError
-from backend.knowledge.flow.extractor import BaseExtractor, Extractor, ExtractorResult
-from backend.knowledge.flow.parser import Parser
+from backend.services.knowledge_service.file_parser.pdf_parser import OcrPdfParser, PdfParseError
+from backend.services.knowledge_service.flow.extractor import BaseExtractor, Extractor, ExtractorResult
+from backend.services.knowledge_service.flow.parser import Parser
 
 
 def _small_text_pdf() -> bytes:
@@ -197,7 +197,7 @@ class ParserTest(unittest.IsolatedAsyncioTestCase):
             doc_path = Path(directory) / "sample.doc"
             doc_path.write_bytes(b"fake doc")
             with mock.patch(
-                "backend.knowledge.file_parser.doc_parser._request_tika",
+                "backend.services.knowledge_service.file_parser.doc_parser._request_tika",
                 new=mock.AsyncMock(
                     return_value=(
                         "<html><body><p>正文</p></body></html>",

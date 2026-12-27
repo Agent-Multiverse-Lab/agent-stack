@@ -11,11 +11,11 @@ Owner：内置工具、工作区文件接口与聊天工具卡片
 
 ## 决策
 
-- 主、子 Agent 和工具目录共用 [ocr_parse_file](../../../../backend/extensions/tools/builtin/ocr_parse_file.py)。参数只包含虚拟文件路径和可选的解析方式。
+- 主、子 Agent 和工具目录共用 [ocr_parse_file](../../../../backend/services/extension_service/tools/builtin/ocr_parse_file.py)。参数只包含虚拟文件路径和可选的解析方式。
 - `/workspace` 指向[会话绑定目录](2026-12-26-project-workdir.md)，旧会话空绑定沿用用户根目录。工具只读已落入工作区的附件副本。
 - `/skill` 从当前用户的只读视图读取，在技能发布锁内核对本次运行的有效清单和修订后取出文件，识别在锁外执行。两种路径都通过工作区文件接口逐层打开，拒绝链接、上级路径、非普通文件和超过 100 MiB 的输入。
 - 图片和 PDF 默认用本地 `rapid_ocr`，PDF 可用 `disable` 读取文本层。Office 文档直接提取正文和配图。工具拒绝远端引擎，文件内容不交给外部 OCR 服务。
-- [文档解析器](../../../../backend/knowledge/parsing/parser.py)在工作区卷的私有临时目录生成整套文件。读取预览后，工作区通过父目录描述符将目录整体移入 `/workspace/outputs/ocr/<文件名片段>_<随机标识>/`。
+- [文档解析器](../../../../backend/services/knowledge_service/parsing/parser.py)在工作区卷的私有临时目录生成整套文件。读取预览后，工作区通过父目录描述符将目录整体移入 `/workspace/outputs/ocr/<文件名片段>_<随机标识>/`。
 - 成功消息包含来源、`document.md` 的虚拟路径、引擎、总字符数、最多 1200 个字符的预览和截断标记。失败使用带原调用 ID 的错误工具消息，避免把宿主路径和解析器异常原文写入回执。
 
 ## 替代方案

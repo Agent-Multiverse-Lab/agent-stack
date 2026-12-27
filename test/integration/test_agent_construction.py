@@ -16,22 +16,22 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-import backend.agents.buildin as agent
-from backend.agents.base_agent import BaseAgent
-from backend.agents.base_context import BaseContext
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.leader.context import LeaderAgentContext
-from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
-from backend.agents.library import AgentLibrary
-from backend.agents.library.leader import LEADER_AGENT
-from backend.agents.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
-from backend.agents.middlewares import SkillMiddleware
-from backend.agents.repositories.agent_repository import AgentRepository
-from backend.agents.services import execution as thread_service
-from backend.agents.services import run_service as agent_run_service
-from backend.database.models import Agent
-from backend.exception import AgentRunTimeOut
-from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
+import backend.services.agent_service.buildin as agent
+from backend.infrastructure.database.models import Agent
+from backend.services.agent_service.base_agent import BaseAgent
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
+from backend.services.agent_service.buildin.subagents import SubAgentContext, SubAgentGraph
+from backend.services.agent_service.errors import AgentRunTimeOut
+from backend.services.agent_service.execution import runner as thread_service
+from backend.services.agent_service.execution import runs as agent_run_service
+from backend.services.agent_service.library import AgentLibrary
+from backend.services.agent_service.library.leader import LEADER_AGENT
+from backend.services.agent_service.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
+from backend.services.agent_service.middlewares import SkillMiddleware
+from backend.services.agent_service.repositories.agent_repository import AgentRepository
+from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lifespan as worker_lifespan
 from test import PROJECT_ROOT
 
@@ -314,8 +314,8 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             )
             context.update_context(record.agent_config)
             with (
-                patch("backend.agents.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])),
-                patch("backend.agents.buildin.subagents.subagent_graph.load_chat_model", AsyncMock(return_value=model)) as load_model,
+                patch("backend.services.agent_service.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])),
+                patch("backend.services.agent_service.buildin.subagents.subagent_graph.load_chat_model", AsyncMock(return_value=model)) as load_model,
                 patch.object(agent, "get_checkpointer", return_value=checkpointer),
                 patch.object(agent, "get_store", return_value=store),
             ):
@@ -331,7 +331,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
     async def test_leader_loads_context_model_for_graph_and_summary(self):
         _, leader = await self.runtime(LEADER_AGENT.slug, "chat")
         model = object()
-        module = "backend.agents.buildin.leader.agent"
+        module = "backend.services.agent_service.buildin.leader.agent"
         for model_id in ("first/model", "second/model"):
             context = LeaderAgentContext(provider_id="provider", model=model_id)
             with (
@@ -354,7 +354,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
     async def test_start_delegates_by_slug_without_waiting_using_runtime_identity(self):
         runtime = SimpleNamespace(context=BaseContext(uid="user-1", thread_id="thread", run_id="parent-1"), tool_call_id="call-1", state={})
         start = next(tool for tool in COLLABORATION_TOOLS if tool.name == "spawn_agent")
-        with patch("backend.agents.services.collaboration_service.CollaborationService.submit", autospec=True, return_value={"turn_id":"task"}) as submit:
+        with patch("backend.services.agent_service.collaboration.dispatch.CollaborationService.submit", autospec=True, return_value={"turn_id":"task"}) as submit:
             result = await start.coroutine(SEARCH_AGENT.slug, "调查资料", runtime)
         self.assertEqual(result["turn_id"], "task")
         self.assertEqual(submit.await_args.args[0].run_id, "parent-1")

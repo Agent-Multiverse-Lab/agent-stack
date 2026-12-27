@@ -14,10 +14,10 @@ from sqlalchemy.pool import NullPool
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.extensions.skills import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Agent, Skill, SkillAgent, SkillVersion, User
-from backend.extensions.skills.package import SkillPackage
-from backend.extensions.skills.versions import MAX_VERSIONS
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Agent, Skill, SkillAgent, SkillVersion, User
+from backend.services.extension_service.skills.package import SkillPackage
+from backend.services.extension_service.skills.versions import MAX_VERSIONS
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 

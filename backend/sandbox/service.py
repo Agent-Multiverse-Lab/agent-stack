@@ -10,17 +10,17 @@ from typing import TYPE_CHECKING, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.models.sandbox_settings import SandboxSettings
-from backend.agents.repositories import AgentRunRepository
-from backend.agents.repositories.sandbox_settings import SandboxLimits, effective_limits
 from backend.configs import config
-from backend.database import get_session_maker
-from backend.database.models import AgentRun, AgentSession
+from backend.infrastructure.database import get_session_maker
+from backend.infrastructure.database.models import AgentRun, AgentSession
 from backend.sandbox import docker_runtime
 from backend.sandbox.environment import redact_environment, validate_environment
 from backend.sandbox.providers.base import SandboxProvider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, SETUP_SECONDS, ExecutionRequest
-from backend.workspace.paths import is_skill_view, skill_view_path, workspace_paths
+from backend.services.agent_service.models.sandbox_settings import SandboxSettings
+from backend.services.agent_service.repositories import AgentRunRepository
+from backend.services.agent_service.repositories.sandbox_settings import SandboxLimits, effective_limits
+from backend.services.workspace_service.paths import is_skill_view, skill_view_path, workspace_paths
 
 if TYPE_CHECKING:
     from backend.sandbox.providers.cube.provider_service import SandboxProviderService

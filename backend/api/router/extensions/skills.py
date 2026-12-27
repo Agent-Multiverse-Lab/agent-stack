@@ -7,12 +7,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRepository
 from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
-from backend.database import get_db
-from backend.extensions.skills.package import MAX_BYTES
-from backend.extensions.skills.service import BuiltinSkillSummary, ExpiredDraft, SkillConflict, SkillService
-from backend.extensions.skills.tool_receipts import review_skill_tool
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.execution.skill_receipts import review_skill_tool
+from backend.services.agent_service.repositories import AgentRepository
+from backend.services.extension_service.skills.package import MAX_BYTES
+from backend.services.extension_service.skills.service import BuiltinSkillSummary, ExpiredDraft, SkillConflict, SkillService
 
 from .schemas import (
     SkillComparison,

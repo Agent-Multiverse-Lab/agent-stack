@@ -7,12 +7,12 @@ from unittest.mock import patch
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories.agent_run_repository import (
+from backend.configs import config
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
+from backend.services.agent_service.repositories.agent_run_repository import (
     DEFAULT_RUN_LEASE_SECONDS,
     AgentRunRepository,
 )
-from backend.configs import config
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
 
 
 class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
@@ -132,7 +132,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
             return run
 
         with (
-            patch("backend.agents.repositories.agent_run_repository.datetime") as clock,
+            patch("backend.services.agent_service.repositories.agent_run_repository.datetime") as clock,
             patch.object(self.repository, "_lock_update", side_effect=acquire_after_expiry),
         ):
             clock.now.return_value = start + timedelta(seconds=9)

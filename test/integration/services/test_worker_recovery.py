@@ -14,12 +14,9 @@ from arq.worker import RetryJob
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.agents.repositories import AgentRunRepository
-from backend.agents.services import cancellation_cleanup
-from backend.agents.services.run_creation import RunCreation
 from backend.configs import config
-from backend.database import postgres_manager
-from backend.database.models import (
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.database.models import (
     AgentEnvironment,
     AgentRun,
     AgentRunExecution,
@@ -30,6 +27,9 @@ from backend.database.models import (
     Project,
     User,
 )
+from backend.services.agent_service.execution import cancellation_cleanup
+from backend.services.agent_service.execution.run_creation import RunCreation
+from backend.services.agent_service.repositories import AgentRunRepository
 from backend.worker import lease
 from backend.worker.jobs import agent_run
 from test.support.schema import create_test_tables

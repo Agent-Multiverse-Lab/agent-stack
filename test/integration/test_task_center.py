@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.tasks.background_jobs import router
-from backend.database import get_db
-from backend.database.models import Department, KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeTask, User
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeTask, User
 from test.integration.test_knowledge_workspace import AsyncSessionAdapter
 
 

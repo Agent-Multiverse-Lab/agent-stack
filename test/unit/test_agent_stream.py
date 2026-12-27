@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, call
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
-from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage
+from backend.services.agent_service.execution.agent_stream import AgentStreamResult, process_agent_stream
+from backend.services.agent_service.stream_message import AgentCheckpoint, AgentStreamMessage
 
 
 async def source(*events):

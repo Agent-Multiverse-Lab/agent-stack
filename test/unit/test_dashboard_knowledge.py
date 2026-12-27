@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
-from backend.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile, KnowledgeFolder, User
-from backend.service.dashboard_knowledge import knowledge_stats
+from backend.infrastructure.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile, KnowledgeFolder, User
+from backend.services.knowledge_service.dashboard import knowledge_stats
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 

@@ -7,7 +7,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
 
-from backend.database.models import UserMemory
+from backend.infrastructure.database.models import UserMemory
 
 
 def test_memory_migration():

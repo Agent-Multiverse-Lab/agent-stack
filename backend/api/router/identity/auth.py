@@ -3,17 +3,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.services.memory import MemoryConflict, account_memory, manage_memory
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.database.repositories import UserRepository
-from backend.utils import logger
-from backend.utils.auth import (
-    create_access_token,
-    hash_password,
-    is_admin_user,
-    verify_password,
-)
+from backend.infrastructure.database import get_db
+from backend.infrastructure.observability import logger
+from backend.services import identity_service
+from backend.services.agent_service.memory import MemoryConflict, account_memory, manage_memory
 
 from .activity import router as activity_router
 from .schemas import (
@@ -53,7 +47,7 @@ def _user_response(user) -> UserResponse:
             "uid": user.uid,
             "email": user.email,
             "is_active": user.is_active,
-            "is_admin": is_admin_user(user),
+            "is_admin": identity_service.is_admin_user(user),
             "created_at": user.created_at,
         }
     )
@@ -65,62 +59,22 @@ def _user_response(user) -> UserResponse:
     status_code=status.HTTP_201_CREATED,
 )
 async def register(payload: RegisterRequest, session: AsyncSession = Depends(get_db)):
-    email = str(payload.email).lower()
-    logger.info("Registration requested: email=%s.", email)
-    user_repository = UserRepository(session)
-    existing_user = await user_repository.get_by_email(email)
-    if existing_user is not None:
-        logger.warning(
-            "Registration rejected; email already exists: %s.",
-            email,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email already exists.",
-        )
-
-    user = await user_repository.create(
-        email=email,
-        password_hash=hash_password(payload.password),
-    )
-    await session.commit()
-    await session.refresh(user)
-    logger.info("User registered: user_id=%s.", user.id)
+    try:
+        user = await identity_service.register_user(session, email=str(payload.email), password=payload.password)
+    except identity_service.EmailAlreadyRegistered as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return _user_response(user)
 
 
 @router.post("/login", response_model=TokenResponse)
 async def login(payload: LoginRequest, session: AsyncSession = Depends(get_db)):
-    email = str(payload.email).lower()
-    logger.info("Login requested: email=%s.", email)
-    user_repository = UserRepository(session)
-    user = await user_repository.get_by_email(email)
-    if user is None or not verify_password(payload.password, user.password_hash):
-        logger.warning("Login failed: email=%s.", email)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
-        )
-
-    if not user.is_active:
-        logger.warning("Login rejected; user is disabled: user_id=%s.", user.id)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is disabled.",
-        )
-
-    token = create_access_token(
-        user_id=user.id,
-        uid=user.uid,
-        email=user.email,
-        password_hash=user.password_hash,
-        is_active=user.is_active,
-    )
-    logger.info("Login succeeded: user_id=%s.", user.id)
-    return TokenResponse(
-        access_token=token,
-        user=_user_response(user),
-    )
+    try:
+        user, token = await identity_service.login_user(session, email=str(payload.email), password=payload.password)
+    except identity_service.InvalidCredentials as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except identity_service.AccountDisabled as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    return TokenResponse(access_token=token, user=_user_response(user))
 
 
 @router.get("/me", response_model=UserResponse)
@@ -162,19 +116,13 @@ async def change_password(
     current_user: AuthenticatedUser,
     session: AsyncSession = Depends(get_db),
 ):
-    current = payload.current_password.get_secret_value()
-    new = payload.new_password.get_secret_value()
-    if not verify_password(current, current_user.password_hash):
-        raise HTTPException(400, "Incorrect current password.")
-    if not new.strip() or new == current:
-        raise HTTPException(422, "Choose a different, non-blank password.")
-
-    changed = await UserRepository(session).replace_password(
-        user_id=current_user.id,
-        uid=current_user.uid,
-        previous_hash=current_user.password_hash,
-        password_hash=hash_password(new),
-    )
-    if not changed:
-        raise HTTPException(409, "Account credentials changed. Sign in again.")
-    await session.commit()
+    try:
+        await identity_service.change_password(
+            session, current_user, payload.current_password.get_secret_value(), payload.new_password.get_secret_value(),
+        )
+    except identity_service.InvalidCredentials as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except identity_service.InvalidNewPassword as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except identity_service.CredentialsChanged as exc:
+        raise HTTPException(409, str(exc)) from exc

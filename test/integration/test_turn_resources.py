@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.api.router.public_v1.agents import public_agents_router
-from backend.database import get_db
-from backend.database.models import (
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import (
     Agent,
     AgentInputReceipt,
     AgentRun,
@@ -46,7 +46,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         ])
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
-        self.enterContext(patch("backend.agents.services.public_items.get_storage"))
+        self.enterContext(patch("backend.services.agent_service.sessions.public_items.get_storage"))
         app = FastAPI()
         app.include_router(public_agents_router)
         app.include_router(agent_router)
@@ -242,9 +242,9 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(tree["stopped"])
         self.assertFalse(child["has_pending_input"])
         payload = {"input": [{"role": "user", "content": [{"type": "input_text", "text": "继续编辑"}]}]}
-        with patch("backend.agents.services.request_service.get_enabled_model", return_value=SimpleNamespace(
+        with patch("backend.services.agent_service.execution.requests.get_enabled_model", return_value=SimpleNamespace(
             model_ref="test:editor",
-        )) as resolve, patch("backend.agents.services.request_service.enqueue_agent_run") as enqueue:
+        )) as resolve, patch("backend.services.agent_service.execution.requests.enqueue_agent_run") as enqueue:
             response = await self.command("message", **payload)
             self.assertEqual(202, response.status_code, response.text)
             self.assertEqual(resolve.await_args.args[1], "test:editor")
@@ -300,7 +300,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         run.finished_at = None
         run.run_metadata = {"model_spec": "test:running"}
         self.db.commit()
-        with patch("backend.agents.services.request_service.get_enabled_model", return_value=SimpleNamespace(
+        with patch("backend.services.agent_service.execution.requests.get_enabled_model", return_value=SimpleNamespace(
             model_ref="test:running",
         )) as resolve:
             response = await self.command(
@@ -361,7 +361,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.db.add(edge)
         self.db.commit()
         self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
-        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
+        enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         url = "/v1/agents/sessions/other/cooperation"
         self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign/cooperation")).status_code)
         response = await self.client.get(url)
@@ -391,7 +391,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
     async def test_resume_checks_waitpoint_and_replays_once(self):
         self.wait_for_answer()
         self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
-        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
+        enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         payload = {
             "turn_id": "b", "expected_run_id": "last", "waitpoint_id": "ask", "key": "answer",
             "response": {"type": "answer", "answers": {"q": "yes"}},
@@ -426,7 +426,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.db.add(parent)
         self.db.commit()
         self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
-        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run"))
+        enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         payload = {"session": "other", "expected_run_id": parent.id, "response": {"type": "answer", "answers": {"q": "yes"}}}
         self.assertEqual(404, (await self.command("resume", root_thread_id="foreign", **payload)).status_code)
         first = await self.command("resume", **payload)
@@ -522,7 +522,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, self.db.query(AnswerFeedback).count())
 
     async def test_feedback_admin_list_is_bounded_and_excludes_conversation(self):
-        self.enterContext(patch("backend.utils.auth.config.admin_emails", "admin@example.test"))
+        self.enterContext(patch("backend.services.identity_service.auth.config.admin_emails", "admin@example.test"))
         path = "/agent/settings/answer-feedback"
         target = "/v1/agents/sessions/thread/items/{}/feedback"
         self.assertEqual(403, (await self.client.get(path)).status_code)

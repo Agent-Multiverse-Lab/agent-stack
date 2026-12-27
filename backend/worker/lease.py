@@ -3,16 +3,16 @@ from dataclasses import dataclass, field
 from typing import cast
 from uuid import uuid4
 
-from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
-from backend.agents.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
-from backend.agents.repositories.agent_turn_repository import get_turn_wait
-from backend.agents.repositories.cooperation_runtime import deferred_member
-from backend.agents.services.cooperation_recovery import recover_wait
-from backend.database import postgres_manager
-from backend.database.models import AgentRun
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.database.models import AgentRun
+from backend.infrastructure.observability import logger
+from backend.infrastructure.queue.agent_runs import enqueue_agent_run
 from backend.sandbox.client import enqueue_sandbox_release
-from backend.service.arq_queue_servcie import enqueue_agent_run
-from backend.utils import logger
+from backend.services.agent_service.collaboration.recovery import recover_wait
+from backend.services.agent_service.repositories import AgentRunRepository, AgentTurnRepository
+from backend.services.agent_service.repositories.agent_run_repository import AGENT_RUN_TERMINAL_STATUSES
+from backend.services.agent_service.repositories.agent_turn_repository import get_turn_wait
+from backend.services.agent_service.repositories.cooperation_runtime import deferred_member
 from backend.worker.cancellation import wait_agent_run_cancel_signal
 
 WORKER_ID = f"worker-{uuid4().hex}"

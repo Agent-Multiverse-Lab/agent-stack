@@ -10,11 +10,8 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository
-from backend.agents.services import request_queue_service as agent_run_request_queue_service
-from backend.agents.services import scheduler
-from backend.database.base import Base
-from backend.database.models import (
+from backend.infrastructure.database.base import Base
+from backend.infrastructure.database.models import (
     AgentInputReceipt,
     AgentRun,
     AgentRunRequest,
@@ -24,7 +21,10 @@ from backend.database.models import (
     Project,
     ToolCall,
 )
-from backend.exception import AgentRunConflictError
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution import request_queue as agent_run_request_queue_service
+from backend.services.agent_service.execution import scheduler
+from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository
 from test.support.sqlite import AsyncSessionAdapter as _sqlite_async_adapter
 
 

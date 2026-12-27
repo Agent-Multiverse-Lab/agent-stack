@@ -70,6 +70,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 不同凭据的用途、账号统计口径和迁移依赖见[个人设置与工具授权的组合部署](implemented/2026-12-27-capabilities.md)。
 
+业务服务的职责划分、进程入口和跨服务调用见[后端业务服务边界](implemented/2026-12-27-backend-services.md)。
+
 ## 生命周期目录
 
 按需在 `docs/develop-guides/decisions/` 下创建对应子目录（仅在存在记录时创建空目录以外的文件）：

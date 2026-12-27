@@ -10,9 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.configs import config as sys_config
-from backend.database.models import ModelProvider
-from backend.model import service
-from backend.model.presets import MODEL_PROVIDER_PRESETS
+from backend.infrastructure.database.models import ModelProvider
+from backend.services.model_service import service
+from backend.services.model_service.presets import MODEL_PROVIDER_PRESETS
 from test.support.sqlite import SQLiteModelTestCase
 
 _AsyncClient = httpx.AsyncClient

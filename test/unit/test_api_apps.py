@@ -15,9 +15,9 @@ from sqlalchemy.orm import Session
 
 from backend.api.main import app
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Agent, AgentRun, AgentRunRequest, AgentSession, AgentTurn, AppEndUser, AppKey, Message, ModelProvider, User
-from backend.utils.auth import create_access_token
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Agent, AgentRun, AgentRunRequest, AgentSession, AgentTurn, AppEndUser, AppKey, Message, ModelProvider, User
+from backend.services.identity_service.auth import create_access_token
 from test.support.migrations import migration
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
@@ -32,7 +32,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(config, "jwt_secret", secrets.token_hex(32)))
         self.enterContext(patch.object(config, "admin_emails", "two@example.com"))
         self.enterContext(patch.object(config, "enable_run_queue", True))
-        self.enterContext(patch("backend.agents.services.request_service.enqueue_agent_run", new=AsyncMock()))
+        self.enterContext(patch("backend.services.agent_service.execution.requests.enqueue_agent_run", new=AsyncMock()))
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
         with self.engine.begin() as connection:
@@ -72,8 +72,8 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         return url, key["id"], {"X-App-Key": key["secret"], "X-End-User-Id": "alice"}
 
     async def _input_with_waitpoint(self, *, child=False):
-        from backend.agents.services.waitpoints import build_agent_interrupt_message
-        from backend.database.models import AgentSessionRelation
+        from backend.infrastructure.database.models import AgentSessionRelation
+        from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
 
         headers = {**self.headers, "Idempotency-Key": "session"}
         root = (await self.http.post(CALL + "/sessions", headers=headers, json={})).json()["session_id"]
@@ -119,7 +119,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         return f"{inputs}/{input_id}"
 
     async def test_app_answer_is_scoped_idempotent_and_handles_sequential_waitpoints(self):
-        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run", new=AsyncMock()))
+        enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run", new=AsyncMock()))
         path = await self._input_with_waitpoint()
         url = path + "/answers"
         response = await self.http.get(path, headers=self.headers)
@@ -184,9 +184,9 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(enqueue.await_count, 2)
 
     async def test_app_answer_and_status_require_the_original_message_receipt(self):
-        from backend.database.models import AgentInputReceipt
+        from backend.infrastructure.database.models import AgentInputReceipt
 
-        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run", new=AsyncMock()))
+        enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run", new=AsyncMock()))
         path = await self._input_with_waitpoint()
         pending = (await self.http.get(path, headers=self.headers)).json()["pending_interaction"]
         with Session(self.engine) as db, db.begin():
@@ -200,7 +200,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         enqueue.assert_not_awaited()
 
     async def test_app_answer_follows_only_the_inputs_own_delegation_chain(self):
-        enqueue = self.enterContext(patch("backend.agents.services.run_service.enqueue_agent_run", new=AsyncMock()))
+        enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run", new=AsyncMock()))
         path = await self._input_with_waitpoint(child=True)
         pending = (await self.http.get(path, headers=self.headers)).json()["pending_interaction"]
         self.assertEqual(pending["source"], "subagent")

@@ -12,9 +12,9 @@ Owner：Agent 服务、Worker 与聊天页
 
 ### 会话访问与用户操作
 
-- [会话目录](../../../../backend/agents/services/cooperation_sessions.py)默认返回当前项目的会话摘要。`list_sessions(scope="all")` 每页返回当前用户最近更新的 10 个会话，使用 `offset` 翻页。目录不含对话正文、模型配置和问题内容。
+- [会话目录](../../../../backend/services/agent_service/collaboration/sessions.py)默认返回当前项目的会话摘要。`list_sessions(scope="all")` 每页返回当前用户最近更新的 10 个会话，使用 `offset` 翻页。目录不含对话正文、模型配置和问题内容。
 - 同一用户可按 `thread_id` 跨项目或跨树提交任务、发消息。完整路径只在本树内解析，短名只定位直属成员。协作工具按用户和有效父子关系校验会话，按输入或轮次标识读取结果。禁止自派发、自等待和自取消。项目归属影响默认目录，不构成用户内部的隔离边界。
-- [会话访问](../../../../backend/agents/services/thread_access.py)按目标会话校验用户归属和删除状态。树内会话还必须能从同一用户的树根沿有效关系到达。详情、消息、排队输入、轮次、执行段、回执和流式订阅使用同一规则。目录仍以独立会话为单位，置顶和归档从目录入口操作，项目在创建会话时确定。
+- [会话访问](../../../../backend/services/agent_service/sessions/access.py)按目标会话校验用户归属和删除状态。树内会话还必须能从同一用户的树根沿有效关系到达。详情、消息、排队输入、轮次、执行段、回执和流式订阅使用同一规则。目录仍以独立会话为单位，置顶和归档从目录入口操作，项目在创建会话时确定。
 - `GET /api/v1/agents/sessions/{session_id}/cooperation` 以任一可访问会话为入口，返回 `root_thread_id`、`sessions` 和 `stopped`。`sessions` 包括这棵树的全部有效会话。[侧栏](../../../../frontend/src/pages/chat/components/CooperationSidebar.tsx)按当前会话标记位置，可以打开同树的其他会话。每个标签保留自己的草稿和滚动位置。
 - [回答与取消](../../../../backend/api/router/public_v1/agents/controllers.py)校验目标会话、当前轮次和执行段。回答还须匹配等待点。过期操作不能作用到后继执行。客户端可省略 `root_thread_id`，传入时必须与实际树根一致。
 
@@ -36,7 +36,7 @@ Owner：Agent 服务、Worker 与聊天页
 
 ### 任务分工与汇总
 
-每个 Agent 共用[协作工具](../../../../backend/extensions/tools/builtin/collaboration.py)。简单任务直接完成，互相独立的任务可并发派发。已有合适会话时用 `submit_input` 追加工作。需要新上下文时用 `create_session`，默认继承当前角色和模型，指定 `agent_id` 可以选择其他能力。显式选择 `mode="root"` 会创建一棵独立的树，角色必须允许公开运行。
+每个 Agent 共用[协作工具](../../../../backend/services/extension_service/tools/builtin/collaboration.py)。简单任务直接完成，互相独立的任务可并发派发。已有合适会话时用 `submit_input` 追加工作。需要新上下文时用 `create_session`，默认继承当前角色和模型，指定 `agent_id` 可以选择其他能力。显式选择 `mode="root"` 会创建一棵独立的树，角色必须允许公开运行。
 
 发起方用 `wait_inputs` 等待一组 `input_id`，核对各项结果、失败和未完成项，再汇总答复。分工与总结由模型根据任务决定。[Worker](../../../../backend/worker/lease.py)根据实际等待的输入、轮次或会话通知发起方，支持同级和跨树等待。恢复时在锁内重新判断等待条件，只有已就绪或超时的等待才能继续。定期巡检处理遗漏的通知。
 
@@ -44,21 +44,21 @@ Owner：Agent 服务、Worker 与聊天页
 
 管理员在“设置 → 通用 → 会话协作”查看有效值及其来源。[管理接口](../../../../backend/api/router/agents/management.py)对 `/api/agent/settings/cooperation` 的读取、写入和删除都要求管理员权限。`PUT` 用一笔事务替换两个整数，`max_cooperation_depth` 至少为 0，`max_cooperation_concurrency` 至少为 1。并发编辑以最后一次提交为准。`DELETE` 恢复部署默认值。限制适用于所有用户，并发名额按树分开计算。
 
-[协作配置](../../../../backend/agents/repositories/cooperation_settings.py)只持久化管理员覆盖值。创建子会话时读取深度上限，Worker 在树根锁内按当前上限分配执行名额。调低额度不撤销已有租约，也不删除已有会话。调高额度后，等待中的执行在下次认领时可以使用新增名额。取消收尾不受额度限制。
+[协作配置](../../../../backend/services/agent_service/repositories/cooperation_settings.py)只持久化管理员覆盖值。创建子会话时读取深度上限，Worker 在树根锁内按当前上限分配执行名额。调低额度不撤销已有租约，也不删除已有会话。调高额度后，等待中的执行在下次认领时可以使用新增名额。取消收尾不受额度限制。
 
-[协作中间件](../../../../backend/agents/middlewares/cooperation_middleware.py)在每次模型调用前校验当前执行，更新树中位置、项目、会话、`turn_id`、`run_id` 和按队列顺序排列的 `input_ids`。输入仅来自当前用户、当前会话和本次执行的派发记录。恢复执行没有新输入时列表为空。`role` 描述会话在树中的位置，任务分工仍由发起方决定。`tree_execution_slots`、`tree_occupied_slots`、`tree_available_slots` 分别表示上限、占用数和可用数。它们是决策时的快照，实际名额以 Worker 认领结果为准。
+[协作中间件](../../../../backend/services/agent_service/middlewares/cooperation_middleware.py)在每次模型调用前校验当前执行，更新树中位置、项目、会话、`turn_id`、`run_id` 和按队列顺序排列的 `input_ids`。输入仅来自当前用户、当前会话和本次执行的派发记录。恢复执行没有新输入时列表为空。`role` 描述会话在树中的位置，任务分工仍由发起方决定。`tree_execution_slots`、`tree_occupied_slots`、`tree_available_slots` 分别表示上限、占用数和可用数。它们是决策时的快照，实际名额以 Worker 认领结果为准。
 
 ### 消息与等待
 
-- `submit_input` 创建任务。`send_message` 只写入定向消息，按来源轮次与工具调用标识去重。空闲成员会在下一次调用模型前收到消息。[收件箱](../../../../backend/agents/middlewares/cooperation_middleware.py)将消费游标保存在图检查点中。协作内容不能替代用户授权。
+- `submit_input` 创建任务。`send_message` 只写入定向消息，按来源轮次与工具调用标识去重。空闲成员会在下一次调用模型前收到消息。[收件箱](../../../../backend/services/agent_service/middlewares/cooperation_middleware.py)将消费游标保存在图检查点中。协作内容不能替代用户授权。
 - `wait_sessions` 等待 1 到 100 个目标中任一成员的定向消息、人工提问或终态。对同一组目标，下一次将返回的 `cursor` 作为 `after_cursor` 传入。默认等待 300 秒，上限 1800 秒。等待期间释放 Worker，超时只结束本次等待。需要特定任务的最终结果时用 `wait_inputs`。
-- [事件仓储](../../../../backend/agents/repositories/cooperation_events.py)在 PostgreSQL 中按用户串行写入事件，避免先分配的游标后提交导致漏读。收件箱与显式等待分别跟踪进度。
+- [事件仓储](../../../../backend/services/agent_service/repositories/cooperation_events.py)在 PostgreSQL 中按用户串行写入事件，避免先分配的游标后提交导致漏读。收件箱与显式等待分别跟踪进度。
 
 ### 生命周期与整树控制
 
 发起方结束、失败或取消后，其他会话继续运行。`cancel_turn` 只作用于指定轮次。独立根会话有自己的并发额度和停止状态。
 
-从树中的任一有效会话向 `POST /api/v1/agents/sessions/{session_id}/events` 提交 `agent.session.tree.stop` 或 `agent.session.tree.continue`，每次新操作使用独立的 `Idempotency-Key`。在同一入口重试相同请求会重放原回执。服务端锁定会话后复核关系，已断开的会话无法发起整树操作，也不会被其影响。[整树控制](../../../../backend/agents/services/cooperation_runtime.py)把停止状态、取消或出队及回执写入同一事务。停止时取消已派发和等待中的轮次，将尚未派发的输入留在原队列，标记有积压的会话为暂停。执行与清理全部结束后才能恢复。已取消的任务需要重新提交。
+从树中的任一有效会话向 `POST /api/v1/agents/sessions/{session_id}/events` 提交 `agent.session.tree.stop` 或 `agent.session.tree.continue`，每次新操作使用独立的 `Idempotency-Key`。在同一入口重试相同请求会重放原回执。服务端锁定会话后复核关系，已断开的会话无法发起整树操作，也不会被其影响。[整树控制](../../../../backend/services/agent_service/collaboration/runtime.py)把停止状态、取消或出队及回执写入同一事务。停止时取消已派发和等待中的轮次，将尚未派发的输入留在原队列，标记有积压的会话为暂停。执行与清理全部结束后才能恢复。已取消的任务需要重新提交。
 
 - 用户发送新消息或选择“继续队列”时，仅恢复目标会话。已有输入按原顺序优先处理，新消息排到队尾。其他会话的积压仍暂停。系统在同一事务中核验用户操作、停止状态与清理状态，失败或重放不会额外恢复队列。
 - “继续全部队列”恢复整树停止时留下的暂停队列。即使用户已恢复部分会话，此操作仍有效。因单轮取消或执行失败暂停的普通队列仍由用户单独处理。

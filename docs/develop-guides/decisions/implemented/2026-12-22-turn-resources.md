@@ -10,16 +10,16 @@ Owner：Agent、会话 API、Worker 与聊天页
 
 ## 决策
 
-按职责拆分[会话、输入、轮次、执行与消息映射](../../../../backend/agents/models)。保留现有表名、Run 事件流与旧版客户端入口。[轮次结算规则](2026-12-21-turn-lifecycle.md)继续生效。
+按职责拆分[会话、输入、轮次、执行与消息映射](../../../../backend/services/agent_service/models)。保留现有表名、Run 事件流与旧版客户端入口。[轮次结算规则](2026-12-21-turn-lifecycle.md)继续生效。
 
 | 入口 | 职责 |
 | --- | --- |
-| [会话](../../../../backend/agents/services/session_service.py) | 管理对话和历史。列表批量获取每个会话的开放轮次或最近结束的轮次 |
-| [输入](../../../../backend/agents/services/request_service.py)和[回执](../../../../backend/agents/repositories/input_receipt.py) | 在会话锁内冻结配置、接收输入、核对意图并记录回执 |
-| [队列](../../../../backend/agents/services/queue_control.py)和[调度](../../../../backend/agents/services/scheduler.py) | 判定暂停与转向条件，按队头派发，提交后才投递，巡检补投 |
-| [创建](../../../../backend/agents/services/run_creation.py)和[结算](../../../../backend/agents/services/run_lifecycle.py) | 绑定输入与执行段，校验租约，在同一事务内提交输出、终态与转向后继 |
-| [执行](../../../../backend/agents/services/execution.py)和[消息](../../../../backend/agents/services/checkpoint_messages.py) | 运行聊天或恢复图，处理流事件、审计与检查点消息 |
-| [轮次](../../../../backend/agents/services/turn_service.py)和[对外表示](../../../../backend/agents/services/public_resources.py) | 校验会话归属，定位等待点、当前执行、结果与用量 |
+| [会话](../../../../backend/services/agent_service/sessions/management.py) | 管理对话和历史。列表批量获取每个会话的开放轮次或最近结束的轮次 |
+| [输入](../../../../backend/services/agent_service/execution/requests.py)和[回执](../../../../backend/services/agent_service/repositories/input_receipt.py) | 在会话锁内冻结配置、接收输入、核对意图并记录回执 |
+| [队列](../../../../backend/services/agent_service/execution/queue_control.py)和[调度](../../../../backend/services/agent_service/execution/scheduler.py) | 判定暂停与转向条件，按队头派发，提交后才投递，巡检补投 |
+| [创建](../../../../backend/services/agent_service/execution/run_creation.py)和[结算](../../../../backend/services/agent_service/execution/run_lifecycle.py) | 绑定输入与执行段，校验租约，在同一事务内提交输出、终态与转向后继 |
+| [执行](../../../../backend/services/agent_service/execution/runner.py)和[消息](../../../../backend/services/agent_service/execution/checkpoint_messages.py) | 运行聊天或恢复图，处理流事件、审计与检查点消息 |
+| [轮次](../../../../backend/services/agent_service/execution/turns.py)和[对外表示](../../../../backend/services/agent_service/sessions/public_resources.py) | 校验会话归属，定位等待点、当前执行、结果与用量 |
 
 [轮次路由](../../../../backend/api/router/public_v1/agents/turns.py)位于 `/api/v1/agents/sessions/{session_id}/turns`。列表使用 `after` 和 `order` 翻页。详情读取执行链与明确结果，`/{turn_id}/items` 仅返回该轮的历史。通过[会话事件](../../../../backend/api/router/public_v1/agents/events.py)恢复或取消时须指定 `turn_id` 和 `expected_run_id`。回答还需带上 `waitpoint_id` 和 `response.answers`。恢复沿用父段模型，重复回答不会重复投递。协作等待由 Worker 唤醒。用户从根会话回答子会话的人工提问时，还须在子会话的恢复事件中带上 `root_thread_id`，服务端会验证整条有效关系。前端根据 [current_turn](../../../../frontend/src/pages/chat/thread-turn.ts) 恢复整轮计时。
 

@@ -1,13 +1,13 @@
 import unittest
 from unittest.mock import AsyncMock, patch, sentinel
 
-from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
-from backend.agents.library.subagents.image_processing import IMAGE_AGENT
+from backend.services.agent_service.buildin.subagents import SubAgentContext, SubAgentGraph
+from backend.services.agent_service.library.subagents.image_processing import IMAGE_AGENT
 
 
 class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
     async def test_selected_mcp_tools_are_attached_to_common_graph(self):
-        module = "backend.agents.buildin.subagents.subagent_graph"
+        module = "backend.services.agent_service.buildin.subagents.subagent_graph"
         context = SubAgentContext(uid="user-1", thread_id="thread-1")
         context.update_context(IMAGE_AGENT.context)
         context.update_context({"mcps": ["image_server"], "provider_id": "test-provider", "model": "test/model"})
@@ -26,7 +26,7 @@ class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
         get_tools.assert_awaited_once_with(["image_server"])
         load_model.assert_awaited_once_with(provider_id="test-provider", model_id="test/model")
         self.assertIs(create_agent.call_args.kwargs["model"], sentinel.model)
-        from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
+        from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
         self.assertTrue(all(tool in create_agent.call_args.kwargs["tools"] for tool in COLLABORATION_TOOLS))
         self.assertIn(sentinel.image_tool, create_agent.call_args.kwargs["tools"])
         self.assertIs(create_agent.call_args.kwargs["checkpointer"], sentinel.checkpointer)
@@ -35,6 +35,6 @@ class ImageProcessingAgentTest(unittest.IsolatedAsyncioTestCase):
     async def test_image_role_still_requires_available_mcp_tools(self):
         context = SubAgentContext(uid="user-1", thread_id="thread-1")
         context.update_context(IMAGE_AGENT.context)
-        with patch("backend.agents.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])):
+        with patch("backend.services.agent_service.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])):
             with self.assertRaisesRegex(ValueError, "没有可用的 MCP 工具"):
                 await SubAgentGraph().get_agent(context)

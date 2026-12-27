@@ -22,11 +22,11 @@ from sqlalchemy.schema import CreateTable
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.extensions.web_search import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.credential_types import decrypt_credential
-from backend.database.models import WebSearchSettings
-from backend.extensions.tools.builtin import web
-from backend.extensions.web import providers
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.credential_types import decrypt_credential
+from backend.infrastructure.database.models import WebSearchSettings
+from backend.services.extension_service.tools.builtin import web
+from backend.services.extension_service.web import providers
 from test.support.sqlite import AsyncSessionAdapter
 
 PATH = "/api/agent/settings/web-search"

@@ -9,15 +9,15 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.agents.buildin import get_agent_class
-from backend.agents.repositories import AgentRepository
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.lifecycle import router as lifecycle_router
 from backend.api.router.agents.management import agent_router
 from backend.api.router.public_v1.agents.directory import router as directory_router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Agent, AgentSession, Skill, SkillAgent
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Agent, AgentSession, Skill, SkillAgent
+from backend.services.agent_service.buildin import get_agent_class
+from backend.services.agent_service.repositories import AgentRepository
 from test.support.sqlite import AsyncSessionAdapter
 
 PATH = "/api/agent"
@@ -93,7 +93,7 @@ class AgentLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.scalar(select(Agent.backend_id).where(Agent.slug == slug)), "SubAgentGraph")
 
     async def test_copy_preserves_internal_scope_and_only_shared_runtime_fields(self):
-        self.enterContext(patch("backend.extensions.mcp.service._CONNECTIONS", {"docs": {}, "other": {}}))
+        self.enterContext(patch("backend.services.extension_service.mcp.service._CONNECTIONS", {"docs": {}, "other": {}}))
         shared = {
             "system_prompt": "核对资料", "summary_prompt": "精简", "summary_threshold": 64,
             "summary_keep_messages": 8, "summary_tool_result_token_limit": 300,
@@ -148,7 +148,7 @@ class AgentLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(PATH)).json(), [created.json()])
 
     async def test_invalid_source_is_rejected_without_echoing_its_configuration(self):
-        self.enterContext(patch("backend.extensions.mcp.service._CONNECTIONS", {"docs": {}}))
+        self.enterContext(patch("backend.services.extension_service.mcp.service._CONNECTIONS", {"docs": {}}))
         for backend, settings in (
             ("retired", {}), ("LeaderAgent", {"system_prompt": {"secret": "private"}}),
             ("SubAgentGraph", {"mcps": [" "]}), ("SubAgentGraph", {"mcps": ["docs", "docs"]}),

@@ -8,8 +8,8 @@ from sqlalchemy.exc import IntegrityError
 
 from backend.api.dependencies.auth import AdminUser
 from backend.api.dependencies.knowledge import Database, require_admin
-from backend.database.models import Department
-from backend.service import departments
+from backend.infrastructure.database.models import Department
+from backend.services.identity_service import departments
 
 from .auth import AuthRoute
 from .schemas import (

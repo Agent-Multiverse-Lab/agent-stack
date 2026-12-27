@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.database.models import ModelProvider
+from backend.infrastructure.database.models import ModelProvider
 from test import PROJECT_ROOT
 from test.support.sqlite import SQLiteModelTestCase
 

@@ -17,17 +17,19 @@ def _load_chunker_modules():
     packages = {}
     for name in (
         "backend",
-        "backend.knowledge",
-        "backend.knowledge.flow",
-        "backend.knowledge.flow.chunker",
-        "backend.knowledge.flow.chunker.title_chunker",
+        "backend.services",
+        "backend.infrastructure",
+        "backend.services.knowledge_service",
+        "backend.services.knowledge_service.flow",
+        "backend.services.knowledge_service.flow.chunker",
+        "backend.services.knowledge_service.flow.chunker.title_chunker",
     ):
         module = types.ModuleType(name)
         module.__path__ = [str(PROJECT_ROOT.joinpath(*name.split(".")))]
         packages[name] = module
-    utils = types.ModuleType("backend.utils")
+    utils = types.ModuleType("backend.infrastructure.observability")
     utils.logger = logging.getLogger("chunker-invariants")
-    packages["backend.utils"] = utils
+    packages["backend.infrastructure.observability"] = utils
     # Only package initializers/logger are replaced. Algorithms, dataclasses and
     # tiktoken are real; sys.modules is restored after loading the isolated graph.
     with patch.dict(sys.modules):
@@ -36,11 +38,11 @@ def _load_chunker_modules():
                 del sys.modules[name]
         sys.modules.update(packages)
         return types.SimpleNamespace(
-            flow=importlib.import_module("backend.knowledge.flow.types"),
-            common=importlib.import_module("backend.knowledge.flow.chunker.common"),
-            token=importlib.import_module("backend.knowledge.flow.chunker.token_chunker"),
-            group=importlib.import_module("backend.knowledge.flow.chunker.title_chunker.group_chunker"),
-            hierarchy=importlib.import_module("backend.knowledge.flow.chunker.title_chunker.hierarchy_chunker"),
+            flow=importlib.import_module("backend.services.knowledge_service.flow.types"),
+            common=importlib.import_module("backend.services.knowledge_service.flow.chunker.common"),
+            token=importlib.import_module("backend.services.knowledge_service.flow.chunker.token_chunker"),
+            group=importlib.import_module("backend.services.knowledge_service.flow.chunker.title_chunker.group_chunker"),
+            hierarchy=importlib.import_module("backend.services.knowledge_service.flow.chunker.title_chunker.hierarchy_chunker"),
         )
 
 

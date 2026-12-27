@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from backend.knowledge.chunking.ragflow_like.utils import semantic_utils
-from backend.knowledge.chunking.ragflow_like.utils.semantic_utils import (
+from backend.services.knowledge_service.chunking.ragflow_like.utils import semantic_utils
+from backend.services.knowledge_service.chunking.ragflow_like.utils.semantic_utils import (
     semantic_chunking_with_auto_clusters,
 )
 

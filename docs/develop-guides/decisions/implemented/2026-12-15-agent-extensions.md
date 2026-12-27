@@ -12,9 +12,9 @@ Owner：Agent、Extensions、Agent Worker
 
 ## 决策
 
-[Agent](../../../../backend/agents/) 管理会话、请求、Turn、Run、协作权限和执行图。
-[扩展](../../../../backend/extensions/) 下的工具、Skill 与 MCP 分别维护服务和仓储。工具读取进程内注册信息，MCP 读取服务配置，Skill 使用数据库。
-Agent 详情接口与执行图共用内置工具定义。两类执行图都装配[同一组协作工具](../../../../backend/extensions/tools/builtin/collaboration.py)。工具从运行上下文获取调用方，模型不能填写用户、调用方会话或 Run。
+[Agent](../../../../backend/services/agent_service/) 管理会话、请求、Turn、Run、协作权限和执行图。
+[扩展](../../../../backend/services/extension_service/) 下的工具、Skill 与 MCP 分别维护服务和仓储。工具读取进程内注册信息，MCP 读取服务配置，Skill 使用数据库。
+Agent 详情接口与执行图共用内置工具定义。两类执行图都装配[同一组协作工具](../../../../backend/services/extension_service/tools/builtin/collaboration.py)。工具从运行上下文获取调用方，模型不能填写用户、调用方会话或 Run。
 
 | 操作 | 约束 |
 | --- | --- |

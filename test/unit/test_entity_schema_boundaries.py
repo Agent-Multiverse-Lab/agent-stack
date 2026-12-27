@@ -34,10 +34,10 @@ class EntitySchemaBoundaryTest(unittest.TestCase):
         backend = PROJECT_ROOT / "backend"
         schemas = {
             *backend.rglob("schemas.py"),
-            backend / "agents" / "services" / "schedule_service.py",
-            backend / "extensions" / "skills" / "service.py",
-            backend / "extensions" / "tools" / "service.py",
-            backend / "service" / "sandbox_service.py",
+            backend / "services" / "agent_service" / "schedules.py",
+            backend / "services" / "extension_service" / "skills" / "service.py",
+            backend / "services" / "extension_service" / "tools" / "service.py",
+            backend / "services" / "workspace_service" / "files.py",
         }
 
         violations: list[str] = []

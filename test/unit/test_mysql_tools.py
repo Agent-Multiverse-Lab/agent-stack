@@ -15,13 +15,13 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from pydantic import SecretStr
 
-from backend.agents.base_context import BaseContext
-from backend.agents.buildin.leader import agent as leader
-from backend.agents.buildin.subagents import subagent_graph as sub
 from backend.configs import config
-from backend.extensions.tools.builtin.mysql import mysql_describe_table, mysql_list_tables, mysql_query, mysql_tools_for
-from backend.extensions.tools.mysql_report import ReportError, read_report
-from backend.extensions.tools.service import list_tools
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.buildin.leader import agent as leader
+from backend.services.agent_service.buildin.subagents import subagent_graph as sub
+from backend.services.extension_service.tools.builtin.mysql import mysql_describe_table, mysql_list_tables, mysql_query, mysql_tools_for
+from backend.services.extension_service.tools.mysql_report import ReportError, read_report
+from backend.services.extension_service.tools.service import list_tools
 
 SOURCE = {
     "host": "report.invalid", "user": "report_reader", "password": "test-only-secret", "database": "sales",

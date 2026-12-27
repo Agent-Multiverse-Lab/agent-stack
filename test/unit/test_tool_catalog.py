@@ -8,9 +8,9 @@ from pydantic import BaseModel, Field
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.extensions.tools import router
-from backend.database import get_db
-from backend.extensions.tools import service
-from backend.extensions.tools.repository import ToolMetadata
+from backend.infrastructure.database import get_db
+from backend.services.extension_service.tools import service
+from backend.services.extension_service.tools.repository import ToolMetadata
 
 
 class ToolCatalogTest(unittest.TestCase):

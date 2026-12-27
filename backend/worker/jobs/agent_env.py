@@ -4,11 +4,11 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from backend.agents.repositories.agent_env import read_environment
-from backend.database import User, get_session_maker
+from backend.infrastructure.database import User, get_session_maker
 from backend.sandbox.client import submit
 from backend.sandbox.environment import validate_environment
 from backend.sandbox.transport import EnvironmentProbe
+from backend.services.agent_service.repositories.agent_env import read_environment
 
 
 async def probe_agent_environment(ctx: dict, uid: str, revision: int) -> dict[str, bool] | None:

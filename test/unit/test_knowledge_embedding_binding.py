@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from langchain_core.embeddings import Embeddings
 
 from backend.configs import config as sys_config
-from backend.service import knowledge_service
+from backend.services.knowledge_service import operations as knowledge_service
 
 
 class FakeEmbeddings(Embeddings):
@@ -84,20 +84,20 @@ class KnowledgeEmbeddingBindingTest(unittest.IsolatedAsyncioTestCase):
             patch.object(knowledge_service, "KnowledgeFileRepository", return_value=files),
             patch.object(knowledge_service, "_workspace_settings", AsyncMock(return_value=knowledge_service.KnowledgeSettings())),
             patch(
-                "backend.service.knowledge_service.KnowledgeFactory.create",
+                "backend.services.knowledge_service.operations.KnowledgeFactory.create",
                 return_value=knowledge,
             ),
             patch(
-                "backend.service.knowledge_service.MilvusKnowledge",
+                "backend.services.knowledge_service.operations.MilvusKnowledge",
                 FakeKnowledge,
             ),
             patch(
-                "backend.service.knowledge_service."
+                "backend.services.knowledge_service.operations."
                 "KnowledgeEmbeddingBindingRepository",
                 return_value=bindings,
             ),
             patch(
-                "backend.service.knowledge_service.load_embedding_model",
+                "backend.services.knowledge_service.operations.load_embedding_model",
                 AsyncMock(return_value=FakeEmbeddings()),
             ),
             patch.object(sys_config, "rerank_model", ""),

@@ -11,7 +11,7 @@ Owner：会话 API、聊天消息、管理员设置
 ## 决策
 
 - [会话路由](../../../../backend/api/router/public_v1/agents/turns.py)先校验本人对目标会话的访问权，包括子会话的有效关系。管理员没有代评权限。
-- [回答查询](../../../../backend/agents/repositories/answer_feedback.py)校验会话、Run 所属用户与轮次，要求已完成的轮次指向本次执行，输出指针指向该执行的普通助手消息。历史按页批量读取可评状态和已有反馈。缺少明确结果指针的历史回答不开放评价。
+- [回答查询](../../../../backend/services/agent_service/repositories/answer_feedback.py)校验会话、Run 所属用户与轮次，要求已完成的轮次指向本次执行，输出指针指向该执行的普通助手消息。历史按页批量读取可评状态和已有反馈。缺少明确结果指针的历史回答不开放评价。
 - [反馈弹窗](../../../../frontend/src/pages/chat/components/messages/AnswerFeedbackControl.tsx)在提交前说明管理员可见范围。点击赞踩只打开弹窗。用户确认后才发送评分和说明，预设原因合并进说明，合计最多 2000 字。
 - 每条消息最多一份反馈。写入与撤销在会话锁内完成。重复 PUT 更新现值，DELETE 删除记录，重复撤销仍成功。修改反馈不改变会话排序，也不写进模型上下文。
 - [管理员接口](../../../../backend/api/router/agents/management.py)复用管理员依赖，按首次提交的独立序号倒序翻页。每项仅包含评分和说明。[设置列表](../../../../frontend/src/layouts/MainLayout/components/SettingsFeedback.tsx)按纯文本显示，可以筛选、刷新和加载更多。

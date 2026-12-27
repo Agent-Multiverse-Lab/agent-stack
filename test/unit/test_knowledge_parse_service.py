@@ -4,8 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from backend.knowledge.flow import ParsedDocument
-from backend.service import knowledge_service
+from backend.services.knowledge_service import operations as knowledge_service
+from backend.services.knowledge_service.flow import ParsedDocument
 
 
 class FakeSession:
@@ -106,19 +106,19 @@ class KnowledgeParseServiceTest(unittest.IsolatedAsyncioTestCase):
         self.knowledge_bases = FakeKnowledgeBaseRepository()
         self.knowledge_files = FakeKnowledgeFileRepository()
         self.storage_patch = patch(
-            "backend.service.knowledge_service.get_storage",
+            "backend.services.knowledge_service.operations.get_storage",
             return_value=self.storage,
         )
         self.pipeline_patch = patch(
-            "backend.service.knowledge_service.Pipeline",
+            "backend.services.knowledge_service.operations.Pipeline",
             return_value=FakePipeline(),
         )
         self.knowledge_base_repository_patch = patch(
-            "backend.service.knowledge_service.KnowledgeBaseRepository",
+            "backend.services.knowledge_service.operations.KnowledgeBaseRepository",
             return_value=self.knowledge_bases,
         )
         self.knowledge_file_repository_patch = patch(
-            "backend.service.knowledge_service.KnowledgeFileRepository",
+            "backend.services.knowledge_service.operations.KnowledgeFileRepository",
             return_value=self.knowledge_files,
         )
         self.storage_patch.start()

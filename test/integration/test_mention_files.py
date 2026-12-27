@@ -13,10 +13,10 @@ from fastapi import FastAPI
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router import api_router
 from backend.configs import config
-from backend.database import get_db
-from backend.service import mention_file_service
-from backend.workspace.filesystem import WorkspaceFiles
-from backend.workspace.paths import ensure_workspace
+from backend.infrastructure.database import get_db
+from backend.services.workspace_service import mentions as mention_file_service
+from backend.services.workspace_service.filesystem import WorkspaceFiles
+from backend.services.workspace_service.paths import ensure_workspace
 
 
 @skipUnless(os.name == "posix", "Workspace requires POSIX directory descriptors")
@@ -25,7 +25,7 @@ class MentionFilesTest(IsolatedAsyncioTestCase):
         self.save = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(self.save)))
         self.owner = AsyncMock(return_value=object())
-        repository = self.enterContext(patch.object(mention_file_service, "AgentSessionRepository"))
+        repository = self.enterContext(patch("backend.services.agent_service.projects.AgentSessionRepository"))
         repository.return_value.get_agent_session_by_thread_id_for_user = self.owner
         self.app = FastAPI()
         self.app.include_router(api_router, prefix="/api")

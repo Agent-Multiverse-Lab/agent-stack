@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
@@ -19,8 +19,8 @@ from backend.database.models import (
     KnowledgeIdentity,
     User,
 )
-from backend.extensions.tools.builtin import knowledge as tools
-from backend.service import knowledge_service
+from backend.services.extension_service.tools.builtin import knowledge as tools
+from backend.services.knowledge_service import operations as knowledge_service
 
 
 class AgentKnowledgeToolsTest(unittest.IsolatedAsyncioTestCase):

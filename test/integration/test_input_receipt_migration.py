@@ -6,7 +6,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
 
-from backend.agents.models.inputs import AgentInputReceipt
+from backend.services.agent_service.models.inputs import AgentInputReceipt
 
 
 def test_receipt_migration_round_trip():

@@ -11,22 +11,22 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from backend.agents.services import request_service
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.knowledge import knowledge_router
 from backend.api.router.tasks.background_jobs import router as task_router
 from backend.api.router.tasks.schedules import router as schedule_router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import (
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import (
     Agent,
     AgentSession,
     KnowledgeBase,
     ModelProvider,
     User,
 )
-from backend.service import knowledge_service
-from backend.worker import task_worker
+from backend.services.agent_service.execution import requests as request_service
+from backend.services.knowledge_service import operations as knowledge_service
+from backend.services.knowledge_service import task_execution
 from test.support.schema import create_test_tables
 
 TEST_URL = os.getenv("TASK_TEST_POSTGRES_URL") or os.getenv("SANDBOX_TEST_POSTGRES_URL")
@@ -76,7 +76,7 @@ class TaskCase(unittest.IsolatedAsyncioTestCase):
                 )
             )
             db.add(KnowledgeBase(uid="owner", kb_id="kb", name="Knowledge"))
-        self.enterContext(patch.object(task_worker, "get_session_maker", return_value=self.sessions))
+        self.enterContext(patch.object(task_execution, "get_session_maker", return_value=self.sessions))
         self.enterContext(patch.object(config, "enable_run_queue", True))
         self.storage = SimpleNamespace(
             aupload_file=AsyncMock(), adownload_file=AsyncMock(return_value=b"hello"), adelete_file=AsyncMock()

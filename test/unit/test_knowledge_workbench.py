@@ -10,17 +10,17 @@ from zipfile import ZipFile
 
 import pytest
 
-from backend.knowledge.access import Principal, normalize_share_config, permission
-from backend.knowledge.chunking.dispatcher import chunk_markdown
-from backend.knowledge.chunking.presets import CHUNK_PRESETS, resolve_chunk_processing_params
-from backend.knowledge.connectors.base import KnowledgeBaseConfig
-from backend.knowledge.connectors.feishu import FeishuKB
-from backend.knowledge.connectors.notion import NotionKB
-from backend.knowledge.factory import KnowledgeFactory
-from backend.knowledge.graph.build import rrf
-from backend.knowledge.parsing.artifacts import extract_markdown_archive
-from backend.knowledge.url_fetcher import is_blocked_address
-from backend.knowledge.url_validator import validate_url
+from backend.services.knowledge_service.access import Principal, normalize_share_config, permission
+from backend.services.knowledge_service.chunking.dispatcher import chunk_markdown
+from backend.services.knowledge_service.chunking.presets import CHUNK_PRESETS, resolve_chunk_processing_params
+from backend.services.knowledge_service.connectors.base import KnowledgeBaseConfig
+from backend.services.knowledge_service.connectors.feishu import FeishuKB
+from backend.services.knowledge_service.connectors.notion import NotionKB
+from backend.services.knowledge_service.factory import KnowledgeFactory
+from backend.services.knowledge_service.graph.build import rrf
+from backend.services.knowledge_service.parsing.artifacts import extract_markdown_archive
+from backend.services.knowledge_service.url_fetcher import is_blocked_address
+from backend.services.knowledge_service.url_validator import validate_url
 
 
 @pytest.mark.parametrize("preset", list(CHUNK_PRESETS))
@@ -88,7 +88,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
 def test_rapidocr_onnx():
     from PIL import Image, ImageDraw, ImageFont
 
-    from backend.knowledge.parsing.engines import get_engine
+    from backend.services.knowledge_service.parsing.engines import get_engine
 
     img = Image.new("RGB", (590, 108), "white")
     ImageDraw.Draw(img).text((24, 16), "KNOWLEDGE 2026", fill="black", font=ImageFont.truetype("DejaVuSans.ttf", 48))
@@ -96,7 +96,7 @@ def test_rapidocr_onnx():
 
 
 def test_chunk_config_rejects_unsafe_numeric_values_and_keeps_parser_options():
-    from backend.knowledge.schemas import Processing
+    from backend.services.knowledge_service.schemas import Processing
 
     params = {"delimiter": "--", "chunk_token_num": 500, "overlapped_percent": 20}
     assert Processing(chunk_parser_config=params).model_dump()["chunk_parser_config"] == params

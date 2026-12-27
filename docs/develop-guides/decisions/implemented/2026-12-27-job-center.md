@@ -14,7 +14,7 @@ Owner：任务 API 与应用侧栏
 [任务路由](../../../../backend/api/router/tasks/background_jobs.py)保留列表数组，增加库名和可选的检索参数。
 检索按任务 ID、知识库 ID 或库名做字面子串匹配。查询范围排除原始文件内容、解析参数和报告。
 独立的状态统计沿用同一组检索条件，覆盖全部页和全部状态。列表和统计都经由
-[任务仓储](../../../../backend/database/repositories/task_repository.py)限定任务与库的归属，沿用受管库访问检查。
+[任务仓储](../../../../backend/services/knowledge_service/repositories/task_repository.py)限定任务与库的归属，沿用受管库访问检查。
 
 [侧栏抽屉](../../../../frontend/src/components/common/job-center/BackgroundJobsDrawer.tsx)按登录用户隔离。
 列表与详情按需刷新，隐藏页面暂停轮询，失败后退避。关闭抽屉只读取统计，存在活跃任务时继续更新角标。

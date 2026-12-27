@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.configs import config
-from backend.database import get_db
+from backend.infrastructure.database import get_db
 from test.support.sqlite import AsyncSessionAdapter
 
 PATH = "/api/agent/settings/cooperation"

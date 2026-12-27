@@ -20,17 +20,17 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 
-from backend.agents.services import agent_env
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.identity.agent_env import router
 from backend.configs import config
-from backend.database import User, get_db
-from backend.database.models import AgentEnvironment
+from backend.infrastructure.database import User, get_db
+from backend.infrastructure.database.models import AgentEnvironment
 from backend.sandbox import client, probe, transport
 from backend.sandbox.environment import validate_environment
 from backend.sandbox.providers.cube.sandbox_backend import CubeSandboxBackend
 from backend.sandbox.providers.docker.client import DockerClient
 from backend.sandbox.providers.docker.provider import DockerCapacityError, DockerProvider
+from backend.services.agent_service import environment as agent_env
 from backend.worker.jobs import agent_run
 from backend.worker.jobs.agent_env import probe_agent_environment
 from test.integration.services.test_sandbox_docker import Engine

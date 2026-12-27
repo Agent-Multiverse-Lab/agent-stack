@@ -23,18 +23,16 @@ from backend.api.router.knowledge.schemas import (
     MoveDocument,
     Reset,
 )
-from backend.database.models import KnowledgeFile, KnowledgeFolder
-from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
-from backend.knowledge import documents, imports
-from backend.knowledge.access import authorize
-from backend.knowledge.chunking.presets import get_chunk_preset_options
-from backend.knowledge.connectors import CONNECTORS, connection
-from backend.knowledge.flow.parser import Parser
-from backend.knowledge.url_fetcher import fetch_url_content
-from backend.service import knowledge_catalog as catalog
-from backend.service import knowledge_service as service
-from backend.service import knowledge_workspace_service as workspace
-from backend.service import task_service
+from backend.infrastructure.database.models import KnowledgeFile, KnowledgeFolder
+from backend.services.knowledge_service import catalog, documents, imports, workspace
+from backend.services.knowledge_service import operations as service
+from backend.services.knowledge_service import tasks as task_service
+from backend.services.knowledge_service.access import authorize
+from backend.services.knowledge_service.chunking.presets import get_chunk_preset_options
+from backend.services.knowledge_service.connectors import CONNECTORS, connection
+from backend.services.knowledge_service.flow.parser import Parser
+from backend.services.knowledge_service.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.services.knowledge_service.url_fetcher import fetch_url_content
 
 router = APIRouter(dependencies=[Depends(require_admin)], route_class=KnowledgeRoute)
 KB = "/knowledge-bases/{kb_id}"
@@ -66,7 +64,7 @@ async def presets(user: AuthenticatedUser):
 
 @router.get("/files/supported-types")
 async def supported(user: AuthenticatedUser):
-    from backend.knowledge.parsing import SUPPORTED_FILE_EXTENSIONS
+    from backend.services.knowledge_service.parsing import SUPPORTED_FILE_EXTENSIONS
 
     return {"message": "success", "file_types": sorted(set(Parser().supported_types()) | set(SUPPORTED_FILE_EXTENSIONS)), "max_size": imports.MAX_UPLOAD}
 
@@ -141,7 +139,7 @@ async def fetch(db: Database, user: AuthenticatedUser, kb_id: str | None = Body(
 
 @router.post("/files/import-workspace")
 async def import_workspace(db: Database, user: AuthenticatedUser, kb_id: str = Body(), thread_id: str = Body(), paths: list[str] = Body(min_length=1, max_length=100)):
-    from backend.service.sandbox_service import download_workspace_file
+    from backend.services.workspace_service.files import download_workspace_file
 
     base, _, _ = await authorize(db, user.uid, kb_id, manage=True)
     imports.require_documents(base)
@@ -346,7 +344,7 @@ async def submit(scope, db, action, payload):
 
 
 async def base_job(db, base, job_id, *, lock=False):
-    from backend.database.models import KnowledgeTask
+    from backend.infrastructure.database.models import KnowledgeTask
 
     query = select(KnowledgeTask).where(KnowledgeTask.task_id == job_id, KnowledgeTask.kb_id == base.kb_id)
     row = await db.scalar(query.with_for_update() if lock else query)
@@ -463,7 +461,7 @@ async def read_lines(scope: Read, db: Database, doc_id: str, offset: int = 0, li
         return await provider.open_document(base.kb_id, doc_id, config=config, offset=offset, limit=limit)
     doc = await service.get_file_markdown(db, uid=base.uid, kb_id=base.kb_id, file_id=doc_id)
     if (revision is not None and doc["revision"] != revision) or (generation and doc["generation"] != generation):
-        from backend.exception.knowledge_exception import KnowledgeConflict
+        from backend.services.knowledge_service.errors import KnowledgeConflict
 
         raise KnowledgeConflict("文档已更新，请重新检索")
     return {**documents.build_open_file_window(doc.pop("markdown"), offset=offset, limit=limit), **doc}
@@ -517,8 +515,8 @@ async def questions(scope: Read):
 
 @router.post(KB + "/sample-questions")
 async def generate_questions(scope: Manage, db: Database, count: int = Body(10, embed=True, ge=1, le=100)):
-    from backend.knowledge.evaluation.jobs import model
-    from backend.knowledge.questions import build_sample_questions_user_message, parse_sample_questions_content
+    from backend.services.knowledge_service.evaluation.jobs import model
+    from backend.services.knowledge_service.questions import build_sample_questions_user_message, parse_sample_questions_content
 
     base, actor, _ = scope
     imports.require_documents(base)
@@ -541,8 +539,8 @@ async def generate_questions(scope: Manage, db: Database, count: int = Body(10, 
 
 @router.post("/generate-description")
 async def description(user: AuthenticatedUser, db: Database, name: str = Body(min_length=1, max_length=255), current_description: str = Body("", max_length=10000), file_list: list[str] = Body(default_factory=list, max_length=100)):
-    from backend.knowledge.access import principal
-    from backend.knowledge.evaluation.jobs import model
+    from backend.services.knowledge_service.access import principal
+    from backend.services.knowledge_service.evaluation.jobs import model
 
     actor = await principal(db, user.uid)
     if actor.role not in {"admin", "superadmin"}:
@@ -554,15 +552,15 @@ async def description(user: AuthenticatedUser, db: Database, name: str = Body(mi
 
 @router.get("/ocr/options")
 async def ocr_options(user: AuthenticatedUser):
-    from backend.knowledge.parsing.engines import ENGINE_SPECS
+    from backend.services.knowledge_service.parsing.engines import ENGINE_SPECS
 
     return {key: {"name": spec.display_name, "extensions": sorted(spec.supported_extensions)} for key, spec in ENGINE_SPECS.items()}
 
 
 @router.get("/ocr/health")
 async def ocr_health(user: AuthenticatedUser, db: Database):
-    from backend.knowledge.access import principal
-    from backend.knowledge.parsing.hosted import health
+    from backend.services.knowledge_service.access import principal
+    from backend.services.knowledge_service.parsing.hosted import health
 
     if (await principal(db, user.uid)).role not in {"admin", "superadmin"}:
         raise PermissionError("需要知识库管理员角色")
@@ -571,7 +569,7 @@ async def ocr_health(user: AuthenticatedUser, db: Database):
 
 @router.get(KB + "/images/{object_path:path}")
 async def image(scope: Read, db: Database, object_path: str):
-    from backend.knowledge.parsing.hosted import asset_prefix
+    from backend.services.knowledge_service.parsing.hosted import asset_prefix
 
     file_id, _, token = object_path.partition("/")
     if not file_id or not token or "/" in token:
@@ -598,9 +596,9 @@ async def image(scope: Read, db: Database, object_path: str):
 
 @router.get(DOCS + "/{doc_id}/preview")
 async def preview(scope: Read, db: Database, doc_id: str):
-    from backend.knowledge.parsing.file_preview import prepare_file_preview, preview_too_large
-    from backend.knowledge.parsing.media import MAX_FILE_PREVIEW_BYTES
-    from backend.knowledge.parsing.office_conversion import OfficeConversionError, convert_office_to_pdf, is_office_pdf_convertible
+    from backend.services.knowledge_service.parsing.file_preview import prepare_file_preview, preview_too_large
+    from backend.services.knowledge_service.parsing.media import MAX_FILE_PREVIEW_BYTES
+    from backend.services.knowledge_service.parsing.office_conversion import OfficeConversionError, convert_office_to_pdf, is_office_pdf_convertible
 
     base = scope[0]
     repo = KnowledgeWorkspaceRepository(db)

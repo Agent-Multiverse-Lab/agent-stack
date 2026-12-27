@@ -3,14 +3,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from backend.api.knowledge_mcp import KnowledgeMcp
-from backend.database import postgres_manager
-from backend.model.service import (
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.observability import logger
+from backend.infrastructure.storage import close_async_redis_client
+from backend.services.identity_service import verify_required_auth_settings
+from backend.services.model_service.service import (
     ensure_builtin_model_providers,
     refresh_model_list_cache,
 )
-from backend.storage import close_async_redis_client
-from backend.utils import logger
-from backend.utils.auth import verify_required_auth_settings
 
 
 @asynccontextmanager

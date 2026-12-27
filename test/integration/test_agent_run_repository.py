@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories.agent_run_repository import AgentRunRepository
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
+from backend.services.agent_service.repositories.agent_run_repository import AgentRunRepository
 
 
 class _EmptyResult:

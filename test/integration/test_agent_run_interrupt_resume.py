@@ -14,12 +14,12 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import StateSnapshot
 
-from backend.agents.base_context import BaseContext
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.services import run_service as agent_run_service
-from backend.agents.services.waitpoints import build_agent_interrupt_message
-from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage, ModelEvent
 from backend.api.router.public_v1.agents.schemas import InteractionRequired, ResumeEvent
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution import runs as agent_run_service
+from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
+from backend.services.agent_service.stream_message import AgentCheckpoint, AgentStreamMessage, ModelEvent
 from test.support.ask_user import ask_user
 
 QUESTIONS = [
@@ -102,9 +102,9 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
             id="turn-1", agent_session_id=7, status="waiting", current_run_id="parent-run", finished_at=None,
             waitpoint={"kind": "human", "id": "point-1", "run_id": "parent-run"},
         )
-        self.enterContext(patch("backend.agents.services.turn_service.AgentRunRepository", return_value=self.repo))
-        self.cleanup = self.enterContext(patch("backend.agents.services.turn_service.has_pending_cleanup", AsyncMock(return_value=False)))
-        self.enterContext(patch("backend.agents.services.turn_service.AgentTurnRepository.lock_turn", AsyncMock(return_value=self.turn)))
+        self.enterContext(patch("backend.services.agent_service.execution.turns.AgentRunRepository", return_value=self.repo))
+        self.cleanup = self.enterContext(patch("backend.services.agent_service.execution.turns.has_pending_cleanup", AsyncMock(return_value=False)))
+        self.enterContext(patch("backend.services.agent_service.execution.turns.AgentTurnRepository.lock_turn", AsyncMock(return_value=self.turn)))
         self.agent_session_repo = SimpleNamespace(
             get_agent_session_by_thread_id_for_user=AsyncMock(
                 return_value=SimpleNamespace(id=7, thread_id="thread-1", uid="user-1", agent_id="LeaderAgent")
@@ -113,7 +113,7 @@ class ResumeServiceTest(unittest.IsolatedAsyncioTestCase):
         self.db = SimpleNamespace(commit=AsyncMock(), flush=AsyncMock())
         self.enqueue = AsyncMock()
         self.agent_session_repo_patch = patch(
-            "backend.agents.services.turn_service.AgentSessionRepository", return_value=self.agent_session_repo,
+            "backend.services.agent_service.execution.turns.AgentSessionRepository", return_value=self.agent_session_repo,
         )
         self.enqueue_patch = patch.object(agent_run_service, "enqueue_agent_run", self.enqueue)
         self.agent_session_repo_patch.start()
@@ -315,7 +315,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         return graph
 
     async def asyncSetUp(self):
-        from backend.agents.services import execution as thread_service
+        from backend.services.agent_service.execution import runner as thread_service
 
         self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value=SimpleNamespace(root="/skills/run"))))
         self.config = {"configurable": {"thread_id": "thread-1", "uid": "user-1"}}
@@ -328,7 +328,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(p.stop)
 
     async def consume(self, agent, *, build_error=None, **overrides):
-        from backend.agents.services import execution as thread_service
+        from backend.services.agent_service.execution import runner as thread_service
 
         values = dict(resume_input=ANSWERS, thread_id="thread-1",
                       runtime_metadata={"uid": "user-1", "thread_id": "thread-1", "agent_slug": "research", "model_spec": "dashscope:qwen3.8-max", "worker_id": "owner-1", "run_id": "resume-run", "request_id": "request-1"},
@@ -399,7 +399,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
                                       error_type="resume_error")])
 
     async def test_save_failure_reports_output_persistence_error(self):
-        from backend.agents.services import execution as thread_service
+        from backend.services.agent_service.execution import runner as thread_service
 
         graph = await self.graph()
         self.saved.side_effect = RuntimeError("checkpoint save failed")
@@ -419,7 +419,7 @@ class ResumeStreamTest(unittest.IsolatedAsyncioTestCase):
 
 class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
     async def consume(self, interrupted, save_error=None):
-        from backend.agents.services import execution as thread_service
+        from backend.services.agent_service.execution import runner as thread_service
 
         self.enterContext(patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value=SimpleNamespace(root="/skills/run"))))
         order = []
@@ -460,7 +460,7 @@ class NormalStreamFinalizationTest(unittest.IsolatedAsyncioTestCase):
             AsyncMock(return_value=(agent_session, SimpleNamespace(slug="LeaderAgent"), agent, context)),
         ), patch.object(thread_service, "check_agent_interrupt_handler", handler), patch.object(
             thread_service, "save_message_from_langgraph_state", side_effect=save
-        ) as saved, patch("backend.agents.services.checkpoint_messages._resolve_interrupt_state") as resolve:
+        ) as saved, patch("backend.services.agent_service.execution.checkpoint_messages._resolve_interrupt_state") as resolve:
             chunks = []
             async for chunk in thread_service.stream_agent_response(
                 agent_slug="LeaderAgent", thread_id="thread-1",

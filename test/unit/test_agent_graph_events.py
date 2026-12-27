@@ -16,14 +16,14 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolCallTransformer, ToolNode
 from langgraph.types import Command, interrupt
 
-from backend.agents.base_agent import BaseAgent
-from backend.agents.base_context import BaseContext
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
-from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
-from backend.agents.services.execution import _build_stream_event
-from backend.agents.stream_message import AgentCheckpoint, ToolEvent
-from backend.utils.agent_run_utils import format_agent_run_sse
+from backend.services.agent_service.base_agent import BaseAgent
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution.agent_stream import AgentStreamResult, process_agent_stream
+from backend.services.agent_service.execution.runner import _build_stream_event
+from backend.services.agent_service.execution.sse import format_agent_run_sse
+from backend.services.agent_service.middlewares.tool_lifecycle import ToolLifecycleMiddleware
+from backend.services.agent_service.stream_message import AgentCheckpoint, ToolEvent
 from backend.worker.stream import StreamEventSmoother, map_stream_event
 
 

@@ -10,9 +10,9 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.models.sandbox_settings import SandboxOperation
-from backend.agents.repositories.sandbox_settings import get_limits
-from backend.database import AgentRun, User, get_session_maker
+from backend.infrastructure.database import AgentRun, User, get_session_maker
+from backend.services.agent_service.models.sandbox_settings import SandboxOperation
+from backend.services.agent_service.repositories.sandbox_settings import get_limits
 
 if TYPE_CHECKING:
     from backend.sandbox.providers.cube.provider_service import SandboxProviderService

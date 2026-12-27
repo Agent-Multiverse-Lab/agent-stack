@@ -10,7 +10,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import func, select, text
 
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
@@ -20,12 +20,11 @@ from backend.database.models import (
     KnowledgeTask,
     User,
 )
-from backend.database.repositories import KnowledgeBaseRepository
-from backend.database.repositories.task_repository import MAX_ATTEMPTS, LeaseLost, TaskLease, claim_next
-from backend.extensions.tools.builtin import knowledge as tools
-from backend.service import knowledge_cleanup_service as cleanup
-from backend.service import knowledge_service as knowledge
-from backend.worker import task_worker
+from backend.services.extension_service.tools.builtin import knowledge as tools
+from backend.services.knowledge_service import cleanup, task_execution
+from backend.services.knowledge_service import operations as knowledge
+from backend.services.knowledge_service.repositories import KnowledgeBaseRepository
+from backend.services.knowledge_service.repositories.task_repository import MAX_ATTEMPTS, LeaseLost, TaskLease, claim_next
 from test.integration.services.task_case import TaskCase
 
 BASE = "/knowledge/bases/kb"
@@ -130,8 +129,8 @@ class PublicationTests(TaskCase):
         self.assertEqual(batches[0].json()["file_ids"], [third["file_id"]])
         fourth = await self.upload(False, "fourth.txt")
         self.assertEqual(len({item.json()["task_id"] for item in [*batches, await self.client.post(pending)]}), 1)
-        self.assertTrue(await task_worker.work_once())
-        self.assertTrue(await task_worker.work_once())
+        self.assertTrue(await task_execution.work_once())
+        self.assertTrue(await task_execution.work_once())
         self.assertEqual((await self.client.post(pending)).json()["file_ids"], [fourth["file_id"]])
         indexed = (await self.client.post(TASKS + "/pending/index")).json()
         self.assertCountEqual(indexed["file_ids"], [*ids, third["file_id"]])
@@ -139,7 +138,7 @@ class PublicationTests(TaskCase):
     async def test_edit_race_and_reparse_check_revision_and_status(self):
         file = await self.upload()
         path = FILES + "/" + file["file_id"]
-        await task_worker.work_once()
+        await task_execution.work_once()
         self.assertEqual((await self.client.get(path + "/markdown")).json()["revision"], 1)
         edits = await asyncio.gather(
             *[
@@ -156,7 +155,7 @@ class PublicationTests(TaskCase):
         self.assertEqual((await self.client.post(path + "/index")).status_code, 409)
         blocked = await self.client.put(path + "/markdown", json={"expected_revision": 2, "markdown": "blocked"})
         self.assertEqual(blocked.status_code, 409)
-        await task_worker.work_once()
+        await task_execution.work_once()
         self.assertEqual((await self.client.get(path + "/markdown")).json()["revision"], 3)
 
     async def test_crash_between_last_file_commit_and_batch_finish(self):
@@ -174,7 +173,7 @@ class PublicationTests(TaskCase):
             )
             task.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
             await db.commit()
-        await task_worker.work_once()
+        await task_execution.work_once()
         result = (await self.client.get("/tasks/" + file["task_id"])).json()
         self.assertEqual((result["status"], result["completed"], result["failed"]), ("completed", 1, 0))
         self.storage.adownload_file.assert_awaited_once()
@@ -184,7 +183,7 @@ class PublicationTests(TaskCase):
         self.storage.adownload_file.return_value = b"current"
         file = await self.upload()
         path = FILES + "/" + file["file_id"]
-        await task_worker.work_once()
+        await task_execution.work_once()
         response = await self.client.post(path + "/index")
         self.assertEqual(response.status_code, 202, response.text)
         async with self.sessions() as db:
@@ -216,13 +215,13 @@ class PublicationTests(TaskCase):
         )
         self.enterContext(patch.object(knowledge, "_get_knowledge", return_value=store))
         self.enterContext(patch.object(knowledge.sys_config, "rerank_model", ""))
-        stale = asyncio.create_task(task_worker.process_task(first))
+        stale = asyncio.create_task(task_execution.process_task(first))
         try:
             await asyncio.wait_for(waiting.wait(), 10)
             async with self.sessions.begin() as db:
                 row = await db.get(KnowledgeTask, first.task_id)
                 row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
-            self.assertTrue(await task_worker.work_once())
+            self.assertTrue(await task_execution.work_once())
             # 模拟清理进程先于外部写入完成。旧写入返回后仍要能再次清理。
             store.delete = AsyncMock()
             with patch.object(cleanup.KnowledgeFactory, "create", return_value=store):
@@ -278,7 +277,7 @@ class PublicationTests(TaskCase):
             self.assertEqual((await self.client.get(FILES)).json(), [])
 
         self.storage.aupload_file.side_effect = delete_while_saving
-        await task_worker.work_once()
+        await task_execution.work_once()
         self.assertEqual((await self.client.get("/tasks/" + data["task_id"])).json()["failed"], 1)
         self.storage.adelete_objects_by_prefix = AsyncMock(side_effect=[OSError("store offline"), 1])
         graph = SimpleNamespace(delete_by_file=AsyncMock())
@@ -306,7 +305,7 @@ class PublicationTests(TaskCase):
             return b"deleted"
 
         self.storage.adownload_file.side_effect = delete_during_read
-        self.assertTrue(await task_worker.work_once())
+        self.assertTrue(await task_execution.work_once())
         self.assertEqual((await self.client.get("/tasks/" + file["task_id"])).status_code, 404)
         self.assertEqual((await self.client.get(BASE)).status_code, 404)
         async with self.sessions() as db:
@@ -410,7 +409,7 @@ class PublicationTests(TaskCase):
 
     async def test_migration_backfills_legacy_markdown_and_refuses_to_rename_duplicates(self):
         first = await self.upload()
-        await task_worker.work_once()
+        await task_execution.work_once()
         second = await self.upload(False, "other.txt")
         migration = importlib.import_module("migrate.versions.0040_knowledge_publication")
 

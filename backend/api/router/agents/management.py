@@ -3,18 +3,18 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRepository
-from backend.agents.repositories.answer_feedback import list_feedback
-from backend.agents.repositories.cooperation_settings import (
+from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
+from backend.infrastructure.database import get_db
+from backend.services.agent_service import management as agent_service
+from backend.services.agent_service.repositories import AgentRepository
+from backend.services.agent_service.repositories.answer_feedback import list_feedback
+from backend.services.agent_service.repositories.cooperation_settings import (
     CooperationLimits,
     get_cooperation_limits,
     reset_cooperation_limits,
     save_cooperation_limits,
 )
-from backend.agents.services import agent_service
-from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
-from backend.database import get_db
-from backend.extensions.mcp.service import list_mcp_servers, read_mcp_catalog, selected_mcp_servers
+from backend.services.extension_service.mcp.service import list_mcp_servers, read_mcp_catalog, selected_mcp_servers
 
 from .schemas import (
     AgentContext,

@@ -10,7 +10,7 @@ from contextlib import nullcontext
 from backend.configs import config
 from backend.sandbox.environment import validate_environment
 from backend.sandbox.transport import EnvironmentProbe
-from backend.workspace.paths import skill_view_path
+from backend.services.workspace_service.paths import skill_view_path
 
 
 async def probe_environment(request: EnvironmentProbe, provider, locks) -> dict:

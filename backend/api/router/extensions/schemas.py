@@ -4,12 +4,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from backend.extensions.mcp.personal import PersonalUpdate, PersonalView, PersonalWrite, Revision, Slug
-from backend.extensions.skills.service import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
-from backend.extensions.skills.tool_receipts import SkillToolReview
-from backend.extensions.skills.versions import SkillComparison, SkillHistory, SkillVersionSummary
-from backend.extensions.tools.service import ToolArgumentItem, ToolCatalogItem, ToolOptionItem
-from backend.extensions.web.settings import Operation, ProviderId
+from backend.services.agent_service.execution.skill_receipts import SkillToolReview
+from backend.services.extension_service.mcp.personal import PersonalUpdate, PersonalView, PersonalWrite, Revision, Slug
+from backend.services.extension_service.skills.service import SkillDetail, SkillDraft, SkillInstall, SkillPatch, SkillSummary
+from backend.services.extension_service.skills.versions import SkillComparison, SkillHistory, SkillVersionSummary
+from backend.services.extension_service.tools.service import ToolArgumentItem, ToolCatalogItem, ToolOptionItem
+from backend.services.extension_service.web.settings import Operation, ProviderId
 
 
 class PersonalCatalog(BaseModel):

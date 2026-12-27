@@ -9,8 +9,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend.configs import config as sys_config
-from backend.knowledge.schemas import KnowledgeSettings
-from backend.model import (
+from backend.services.knowledge_service import operations as knowledge_service_module
+from backend.services.knowledge_service.schemas import KnowledgeSettings
+from backend.services.model_service import (
     BaseReranker,
     HttpReranker,
     RerankDocument,
@@ -18,8 +19,7 @@ from backend.model import (
     build_reranker,
     load_reranker,
 )
-from backend.model.model_provider import reranker as reranker_module
-from backend.service import knowledge_service as knowledge_service_module
+from backend.services.model_service.model_provider import reranker as reranker_module
 
 
 class FakeReranker(BaseReranker):

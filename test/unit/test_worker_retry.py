@@ -10,7 +10,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import DisconnectionError, OperationalError
 
-from backend.agents.services.run_lifecycle import TurnSettlement
+from backend.services.agent_service.execution.run_lifecycle import TurnSettlement
 from backend.worker.app import ARQ_JOB_TIMEOUT_SECONDS, WorkerSettings
 from backend.worker.jobs import agent_run
 

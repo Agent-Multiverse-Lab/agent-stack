@@ -6,13 +6,13 @@ from typing import Annotated, Any, Literal
 from fastapi import Header
 from pydantic import BaseModel, Field
 
-from backend.agents.schemas import AgentResponse as AgentResponse
-from backend.agents.schemas import AgentRunRequestViewResponse as AgentRunRequestViewResponse
-from backend.agents.schemas import AnswerFeedbackValue as AnswerFeedbackValue
-from backend.agents.schemas import QueuedAgentRunResponse as QueuedAgentRunResponse
-from backend.agents.schemas import QueueStateResponse
-from backend.agents.schemas import RejectedAgentRunResponse as RejectedAgentRunResponse
-from backend.agents.schemas import ThreadQueueSnapshotResponse as ThreadQueueSnapshotResponse
+from backend.services.agent_service.schemas import AgentResponse as AgentResponse
+from backend.services.agent_service.schemas import AgentRunRequestViewResponse as AgentRunRequestViewResponse
+from backend.services.agent_service.schemas import AnswerFeedbackValue as AnswerFeedbackValue
+from backend.services.agent_service.schemas import QueuedAgentRunResponse as QueuedAgentRunResponse
+from backend.services.agent_service.schemas import QueueStateResponse
+from backend.services.agent_service.schemas import RejectedAgentRunResponse as RejectedAgentRunResponse
+from backend.services.agent_service.schemas import ThreadQueueSnapshotResponse as ThreadQueueSnapshotResponse
 
 CommandKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"\S")]
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]

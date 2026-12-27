@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from backend.knowledge.graph.extractor import (
+from backend.services.knowledge_service.graph.extractor import (
     GraphEntity,
     GraphExtractionResult,
     GraphExtractor,

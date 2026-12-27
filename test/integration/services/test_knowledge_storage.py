@@ -6,10 +6,10 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from backend.configs import config
-from backend.knowledge.base import KnowledgeRecord
-from backend.knowledge.store.milvus.milvus import MilvusKnowledge
-from backend.knowledge.store.neo4j.neo4j_store import Neo4jGraphStore
-from backend.storage.minio import MinioStorage
+from backend.infrastructure.storage.minio import MinioStorage
+from backend.services.knowledge_service.base import KnowledgeRecord
+from backend.services.knowledge_service.store.milvus.milvus import MilvusKnowledge
+from backend.services.knowledge_service.store.neo4j.neo4j_store import Neo4jGraphStore
 
 
 @unittest.skipUnless(os.getenv("RUN_KNOWLEDGE_STORAGE_TEST") == "1", "显式启用本机存储测试")

@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 from backend.api.middleware.auth import AuthMiddleware
 from backend.api.router.identity.auth import router
 from backend.configs import config
-from backend.database import User, get_db
-from backend.database.repositories import UserRepository
-from backend.utils.auth import decode_access_token, get_jwt_key, verify_password
+from backend.infrastructure.database import User, get_db
+from backend.services.identity_service.auth import decode_access_token, get_jwt_key, verify_password
+from backend.services.identity_service.repository import UserRepository
 from test.support.sqlite import AsyncSessionAdapter
 
 ME = "/api/auth/me"

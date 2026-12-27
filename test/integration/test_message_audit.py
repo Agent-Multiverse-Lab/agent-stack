@@ -9,15 +9,7 @@ from unittest import mock
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.repositories.agent_message_repository import AgentMessageRepository
-from backend.agents.repositories.agent_run_repository import AgentRunRepository
-from backend.agents.services import execution as thread_service
-from backend.agents.services import message_audit
-from backend.agents.services.agent_stream import AgentStreamResult, process_agent_stream
-from backend.agents.services.message_audit import MessageAuditCollector
-from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage, GraphEvent, ModelEvent, ToolEvent
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     MODEL_AUDIT_MESSAGE_TYPE,
     TOOL_AUDIT_MESSAGE_TYPE,
     AgentRun,
@@ -28,12 +20,20 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.database.repositories.model_message_audit_repository import (
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution import message_audit
+from backend.services.agent_service.execution import runner as thread_service
+from backend.services.agent_service.execution.agent_stream import AgentStreamResult, process_agent_stream
+from backend.services.agent_service.execution.message_audit import MessageAuditCollector
+from backend.services.agent_service.repositories.agent_message_repository import AgentMessageRepository
+from backend.services.agent_service.repositories.agent_run_repository import AgentRunRepository
+from backend.services.agent_service.repositories.model_message_audit_repository import (
     ModelMessageAuditRepository,
 )
-from backend.database.repositories.tool_message_audit_repository import (
+from backend.services.agent_service.repositories.tool_message_audit_repository import (
     ToolMessageAuditRepository,
 )
+from backend.services.agent_service.stream_message import AgentCheckpoint, AgentStreamMessage, GraphEvent, ModelEvent, ToolEvent
 
 
 def _collector():

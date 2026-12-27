@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from cubesandbox import SandboxInfo
 
 from backend.configs import config
-from backend.workspace.paths import validate_identity
+from backend.services.workspace_service.paths import validate_identity
 
 from .cube_client import CubeClient
 

@@ -17,15 +17,9 @@ from langgraph.types import Command
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.agents.base_context import BaseContext
-from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
-from backend.agents.repositories.cooperation_settings import save_cooperation_limits
-from backend.agents.services import collaboration_service, run_service, scheduler
-from backend.agents.services.execution import check_agent_interrupt_handler
-from backend.agents.services.run_creation import RunCreation
 from backend.configs import config
-from backend.database import postgres_manager
-from backend.database.models import (
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.database.models import (
     Agent,
     AgentEnvironment,
     AgentRun,
@@ -40,7 +34,15 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.collaboration import dispatch as collaboration_service
+from backend.services.agent_service.execution import runs as run_service
+from backend.services.agent_service.execution import scheduler
+from backend.services.agent_service.execution.run_creation import RunCreation
+from backend.services.agent_service.execution.runner import check_agent_interrupt_handler
+from backend.services.agent_service.repositories import AgentRunRepository, AgentTurnRepository
+from backend.services.agent_service.repositories.cooperation_settings import save_cooperation_limits
+from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lease
 from test.support.schema import create_test_tables
 
@@ -120,7 +122,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_runs_share_one_subscription_and_confirm_cancellation_in_db(self):
         from redis.asyncio import Redis
 
-        from backend.service.arq_queue_servcie import AGENT_RUN_CANCEL_CHANNEL
+        from backend.infrastructure.queue.agent_runs import AGENT_RUN_CANCEL_CHANNEL
         from backend.worker.cancellation import RunCancellationListener
 
         self.assertEqual(config.redis_url, os.environ["SANDBOX_TEST_REDIS_URL"])
@@ -352,7 +354,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await db.get(AgentTurn, second["turn_id"])).status, "running")
 
     async def test_message_delivery_is_idempotent_and_inbox_consumption_does_not_create_work(self):
-        from backend.agents.middlewares.cooperation_middleware import CooperationMiddleware
+        from backend.services.agent_service.middlewares.cooperation_middleware import CooperationMiddleware
 
         task = await self.spawn()
         async with self.session() as db:
@@ -414,7 +416,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
     async def test_event_wait_timeout_preserves_target_and_replay_keeps_original_message(self):
         from datetime import UTC, datetime, timedelta
 
-        from backend.agents.services.cooperation_recovery import recover_wait
+        from backend.services.agent_service.collaboration.recovery import recover_wait
 
         child = await self.spawn()
         delivery = {"target": child["thread_id"], "content": "前一执行段的信息", "tool_call_id": "memo"}
@@ -536,7 +538,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         )
         async with self.session() as db:
             await run_service.request_cancel_agent_run(run_id="a", current_uid="u", db=db)
-        from backend.agents.services import cancellation_cleanup
+        from backend.services.agent_service.execution import cancellation_cleanup
 
         async with self.session() as db:
             self.assertEqual((await db.get(AgentTurn, self.root_turn)).status, "cancel_requested")
@@ -598,9 +600,9 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.environ.get("SANDBOX_TEST_REDIS_URL"), "需要独立的 Redis 测试库")
     async def test_one_arq_slot_runs_delegated_task_before_resuming_caller(self):
         """固定模型输出，使用真实 Worker、队列、租约、会话和等待逻辑。"""
-        from backend.agents.event_types import AgentSessionEventType as EventType
-        from backend.service import arq_queue_servcie as queue
-        from backend.storage import close_async_redis_client, create_arq_pool
+        from backend.infrastructure.queue import agent_runs as queue
+        from backend.infrastructure.storage import close_async_redis_client, create_arq_pool
+        from backend.services.agent_service.event_types import AgentSessionEventType as EventType
         from backend.worker.app import ArqWorker
         from backend.worker.jobs import agent_run as job
 

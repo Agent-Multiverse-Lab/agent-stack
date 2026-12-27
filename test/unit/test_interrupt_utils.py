@@ -5,8 +5,8 @@ import unittest
 
 from test import PROJECT_ROOT
 
-# 避免加载 backend.utils 包时初始化无关的认证和 Worker 依赖。
-parse_interrupt_questions = runpy.run_path(str(PROJECT_ROOT / "backend/utils/interrupt_utils.py"))["parse_interrupt_questions"]
+# 避免加载 backend.infrastructure.observability 包时初始化无关的认证和 Worker 依赖。
+parse_interrupt_questions = runpy.run_path(str(PROJECT_ROOT / "backend/services/agent_service/execution/interrupts.py"))["parse_interrupt_questions"]
 
 
 class InterruptQuestionsTest(unittest.TestCase):

@@ -2,7 +2,7 @@ import unittest
 import zipfile
 from io import BytesIO
 
-from backend.extensions.skills.package import SkillPackage
+from backend.services.extension_service.skills.package import SkillPackage
 
 DOC = "---\nname: data-check\ndescription: Inspect columns\nmetadata:\n  version: '1.0'\n---\nRead the table.\n"
 

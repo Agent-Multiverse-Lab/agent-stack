@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.schema import CreateTable
 
-from backend.database.manger import Base, PostgreManger
+from backend.infrastructure.database.manger import Base, PostgreManger
 
 
 class _SQLiteStartupConnection:

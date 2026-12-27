@@ -7,12 +7,12 @@ from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from backend.agents.backends.composite_backend import create_composite_backend
-from backend.agents.base_context import BaseContext
 from backend.configs import config
-from backend.service import sandbox_service as service
-from backend.workspace import filesystem
-from backend.workspace.paths import ensure_workspace
+from backend.services.agent_service.backends.composite_backend import create_composite_backend
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.workspace_service import files as service
+from backend.services.workspace_service import filesystem
+from backend.services.workspace_service.paths import ensure_workspace
 
 
 @skipUnless(os.name == "posix", "Workspace requires POSIX directory descriptors")
@@ -21,7 +21,7 @@ class SandboxWorkspaceServiceTest(IsolatedAsyncioTestCase):
         self.save = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(self.save)))
         self.owner = AsyncMock(return_value=object())
-        repository = self.enterContext(patch.object(service, "AgentSessionRepository"))
+        repository = self.enterContext(patch("backend.services.agent_service.projects.AgentSessionRepository"))
         repository.return_value.get_agent_session_by_thread_id_for_user = self.owner
         self.args = dict(db=MagicMock(), uid="alice", thread_id="thread")
         self.root = ensure_workspace("alice", "thread")

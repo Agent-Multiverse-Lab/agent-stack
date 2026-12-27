@@ -14,27 +14,29 @@ def _load_chunkers():
     packages = {}
     for name in (
         "backend",
-        "backend.knowledge",
-        "backend.knowledge.flow",
-        "backend.knowledge.flow.chunker",
-        "backend.knowledge.flow.chunker.title_chunker",
+        "backend.services",
+        "backend.infrastructure",
+        "backend.services.knowledge_service",
+        "backend.services.knowledge_service.flow",
+        "backend.services.knowledge_service.flow.chunker",
+        "backend.services.knowledge_service.flow.chunker.title_chunker",
     ):
         module = types.ModuleType(name)
         module.__path__ = [str(PROJECT_ROOT.joinpath(*name.split(".")))]
         packages[name] = module
-    utils = types.ModuleType("backend.utils")
+    utils = types.ModuleType("backend.infrastructure.observability")
     utils.logger = logging.getLogger("outline-tests")
-    packages["backend.utils"] = utils
+    packages["backend.infrastructure.observability"] = utils
     # Skip application initializers while loading the real algorithms and models.
     with patch.dict(sys.modules):
         for name in list(sys.modules):
             if name == "backend" or name.startswith("backend."):
                 del sys.modules[name]
         sys.modules.update(packages)
-        flow = importlib.import_module("backend.knowledge.flow.types")
-        common = importlib.import_module("backend.knowledge.flow.chunker.title_chunker.common")
-        group = importlib.import_module("backend.knowledge.flow.chunker.title_chunker.group_chunker")
-        hierarchy = importlib.import_module("backend.knowledge.flow.chunker.title_chunker.hierarchy_chunker")
+        flow = importlib.import_module("backend.services.knowledge_service.flow.types")
+        common = importlib.import_module("backend.services.knowledge_service.flow.chunker.title_chunker.common")
+        group = importlib.import_module("backend.services.knowledge_service.flow.chunker.title_chunker.group_chunker")
+        hierarchy = importlib.import_module("backend.services.knowledge_service.flow.chunker.title_chunker.hierarchy_chunker")
         return flow, common, group.GroupTitleChunker, hierarchy.HierarchyTitleChunker
 
 

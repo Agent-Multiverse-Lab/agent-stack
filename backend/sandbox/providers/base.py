@@ -8,8 +8,7 @@ from typing import Protocol
 from deepagents.backends.protocol import ExecuteResponse
 
 from backend.configs import config
-from backend.workspace.bindings import workspace_root_for
-from backend.workspace.paths import workspace_paths
+from backend.services.workspace_service import workspace_paths, workspace_root_for
 
 # 领取后还需异步准备的后端，在最后一次启动请求期间进入此保护区。
 LaunchGuard = AbstractAsyncContextManager[object]

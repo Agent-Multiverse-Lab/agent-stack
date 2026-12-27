@@ -5,8 +5,7 @@ import unittest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories.agent_session_repository import AgentSessionRepository
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
@@ -14,6 +13,7 @@ from backend.database.models import (
     Message,
     Project,
 )
+from backend.services.agent_service.repositories.agent_session_repository import AgentSessionRepository
 from test.support.sqlite import AsyncSessionAdapter
 
 

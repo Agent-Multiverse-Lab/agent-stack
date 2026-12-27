@@ -13,8 +13,8 @@ from backend.api.middleware.auth import AuthMiddleware
 from backend.api.router.identity.auth import router as auth_router
 from backend.api.router.identity.user_admin import router
 from backend.configs import config
-from backend.database import User, get_db
-from backend.utils.auth import create_access_token, hash_password
+from backend.infrastructure.database import User, get_db
+from backend.services.identity_service.auth import create_access_token, hash_password
 from test.support.sqlite import AsyncSessionAdapter
 
 PATH = "/api/admin/users"

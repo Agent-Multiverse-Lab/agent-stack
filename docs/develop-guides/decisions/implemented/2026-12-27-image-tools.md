@@ -11,22 +11,22 @@ Owner：内置工具、模型服务、聊天页
 
 ## 决策
 
-LeaderAgent 挂载 [generate_image 和 edit_image](../../../../backend/extensions/tools/builtin/image.py)。
+LeaderAgent 挂载 [generate_image 和 edit_image](../../../../backend/services/extension_service/tools/builtin/image.py)。
 每次调用处理一张图片。生成接收文字和目标尺寸，编辑另需用户指定的工作区原图。
 只有编辑工具向供应商发送图片。它在本地完整解码并按方向转正，清除元数据，再以 PNG 传输。
 
-API 与 Worker 使用相同的 `IMAGE_MODEL`，取值为 [支持的供应商与型号](../../../../backend/model/image_models.py) 中的一项。
+API 与 Worker 使用相同的 `IMAGE_MODEL`，取值为 [支持的供应商与型号](../../../../backend/services/model_service/image_models.py) 中的一项。
 默认沿用 Stack 的千问配置，也可指定 `openai:gpt-image-1`。留空时阻止外发。
 供应商设置仅在内置标识、地址、协议和部署选型匹配时返回可选的 `image_model_option`。
 登录用户沿用已有平台共享设置权限，勾选该型号、配置密钥、启用供应商并保存。
 勾选结果以 `image` 分类保存在原有模型清单中。远端聊天模型发现不负责授权图片调用。
 
-[供应商适配器](../../../../backend/model/model_provider/image.py)每次查库确认当前型号和分类可用。
+[供应商适配器](../../../../backend/services/model_service/model_provider/image.py)每次查库确认当前型号和分类可用。
 请求只发往固定 HTTPS 接口。OpenAI 只接受内嵌结果，千问签名下载只允许指定结果桶，
 不携带请求密钥或 Cookie，不跟随重定向。工具参数不能指定地址、密钥、用户、会话或输出路径。
 
 工具在请求前、交付前核对运行归属、租约和会话绑定。旧会话沿用本人共享目录。
-读写通过 [WorkspaceFiles](../../../../backend/workspace/filesystem.py) 执行，拒绝越界路径和符号链接。
+读写通过 [WorkspaceFiles](../../../../backend/services/workspace_service/filesystem.py) 执行，拒绝越界路径和符号链接。
 输入、转码和输出限 10 MiB，图片限 2000 万像素的单帧 PNG、JPEG 或 WebP。
 校验通过后在 `/workspace/outputs` 排他创建随机文件，写入成功才登记交付物。
 工具消息的 JSON 正文只含操作类型、虚拟路径和实际宽高。流式事件与历史回放使用同一格式。

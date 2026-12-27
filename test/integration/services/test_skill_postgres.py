@@ -17,8 +17,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.configs import config
-from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, SkillVersion, User
-from backend.extensions.skills.service import SkillConflict, SkillInstall, SkillPatch, SkillService
+from backend.infrastructure.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, SkillVersion, User
+from backend.services.extension_service.skills.service import SkillConflict, SkillInstall, SkillPatch, SkillService
 from test.support.schema import create_test_tables
 
 

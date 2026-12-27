@@ -14,14 +14,11 @@ from langchain.tools import ToolRuntime
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from backend.agents.base_context import BaseContext, validate_agent_config
-from backend.agents.buildin.leader import LeaderAgent
-from backend.agents.buildin.subagents import SubAgentGraph
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.extensions.skills import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import (
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import (
     Agent,
     AgentRun,
     AgentRunExecution,
@@ -31,8 +28,11 @@ from backend.database.models import (
     SkillToolReceipt,
     User,
 )
-from backend.extensions.tools.builtin.skill_tools import install_skill, mark_for_improvement
-from backend.extensions.tools.service import list_tools
+from backend.services.agent_service.base_context import BaseContext, validate_agent_config
+from backend.services.agent_service.buildin.leader import LeaderAgent
+from backend.services.agent_service.buildin.subagents import SubAgentGraph
+from backend.services.extension_service.tools.builtin.skill_tools import install_skill, mark_for_improvement
+from backend.services.extension_service.tools.service import list_tools
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -84,7 +84,7 @@ class SkillToolsTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.session.rollback()
 
-        self.enterContext(patch("backend.extensions.tools.builtin.skill_tools.session_context", asynccontextmanager(database)))
+        self.enterContext(patch("backend.services.extension_service.tools.builtin.skill_tools.session_context", asynccontextmanager(database)))
 
         async def actor():
             return self.auth

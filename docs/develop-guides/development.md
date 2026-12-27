@@ -81,7 +81,7 @@ uv run --no-sync python -m pytest -q test/integration/services test/unit/test_ag
 URL 导入读取逗号分隔的 `KNOWLEDGE_URL_WHITELIST`。外部库凭据使用 `MODEL_CREDENTIAL_KEY` 加密。
 Office 预览需要 LibreOffice。RapidOCR 使用锁文件中的 ONNX 模型包。其他引擎按需配置
 `MINERU_SERVER_URL`、`MINERU_API_KEY`、`DEEPSEEK_OCR_API_KEY` 或 `PADDLEOCR_API_TOKEN`，
-具体服务地址与密钥见[解析适配](../../backend/knowledge/parsing/hosted.py)。
+具体服务地址与密钥见[解析适配](../../backend/services/knowledge_service/parsing/hosted.py)。
 
 ### 可重复验证
 
@@ -260,7 +260,7 @@ docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod
 ## 后端定向验证
 
 ```bash
-uv run --no-sync python -m compileall backend/api/router backend/service backend/worker backend/agents backend/extensions backend/database/repositories backend/storage
+uv run --no-sync python -m compileall -q backend
 git diff --check
 ```
 

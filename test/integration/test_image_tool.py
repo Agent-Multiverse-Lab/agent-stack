@@ -24,21 +24,22 @@ from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.base_state import BaseState
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.leader.context import LeaderAgentContext
-from backend.agents.repositories import AgentRunExecutionRepository
-from backend.agents.stream_message import ToolEvent
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.models.schemas import ModelProviderResponse
 from backend.api.router.workspace.sandbox import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Agent, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, ModelProvider, User
-from backend.extensions.tools.builtin import image, media_execution
-from backend.extensions.tools.service import list_tools
-from backend.model import repository, service
-from backend.model.model_provider import image as provider
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Agent, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, ModelProvider, User
+from backend.services.agent_service.base_state import BaseState
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
+from backend.services.agent_service.execution import media_execution
+from backend.services.agent_service.repositories import AgentRunExecutionRepository
+from backend.services.agent_service.stream_message import ToolEvent
+from backend.services.extension_service.tools.builtin import image
+from backend.services.extension_service.tools.service import list_tools
+from backend.services.model_service import repository, service
+from backend.services.model_service.model_provider import image as provider
 from test.support.sqlite import AsyncSessionAdapter
 
 # 固定单像素 PNG，用来核对实际写入字节。
