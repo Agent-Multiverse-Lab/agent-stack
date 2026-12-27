@@ -6,7 +6,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 
 from backend.configs import config
-from backend.model import service
+from backend.services.model_service import service
 from test.support.sqlite import SQLiteModelTestCase
 
 

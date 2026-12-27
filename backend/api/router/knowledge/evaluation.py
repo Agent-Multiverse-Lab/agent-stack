@@ -13,13 +13,13 @@ from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
 from backend.api.responses.knowledge import KnowledgeRoute
 from backend.api.router.knowledge.schemas import Generate, Question, Run
-from backend.database.models import KnowledgeChunk, KnowledgeDataset, KnowledgeFile, KnowledgeTask
-from backend.exception.knowledge_exception import KnowledgeConflict
-from backend.knowledge.access import authorize
-from backend.knowledge.evaluation.jobs import require_dataset
-from backend.knowledge.imports import require_documents
-from backend.model.service import get_enabled_model
-from backend.service.task_service import stage_task, task_data
+from backend.infrastructure.database.models import KnowledgeChunk, KnowledgeDataset, KnowledgeFile, KnowledgeTask
+from backend.services.knowledge_service.access import authorize
+from backend.services.knowledge_service.errors import KnowledgeConflict
+from backend.services.knowledge_service.evaluation.jobs import require_dataset
+from backend.services.knowledge_service.imports import require_documents
+from backend.services.knowledge_service.tasks import stage_task, task_data
+from backend.services.model_service.service import get_enabled_model
 
 router = APIRouter(dependencies=[Depends(require_admin)], prefix="/evaluation", tags=["knowledge"], route_class=KnowledgeRoute)
 KB = "/knowledge-bases/{kb_id}"

@@ -3,11 +3,11 @@
 from sqlalchemy import MetaData, Table
 from sqlalchemy.engine import Connection
 
-from backend.agents.models.cooperation_events import CooperationEvent
-from backend.agents.models.cooperation_settings import CooperationSettings
-from backend.agents.models.sessions import AgentSession
-from backend.agents.models.turns import AgentTurn
-from backend.database.base import Base
+from backend.infrastructure.database.base import Base
+from backend.services.agent_service.models.cooperation_events import CooperationEvent
+from backend.services.agent_service.models.cooperation_settings import CooperationSettings
+from backend.services.agent_service.models.sessions import AgentSession
+from backend.services.agent_service.models.turns import AgentTurn
 
 
 def create_test_tables(connection: Connection, *models: type[Base]) -> None:

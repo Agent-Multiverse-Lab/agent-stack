@@ -10,8 +10,8 @@ from pydantic import SecretStr
 from sqlalchemy import create_engine, inspect, text
 
 from backend.configs import config
-from backend.database.models import ModelProvider, User
-from backend.model.repository import ModelProviderRepository
+from backend.infrastructure.database.models import ModelProvider, User
+from backend.services.model_service.repository import ModelProviderRepository
 from test.support.migrations import migration
 from test.support.sqlite import SQLiteModelTestCase
 

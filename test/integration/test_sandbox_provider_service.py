@@ -13,7 +13,7 @@ from cubesandbox import Config
 
 from backend.sandbox.providers.cube import provider_service as service
 from backend.sandbox.providers.cube.cube_client import CubeClient
-from backend.workspace.paths import skill_view_path, workspace_paths
+from backend.services.workspace_service.paths import skill_view_path, workspace_paths
 
 
 class FakeRedis:

@@ -3,13 +3,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRepository, AgentSessionRepository
-from backend.agents.services.thread_access import dialog_run_type, require_thread
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response
-from backend.database import get_db
-from backend.extensions.mcp.personal import enabled_servers, server_name
-from backend.extensions.mcp.service import list_mcp_servers
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.repositories import AgentRepository, AgentSessionRepository
+from backend.services.agent_service.sessions.access import dialog_run_type, require_thread
+from backend.services.extension_service.mcp.personal import enabled_servers, server_name
+from backend.services.extension_service.mcp.service import list_mcp_servers
 
 from .schemas import MentionSessionItem
 

@@ -24,21 +24,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from backend.agents.models.docker_sandbox import DockerCommand, DockerSandbox
-from backend.agents.models.sandbox_settings import SandboxSettings
-from backend.agents.repositories import AgentRunRepository
-from backend.agents.repositories.sandbox_settings import effective_limits
-from backend.agents.services import runtime_cleanup
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.workspace.sandbox import router as sandbox_router
 from backend.configs import config
-from backend.database import User, get_db
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.infrastructure.database import User, get_db
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
 from backend.sandbox import client, docker_runtime, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
 from backend.sandbox.providers.docker.provider import OWNER_LABEL, RUN_LABEL, SCOPE_LABEL, DockerCapacityError, DockerProvider, execution_label
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, ExecutionRequest
+from backend.services.agent_service.execution import runtime_cleanup
+from backend.services.agent_service.models.docker_sandbox import DockerCommand, DockerSandbox
+from backend.services.agent_service.models.sandbox_settings import SandboxSettings
+from backend.services.agent_service.repositories import AgentRunRepository
+from backend.services.agent_service.repositories.sandbox_settings import effective_limits
 from test.support.schema import create_test_tables
 
 

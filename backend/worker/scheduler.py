@@ -2,8 +2,8 @@
 
 import asyncio
 
-from backend.agents.services.schedule_service import claim_and_dispatch_due_jobs
-from backend.utils import logger
+from backend.infrastructure.observability import logger
+from backend.services.agent_service.schedules import claim_and_dispatch_due_jobs
 
 
 async def run_scheduler():

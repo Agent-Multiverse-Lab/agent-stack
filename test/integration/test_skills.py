@@ -20,19 +20,19 @@ from langgraph.store.memory import InMemoryStore
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.agents.backends.composite_backend import create_composite_backend
-from backend.agents.base_context import BaseContext
-from backend.agents.buildin.subagents import SubAgentContext, SubAgentGraph
-from backend.agents.middlewares.skill_middleware import SkillMiddleware
-from backend.agents.services.agent_service import get_agent_context
-from backend.agents.services.execution import _build_agent_runtime
-from backend.agents.services.request_service import _skill_selection
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.extensions.skills import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
-from backend.extensions.skills.service import SkillService
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Agent, Skill, SkillAgent, SkillInstallDraft, User
+from backend.services.agent_service.backends.composite_backend import create_composite_backend
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.buildin.subagents import SubAgentContext, SubAgentGraph
+from backend.services.agent_service.execution.requests import _skill_selection
+from backend.services.agent_service.execution.runner import _build_agent_runtime
+from backend.services.agent_service.management import get_agent_context
+from backend.services.agent_service.middlewares.skill_middleware import SkillMiddleware
+from backend.services.extension_service.skills.service import SkillService
 from test.support.schema import create_test_tables
 
 DOC = "---\nname: data-check\ndescription: Inspect columns\nmetadata:\n  version: '1.0'\n---\nRead the table.\n"
@@ -157,7 +157,7 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         sessions = SimpleNamespace(
             get_agent_session_by_thread_id_for_user=AsyncMock(return_value=SimpleNamespace(agent_id="leader"))
         )
-        with patch("backend.agents.services.execution.AgentSessionRepository", return_value=sessions):
+        with patch("backend.services.agent_service.execution.runner.AgentSessionRepository", return_value=sessions):
             _, _, _, context = await _build_agent_runtime(
                 "leader", self.me, "t", self.db, "run", "req", "provider:model",
                 skills=["data-check", "static", "data-check", "unknown"], preload_skills=["data-check", "unknown"],
@@ -334,7 +334,7 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
             AIMessage(content="reviewed"),
             AIMessage(content="ok"),
         ])
-        module = "backend.agents.buildin.subagents.subagent_graph"
+        module = "backend.services.agent_service.buildin.subagents.subagent_graph"
         with (
             patch(f"{module}.get_mcp_tools", AsyncMock(return_value=[])),
             patch(f"{module}.load_chat_model", AsyncMock(return_value=model)),

@@ -10,17 +10,8 @@ from uuid import uuid4
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.agents.models.docker_sandbox import DockerSandbox
-from backend.agents.models.inputs import AgentInputReceipt
-from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
-from backend.agents.repositories.cooperation_runtime import deferred_member
-from backend.agents.repositories.cooperation_settings import save_cooperation_limits
-from backend.agents.services import cancellation_cleanup, cooperation_runtime, request_queue_service, request_service, scheduler
-from backend.agents.services.cooperation_recovery import recover_wait
-from backend.agents.services.cooperation_sessions import session_tree
-from backend.agents.services.run_creation import RunCreation
 from backend.configs import config
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     Agent,
     AgentRun,
     AgentRunExecution,
@@ -32,9 +23,21 @@ from backend.database.models import (
     Project,
     User,
 )
-from backend.exception import AgentRunConflictError
 from backend.sandbox import docker_runtime
 from backend.sandbox import service as sandbox_service
+from backend.services.agent_service.collaboration import runtime as cooperation_runtime
+from backend.services.agent_service.collaboration.recovery import recover_wait
+from backend.services.agent_service.collaboration.sessions import session_tree
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution import cancellation_cleanup, scheduler
+from backend.services.agent_service.execution import request_queue as request_queue_service
+from backend.services.agent_service.execution import requests as request_service
+from backend.services.agent_service.execution.run_creation import RunCreation
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
+from backend.services.agent_service.models.inputs import AgentInputReceipt
+from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository
+from backend.services.agent_service.repositories.cooperation_runtime import deferred_member
+from backend.services.agent_service.repositories.cooperation_settings import save_cooperation_limits
 from test.support.schema import create_test_tables
 
 

@@ -5,9 +5,9 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentMessageRepository
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.repositories import AgentMessageRepository
 
 from .schemas import MessageActivityDay, MessageActivityResponse
 

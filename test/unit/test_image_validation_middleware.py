@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from langchain_core.messages import ToolMessage
 from PIL import Image
 
-from backend.agents.middlewares.image_validation_middleware import ImageValidationMiddleware
+from backend.services.agent_service.middlewares.image_validation_middleware import ImageValidationMiddleware
 
 
 class ImageValidationMiddlewareTest(unittest.IsolatedAsyncioTestCase):

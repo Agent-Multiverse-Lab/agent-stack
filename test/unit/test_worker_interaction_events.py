@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from backend.agents.services.run_lifecycle import TurnSettlement
+from backend.services.agent_service.execution.run_lifecycle import TurnSettlement
 from backend.worker.jobs import agent_run
 from backend.worker.stream import map_stream_event
 

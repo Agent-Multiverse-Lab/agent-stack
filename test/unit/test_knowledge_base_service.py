@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend.service import knowledge_service
+from backend.services.knowledge_service import operations as knowledge_service
 
 
 class FakeSession:

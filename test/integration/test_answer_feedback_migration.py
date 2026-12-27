@@ -6,7 +6,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
 
-from backend.database.models import AnswerFeedback
+from backend.infrastructure.database.models import AnswerFeedback
 
 
 def test_answer_feedback_migration():

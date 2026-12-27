@@ -5,10 +5,10 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories.agent_env import EncryptionUnavailable, EnvironmentChanged, read_environment, replace_environment
-from backend.agents.services.agent_env import ProbeUnavailable, verify_environment
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.environment import ProbeUnavailable, verify_environment
+from backend.services.agent_service.repositories.agent_env import EncryptionUnavailable, EnvironmentChanged, read_environment, replace_environment
 
 from .auth import AuthRoute
 from .schemas import AgentEnvironmentUpdate, AgentEnvironmentVerification, AgentEnvironmentView

@@ -20,19 +20,19 @@ from pydantic import SecretStr
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.subagents.subagent_graph import SubAgentGraph
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router import api_router
 from backend.api.router.agents import mention_sessions
 from backend.configs import config
-from backend.database import User, get_db
-from backend.extensions.mcp import personal_oauth as oauth
-from backend.extensions.mcp import personal_runtime as runtime
-from backend.extensions.mcp import service
-from backend.extensions.mcp.models import PersonalMcp
-from backend.extensions.mcp.personal import ConnectionFailed, read_secrets, store_secrets
-from backend.knowledge import url_fetcher
+from backend.infrastructure.database import User, get_db
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.subagents.subagent_graph import SubAgentGraph
+from backend.services.extension_service.mcp import personal_oauth as oauth
+from backend.services.extension_service.mcp import personal_runtime as runtime
+from backend.services.extension_service.mcp import service
+from backend.services.extension_service.mcp.models import PersonalMcp
+from backend.services.extension_service.mcp.personal import ConnectionFailed, read_secrets, store_secrets
+from backend.services.knowledge_service import url_fetcher
 from test.support.migrations import migration
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter

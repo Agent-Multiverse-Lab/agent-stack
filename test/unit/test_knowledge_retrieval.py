@@ -7,12 +7,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import ValidationError
 
-from backend.knowledge.flow import Pipeline
-from backend.knowledge.flow.index_markdown import index_document
-from backend.knowledge.retrieval import highlights, text_filter, validate_retrieval
-from backend.knowledge.schemas import KnowledgeSearchOptions, KnowledgeSettings
-from backend.knowledge.store.milvus.milvus import MilvusKnowledge
-from backend.service import knowledge_service as service
+from backend.services.knowledge_service import operations as service
+from backend.services.knowledge_service.flow import Pipeline
+from backend.services.knowledge_service.flow.index_markdown import index_document
+from backend.services.knowledge_service.retrieval import highlights, text_filter, validate_retrieval
+from backend.services.knowledge_service.schemas import KnowledgeSearchOptions, KnowledgeSettings
+from backend.services.knowledge_service.store.milvus.milvus import MilvusKnowledge
 
 
 @pytest.mark.parametrize("method", ["hierarchy", "group", "token"])

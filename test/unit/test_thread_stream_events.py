@@ -8,11 +8,11 @@ from langchain.messages import HumanMessage
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command, StateSnapshot
 
-from backend.agents.base_context import BaseContext
-from backend.agents.buildin.subagents import SubAgentContext
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.services import execution as thread_service
-from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage, ModelEvent
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.buildin.subagents import SubAgentContext
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution import runner as thread_service
+from backend.services.agent_service.stream_message import AgentCheckpoint, AgentStreamMessage, ModelEvent
 
 
 async def no_interrupt(**kwargs):
@@ -113,11 +113,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "backend.agents.services.execution.AgentSessionRepository",
+                "backend.services.agent_service.execution.runner.AgentSessionRepository",
                 return_value=agent_session_repository,
             ),
             patch(
-                "backend.agents.services.execution.AgentRepository",
+                "backend.services.agent_service.execution.runner.AgentRepository",
                 return_value=agent_repository,
             ),
             patch.object(
@@ -205,11 +205,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         with (
             use_agent(agent, agent_session_metadata=agent_session_metadata),
             patch(
-                "backend.agents.services.execution.save_message_from_langgraph_state",
+                "backend.services.agent_service.execution.runner.save_message_from_langgraph_state",
                 new=save_messages,
             ),
             patch(
-                "backend.agents.services.execution.check_agent_interrupt_handler",
+                "backend.services.agent_service.execution.runner.check_agent_interrupt_handler",
                 new=interrupt_handler,
             ),
             patch.object(thread_service.postgres_manager, "get_async_session_context", fake_session),
@@ -560,11 +560,11 @@ class ThreadStreamEventTest(unittest.IsolatedAsyncioTestCase):
         with (
             use_agent(agent, agent_session_metadata={"model_spec": "deepseek:deepseek-v4-flash"}),
             patch(
-                "backend.agents.services.execution.save_message_from_langgraph_state",
+                "backend.services.agent_service.execution.runner.save_message_from_langgraph_state",
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "backend.agents.services.execution.check_agent_interrupt_handler",
+                "backend.services.agent_service.execution.runner.check_agent_interrupt_handler",
                 new=no_interrupt,
             ),
         ):

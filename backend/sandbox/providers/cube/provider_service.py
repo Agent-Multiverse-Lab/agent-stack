@@ -16,7 +16,7 @@ from redis.exceptions import LockError
 
 from backend.configs import config
 from backend.sandbox.providers.base import LaunchGuard, host_paths
-from backend.workspace.paths import is_skill_view, validate_identity
+from backend.services.workspace_service import is_skill_view, validate_identity
 
 from .cube_client import CubeClient
 

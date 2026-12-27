@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from backend.knowledge.store.milvus.milvus import MilvusKnowledge
-from backend.storage.minio import MinioStorage
+from backend.infrastructure.storage.minio import MinioStorage
+from backend.services.knowledge_service.store.milvus.milvus import MilvusKnowledge
 
 
 def test_prefix_delete_serializes_keys_and_propagates_partial_errors():

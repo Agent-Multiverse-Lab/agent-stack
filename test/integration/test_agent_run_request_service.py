@@ -10,11 +10,7 @@ from uuid import uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentRunRepository, AgentRunRequestRepository
-from backend.agents.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
-from backend.agents.services import request_service as agent_run_request_service
-from backend.agents.services import scheduler
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     Agent,
     AgentInputReceipt,
     AgentRun,
@@ -29,8 +25,12 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.exception import AgentRunConflictError
-from backend.service import attachment_service
+from backend.services.agent_service import attachments as attachment_service
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution import requests as agent_run_request_service
+from backend.services.agent_service.execution import scheduler
+from backend.services.agent_service.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.services.agent_service.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from test.support.schema import create_test_tables
 
 

@@ -7,10 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.database.repositories.personal_keys import PersonalKeyRepository
-from backend.service.personal_keys import issue_key
-from backend.utils.auth import password_version
+from backend.infrastructure.database import get_db
+from backend.services.identity_service.auth import password_version
+from backend.services.identity_service.key_repository import PersonalKeyRepository
+from backend.services.identity_service.personal_keys import issue_key
 
 from .auth import AuthRoute
 from .schemas import PersonalKeyCreate, PersonalKeyIssued, PersonalKeyScope, PersonalKeyStatus, PersonalKeySummary

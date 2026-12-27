@@ -6,12 +6,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Requ
 from fastapi.security import APIKeyHeader
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import AgentRepository
 from backend.api.errors import agent_response
 from backend.configs import config
-from backend.database import get_db
-from backend.service.api_apps import KEY_PREFIX, resolve_call
-from backend.service.app_sessions import AppSessions
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.api_apps import KEY_PREFIX, resolve_call
+from backend.services.agent_service.repositories import AgentRepository
+from backend.services.agent_service.sessions.app_sessions import AppSessions
 
 from .schemas import EXTERNAL_ID, AnswerInput, InputResult, SendInput, SessionInfo, SessionList, StartSession
 

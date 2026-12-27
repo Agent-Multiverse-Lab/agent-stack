@@ -4,10 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AdminUser
-from backend.database import User, get_db
-from backend.database.repositories import UserRepository
-from backend.utils import logger
-from backend.utils.auth import is_admin_user
+from backend.infrastructure.database import User, get_db
+from backend.infrastructure.observability import logger
+from backend.services.identity_service.auth import is_admin_user
+from backend.services.identity_service.repository import UserRepository
 
 from .schemas import ManagedUser, ManagedUserPage, UserStatusUpdate
 

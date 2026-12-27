@@ -10,8 +10,8 @@ from backend.api.errors import agent_response, knowledge_response
 from backend.api.responses.files import download_response
 from backend.api.sse import event_stream
 from backend.api.uploads import prepare_attachment_uploads
-from backend.exception import AgentRunConflictError
-from backend.exception.knowledge_exception import KnowledgeConflict
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.knowledge_service.errors import KnowledgeConflict
 
 
 class ApiHttpTest(unittest.IsolatedAsyncioTestCase):

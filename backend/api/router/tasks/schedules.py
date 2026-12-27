@@ -6,11 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.services import schedule_service as schedules
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response as respond
 from backend.configs import config
-from backend.database import get_db
+from backend.infrastructure.database import get_db
+from backend.services.agent_service import schedules
 
 from .schemas import ScheduleCreate, ScheduleOccurrenceView, ScheduleUpdate, ScheduleView
 

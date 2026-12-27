@@ -16,14 +16,14 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
-from backend.agents.models.sandbox_settings import SandboxOperation, SandboxSettings
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.workspace.sandbox import router
 from backend.configs import config
-from backend.database import AgentRun, AgentSession, User, get_db
+from backend.infrastructure.database import AgentRun, AgentSession, User, get_db
 from backend.sandbox import operations, service
 from backend.sandbox.providers.cube.provider_service import SandboxProviderService
 from backend.sandbox.transport import ExecutionRequest
+from backend.services.agent_service.models.sandbox_settings import SandboxOperation, SandboxSettings
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 

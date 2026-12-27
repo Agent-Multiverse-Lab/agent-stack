@@ -3,8 +3,8 @@
 import base64
 import unittest
 
-from backend.extensions.skills.package import SkillPackage
-from backend.extensions.skills.versions import MAX_DIFF_BYTES, MAX_DIFF_LINES, MAX_TEXT_BYTES, compare_packages
+from backend.services.extension_service.skills.package import SkillPackage
+from backend.services.extension_service.skills.versions import MAX_DIFF_BYTES, MAX_DIFF_LINES, MAX_TEXT_BYTES, compare_packages
 
 
 def package(**files: bytes) -> SkillPackage:

@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import knowledge_response as respond
-from backend.database import get_db
-from backend.service import task_service as tasks
+from backend.infrastructure.database import get_db
+from backend.services.knowledge_service import tasks
 
 from .schemas import TaskDetail, TaskListItem, TaskStatus, TaskSummary
 

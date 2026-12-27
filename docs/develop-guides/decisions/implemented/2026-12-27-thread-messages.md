@@ -12,15 +12,15 @@ Owner：Agent 会话、内置工具和聊天页
 
 ## 决策
 
-- [主智能体](../../../../backend/agents/buildin/leader/agent.py)只在当前用户开启记忆且本人顶层会话持有有效执行租约时装配[历史工具](../../../../backend/extensions/tools/builtin/thread_messages.py)。
+- [主智能体](../../../../backend/services/agent_service/buildin/leader/agent.py)只在当前用户开启记忆且本人顶层会话持有有效执行租约时装配[历史工具](../../../../backend/services/extension_service/tools/builtin/thread_messages.py)。
   工具执行时再次读取账户开关，核对用户、会话、请求、Run、Worker 及执行租约。模型参数不能选择身份。
-- [查询仓储](../../../../backend/agents/repositories/thread_messages.py)复用协作树的可见根条件。
+- [查询仓储](../../../../backend/services/agent_service/repositories/thread_messages.py)复用协作树的可见根条件。
   同一用户可以跨项目查询未删除的顶层会话。有效父关系、脱离原树的子会话以及其他用户的会话均不可见。
   会话不可见和会话不存在使用同一错误。消息锚点须命中同一会话可见的正文。
 - `search_thread_messages` 按字面量查找消息，返回最多十条摘要、会话和消息标识。
   `read_thread_messages` 按提及或命中记录的 `thread_id` 读取最多二十条消息。
   传入 `message_id` 时选取锚点前后的窗口，否则取最近消息。显示顺序沿用会话页的执行时间和消息标识。
-- [历史投影](../../../../backend/agents/services/thread_messages.py)只取已完成的用户和助手文本，
+- [历史投影](../../../../backend/services/agent_service/sessions/thread_messages.py)只取已完成的用户和助手文本，
   排除图片、附件、内部审计、推理和排队输入。正文与完整响应分别限制 UTF-8 字节数，超出时优先保留锚点或最近消息并提示截断。
 - 搜索和默认读取在 SQL 查询内排除附带工具调用的消息。普通对话中提到 SQL 或 OCR 的文字照常可查。
   只有显式指定 `include_tools` 时才允许计算器、网页搜索和网页抓取的名称与固定状态进入摘要。

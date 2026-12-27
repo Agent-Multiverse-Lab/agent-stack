@@ -4,10 +4,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Path, Query
 
-from backend.agents.repositories.answer_feedback import set_feedback
-from backend.agents.services.public_items import list_session_items
-from backend.agents.services.public_resources import public_run
 from backend.api.errors import agent_response as respond
+from backend.services.agent_service.repositories.answer_feedback import set_feedback
+from backend.services.agent_service.sessions.public_items import list_session_items
+from backend.services.agent_service.sessions.public_resources import public_run
 
 from .controllers import Context
 from .schemas import AgentRunRequestViewResponse, AnswerFeedbackValue, TurnItemsResponse, TurnListResponse, TurnResponse

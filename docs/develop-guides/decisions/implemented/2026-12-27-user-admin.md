@@ -11,7 +11,7 @@ Owner：身份路由与设置面板
 ## 决策
 
 - [用户管理路由](../../../../backend/api/router/identity/user_admin.py)的查询和写入都依赖 [AdminUser](../../../../backend/api/dependencies/auth.py)。登录身份由服务端确定，管理员身份沿用 `ADMIN_EMAILS`。
-- [用户仓储](../../../../backend/database/repositories/user_repository.py)先按邮箱或 UID 字面子串和启用状态筛选，再按主键倒序分页。管理查询只读取身份与状态字段，响应使用独立白名单，角色由服务端计算。
+- [用户仓储](../../../../backend/services/identity_service/repository.py)先按邮箱或 UID 字面子串和启用状态筛选，再按主键倒序分页。管理查询只读取身份与状态字段，响应使用独立白名单，角色由服务端计算。
 - 写入显式指定目标启用状态。服务端拒绝修改本人，在同一事务中锁定并读取目标账号，拒绝修改任何管理员，只允许变更普通成员的 `is_active`。重复提交相同状态保持原结果。
 - [设置面板](../../../../frontend/src/layouts/MainLayout/components/SettingsUsers.tsx)仅在管理员打开用户管理时查询，展示完整 UID、邮箱、角色和状态。启停前确认目标与影响，成功后重新读取当前筛选结果。
 

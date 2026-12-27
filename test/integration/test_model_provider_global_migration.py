@@ -11,8 +11,8 @@ from pydantic import SecretStr
 from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 
 from backend.configs import config
-from backend.database.credential_types import encrypt_credential
-from backend.database.models import ModelProvider, User
+from backend.infrastructure.database.credential_types import encrypt_credential
+from backend.infrastructure.database.models import ModelProvider, User
 from test.support.migrations import migration
 
 

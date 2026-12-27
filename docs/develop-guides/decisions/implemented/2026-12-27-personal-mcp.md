@@ -16,7 +16,7 @@ Owner：MCP 扩展、智能体执行图与智能体管理页
 - 服务名、说明、标识、地址、认证方式、环境变量名和对应请求头是可回读的元数据。密钥只填在凭据和变量值输入框。Bearer、API Key、变量值、OAuth 授权事务与令牌复用 `MODEL_CREDENTIAL_KEY` 加密。API 和 Worker 使用相同密钥。
 - [我的连接](../../../../frontend/src/pages/agent/components/extensions/PersonalMcpList.tsx)只显示配置状态。留空沿用同一目标和同一映射的旧值，删除变量行清除该值。改变地址、传输、认证方式或认证头时需要重新填写。变量只映射到当前连接的独立 `X-` 请求头，宿主机和沙箱环境保持原样。
 - 保存配置后先测试再启用。测试只初始化并分页读取工具，允许在停用时执行。失败时显示重试，停用保留凭据，断开清除凭据、变量和待完成的授权。删除清除整条记录。已发出的请求不回滚。
-- 主智能体和子智能体都按运行 UID [独立发现工具](../../../../backend/extensions/mcp/personal_runtime.py)。空选择包含本人启用的服务，显式服务选择继续限制范围。个人工具使用 `pmcp-<标识>_<工具名>`，不写入全局工具表、角色配置或共享发现清单。每次出站前重新检查用户启用状态、配置、修订号、连接开关和目标，再取凭据。
+- 主智能体和子智能体都按运行 UID [独立发现工具](../../../../backend/services/extension_service/mcp/personal_runtime.py)。空选择包含本人启用的服务，显式服务选择继续限制范围。个人工具使用 `pmcp-<标识>_<工具名>`，不写入全局工具表、角色配置或共享发现清单。每次出站前重新检查用户启用状态、配置、修订号、连接开关和目标，再取凭据。
 - 远端 401 只清除仍属于被拒绝版本的令牌。权限不足、网络异常和协议错误保留凭据，工具调用失败返回固定提示，其他个人服务仍能使用。手动连接检查失败后重新测试并启用。
 
 ## 部署边界
@@ -39,9 +39,9 @@ API 与 Worker 读取相同的 `MCP_PERSONAL_ENDPOINTS` JSON 对象。默认空�
 }
 ```
 
-地址使用标准 HTTPS 端口，排除用户信息、查询串和片段。Streamable HTTP 固定访问登记地址，SSE 的消息地址限定为同源登记路径并允许会话参数。连接复用[公网地址校验与 DNS 固定](../../../../backend/knowledge/url_fetcher.py)，关闭环境代理与重定向。个人配置不接收命令、进程参数、stdio 或 WebSocket。
+地址使用标准 HTTPS 端口，排除用户信息、查询串和片段。Streamable HTTP 固定访问登记地址，SSE 的消息地址限定为同源登记路径并允许会话参数。连接复用[公网地址校验与 DNS 固定](../../../../backend/services/knowledge_service/url_fetcher.py)，关闭环境代理与重定向。个人配置不接收命令、进程参数、stdio 或 WebSocket。
 
-[OAuth](../../../../backend/extensions/mcp/personal_oauth.py) 使用预注册公共客户端、授权码和 PKCE S256，仅支持 Streamable HTTP。示例回调为 `https://app.example.test/agent?tab=mcp&personal=1`。浏览器标签页核对 state，当前登录用户在五分钟内提交授权码。服务端核对本人、客户端和修订，成功后替换凭据并使旧回调失效。到期前在个人连接行锁内刷新令牌。
+[OAuth](../../../../backend/services/extension_service/mcp/personal_oauth.py) 使用预注册公共客户端、授权码和 PKCE S256，仅支持 Streamable HTTP。示例回调为 `https://app.example.test/agent?tab=mcp&personal=1`。浏览器标签页核对 state，当前登录用户在五分钟内提交授权码。服务端核对本人、客户端和修订，成功后替换凭据并使旧回调失效。到期前在个人连接行锁内刷新令牌。
 
 ## 替代方案与后果
 

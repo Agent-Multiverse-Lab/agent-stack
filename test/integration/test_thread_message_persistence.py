@@ -8,18 +8,18 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import configure_mappers
 
-from backend.agents.repositories.agent_message_repository import (
+from backend.api.router.public_v1.agents.schemas import ThreadMessageResponse
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall, User
+from backend.services.agent_service.execution import checkpoint_messages as thread_service
+from backend.services.agent_service.execution.run_lifecycle import RunLifecycle
+from backend.services.agent_service.repositories.agent_message_repository import (
     AgentMessageRepository,
 )
-from backend.agents.repositories.agent_run_repository import (
+from backend.services.agent_service.repositories.agent_run_repository import (
     AgentRunRepository,
     RunTerminalResult,
 )
-from backend.agents.services import checkpoint_messages as thread_service
-from backend.agents.services.public_items import _message_process_response
-from backend.agents.services.run_lifecycle import RunLifecycle
-from backend.api.router.public_v1.agents.schemas import ThreadMessageResponse
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, Message, Project, ToolCall, User
+from backend.services.agent_service.sessions.public_items import _message_process_response
 
 
 class ThreadMessagePersistenceTest(unittest.IsolatedAsyncioTestCase):

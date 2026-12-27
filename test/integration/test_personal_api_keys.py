@@ -19,9 +19,9 @@ from backend.api.main import app as application
 from backend.api.middleware import AuthMiddleware
 from backend.api.router import api_router
 from backend.configs import config
-from backend.database import Agent, User, get_db
-from backend.database.models import Department, KnowledgeBase, KnowledgeIdentity, PersonalApiKey
-from backend.utils.auth import create_access_token
+from backend.infrastructure.database import Agent, User, get_db
+from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeIdentity, PersonalApiKey
+from backend.services.identity_service.auth import create_access_token
 from test.support.sqlite import AsyncSessionAdapter
 
 KEYS = "/api/auth/me/api-keys"
@@ -137,7 +137,7 @@ class PersonalKeyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(changed.json()["access_level"], "knowledge")
         self.assertEqual((await self.client.get(AGENTS, headers=headers)).status_code, 403)
         self.assertEqual((await self.client.get(BASES, headers=headers)).json(), [{"kb_id": "one", "name": "手册"}])
-        with patch("backend.knowledge.connectors.query") as connector:
+        with patch("backend.services.knowledge_service.connectors.query") as connector:
             connector.return_value = [{
                 "content": "发布说明", "score": 0.9, "metadata": {"file_id": "doc", "file_name": "版本", "private": "内部"},
             }]

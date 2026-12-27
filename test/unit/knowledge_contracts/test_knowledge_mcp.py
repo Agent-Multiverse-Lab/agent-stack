@@ -15,11 +15,11 @@ from backend.api.knowledge_mcp import KnowledgeMcp, KnowledgeMcpTransport
 from backend.api.middleware import AuthMiddleware
 from backend.api.router.knowledge.mcp import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Department, KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeMcpKey, User
-from backend.database.repositories import KnowledgeFileRepository
-from backend.service import knowledge_mcp
-from backend.utils.auth import create_access_token
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeFile, KnowledgeIdentity, KnowledgeMcpKey, User
+from backend.services.identity_service.auth import create_access_token
+from backend.services.knowledge_service import mcp as knowledge_mcp
+from backend.services.knowledge_service.repositories import KnowledgeFileRepository
 
 KEYS = "/api/knowledge/bases/books/mcp-keys"
 

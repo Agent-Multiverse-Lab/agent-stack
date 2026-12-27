@@ -2,10 +2,10 @@
 
 import asyncio
 
-from backend.agents.repositories import AgentRunRepository
-from backend.database import postgres_manager
-from backend.service.arq_queue_servcie import AGENT_RUN_CANCEL_CHANNEL, subscribe_redis_channel
-from backend.utils import logger
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.observability import logger
+from backend.infrastructure.queue.agent_runs import AGENT_RUN_CANCEL_CHANNEL, subscribe_redis_channel
+from backend.services.agent_service.repositories import AgentRunRepository
 
 
 class RunCancellationListener:

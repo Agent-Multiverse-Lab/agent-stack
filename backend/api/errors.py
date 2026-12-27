@@ -4,9 +4,9 @@ from collections.abc import Awaitable
 
 from fastapi import HTTPException
 
-from backend.agents.services.session_service import ThreadConflictError
-from backend.exception import AgentRunConflictError
-from backend.exception.knowledge_exception import KnowledgeConflict
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.sessions.management import ThreadConflictError
+from backend.services.knowledge_service.errors import KnowledgeConflict
 
 
 async def _respond[T](operation: Awaitable[T], conflicts: tuple[type[Exception], ...], invalid: int) -> T:

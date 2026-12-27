@@ -6,15 +6,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.router.tasks.schemas import TaskDetail as TaskDetail
-from backend.knowledge.evaluation.jobs import Question as Question
-from backend.knowledge.imports import Manifest as Manifest
-from backend.knowledge.schemas import KnowledgeBaseUpdate as KnowledgeBaseUpdate
-from backend.knowledge.schemas import KnowledgeFileUpdate as KnowledgeFileUpdate
-from backend.knowledge.schemas import KnowledgeFolderCreate as KnowledgeFolderCreate
-from backend.knowledge.schemas import KnowledgeSearchOptions, Processing
-from backend.service.knowledge_catalog import BaseInput as BaseInput
-from backend.service.knowledge_catalog import CreatableKnowledgeType as CreatableKnowledgeType
-from backend.service.knowledge_catalog import CreateBase as CreateBase
+from backend.services.knowledge_service.catalog import BaseInput as BaseInput
+from backend.services.knowledge_service.catalog import CreatableKnowledgeType as CreatableKnowledgeType
+from backend.services.knowledge_service.catalog import CreateBase as CreateBase
+from backend.services.knowledge_service.evaluation.jobs import Question as Question
+from backend.services.knowledge_service.imports import Manifest as Manifest
+from backend.services.knowledge_service.schemas import KnowledgeBaseUpdate as KnowledgeBaseUpdate
+from backend.services.knowledge_service.schemas import KnowledgeFileUpdate as KnowledgeFileUpdate
+from backend.services.knowledge_service.schemas import KnowledgeFolderCreate as KnowledgeFolderCreate
+from backend.services.knowledge_service.schemas import KnowledgeSearchOptions, Processing
 
 
 class McpKeyRequest(BaseModel):

@@ -39,9 +39,9 @@ jobs:
           uv run --no-sync ruff check backend .github/workflows/scripts test/support test/e2e test/integration/services \
             test/unit/test_{repository_guards,entity_schema_boundaries,chunker_*,sandbox_middleware,run_stream_contract}.py \
             test/integration/test_{sandbox_*,cube_sandbox_backend,composite_backend}.py
-          uv run --no-sync ruff format --check backend/sandbox backend/workspace
+          uv run --no-sync ruff format --check backend/sandbox backend/services/workspace_service
       - name: Check sandbox, workspace and lease types
-        run: uv run --no-sync ty check backend/sandbox backend/workspace backend/worker/lease.py
+        run: uv run --no-sync ty check backend/sandbox backend/services/workspace_service backend/worker/lease.py
       - name: Check patch whitespace
         run: git diff --check HEAD^ HEAD
 

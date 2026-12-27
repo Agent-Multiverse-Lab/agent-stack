@@ -5,9 +5,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from backend.service.sandbox_service import SandboxFileContentResponse as SandboxFileContentResponse
-from backend.service.sandbox_service import SandboxWorkspaceEntry as SandboxWorkspaceEntry
-from backend.service.sandbox_service import SandboxWorkspaceResponse as SandboxWorkspaceResponse
+from backend.services.workspace_service.files import SandboxFileContentResponse as SandboxFileContentResponse
+from backend.services.workspace_service.files import SandboxWorkspaceEntry as SandboxWorkspaceEntry
+from backend.services.workspace_service.files import SandboxWorkspaceResponse as SandboxWorkspaceResponse
 
 ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 

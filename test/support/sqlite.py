@@ -8,8 +8,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from backend.database.models import ModelProvider, User
-from backend.model.repository import ModelProviderRepository
+from backend.infrastructure.database.models import ModelProvider, User
+from backend.services.model_service.repository import ModelProviderRepository
 
 
 class AsyncSessionAdapter:

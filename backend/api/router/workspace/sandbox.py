@@ -4,9 +4,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.responses.files import download_response
 from backend.configs import config
-from backend.database import get_db
-from backend.service import docker_sandbox_service, sandbox_service
-from backend.workspace.filesystem import MAX_ARTIFACT_DOWNLOAD_BYTES
+from backend.infrastructure.database import get_db
+from backend.sandbox import management as docker_sandbox_service
+from backend.services.workspace_service import MAX_ARTIFACT_DOWNLOAD_BYTES
+from backend.services.workspace_service import files as workspace_files
 
 from .sandbox_settings import router as settings_router
 from .schemas import (
@@ -90,7 +91,7 @@ async def list_workspace(
     db: AsyncSession = Depends(get_db),
 ) -> SandboxWorkspaceResponse:
     try:
-        return await sandbox_service.list_workspace(
+        return await workspace_files.list_workspace(
             db,
             uid=current_user.uid,
             thread_id=thread_id,
@@ -109,7 +110,7 @@ async def read_workspace_file(
     db: AsyncSession = Depends(get_db),
 ) -> SandboxFileContentResponse:
     try:
-        return await sandbox_service.read_workspace_file(
+        return await workspace_files.read_workspace_file(
             db,
             uid=current_user.uid,
             thread_id=thread_id,
@@ -128,7 +129,7 @@ async def download_workspace_file(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     try:
-        content, filename = await sandbox_service.download_workspace_file(
+        content, filename = await workspace_files.download_workspace_file(
             db,
             uid=current_user.uid,
             thread_id=thread_id,
@@ -148,7 +149,7 @@ async def save_workspace_copy(
     db: AsyncSession = Depends(get_db),
 ) -> SandboxFileOperationResponse:
     try:
-        path = await sandbox_service.save_workspace_copy(
+        path = await workspace_files.save_workspace_copy(
             db, uid=current_user.uid, user_id=current_user.id, **request.model_dump(),
         )
         return SandboxFileOperationResponse(path=path)
@@ -163,7 +164,7 @@ async def rename_workspace_file(
     db: AsyncSession = Depends(get_db),
 ) -> SandboxFileOperationResponse:
     try:
-        path = await sandbox_service.mutate_workspace_file(
+        path = await workspace_files.mutate_workspace_file(
             db, uid=current_user.uid, operation="rename", **request.model_dump(),
         )
         return SandboxFileOperationResponse(path=path)
@@ -178,7 +179,7 @@ async def update_workspace_file(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     try:
-        await sandbox_service.mutate_workspace_file(
+        await workspace_files.mutate_workspace_file(
             db, uid=current_user.uid, operation="write", **request.model_dump(),
         )
         return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -194,7 +195,7 @@ async def delete_workspace_file(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     try:
-        await sandbox_service.mutate_workspace_file(
+        await workspace_files.mutate_workspace_file(
             db, uid=current_user.uid, thread_id=thread_id, path=path, operation="delete",
         )
         return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -218,7 +219,7 @@ async def upload_workspace_file(
         if len(values) > 1 or (values and relative_path is None):
             raise ValueError("Invalid upload path")
         content = await file.read(MAX_ARTIFACT_DOWNLOAD_BYTES + 1)
-        return await sandbox_service.upload_workspace_file(
+        return await workspace_files.upload_workspace_file(
             db,
             uid=current_user.uid,
             thread_id=thread_id,
@@ -236,7 +237,7 @@ async def create_directory(
     payload: WorkspaceDirectoryRequest, current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
 ):
     try:
-        path = await sandbox_service.create_directory(db, uid=current_user.uid, path=payload.path)
+        path = await workspace_files.create_directory(db, uid=current_user.uid, path=payload.path)
         return SandboxFileOperationResponse(path=path)
     except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)
@@ -249,7 +250,7 @@ async def delete_directory(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     try:
-        await sandbox_service.delete_directory(db, uid=current_user.uid, path=path)
+        await workspace_files.delete_directory(db, uid=current_user.uid, path=path)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except (LookupError, ValueError, RuntimeError, OSError) as exc:
         _raise_sandbox_http_error(exc)

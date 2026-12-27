@@ -10,8 +10,8 @@ from redis.exceptions import RedisError
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents import management
-from backend.database import get_db
-from backend.extensions.mcp import catalog, service
+from backend.infrastructure.database import get_db
+from backend.services.extension_service.mcp import catalog, service
 
 PATH = "/api/agent/settings/mcp/catalog"
 

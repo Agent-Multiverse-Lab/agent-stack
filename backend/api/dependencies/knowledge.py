@@ -6,8 +6,8 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.knowledge.access import authorize, principal
+from backend.infrastructure.database import get_db
+from backend.services.knowledge_service.access import authorize, principal
 
 Database = Annotated[AsyncSession, Depends(get_db)]
 
@@ -27,7 +27,7 @@ async def check_personal_route(request: Request, user: AuthenticatedUser, db: Da
 async def require_personal_access(kb_id, user, db):
     from sqlalchemy import select
 
-    from backend.database.models import KnowledgeBase
+    from backend.infrastructure.database.models import KnowledgeBase
 
     if kb_id:
         managed = await db.scalar(select(KnowledgeBase.settings["_managed"].as_boolean()).where(KnowledgeBase.kb_id == kb_id, KnowledgeBase.uid == user.uid))

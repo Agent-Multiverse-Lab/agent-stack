@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
-from backend.database.repositories import MessageAttachmentRepository
-from backend.service import attachment_service
-from backend.utils.image_process import store_image_assets
+from backend.services.agent_service import attachments as attachment_service
+from backend.services.agent_service.repositories import MessageAttachmentRepository
+from backend.shared.image_process import store_image_assets
 
 
 class FakeSession:
@@ -95,11 +95,11 @@ class AttachmentUploadTest(unittest.IsolatedAsyncioTestCase):
         self.storage = FakeStorage()
         self.repository = FakeAttachmentRepository()
         self.repository_patch = patch(
-            "backend.service.attachment_service.AttachmentRepository",
+            "backend.services.agent_service.attachments.AttachmentRepository",
             return_value=self.repository,
         )
         self.storage_patch = patch(
-            "backend.service.attachment_service.get_storage",
+            "backend.services.agent_service.attachments.get_storage",
             return_value=self.storage,
         )
         self.repository_patch.start()
@@ -109,8 +109,8 @@ class AttachmentUploadTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_image_and_thumbnail_share_the_agent_session_directory(self):
         with (
-            patch("backend.utils.image_process.get_storage", return_value=self.storage),
-            patch("backend.utils.image_process._generate_thumbnail_bytes", return_value=b"thumbnail"),
+            patch("backend.shared.image_process.get_storage", return_value=self.storage),
+            patch("backend.shared.image_process._generate_thumbnail_bytes", return_value=b"thumbnail"),
         ):
             image = await store_image_assets(
                 agent_session_id=42, filename="chart.png", content=b"chart", content_type="image/png"

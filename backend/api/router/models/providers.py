@@ -6,8 +6,8 @@ from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.model.service import (
+from backend.infrastructure.database import get_db
+from backend.services.model_service.service import (
     ModelConnectionError,
     ModelProviderConflictError,
     create_model_provider,

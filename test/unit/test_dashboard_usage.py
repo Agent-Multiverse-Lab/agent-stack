@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.database.models import AgentSession, Message, ToolCall, User
-from backend.service.dashboard_usage import usage_stats
+from backend.infrastructure.database.models import AgentSession, Message, ToolCall, User
+from backend.services.agent_service.dashboard_usage import usage_stats
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 

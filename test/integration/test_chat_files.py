@@ -13,10 +13,10 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.router.public_v1.agents.capabilities import router as capabilities
 from backend.api.router.workspace.sandbox import router as sandbox
 from backend.configs import config
-from backend.database import get_db
-from backend.service import attachment_service, sandbox_service
-from backend.storage.minio import ATTACHMENT_BUCKET_NAME, MinioStorage
-from backend.workspace.paths import ensure_workspace
+from backend.infrastructure.database import get_db
+from backend.infrastructure.storage.minio import ATTACHMENT_BUCKET_NAME, MinioStorage
+from backend.services.agent_service import attachments as attachment_service
+from backend.services.workspace_service.paths import ensure_workspace
 
 FILE_ID = "759b114e-90d6-42d2-a052-bdccaa40c7b6"
 DOWNLOAD = f"/files/{FILE_ID}/download"
@@ -31,7 +31,7 @@ class ChatFileTests(IsolatedAsyncioTestCase):
         self.source = self.root / "outputs" / "report.md"
         self.source.write_text("original")
         self.session = AsyncMock(return_value=object())
-        sessions = self.enterContext(patch.object(sandbox_service, "AgentSessionRepository"))
+        sessions = self.enterContext(patch("backend.services.agent_service.projects.AgentSessionRepository"))
         sessions.return_value.get_agent_session_by_thread_id_for_user = self.session
         self.file = SimpleNamespace(file_name="笔记.md", file_size=4, object_name="save/thread/attachments/file")
         self.attachment = AsyncMock(return_value=self.file)

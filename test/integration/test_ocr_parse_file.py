@@ -14,17 +14,17 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from PIL import Image
 
-from backend.agents.base_context import BaseContext
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.subagents.subagent_graph import SubAgentGraph
 from backend.configs import config
-from backend.extensions.skills.runtime import RuntimeSkill, SkillRuntime
-from backend.extensions.tools.builtin.media_execution import MediaExecutionExpired
-from backend.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
-from backend.extensions.tools.service import list_tools
-from backend.knowledge.parsing import OCRException
-from backend.workspace.bindings import open_workdir
-from backend.workspace.paths import skill_view_path, workspace_paths
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.subagents.subagent_graph import SubAgentGraph
+from backend.services.agent_service.execution.media_execution import MediaExecutionExpired
+from backend.services.extension_service.skills.runtime import RuntimeSkill, SkillRuntime
+from backend.services.extension_service.tools.builtin.ocr_parse_file import ocr_parse_file
+from backend.services.extension_service.tools.service import list_tools
+from backend.services.knowledge_service.parsing import OCRException
+from backend.services.workspace_service.bindings import open_workdir
+from backend.services.workspace_service.paths import skill_view_path, workspace_paths
 from test.integration.test_parser import _small_text_pdf
 
 
@@ -33,7 +33,7 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(config, "save_dir", temp))
         self.guard = self.enterContext(patch(
-            "backend.extensions.tools.builtin.ocr_parse_file.require_media_execution", return_value="execution",
+            "backend.services.extension_service.tools.builtin.ocr_parse_file.require_media_execution", return_value="execution",
         ))
         self.context = BaseContext(uid="u1", thread_id="t1")
         self.context.workdir_path = "projects/demo"
@@ -62,7 +62,7 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
     async def test_no_source_read_or_published_result_after_execution_revocation(self):
         path = "/workspace/secret.docx"
         self.guard.side_effect = MediaExecutionExpired
-        with patch("backend.extensions.tools.builtin.ocr_parse_file._download") as read:
+        with patch("backend.services.extension_service.tools.builtin.ocr_parse_file._download") as read:
             self.assertEqual((await self.invoke(path)).status, "error")
             read.assert_not_called()
 
@@ -113,7 +113,7 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Path(source).suffix, ".png")
             return "识别的文字"
 
-        with patch("backend.knowledge.parsing.engines.rapid_ocr.RapidOCRParser.process_image", side_effect=recognize):
+        with patch("backend.services.knowledge_service.parsing.engines.rapid_ocr.RapidOCRParser.process_image", side_effect=recognize):
             first = json.loads((await self.invoke("/workspace/scan.PNG")).content)
             second = json.loads((await self.invoke("/workspace/scan.PNG")).content)
         self.assertNotEqual(first["parsed_path"], second["parsed_path"])
@@ -199,7 +199,7 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejects_nonlocal_engine_and_disabled_image_ocr_and_redacts_failures(self):
         (self.project / "scan.png").write_bytes(b"data")
-        with patch("backend.knowledge.parsing.engines.get_engine") as load:
+        with patch("backend.services.knowledge_service.parsing.engines.get_engine") as load:
             for engine in ("disable", "mineru_official", "unknown"):
                 self.assertEqual((await self.invoke("/workspace/scan.png", ocr_engine=engine)).status, "error")
             load.assert_not_called()
@@ -231,7 +231,7 @@ class OcrParseFileTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(Path(source).is_file())
             return "临时结果"
 
-        with patch("backend.knowledge.parsing.engines.get_engine") as load:
+        with patch("backend.services.knowledge_service.parsing.engines.get_engine") as load:
             load.return_value.process_file.side_effect = wait
             task = asyncio.create_task(self.invoke("/workspace/scan.png"))
             try:

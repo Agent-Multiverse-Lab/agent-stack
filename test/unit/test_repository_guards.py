@@ -18,36 +18,44 @@ class RepositoryGuardsTest(unittest.TestCase):
         self.assertEqual([], check(PROJECT_ROOT))
 
     def test_parser_storage_imports_are_rejected_with_aliases(self):
-        for source in ("import backend.database as db", "from backend import storage", "from ...database import models", "import PyPDF2", "from redis.asyncio import Redis"):
+        for source in ("import backend.infrastructure.database as db", "from backend.infrastructure import storage", "from ....infrastructure.database import models", "import PyPDF2", "from redis.asyncio import Redis"):
             with self.subTest(source=source):
-                self.assertTrue(check_imports("backend/knowledge/file_parser/new_parser.py", source))
+                self.assertTrue(check_imports("backend/services/knowledge_service/file_parser/new_parser.py", source))
 
     def test_model_http_dependency_is_rejected(self):
-        self.assertTrue(check_imports("backend/model/mapper.py", "from backend.api.router.models.schemas import ModelProviderResponse"))
+        self.assertTrue(check_imports("backend/services/model_service/mapper.py", "from backend.api.router.models.schemas import ModelProviderResponse"))
 
     def test_business_modules_do_not_depend_on_http(self):
-        for package in ("agents", "extensions", "knowledge", "service"):
-            path = f"backend/{package}/example.py"
+        for package in ("agent", "extension", "knowledge", "model", "identity", "workspace"):
+            path = f"backend/services/{package}_service/example.py"
             with self.subTest(package=package):
-                self.assertTrue(check_imports(path, "from ..api.router import models"))
-                self.assertEqual([], check_imports(path, "import backend.knowledge.schemas"))
+                self.assertTrue(check_imports(path, "from ...api.router import models"))
+                self.assertTrue(check_imports(path, "from fastapi import HTTPException"))
+                self.assertEqual([], check_imports(path, f"import backend.services.{package}_service.schemas"))
+
+    def test_cross_service_repository_access_is_rejected(self):
+        path = "backend/services/workspace_service/files.py"
+        self.assertTrue(check_imports(path, "from backend.services.agent_service.repositories import AgentSessionRepository"))
+        self.assertTrue(check_imports(path, "from ..identity_service import repository"))
+        self.assertEqual([], check_imports(path, "from backend.services.agent_service import resolve_workdir"))
+        self.assertEqual([], check_imports("backend/services/agent_service/projects.py", "from .repositories import ProjectRepository"))
 
     def test_literal_dynamic_imports_are_checked(self):
         for source in (
             'import importlib\nimportlib.import_module("backend.api.router.models.schemas")',
             'from importlib import import_module as load\nload("backend.api")',
             '__import__("backend.api.router")',
-            'import importlib as lib\nlib.import_module("..database", package="backend.knowledge")',
+            'import importlib as lib\nlib.import_module("...infrastructure.database", package="backend.services.knowledge_service")',
         ):
             with self.subTest(source=source):
-                path = "backend/knowledge/file_parser/new.py" if "database" in source else "backend/model/mapper.py"
+                path = "backend/services/knowledge_service/file_parser/new.py" if "database" in source else "backend/services/model_service/mapper.py"
                 self.assertTrue(check_imports(path, source))
 
     def test_parser_can_reuse_ocr_and_pypdf(self):
-        self.assertEqual([], check_imports("backend/knowledge/file_parser/pdf_parser.py", "from backend.knowledge.flow.extractor import Extractor\nfrom pypdf import PdfReader"))
+        self.assertEqual([], check_imports("backend/services/knowledge_service/file_parser/pdf_parser.py", "from backend.services.knowledge_service.flow.extractor import Extractor\nfrom pypdf import PdfReader"))
 
     def test_subagent_adapter_may_call_run_services(self):
-        self.assertEqual([], check_imports("backend/agents/services/collaboration_service.py", "from backend.agents.services.run_service import create_run"))
+        self.assertEqual([], check_imports("backend/services/agent_service/collaboration/dispatch.py", "from backend.services.agent_service.execution.runs import create_run"))
 
     def test_links_and_anchors(self):
         with tempfile.TemporaryDirectory() as directory:

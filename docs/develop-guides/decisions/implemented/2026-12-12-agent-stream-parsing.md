@@ -11,10 +11,10 @@ Owner：Agent 执行与会话服务
 
 ## 决策
 
-[BaseAgent](../../../../backend/agents/base_agent.py) 为聊天和恢复调用同一条 LangGraph v3 事件流。
-两个入口只产出 [AgentStreamMessage](../../../../backend/agents/stream_message.py)。
+[BaseAgent](../../../../backend/services/agent_service/base_agent.py) 为聊天和恢复调用同一条 LangGraph v3 事件流。
+两个入口只产出 [AgentStreamMessage](../../../../backend/services/agent_service/stream_message.py)。
 消息保留命名空间、图内序号、毫秒时间戳、事件 ID 和中断信息。业务 Run 在跟踪元数据中使用
-`s2c_run_id`，让 LangGraph 保留自己的 `run_id`。[AgentSessionEventType](../../../../backend/agents/event_types.py) 定义事件名称。
+`s2c_run_id`，让 LangGraph 保留自己的 `run_id`。[AgentSessionEventType](../../../../backend/services/agent_service/event_types.py) 定义事件名称。
 调用方读取 `message.type` 区分事件，`message.payload` 提供具体数据。只有图边界解析 LangGraph 的
 `method`、`event` 和分片字段，未声明的事件留在图内。
 
@@ -25,17 +25,17 @@ Owner：Agent 执行与会话服务
 | `GraphEvent` | 图状态、任务和自定义事件等。执行服务只发布允许的内容 |
 | `AgentCheckpoint` | 图正常耗尽后读取一次的[最终快照](2026-11-27-request-model-config.md)，没有图内序号 |
 
-内置图的[工具中间件](../../../../backend/agents/middlewares/tool_lifecycle.py)包住重试、结果裁剪和校验。
+内置图的[工具中间件](../../../../backend/services/agent_service/middlewares/tool_lifecycle.py)包住重试、结果裁剪和校验。
 按命名空间和调用 ID 保留首次真实开始与执行进度，屏蔽每次尝试的内部结局。最外层返回值通过
 `custom` 进入同一条图流，转成 `tools` 事件时保留序号、时间和命名空间。直接返回的
 `tool-result` 只有结果审计，开始时间和耗时留空。中断按异常类型通知，最终状态由 Run 结算。
 未接入中间件的工具仍使用原生事件。
 
-[执行服务](../../../../backend/agents/services/execution.py) 将事件流交给
-[同一个解析函数](../../../../backend/agents/services/agent_stream.py)，传入审计器和待办保存回调。
+[执行服务](../../../../backend/services/agent_service/execution/runner.py) 将事件流交给
+[同一个解析函数](../../../../backend/services/agent_service/execution/agent_stream.py)，传入审计器和待办保存回调。
 解析函数在审计前过滤其他会话的模型消息，按命名空间与模型调用关联正文、推理和完整工具参数。
 对有图内序号和时间的模型、工具消息，解析函数先把同一条消息交给本次 Run 的
-[MessageAuditCollector](../../../../backend/agents/services/message_audit.py)，再生成会话更新。
+[MessageAuditCollector](../../../../backend/services/agent_service/execution/message_audit.py)，再生成会话更新。
 审计器复用一次归属校验，模型按命名空间和来源聚合，工具按调用 ID 计时。每次开始和结束各用短事务，
 增量期间只更新内存。发生取消时，工具活动不会覆盖最近开始的模型调用 ID。
 根图待办有变化时先持久化再通知。
@@ -45,9 +45,9 @@ Owner：Agent 执行与会话服务
 [Worker 缓冲](../../../../backend/worker/stream.py)只合并同一会话、命名空间、模型消息、内容块和事件类型的相邻增量。
 合并后保留首条的 `seq`，用 `last_seq` 标识末条。类型或来源变化时先发出上一段。
 Worker 只向本次 Run 所属会话投递。
-[Redis Stream](../../../../backend/service/arq_queue_servcie.py) 负责序列化与分配传输序号，
-[会话订阅](../../../../backend/agents/services/run_service.py)按 Redis 游标续传 SSE。
-检查点只参与[消息转换](../../../../backend/agents/services/checkpoint_messages.py)和[轮次结算](2026-12-22-turn-resources.md)，提交成功后才发布等待或完成通知。
+[Redis Stream](../../../../backend/infrastructure/queue/agent_runs.py) 负责序列化与分配传输序号，
+[会话订阅](../../../../backend/services/agent_service/execution/runs.py)按 Redis 游标续传 SSE。
+检查点只参与[消息转换](../../../../backend/services/agent_service/execution/checkpoint_messages.py)和[轮次结算](2026-12-22-turn-resources.md)，提交成功后才发布等待或完成通知。
 
 ### 会话订阅
 

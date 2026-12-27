@@ -5,10 +5,10 @@ import re
 
 from fastapi import HTTPException
 
-from backend.agents.repositories import AgentSessionRepository, AgentTurnRepository
-from backend.agents.services.run_service import stream_agent_run_events
-from backend.agents.services.thread_access import require_thread
-from backend.database.session import session_context
+from backend.infrastructure.database.session import session_context
+from backend.services.agent_service.execution.runs import stream_agent_run_events
+from backend.services.agent_service.repositories import AgentSessionRepository, AgentTurnRepository
+from backend.services.agent_service.sessions.access import require_thread
 
 
 def split_cursor(value: str | None, *, run_id: str | None = None) -> tuple[str | None, str]:

@@ -2,9 +2,9 @@
 
 import pytest
 
-from backend.knowledge.chunking.dispatcher import chunk_markdown
-from backend.knowledge.chunking.ragflow_like.parsers import semantic
-from backend.knowledge.chunking.ragflow_like.utils.table_utils import html_table_to_key_value
+from backend.services.knowledge_service.chunking.dispatcher import chunk_markdown
+from backend.services.knowledge_service.chunking.ragflow_like.parsers import semantic
+from backend.services.knowledge_service.chunking.ragflow_like.utils.table_utils import html_table_to_key_value
 
 
 def test_merged_education_is_emitted_once_and_category_is_inherited():

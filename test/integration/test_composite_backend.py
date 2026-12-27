@@ -9,16 +9,16 @@ from unittest.mock import patch
 from deepagents.backends.protocol import ExecuteResponse
 from deepagents.middleware.filesystem import supports_execution
 
-from backend.agents.backends.composite_backend import (
+from backend.configs import config
+from backend.services.agent_service.backends.composite_backend import (
     ROUTE_MEMORY,
     ROUTE_SKILL,
     ROUTE_WORKSPACE,
     create_composite_backend,
     create_custom_filesystem_middleware,
 )
-from backend.agents.backends.sandbox import SandboxServiceBackend
-from backend.agents.base_context import BaseContext
-from backend.configs import config
+from backend.services.agent_service.backends.sandbox import SandboxServiceBackend
+from backend.services.agent_service.base_context import BaseContext
 
 
 class CompositeBackendTest(unittest.IsolatedAsyncioTestCase):

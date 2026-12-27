@@ -14,7 +14,7 @@ Owner：Database、Worker
 
 ## 决策
 
-在[创建缺失表](../../../../backend/database/manger.py)前检查既有身份表。
+在[创建缺失表](../../../../backend/infrastructure/database/manger.py)前检查既有身份表。
 已有知识身份时，需要部门目录和部门管理员标记。已有账号时，需要应用终端身份标记。
 任何一项缺失都在写入前终止，提示执行 `alembic upgrade head` 和对应迁移编号。
 

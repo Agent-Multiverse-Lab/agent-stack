@@ -10,13 +10,13 @@ from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
 from backend.api.responses.knowledge import KnowledgeRoute
 from backend.api.router.knowledge.schemas import ExtractorOptions
-from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
-from backend.exception.knowledge_exception import KnowledgeConflict
-from backend.knowledge.graph import build
-from backend.knowledge.imports import require_documents
-from backend.service import knowledge_catalog as catalog
-from backend.service import knowledge_service as service
-from backend.service import task_service
+from backend.services.knowledge_service import catalog
+from backend.services.knowledge_service import operations as service
+from backend.services.knowledge_service import tasks as task_service
+from backend.services.knowledge_service.errors import KnowledgeConflict
+from backend.services.knowledge_service.graph import build
+from backend.services.knowledge_service.imports import require_documents
+from backend.services.knowledge_service.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
 
 router = APIRouter(dependencies=[Depends(require_admin)], route_class=KnowledgeRoute)
 graph = APIRouter(dependencies=[Depends(require_admin)], prefix="/graph", route_class=KnowledgeRoute, tags=["knowledge"])

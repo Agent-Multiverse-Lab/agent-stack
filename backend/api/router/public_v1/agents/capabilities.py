@@ -2,13 +2,13 @@
 
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 
-from backend.agents.services.cooperation_runtime import is_tree_stopped
-from backend.agents.services.cooperation_sessions import session_tree
-from backend.agents.services.thread_access import require_root_thread
 from backend.api.errors import agent_response as respond
 from backend.api.responses.files import download_response
 from backend.api.uploads import prepare_attachment_uploads
-from backend.service import attachment_service
+from backend.services.agent_service import attachments as attachment_service
+from backend.services.agent_service.collaboration.runtime import is_tree_stopped
+from backend.services.agent_service.collaboration.sessions import session_tree
+from backend.services.agent_service.sessions.access import require_root_thread
 
 from .controllers import Context
 from .schemas import AttachmentItem, AttachmentListResponse, AttachmentRenameRequest, CooperationTree, UploadedAttachmentResponse

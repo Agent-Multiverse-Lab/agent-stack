@@ -13,20 +13,22 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
 APPLICATION_MODULES = (
-    "backend.api", "backend.service", "backend.worker", "backend.exception",
-    "backend.sandbox.main", "backend.sandbox.providers", "backend.sandbox.service", "backend.sandbox.worker",
-    "backend.utils.auth", "backend.utils.interrupt_utils", "backend.utils.agent_run_utils",
+    "backend.api", "backend.worker", "backend.sandbox", "backend.infrastructure.queue",
+    "backend.services.agent_service", "backend.services.extension_service",
+    "backend.services.identity_service", "backend.services.workspace_service",
 )
 IMPORT_BOUNDARIES = {
-    "backend/agents/": ("backend.api",),
-    "backend/extensions/": ("backend.api",),
-    "backend/knowledge/": ("backend.api",),
-    "backend/service/": ("backend.api",),
-    "backend/model/": APPLICATION_MODULES,
-    "backend/knowledge/file_parser/": (
+    "backend/services/": ("backend.api", "fastapi", "starlette"),
+    "backend/services/model_service/": (*APPLICATION_MODULES, "backend.services.knowledge_service"),
+    "backend/services/knowledge_service/file_parser/": (
         *APPLICATION_MODULES,
-        "backend.database", "backend.storage", "backend.knowledge.store",
-        "backend.knowledge.embedding_service", "backend.knowledge.flow.chunker",
+        "backend.infrastructure.database", "backend.infrastructure.storage", "backend.services.model_service",
+        "backend.services.knowledge_service.store", "backend.services.knowledge_service.repositories",
+        "backend.services.knowledge_service.operations", "backend.services.knowledge_service.tasks",
+        "backend.services.knowledge_service.task_execution", "backend.services.knowledge_service.search", "backend.services.knowledge_service.agent_search",
+        "backend.services.knowledge_service.catalog", "backend.services.knowledge_service.cleanup",
+        "backend.services.knowledge_service.workspace", "backend.services.knowledge_service.embedding",
+        "backend.services.knowledge_service.flow.chunker",
         "sqlalchemy", "redis", "arq", "pymilvus", "neo4j", "PyPDF2", "pyPdf",
     ),
 }
@@ -70,7 +72,17 @@ def imports(path: str, source: str):
 
 def check_imports(path: str, source: str) -> list[str]:
     forbidden = tuple(item for prefix, items in IMPORT_BOUNDARIES.items() if path.startswith(prefix) for item in items)
-    return sorted({f"{path}:{line}: forbidden dependency {name}" for line, name in imports(path, source) if any(name == item or name.startswith(item + ".") for item in forbidden)})
+
+    def disallowed(name: str) -> bool:
+        if any(name == item or name.startswith(item + ".") for item in forbidden):
+            return True
+        if path.startswith("backend/services/") and name.startswith("backend.services."):
+            # 业务服务通过对方的公开操作访问数据，仓储留在所属服务内部。
+            _, _, service, *parts = name.split(".")
+            return service != path.split("/")[2] and bool({"repositories", "repository"}.intersection(parts))
+        return False
+
+    return sorted({f"{path}:{line}: forbidden dependency {name}" for line, name in imports(path, source) if disallowed(name)})
 
 
 def markdown_body(source: str, *, strip_inline_code=False) -> str:

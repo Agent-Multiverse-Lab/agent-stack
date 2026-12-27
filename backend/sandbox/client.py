@@ -22,7 +22,7 @@ from backend.sandbox.transport import (
     run_owner,
     serialize,
 )
-from backend.workspace.paths import is_skill_view, workspace_paths
+from backend.services.workspace_service import is_skill_view, workspace_paths
 
 logger = logging.getLogger(__name__)
 

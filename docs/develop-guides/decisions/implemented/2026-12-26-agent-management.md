@@ -41,7 +41,7 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 管理员通过 `PUT /api/agent/{agent_id}/summary` 提交原值 `expected` 与新值 `summary`。
 两组各包含触发阈值（K tokens）、保留最近消息数、历史工具结果预览上限和摘要模板。
 前两项为正整数，预览上限为非负整数，0 表示不保留工具结果正文预览。
-[摘要中间件](../../../../backend/agents/middlewares/summary_middleware.py)会把对话填入模板。
+[摘要中间件](../../../../backend/services/agent_service/middlewares/summary_middleware.py)会把对话填入模板。
 空串使用默认模板，自定义模板只允许一个 `{messages}` 占位符。字面花括号需双写。
 
 服务端锁定角色，对缺失项使用详情接口相同的默认值。四项中任一被改动时返回 409，
@@ -53,7 +53,7 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 不接受任意格式化表达式，避免模板展开时因未知字段或格式指令造成摘要失败。
 
 用角色模型覆盖聊天页选择会改变用户发起请求时的模型优先级。
-沿用[协作服务的模型选择顺序](../../../../backend/agents/services/collaboration_service.py)，
+沿用[协作服务的模型选择顺序](../../../../backend/services/agent_service/collaboration/dispatch.py)，
 既有成员优先使用会话保存的模型。明确指定角色的新协作或未保存模型的既有成员才读取该配置。
 未设置时继承调用方模型，普通聊天与未指定角色的新协作保持原行为。
 

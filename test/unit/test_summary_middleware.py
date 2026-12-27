@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from deepagents.backends import CompositeBackend, FilesystemBackend
 from langgraph.constants import TAG_NOSTREAM
 
-from backend.agents.base_context import BaseContext
-from backend.agents.middlewares.summary_middleware import (
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.middlewares.summary_middleware import (
     DEFAULT_SUMMARY_PROMPT,
     S2CSummarizationMiddleware,
     _build_tool_result_preview,

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.identity.auth import router
-from backend.database import AgentSession, Message, get_db
+from backend.infrastructure.database import AgentSession, Message, get_db
 from test.support.sqlite import AsyncSessionAdapter
 
 PATH = "/api/auth/me/message-activity"

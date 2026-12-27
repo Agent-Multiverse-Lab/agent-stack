@@ -6,12 +6,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories.agent_run_repository import RunTerminalResult
-from backend.agents.repositories.agent_run_request_queue_repository import AgentRunRequestQueueRepository
-from backend.agents.services.run_creation import RunCreation
-from backend.agents.services.run_lifecycle import RunLifecycle
-from backend.agents.services.turn_service import TurnService
-from backend.database.models import (
+from backend.infrastructure.database.models import (
     AgentRun,
     AgentRunExecution,
     AgentRunRequest,
@@ -21,7 +16,12 @@ from backend.database.models import (
     Project,
     ToolCall,
 )
-from backend.exception import AgentRunConflictError
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.run_creation import RunCreation
+from backend.services.agent_service.execution.run_lifecycle import RunLifecycle
+from backend.services.agent_service.execution.turns import TurnService
+from backend.services.agent_service.repositories.agent_run_repository import RunTerminalResult
+from backend.services.agent_service.repositories.agent_run_request_queue_repository import AgentRunRequestQueueRepository
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -40,7 +40,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.db = AsyncSessionAdapter(self.sql)
         self.service = TurnService(self.db)
         self.lifecycle = RunLifecycle(self.db)
-        self.enterContext(patch("backend.agents.services.run_lifecycle.get_enabled_model", AsyncMock()))
+        self.enterContext(patch("backend.services.agent_service.execution.run_lifecycle.get_enabled_model", AsyncMock()))
         session = AgentSession(id=1, uid="u", thread_id="thread", agent_id="leader", title="test")
         self.sql.add(session)
         self.sql.flush()

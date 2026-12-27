@@ -5,8 +5,8 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.service.arq_queue_servcie import RUN_REDIS_TTL_SECONDS
+from backend.infrastructure.queue.agent_runs import RUN_REDIS_TTL_SECONDS
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
 from backend.worker.jobs.agent_run import finalize_run, process_agent_run
 from backend.worker.lease import AgentRunController
 from backend.worker.stream import (

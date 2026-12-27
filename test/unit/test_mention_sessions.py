@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents import mention_sessions as mentions
-from backend.database import get_db
+from backend.infrastructure.database import get_db
 
 
 class MentionResourcesTest(unittest.TestCase):

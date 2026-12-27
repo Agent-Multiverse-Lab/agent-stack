@@ -22,15 +22,15 @@ Owner：内置工具、Agent 执行图和聊天工具卡片
 驱动使用系统信任链，可通过 `ca_file` 指定服务端可读的 CA 文件。所有获准用户共享同一组表和可读列，
 按需用脱敏报表视图限定字段与行。库、表、字段标识符支持字母、数字与下划线，以字母或下划线开头。
 
-[工具目录](../../../../backend/extensions/tools/service.py)公开名称和参数说明。
-[主 Agent](../../../../backend/agents/buildin/leader/agent.py) 与 [子 Agent](../../../../backend/agents/buildin/subagents/subagent_graph.py)
-按运行用户 UID 装配工具。[执行端](../../../../backend/extensions/tools/mysql_report.py)每次复核授权，
+[工具目录](../../../../backend/services/extension_service/tools/service.py)公开名称和参数说明。
+[主 Agent](../../../../backend/services/agent_service/buildin/leader/agent.py) 与 [子 Agent](../../../../backend/services/agent_service/buildin/subagents/subagent_graph.py)
+按运行用户 UID 装配工具。[执行端](../../../../backend/services/extension_service/tools/mysql_report.py)每次复核授权，
 拒绝缺失或无效配置、非白名单对象、系统库和超出 USAGE、SELECT 的授权，包括角色和转授权。
 主机、凭据及用户身份均不属于调用参数。驱动异常只返回稳定的错误提示。
 
-[列举表、查看结构和查询](../../../../backend/extensions/tools/builtin/mysql.py)共用独立连接、
+[列举表、查看结构和查询](../../../../backend/services/extension_service/tools/builtin/mysql.py)共用独立连接、
 只读事务、服务端 5 秒查询限制与 10 秒调用等待上限。线程中的驱动操作还受连接与读写超时约束。
-元数据查询固定限定库表。[查询编译器](../../../../backend/extensions/tools/mysql_select.py)仅重建
+元数据查询固定限定库表。[查询编译器](../../../../backend/services/extension_service/tools/mysql_select.py)仅重建
 单表 SELECT，支持列选择、聚合、简单筛选、分组和排序。值通过驱动绑定，分页统一使用工具参数。
 连续查询需按唯一键排序，各次调用之间没有一致性快照。
 

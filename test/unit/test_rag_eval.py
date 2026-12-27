@@ -2,7 +2,7 @@
 
 import unittest
 
-from backend.knowledge.rag_eval import (
+from backend.services.knowledge_service.rag_eval import (
     RetrievalDataset,
     RetrievalEvaluator,
     RetrievalMetrics,

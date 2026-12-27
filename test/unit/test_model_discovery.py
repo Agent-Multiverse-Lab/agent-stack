@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from backend.model import service
+from backend.services.model_service import service
 
 
 class ModelDiscoveryCapabilitiesTest(unittest.IsolatedAsyncioTestCase):

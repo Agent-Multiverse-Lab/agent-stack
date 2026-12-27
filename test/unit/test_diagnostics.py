@@ -11,7 +11,7 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.middleware.diagnostics import DIAGNOSTICS_PATH, DiagnosticsMiddleware
 from backend.api.router.dashboard.diagnostics import router
 from backend.configs import config
-from backend.database import User
+from backend.infrastructure.database import User
 
 
 class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):

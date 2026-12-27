@@ -1,6 +1,6 @@
 """将已接收和直接执行的会话请求转换为派发响应。"""
 
-from backend.agents.session_urls import run_events_url
+from backend.services.agent_service.session_urls import run_events_url
 
 from .schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 

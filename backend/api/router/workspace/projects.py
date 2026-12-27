@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.service import project_service
+from backend.infrastructure.database import get_db
+from backend.services.agent_service import projects as project_service
 
 from .schemas import HistoryCandidates, ProjectRequest, ProjectResponse, ProjectUpdateRequest
 

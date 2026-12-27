@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from backend.agents.middlewares.sandbox_middleware import MAX_EXECUTE_OUTPUT_BYTES, SandboxMiddleware
+from backend.services.agent_service.middlewares.sandbox_middleware import MAX_EXECUTE_OUTPUT_BYTES, SandboxMiddleware
 
 
 def request_for(name: str):

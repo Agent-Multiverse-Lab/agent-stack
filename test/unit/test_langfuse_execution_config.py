@@ -6,12 +6,12 @@ from langchain.messages import HumanMessage
 from langgraph.stream.transformers import CustomTransformer
 from langgraph.types import Command
 
-from backend.agents.base_agent import BaseAgent
-from backend.agents.base_context import BaseContext
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.services import execution as thread_service
-from backend.agents.stream_message import AgentCheckpoint, AgentStreamMessage, GraphEvent, ModelEvent, ToolEvent
-from backend.service.langfuse_service import with_langfuse_config
+from backend.infrastructure.observability.langfuse import with_langfuse_config
+from backend.services.agent_service.base_agent import BaseAgent
+from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution import runner as thread_service
+from backend.services.agent_service.stream_message import AgentCheckpoint, AgentStreamMessage, GraphEvent, ModelEvent, ToolEvent
 
 MODEL_SPEC = "test-provider:test-model"
 
@@ -160,7 +160,7 @@ class LangfuseExecutionConfigTest(unittest.IsolatedAsyncioTestCase):
 
     def test_disabled_langfuse_keeps_metadata_without_callbacks(self):
         with patch(
-            "backend.service.langfuse_service.get_langfuse_handler",
+            "backend.infrastructure.observability.langfuse.get_langfuse_handler",
             return_value=None,
         ):
             config = with_langfuse_config(

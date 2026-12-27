@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.configs import config
-from backend.database import get_session_maker
+from backend.infrastructure.database import get_session_maker
 from backend.sandbox.providers.base import LaunchGuard, StartCommand, host_paths
 
 from .client import DockerClient

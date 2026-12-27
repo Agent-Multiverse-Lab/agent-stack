@@ -12,10 +12,10 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from backend.agents.middlewares import steer_stop_middleware as steer
-from backend.agents.repositories.agent_run_repository import RunTerminalResult
-from backend.agents.schemas import QueuedAgentRunResponse, QueueStateResponse, RejectedAgentRunResponse, ThreadQueueSnapshotResponse
-from backend.agents.services import checkpoint_messages as thread_service
+from backend.services.agent_service.execution import checkpoint_messages as thread_service
+from backend.services.agent_service.middlewares import steer_stop_middleware as steer
+from backend.services.agent_service.repositories.agent_run_repository import RunTerminalResult
+from backend.services.agent_service.schemas import QueuedAgentRunResponse, QueueStateResponse, RejectedAgentRunResponse, ThreadQueueSnapshotResponse
 
 
 @asynccontextmanager
@@ -186,7 +186,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
 
         from backend.api.dependencies.auth import get_current_user
         from backend.api.router.public_v1.agents import controllers, events, public_agents_router
-        from backend.database import get_db
+        from backend.infrastructure.database import get_db
 
         self.enterContext(patch.object(events, "config", SimpleNamespace(enable_run_queue=True)))
         self.submit = self.enterContext(patch.object(controllers.request_service, "submit_agent_run_request", AsyncMock()))
@@ -247,7 +247,7 @@ class DispatchHTTPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((rejected["status"], rejected["request_id"], rejected["run_id"]), ("rejected", "q2", None))
 
     async def test_queue_snapshot_continue_request_sse_cancel_and_steer_routes(self):
-        from backend.exception import AgentRunConflictError
+        from backend.services.agent_service.errors import AgentRunConflictError
 
         self.queue.get_thread_queue_snapshot.return_value = ThreadQueueSnapshotResponse(
             requests=[], queue=QueueStateResponse(status="paused", paused_reason="failed", blocking_run_id="r0", can_continue=True),
@@ -399,7 +399,7 @@ class WorkerDispatchAndRecoveryTest(unittest.IsolatedAsyncioTestCase):
             patch.object(worker_lease, "recover_cooperation_waits", AsyncMock()) as recover_waits,
             patch.object(worker_lease, "enqueue_sandbox_release", AsyncMock()) as cleanup,
             patch(
-                "backend.agents.services.scheduler.dispatch_next_queued_request",
+                "backend.services.agent_service.execution.scheduler.dispatch_next_queued_request",
                 AsyncMock(),
             ) as dispatch_mock,
             patch.object(worker_lease, "enqueue_agent_run", AsyncMock()) as enqueue_mock,

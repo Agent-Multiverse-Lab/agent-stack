@@ -1,11 +1,11 @@
-from fastapi import HTTPException, status
+from fastapi import status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from backend.database.personal_keys import KeyAccess
-from backend.service.personal_keys import KEY_PREFIX, key_digest
-from backend.utils.auth import decode_access_token
+from backend.infrastructure.database.personal_keys import KeyAccess
+from backend.services.identity_service import InvalidToken, decode_access_token
+from backend.services.identity_service.personal_keys import KEY_PREFIX, key_digest
 
 # 精确到方法和路径，新增同级路由不自动获得授权。
 PERSONAL_KEY_OPERATIONS: dict[tuple[str, str], KeyAccess] = {
@@ -38,10 +38,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         try:
             payload = decode_access_token(token)
-        except HTTPException as exc:
+        except InvalidToken as exc:
             return JSONResponse(
-                status_code=exc.status_code,
-                content={"detail": exc.detail},
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": str(exc)},
             )
 
         request.state.auth_payload = payload

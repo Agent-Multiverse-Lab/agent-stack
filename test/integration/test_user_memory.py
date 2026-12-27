@@ -15,16 +15,16 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.leader.context import LeaderAgentContext
-from backend.agents.middlewares.memory_middleware import create_memory_middleware
-from backend.agents.services.memory import is_memory_enabled, load_memory_prompt, remember_memory
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.identity.auth import router
 from backend.configs import config
-from backend.database import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, User, get_db
-from backend.database.models import UserMemory
-from backend.extensions.tools.builtin.memory import remember_memory as tool
+from backend.infrastructure.database import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, User, get_db
+from backend.infrastructure.database.models import UserMemory
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
+from backend.services.agent_service.memory import is_memory_enabled, load_memory_prompt, remember_memory
+from backend.services.agent_service.middlewares.memory_middleware import create_memory_middleware
+from backend.services.extension_service.tools.builtin.memory import remember_memory as tool
 from test.support.sqlite import AsyncSessionAdapter
 
 PATH = "/api/auth/me/memory"
@@ -49,7 +49,7 @@ class UserMemoryTest(unittest.IsolatedAsyncioTestCase):
                 yield AsyncSessionAdapter(db)
                 db.commit()
 
-        self.enterContext(patch("backend.agents.services.memory.session_context", asynccontextmanager(session)))
+        self.enterContext(patch("backend.services.agent_service.memory.session_context", asynccontextmanager(session)))
         self.app = FastAPI()
         self.app.include_router(router, prefix="/api")
         self.app.dependency_overrides[get_db] = session
@@ -112,7 +112,7 @@ class UserMemoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await load_memory_prompt(self.alice), "")
 
     async def test_history_uses_live_memory_setting_without_affecting_other_accounts(self):
-        from backend.agents.services.thread_messages import history_for_run
+        from backend.services.agent_service.sessions.thread_messages import history_for_run
 
         db = AsyncSessionAdapter(self.db)
         self.login("alice")
@@ -224,9 +224,9 @@ class UserMemoryTest(unittest.IsolatedAsyncioTestCase):
         leader = LeaderAgent()
         self.enterContext(patch.object(leader, "get_checkpointer", return_value=None))
         self.enterContext(patch.object(leader, "get_store", return_value=None))
-        self.enterContext(patch("backend.agents.middlewares.steer_stop_middleware.should_stop_for_steer", return_value=False))
+        self.enterContext(patch("backend.services.agent_service.middlewares.steer_stop_middleware.should_stop_for_steer", return_value=False))
         self.enterContext(patch(
-            "backend.agents.services.collaboration_service.CollaborationService.cooperation_inbox",
+            "backend.services.agent_service.collaboration.dispatch.CollaborationService.cooperation_inbox",
             AsyncMock(return_value=({}, [])),
         ))
         model = OfflineModel(responses=[

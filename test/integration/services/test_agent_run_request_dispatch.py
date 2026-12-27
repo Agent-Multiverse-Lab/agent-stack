@@ -17,16 +17,11 @@ from sqlalchemy import create_engine, delete, func, inspect, select, text, updat
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
-from backend.agents.schemas import RejectedAgentRunResponse
-from backend.agents.services import request_queue_service as agent_run_request_queue_service
-from backend.agents.services import request_service as agent_run_request_service
-from backend.agents.services import scheduler
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import (
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import (
     Agent,
     AgentInputReceipt,
     AgentRun,
@@ -42,8 +37,13 @@ from backend.database.models import (
     ToolCall,
     User,
 )
-from backend.exception import AgentRunConflictError
-from backend.service import attachment_service
+from backend.services.agent_service import attachments as attachment_service
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution import request_queue as agent_run_request_queue_service
+from backend.services.agent_service.execution import requests as agent_run_request_service
+from backend.services.agent_service.execution import scheduler
+from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.services.agent_service.schemas import RejectedAgentRunResponse
 from test import PROJECT_ROOT
 from test.support.schema import create_test_tables
 
@@ -357,7 +357,7 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
 
                 return await asyncio.gather(post(), post())
 
-            with patch("backend.agents.services.session_service.get_enabled_model", self.model):
+            with patch("backend.services.agent_service.sessions.management.get_enabled_model", self.model):
                 create = {"agent_id": "leader", "metadata": {"model_spec": "test:initial"}}
                 first, replay = await post_twice(base, "create", create, 201)
                 self.assertEqual(first["thread_id"], replay["thread_id"])
@@ -679,8 +679,8 @@ class AgentRunRequestDispatchTest(unittest.IsolatedAsyncioTestCase):
         from arq.connections import ArqRedis
         from arq.constants import job_key_prefix
 
-        from backend.service import arq_queue_servcie as transport
-        from backend.storage import create_arq_pool
+        from backend.infrastructure.queue import agent_runs as transport
+        from backend.infrastructure.storage import create_arq_pool
         from backend.worker import lease
 
         self.assertEqual(config.redis_url, os.environ["SANDBOX_TEST_REDIS_URL"])

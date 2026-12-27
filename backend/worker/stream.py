@@ -4,12 +4,12 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from backend.agents.event_types import DELTA_EVENTS, STREAM_UPDATES, TERMINAL_EVENTS
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.service.arq_queue_servcie import (
+from backend.infrastructure.queue.agent_runs import (
     RUN_REDIS_TTL_SECONDS,
     write_agent_run_stream_event,
 )
+from backend.services.agent_service.event_types import DELTA_EVENTS, STREAM_UPDATES, TERMINAL_EVENTS
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
 from backend.worker.lease import AgentRunController
 
 

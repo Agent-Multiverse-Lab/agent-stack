@@ -5,10 +5,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories import sandbox_settings
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.service import sandbox_settings_service
+from backend.infrastructure.database import get_db
+from backend.sandbox import settings as sandbox_settings_service
+from backend.services.agent_service.repositories import sandbox_settings
 
 from .schemas import SandboxDisk, SandboxPreferences, SandboxStatus
 

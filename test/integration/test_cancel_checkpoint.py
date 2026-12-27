@@ -11,8 +11,8 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import interrupt
 
-from backend.agents.base_agent import BaseAgent
-from backend.agents.services.cancellation_cleanup import _cleanup_graph, clear_waitpoint
+from backend.services.agent_service.base_agent import BaseAgent
+from backend.services.agent_service.execution.cancellation_cleanup import _cleanup_graph, clear_waitpoint
 
 
 class _ToolsModel(GenericFakeChatModel):

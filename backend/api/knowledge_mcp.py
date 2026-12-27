@@ -13,9 +13,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from backend.configs import config
-from backend.database import session_context
-from backend.service.knowledge_mcp import KEY_PREFIX, TOOLS, resolve_grant, run_tool
-from backend.utils import logger
+from backend.infrastructure.database import session_context
+from backend.infrastructure.observability import logger
+from backend.services.knowledge_service.mcp import KEY_PREFIX, TOOLS, resolve_grant, run_tool
 
 
 class KnowledgeMcpTransport:

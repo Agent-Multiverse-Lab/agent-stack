@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from backend.api.middleware.auth import AuthMiddleware
 from backend.api.router import api_router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import (
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import (
     Department,
     KnowledgeBase,
     KnowledgeChunk,
@@ -23,7 +23,7 @@ from backend.database.models import (
     KnowledgeIdentity,
     User,
 )
-from backend.utils.auth import create_access_token
+from backend.services.identity_service.auth import create_access_token
 from test.support.sqlite import AsyncSessionAdapter
 
 ROOT = "/api/admin/departments"

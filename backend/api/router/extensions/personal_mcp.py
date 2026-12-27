@@ -9,8 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.extensions.mcp import personal, personal_oauth, personal_repository, personal_runtime
+from backend.infrastructure.database import get_db
+from backend.services.extension_service.mcp import personal, personal_oauth, personal_repository, personal_runtime
 
 from .schemas import (
     AuthorizationResult,

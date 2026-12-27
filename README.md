@@ -27,7 +27,7 @@ Web 端提供登录、会话和聊天界面。FastAPI 接收请求，派发时�
 
 ## 系统结构
 
-以下按职责展示当前已有模块。
+[六个业务服务](docs/develop-guides/decisions/implemented/2026-12-27-backend-services.md)通过进程内 Python 接口协作。API、Agent Worker、知识任务进程和沙箱服务各自保留启动入口。
 
 ### 交互与 Run
 
@@ -69,15 +69,17 @@ flowchart TB
 
 | 目录 | 职责 |
 | --- | --- |
-| `backend/api/` | FastAPI 入口、接口模型、路由与中间件 |
-| `backend/service/` | 后端业务服务 |
-| `backend/worker/` | ARQ Worker 与任务入口 |
-| `backend/sandbox/` | 沙箱命令消费与执行 |
-| `backend/workspace/` | 工作区路径与文件操作 |
-| `backend/agents/` | Agent 定义和执行图、会话、请求、Turn、Run 与协作服务 |
-| `backend/extensions/` | 工具、Skill、MCP 各自的服务和仓储 |
-| `backend/knowledge/` | 文件处理和知识检索 |
-| `backend/database/`、`backend/storage/` | 数据库仓储与基础设施适配 |
+| [`backend/api/`](backend/api/) | FastAPI 入口、接口模型、路由与中间件 |
+| [`backend/services/agent_service/`](backend/services/agent_service/) | Agent、会话与执行、协作、项目、聊天附件和定时计划 |
+| [`backend/services/knowledge_service/`](backend/services/knowledge_service/) | 知识库管理、文件处理、检索、图谱、评估和后台任务 |
+| [`backend/services/extension_service/`](backend/services/extension_service/) | 工具、Skill 和 MCP 的注册、授权与调用 |
+| [`backend/services/model_service/`](backend/services/model_service/) | 供应商配置、模型目录和对话、嵌入、重排适配 |
+| [`backend/services/workspace_service/`](backend/services/workspace_service/) | 工作目录、文件操作与文件提及 |
+| [`backend/services/identity_service/`](backend/services/identity_service/) | 注册、登录、令牌校验与平台角色 |
+| [`backend/worker/`](backend/worker/) | Agent Worker 和知识任务进程入口 |
+| [`backend/sandbox/`](backend/sandbox/) | 独立沙箱服务、命令消费、执行与实例管理 |
+| [`backend/infrastructure/`](backend/infrastructure/) | 数据库、存储、队列、日志与追踪 |
+| [`backend/shared/`](backend/shared/)、[`backend/configs/`](backend/configs/) | 共用辅助代码和部署配置 |
 | `docker/cube/` | CubeSandbox 部署、预检和运行验收 |
 | `frontend/` | React 前端 |
 | `migrate/` | Alembic 数据库迁移 |

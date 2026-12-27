@@ -14,10 +14,10 @@ from sqlalchemy.orm import Session
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.workspace.sandbox import router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import AgentSession, Project, User
-from backend.workspace import filesystem
-from backend.workspace.paths import ensure_workspace
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import AgentSession, Project, User
+from backend.services.workspace_service import filesystem
+from backend.services.workspace_service.paths import ensure_workspace
 from test.support.sqlite import AsyncSessionAdapter
 
 

@@ -14,9 +14,9 @@ from backend.api.knowledge_mcp import KnowledgeMcp, KnowledgeMcpTransport
 from backend.api.middleware import AuthMiddleware
 from backend.api.router import api_router
 from backend.configs import config
-from backend.database import User, get_db
-from backend.service import personal_keys
-from backend.utils.auth import create_access_token
+from backend.infrastructure.database import User, get_db
+from backend.services.identity_service import personal_keys
+from backend.services.identity_service.auth import create_access_token
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 

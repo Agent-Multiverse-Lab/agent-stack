@@ -15,8 +15,8 @@ from alembic.operations import Operations
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import configure_mappers
 
-from backend.database import AgentRunExecution, AgentTurn
-from backend.database.models import AgentRun, AgentSession, Message, Project, User
+from backend.infrastructure.database import AgentRunExecution, AgentTurn
+from backend.infrastructure.database.models import AgentRun, AgentSession, Message, Project, User
 from test import PROJECT_ROOT
 from test.support.schema import create_test_tables
 

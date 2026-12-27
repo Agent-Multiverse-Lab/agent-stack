@@ -9,26 +9,26 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
 from sqlalchemy.exc import DisconnectionError, OperationalError
 
-from backend.agents.event_types import DELTA_EVENTS
-from backend.agents.event_types import AgentSessionEventType as EventType
-from backend.agents.repositories import AgentRunRepository
-from backend.agents.repositories.agent_env import read_environment
-from backend.agents.repositories.agent_run_repository import (
-    AGENT_RUN_TERMINAL_STATUSES,
-)
-from backend.agents.repositories.agent_turn_repository import get_turn_wait
-from backend.agents.services.execution import resume_agent_response, stream_agent_response
-from backend.agents.services.input_message_service import build_agent_input_msg
-from backend.agents.services.run_lifecycle import TurnSettlement
-from backend.agents.services.scheduler import (
+from backend.configs import config
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.database.models import AgentRun, Message, User
+from backend.infrastructure.observability import logger
+from backend.infrastructure.queue.agent_runs import clear_agent_run_cancel_signal
+from backend.sandbox.transport import run_environment, run_owner
+from backend.services.agent_service.event_types import DELTA_EVENTS
+from backend.services.agent_service.event_types import AgentSessionEventType as EventType
+from backend.services.agent_service.execution.input_messages import build_agent_input_msg
+from backend.services.agent_service.execution.run_lifecycle import TurnSettlement
+from backend.services.agent_service.execution.runner import resume_agent_response, stream_agent_response
+from backend.services.agent_service.execution.scheduler import (
     dispatch_next_queued_request,
 )
-from backend.configs import config
-from backend.database import postgres_manager
-from backend.database.models import AgentRun, Message, User
-from backend.sandbox.transport import run_environment, run_owner
-from backend.service.arq_queue_servcie import clear_agent_run_cancel_signal
-from backend.utils import logger
+from backend.services.agent_service.repositories import AgentRunRepository
+from backend.services.agent_service.repositories.agent_env import read_environment
+from backend.services.agent_service.repositories.agent_run_repository import (
+    AGENT_RUN_TERMINAL_STATUSES,
+)
+from backend.services.agent_service.repositories.agent_turn_repository import get_turn_wait
 from backend.worker.lease import (
     WORKER_MAX_TRIES,
     AgentRunController,

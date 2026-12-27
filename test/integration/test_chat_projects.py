@@ -18,17 +18,19 @@ from alembic.operations import Operations
 from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentSessionRepository
-from backend.agents.services import session_service as thread_service
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.public_v1.agents import public_agents_router
 from backend.api.router.workspace.projects import router as project_router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, User
-from backend.database.repositories import ProjectRepository
-from backend.service import attachment_service, mention_file_service, project_service, sandbox_service
-from backend.workspace.bindings import WorkdirUnavailable, workspace_root_for
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, User
+from backend.services.agent_service import attachments as attachment_service
+from backend.services.agent_service import projects as project_service
+from backend.services.agent_service.repositories import AgentSessionRepository, ProjectRepository
+from backend.services.agent_service.sessions import management as thread_service
+from backend.services.workspace_service import files as sandbox_service
+from backend.services.workspace_service import mentions as mention_file_service
+from backend.services.workspace_service.bindings import WorkdirUnavailable, workspace_root_for
 from test import PROJECT_ROOT
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -109,7 +111,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
     async def test_implicit_directory_skips_existing_and_missing_reserved_paths(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(root)))
-        self.enterContext(patch("backend.workspace.bindings._date", return_value="20261226"))
+        self.enterContext(patch("backend.services.workspace_service.bindings._date", return_value="20261226"))
         self.enterContext(patch.object(project_service, "uuid4", return_value="abcdef-project"))
         base = "projects/20261226/abcdef"
         (root / "workspaces/user-1" / base).mkdir(parents=True)
@@ -122,7 +124,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(config, "save_dir", str(root)))
         self.enterContext(patch.object(config, "default_chat_model", ""))
-        users = self.enterContext(patch.object(thread_service, "UserRepository"))
+        users = self.enterContext(patch("backend.services.identity_service.accounts.UserRepository"))
         users.return_value.get_by_uid = AsyncMock(return_value=SimpleNamespace(uid="user-1"))
         agents = self.enterContext(patch.object(thread_service, "AgentRepository"))
         agents.return_value.get_by_slug_for_run_type = AsyncMock(
@@ -355,7 +357,7 @@ class ChatProjectsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_creation_rejects_foreign_project_before_creating_thread(self):
         project = await self.projects.create("user-2", "Private")
-        with patch.object(thread_service, "UserRepository") as users:
+        with patch("backend.services.identity_service.accounts.UserRepository") as users:
             users.return_value.get_by_uid = AsyncMock(return_value=SimpleNamespace(uid="user-1"))
             with self.assertRaises(LookupError):
                 await thread_service.create_thread(self.db, uid="user-1", agent_id="leader", title=None, metadata=None, project_id=project.project_id)

@@ -9,7 +9,7 @@ from arq.connections import RedisSettings
 from arq.worker import Worker
 
 from backend.configs import config
-from backend.database import postgres_manager
+from backend.infrastructure.database import postgres_manager
 from backend.sandbox import docker_runtime, operations, service
 from backend.sandbox.probe import probe_environment
 from backend.sandbox.providers.factory import create_provider

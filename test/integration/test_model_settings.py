@@ -10,9 +10,9 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.router.models.providers import router
 from backend.api.router.models.schemas import ModelProvider, ModelProviderResponse
 from backend.configs import config
-from backend.database import User, get_db
-from backend.model import service
-from backend.utils.auth import is_admin_user
+from backend.infrastructure.database import User, get_db
+from backend.services.identity_service.auth import is_admin_user
+from backend.services.model_service import service
 from test.support.sqlite import SQLiteModelTestCase
 
 

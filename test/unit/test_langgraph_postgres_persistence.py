@@ -5,11 +5,11 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest import mock
 
-import backend.database.manger as manager_module
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.subagents.subagent_graph import SubAgentGraph
+import backend.infrastructure.database.manger as manager_module
 from backend.configs.config import Config
-from backend.database.manger import PostgreManger
+from backend.infrastructure.database.manger import PostgreManger
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.subagents.subagent_graph import SubAgentGraph
 
 _DATABASE_URL = 'postgresql+asyncpg://user:p%40ss@db:5432/app'
 _LANGGRAPH_DATABASE_URL = 'postgresql://user:p%40ss@db:5432/app'

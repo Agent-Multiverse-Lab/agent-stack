@@ -4,8 +4,8 @@ import random
 
 import pytest
 
-from backend.knowledge.chunking.dispatcher import chunk_markdown
-from backend.knowledge.chunking.presets import (
+from backend.services.knowledge_service.chunking.dispatcher import chunk_markdown
+from backend.services.knowledge_service.chunking.presets import (
     CHUNK_ENGINE_VERSION,
     CHUNK_PRESET_IDS,
     CHUNK_PRESETS,
@@ -15,9 +15,9 @@ from backend.knowledge.chunking.presets import (
     normalize_chunk_preset_id,
     resolve_chunk_processing_params,
 )
-from backend.knowledge.chunking.ragflow_like import nlp
-from backend.knowledge.chunking.ragflow_like.nlp import bullets_category, count_tokens
-from backend.knowledge.chunking.ragflow_like.utils.semantic_utils import (
+from backend.services.knowledge_service.chunking.ragflow_like import nlp
+from backend.services.knowledge_service.chunking.ragflow_like.nlp import bullets_category, count_tokens
+from backend.services.knowledge_service.chunking.ragflow_like.utils.semantic_utils import (
     split_mixed_sentences,
     split_sentences_chinese,
 )

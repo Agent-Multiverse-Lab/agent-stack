@@ -9,12 +9,12 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories.agent_repository import AgentRepository
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.configs import config
-from backend.database import get_db
-from backend.database.models import Agent, ModelProvider, Skill, SkillAgent
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import Agent, ModelProvider, Skill, SkillAgent
+from backend.services.agent_service.repositories.agent_repository import AgentRepository
 
 
 class SessionAdapter:
@@ -81,7 +81,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         return app
 
     async def test_mcp_settings_expose_names_only_and_require_admin_to_bind(self):
-        self.enterContext(patch("backend.extensions.mcp.service._CONNECTIONS", {
+        self.enterContext(patch("backend.services.extension_service.mcp.service._CONNECTIONS", {
             "reports": {"headers": {"Authorization": "hidden-token"}}, "docs": {},
         }))
         self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))

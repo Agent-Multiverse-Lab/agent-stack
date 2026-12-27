@@ -9,13 +9,14 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.repositories import AgentRunRepository, AgentTurnRepository
-from backend.agents.services import collaboration_service, scheduler
-from backend.agents.services.checkpoint_messages import save_message_from_langgraph_state
-from backend.agents.services.collaboration_service import CollaborationService
-from backend.agents.services.cooperation_recovery import recover_wait
-from backend.agents.services.session_service import update_thread
-from backend.database.models import Agent, AgentRun, AgentRunExecution, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.infrastructure.database.models import Agent, AgentRun, AgentRunExecution, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.services.agent_service.collaboration import dispatch as collaboration_service
+from backend.services.agent_service.collaboration.dispatch import CollaborationService
+from backend.services.agent_service.collaboration.recovery import recover_wait
+from backend.services.agent_service.execution import scheduler
+from backend.services.agent_service.execution.checkpoint_messages import save_message_from_langgraph_state
+from backend.services.agent_service.repositories import AgentRunRepository, AgentTurnRepository
+from backend.services.agent_service.sessions.management import update_thread
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter as _sqlite_async_adapter
 

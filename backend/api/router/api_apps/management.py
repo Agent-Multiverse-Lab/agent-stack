@@ -7,9 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response
-from backend.database import get_db
-from backend.database.models import ApiApplication
-from backend.service import api_apps
+from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import ApiApplication
+from backend.services.agent_service import api_apps
 
 from .schemas import AppSummary, CreateApp, CreateKey, IssuedKey, RegisterUser, UpdateApp, UserStatus
 

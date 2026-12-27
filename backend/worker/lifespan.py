@@ -1,18 +1,18 @@
 import asyncio
 
-import backend.agents.buildin as agent
-from backend.agents.library import discover_agents
-from backend.agents.repositories import AgentRepository
-from backend.agents.services.cancellation_cleanup import reconcile_checkpoints
-from backend.agents.services.cooperation_runtime import reconcile_stopped_trees
-from backend.agents.services.runtime_cleanup import reconcile_pending_runtime_cleanups
-from backend.agents.services.schedule_service import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
-from backend.agents.services.scheduler import (
+import backend.services.agent_service.buildin as agent
+from backend.configs import config
+from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.observability import logger
+from backend.services.agent_service.collaboration.runtime import reconcile_stopped_trees
+from backend.services.agent_service.execution.cancellation_cleanup import reconcile_checkpoints
+from backend.services.agent_service.execution.runtime_cleanup import reconcile_pending_runtime_cleanups
+from backend.services.agent_service.execution.scheduler import (
     recover_ready_queued_requests,
 )
-from backend.configs import config
-from backend.database import postgres_manager
-from backend.utils import logger
+from backend.services.agent_service.library import discover_agents
+from backend.services.agent_service.repositories import AgentRepository
+from backend.services.agent_service.schedules import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
 from backend.worker.health import HEALTH_TTL_SECONDS, RECONCILE_SECONDS, health_key
 from backend.worker.lease import (
     reconcile_expired_run_leases,

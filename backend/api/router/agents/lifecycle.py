@@ -3,9 +3,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.services.agent_lifecycle import AgentSlugConflict, create_agent
 from backend.api.dependencies.auth import AdminUser
-from backend.database import get_db
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.lifecycle import AgentSlugConflict, create_agent
 
 from .schemas import AgentCopy, AgentCreate, AgentResponse
 

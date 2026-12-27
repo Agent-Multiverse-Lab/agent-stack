@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from backend.api.dependencies.knowledge import require_admin
 from backend.api.router.knowledge import bases, management
-from backend.knowledge.access import Principal
+from backend.services.knowledge_service.access import Principal
 
 
 class CatalogTests(IsolatedAsyncioTestCase):

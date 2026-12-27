@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import UUID4, AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints
 
-from backend.database.personal_keys import KeyAccess
+from backend.infrastructure.database.personal_keys import KeyAccess
 
 
 class RegisterRequest(BaseModel):

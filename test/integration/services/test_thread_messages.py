@@ -12,11 +12,11 @@ from langchain_core.tools import ToolException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.agents.buildin.leader.agent import LeaderAgent
-from backend.agents.buildin.leader.context import LeaderAgentContext
-from backend.agents.repositories.agent_session_repository import AgentSessionRepository
-from backend.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, Message, ToolCall
-from backend.extensions.tools.builtin import thread_messages as tools
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, Message, ToolCall
+from backend.services.agent_service.buildin.leader.agent import LeaderAgent
+from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
+from backend.services.agent_service.repositories.agent_session_repository import AgentSessionRepository
+from backend.services.extension_service.tools.builtin import thread_messages as tools
 from test.support.sqlite import AsyncSessionAdapter
 
 
@@ -30,7 +30,7 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(tools, "session_context", self.connect))
         self.enabled = AsyncMock(return_value=True)
         memory = SimpleNamespace(is_memory_enabled=self.enabled)
-        self.enterContext(patch.dict("sys.modules", {"backend.agents.services.memory": memory}))
+        self.enterContext(patch.dict("sys.modules", {"backend.services.agent_service.memory": memory}))
         self.context = LeaderAgentContext(uid="owner", thread_id="current", request_id="request", run_id="run")
         self.context.worker_id = "worker"
         self.runtime = ToolRuntime(
@@ -167,7 +167,7 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_history_tools_are_bound_to_the_leader_only_when_enabled(self):
         leader = LeaderAgent()
-        module = "backend.agents.buildin.leader.agent"
+        module = "backend.services.agent_service.buildin.leader.agent"
         with (
             patch(f"{module}.get_mcp_tools", AsyncMock(return_value=[])),
             patch(f"{module}.load_chat_model", AsyncMock()),

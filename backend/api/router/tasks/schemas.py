@@ -5,8 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.agents.services.schedule_service import ScheduleCreate as ScheduleCreate
-from backend.agents.services.schedule_service import ScheduleUpdate as ScheduleUpdate
+from backend.services.agent_service.schedules import ScheduleCreate as ScheduleCreate
+from backend.services.agent_service.schedules import ScheduleUpdate as ScheduleUpdate
 
 TaskStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
 

@@ -6,17 +6,18 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.agents.repositories.input_receipt import AgentInputReceiptRepository
-from backend.agents.services import request_queue_service as queue
-from backend.agents.services import request_service, run_service
-from backend.agents.services.cooperation_runtime import control_tree
-from backend.agents.services.public_resources import resume_response
-from backend.agents.services.thread_access import check_expected_root, require_thread
-from backend.agents.services.turn_service import TurnService
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.errors import agent_response as respond
-from backend.database import get_db
-from backend.exception import AgentRunConflictError
+from backend.infrastructure.database import get_db
+from backend.services.agent_service.collaboration.runtime import control_tree
+from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution import request_queue as queue
+from backend.services.agent_service.execution import requests as request_service
+from backend.services.agent_service.execution import runs as run_service
+from backend.services.agent_service.execution.turns import TurnService
+from backend.services.agent_service.repositories.input_receipt import AgentInputReceiptRepository
+from backend.services.agent_service.sessions.access import check_expected_root, require_thread
+from backend.services.agent_service.sessions.public_resources import resume_response
 
 from .responses import dispatch_response
 from .schemas import CancelEvent, ContinueEvent, InputImage, InputText, MessageEvent, ResumeEvent, SessionEvent, TreeControlEvent

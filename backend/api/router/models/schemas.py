@@ -5,9 +5,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
 from backend.configs import config
-from backend.model.image_models import trusted_image_model
-from backend.model.presets import get_builtin_api_key_env
-from backend.model.utils import resolve_provider_api_key
+from backend.services.model_service.image_models import trusted_image_model
+from backend.services.model_service.presets import get_builtin_api_key_env
+from backend.services.model_service.utils import resolve_provider_api_key
 
 
 class ModelProvider(BaseModel):

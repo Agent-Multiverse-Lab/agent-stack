@@ -11,8 +11,8 @@ from sqlalchemy import delete, select
 from backend.api.dependencies.knowledge import Database, Manage
 from backend.api.responses.knowledge import KnowledgeRoute
 from backend.api.router.knowledge.schemas import IssuedMcpKey, McpKeyInfo, McpKeyRequest
-from backend.database.models import KnowledgeMcpKey
-from backend.service.knowledge_mcp import KEY_PREFIX
+from backend.infrastructure.database.models import KnowledgeMcpKey
+from backend.services.knowledge_service.mcp import KEY_PREFIX
 
 router = APIRouter(prefix="/knowledge/bases/{kb_id}/mcp-keys", route_class=KnowledgeRoute, tags=["knowledge"])
 

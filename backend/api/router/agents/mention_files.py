@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.dependencies.auth import AuthenticatedUser
-from backend.database import get_db
-from backend.service.mention_file_service import search_files
+from backend.infrastructure.database import get_db
+from backend.services.workspace_service.mentions import search_files
 
 from .schemas import MentionFile
 

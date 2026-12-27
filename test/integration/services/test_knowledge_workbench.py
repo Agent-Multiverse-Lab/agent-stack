@@ -11,9 +11,9 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import func, select, text
 
-from backend.database.models import Department, KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, User
-from backend.service import knowledge_service as service
-from backend.worker import task_worker
+from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, User
+from backend.services.knowledge_service import operations as service
+from backend.services.knowledge_service import task_execution
 from test.integration.services.task_case import TaskCase
 
 KB = "/knowledge/knowledge-bases/kb"
@@ -54,7 +54,7 @@ class WorkbenchTests(TaskCase):
         file_id = await self.staged()
         result = await self.client.post(DOC, json={"items": [file_id], "params": {"auto_index": True, "chunk_preset_id": "separator"}})
         assert result.status_code == 200, result.text
-        assert await task_worker.work_once()
+        assert await task_execution.work_once()
         job = await self.client.get(KB + "/jobs/" + result.json()["job_id"])
         assert job.json()["status"] == "completed", job.text
         return file_id
@@ -127,7 +127,7 @@ class WorkbenchTests(TaskCase):
         self.store.build_file_index.side_effect = RuntimeError("storage unavailable")
         key = await self.staged()
         await self.client.post(DOC, json={"items": [key], "params": {"auto_index": True}})
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert self.store.build_file_index.await_count == 3
         async with self.sessions() as db:
             assert (await db.get(KnowledgeFile, key)).status == "parsed"
@@ -135,7 +135,7 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.get(DOC + "/" + key)).json()["chunks"] == []
         self.store.build_file_index.side_effect = None
         assert (await self.client.post(DOC + "/index", json={"file_ids": [key]})).status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert (await self.client.get(DOC + "/" + key)).json()["chunks"]
 
     async def test_graph_resume_and_fusion(self):
@@ -152,10 +152,10 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.post(root + "/config", json=payload)).json()["config"]["updated_by"] == "owner"
         assert (await self.client.post(root + "/config", json={**payload, "extractor_type": "other"})).status_code == 409
         assert (await self.client.post(root + "/index", json={"file_id": key})).status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert (await self.client.get(root + "/status")).json()["failed"] == 1
         assert (await self.client.post(root + "/reconcile", json={"mode": "failed"})).status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert model.ainvoke.await_count == 5
         assert self.store.upsert_entities.await_count == 2
         assert (await self.client.get("/graph/stats?kb_id=kb")).json()["data"]["total_nodes"] == 4
@@ -170,7 +170,7 @@ class WorkbenchTests(TaskCase):
         assert clear.status_code == 200, clear.text
         assert (await self.client.post(root + "/index", json={"file_id": key})).status_code == 409
         assert (await self.client.post(root + "/reset", json={})).status_code == 409
-        await task_worker.work_once()
+        await task_execution.work_once()
         result = await self.client.get(KB + "/jobs/" + clear.json()["job_id"])
         assert result.json()["status"] == "completed", result.text
         assert (await self.client.get(root + "/status")).json()["extracted"] == 0
@@ -216,13 +216,13 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.get(data + "/download")).json()["query"] == "question"
         model = AsyncMock()
         model.ainvoke.side_effect = [SimpleNamespace(content="yes"), SimpleNamespace(content='{"score":1,"reasoning":"correct"}')]
-        self.enterContext(patch("backend.knowledge.evaluation.jobs.model", AsyncMock(return_value=model)))
+        self.enterContext(patch("backend.services.knowledge_service.evaluation.jobs.model", AsyncMock(return_value=model)))
         self.enterContext(patch.object(service, "search_chunks", AsyncMock(return_value={"hits": [{"content": "alpha", "chunk_id": key + ":0"}]})))
         job = await self.client.post(path + "/runs", json={"dataset_id": dataset_id, "model_config": {"answer_llm": "test:model"}})
         assert job.status_code == 202, job.text
         run = path + "/runs/" + job.json()["run_id"]
         assert (await self.client.delete(data)).status_code == 409
-        await task_worker.work_once()
+        await task_execution.work_once()
         result = await self.client.get(run)
         assert result.json()["status"] == "completed", result.text
         assert result.json()["model_config"] == {"answer_llm": "test:model", "judge_llm": "test:model"}
@@ -282,12 +282,12 @@ class WorkbenchTests(TaskCase):
         upload = await self.client.post(path + "/datasets/upload", files={"file": ("queries.jsonl", "\n".join(lines).encode())}, data={"name": "queries"})
         assert upload.status_code == 200, upload.text
         model = AsyncMock()
-        self.enterContext(patch("backend.knowledge.evaluation.jobs.model", AsyncMock(return_value=model)))
+        self.enterContext(patch("backend.services.knowledge_service.evaluation.jobs.model", AsyncMock(return_value=model)))
         search = AsyncMock(side_effect=[{"hits": []}, {"hits": []}, {"hits": []}, ValueError("failed")])
         self.enterContext(patch.object(service, "search_chunks", search))
         job = await self.client.post(path + "/runs", json={"dataset_id": upload.json()["dataset_id"], "model_config": {"answer_llm": "test:model"}})
         assert job.status_code == 202, job.text
-        await task_worker.work_once()
+        await task_execution.work_once()
         url = path + "/runs/" + job.json()["run_id"]
         answer = (await self.client.get(url + "?result_filter=answer_errors")).json()
         assert answer["filtered"] == 1 and answer["results"][0]["detail"]["query_text"] == "wrong"
@@ -303,7 +303,7 @@ class WorkbenchTests(TaskCase):
         path = "/evaluation/knowledge-bases/kb/datasets"
         model = AsyncMock()
         model.ainvoke.return_value = SimpleNamespace(content='{"query":"first","gold_chunk_ids":["' + key + ':0"],"gold_answer":"a"}')
-        self.enterContext(patch("backend.knowledge.evaluation.jobs.model", AsyncMock(return_value=model)))
+        self.enterContext(patch("backend.services.knowledge_service.evaluation.jobs.model", AsyncMock(return_value=model)))
         params = {"count": 2, "llm_model_spec": "test:model", "neighbors_count": 0}
         assert (await self.client.post(path + "/generate", json={**params, "generation_mode": "graph_enhanced"})).status_code == 409
         assert (await self.client.post(path + "/generate", json={**params, "llm_model_spec": "test:missing"})).status_code == 404
@@ -315,7 +315,7 @@ class WorkbenchTests(TaskCase):
         assert pending["generation_mode"] == "vector" and pending["generation_status"] == "pending"
         assert pending["generation_job_id"] == result.json()["job_id"] and not pending["can_resume"]
         assert (await self.client.post(url + "/resume")).status_code == 409
-        await task_worker.work_once()
+        await task_execution.work_once()
         partial = (await self.client.get(url)).json()
         assert partial["count"] == 1 and partial["target_count"] == 2
         assert partial["generation_status"] == "failed" and partial["generation_error"] and partial["can_resume"]
@@ -329,7 +329,7 @@ class WorkbenchTests(TaskCase):
         model.ainvoke.return_value = SimpleNamespace(content='{"query":"second","gold_chunk_ids":["' + key + ':1"],"gold_answer":"b"}')
         last = await self.client.post(url + "/resume")
         assert last.status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         complete = (await self.client.get(url)).json()
         assert [i["query"] for i in complete["items"]] == ["first", "second"]
         assert complete["generation_status"] == "completed" and not complete["generation_error"] and not complete["can_resume"]
@@ -362,8 +362,8 @@ class WorkbenchTests(TaskCase):
         from pydantic import SecretStr
 
         from backend.configs import config
-        from backend.knowledge.connectors import DifyKB
-        from backend.service import knowledge_catalog as catalog
+        from backend.services.knowledge_service import catalog
+        from backend.services.knowledge_service.connectors import DifyKB
 
         self.enterContext(patch.object(config, "model_credential_key", SecretStr(Fernet.generate_key().decode())))
         # 用存量 Dify 库验证权限、脱敏和查询，不经过已关闭的新建入口。
@@ -399,18 +399,18 @@ class WorkbenchTests(TaskCase):
         job = await self.client.post(path + "/markdown", json={"content": "changed", "expected_revision": 1})
         assert job.status_code == 202, job.text
         assert (await self.client.post(path + "/reparse")).status_code == 409
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert (await self.client.get(path + "/markdown")).json()["markdown"] == "changed"
         assert (await self.client.post(path + "/markdown", json={"content": "old", "expected_revision": 1})).status_code == 409
         assert (await self.client.post(path + "/reparse")).status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert "alpha" in (await self.client.get(path + "/markdown")).json()["markdown"]
 
     async def test_samples_and_name_filter(self):
         key = await self.indexed()
         llm = AsyncMock()
         llm.ainvoke.return_value = SimpleNamespace(content='{"questions":["What?"]}')
-        self.enterContext(patch("backend.knowledge.evaluation.jobs.model", AsyncMock(return_value=llm)))
+        self.enterContext(patch("backend.services.knowledge_service.evaluation.jobs.model", AsyncMock(return_value=llm)))
         assert (await self.client.post(KB + "/sample-questions", json={"count": 1})).status_code == 200
         assert (await self.client.get(KB + "/sample-questions")).json()["questions"] == ["What?"]
         assert (await self.client.get(DOC + "/exists?filename=A.MD")).json()["exists"]
@@ -438,7 +438,7 @@ class WorkbenchTests(TaskCase):
             z.writestr("dir/fig.png", picture.getvalue())
         key = await self.staged("source.zip", archive.getvalue())
         await self.client.post(DOC, json={"items": [key]})
-        await task_worker.work_once()
+        await task_execution.work_once()
         resp = await self.client.get(DOC + "/" + key + "/markdown")
         assert resp.status_code == 200, resp.text
         url = resp.json()["markdown"].split("](")[1].split(")")[0].removeprefix("/api")
@@ -447,19 +447,19 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.get(url)).status_code == 404
         self.uid = "owner"
         await self.client.post(DOC + "/" + key + "/reparse")
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert (await self.client.get(url)).status_code == 404
 
     async def test_auto_index_retry_without_parsing_again(self):
         key = await self.staged()
         self.embedding.embed_texts.side_effect = RuntimeError("temporary")
         job = await self.client.post(DOC, json={"items": [key], "params": {"auto_index": True}})
-        await task_worker.work_once()
+        await task_execution.work_once()
         task_id = job.json()["job_id"]
         self.embedding.embed_texts.side_effect = lambda lines: [[1.0, 0.0] for line in lines]
         retry = await self.client.post("/tasks/" + task_id + "/retry")
         assert retry.status_code == 202, retry.text
-        await task_worker.work_once()
+        await task_execution.work_once()
         doc = await self.client.get(DOC + "/" + key)
         assert doc.json()["meta"]["status"] == "indexed", doc.text
         assert doc.json()["meta"]["revision"] == 1
@@ -488,7 +488,7 @@ class WorkbenchTests(TaskCase):
         doc.save(buf)
         key = await self.staged("source.docx", buf.getvalue())
         await self.client.post(DOC, json={"items": [key]})
-        await task_worker.work_once()
+        await task_execution.work_once()
         assert "test document" in (await self.client.get(DOC + "/" + key + "/markdown")).json()["markdown"]
         self.storage.check_file_exist = lambda bucket, name: name in self.objects
         url = DOC + "/" + key + "/preview"
@@ -545,12 +545,12 @@ class WorkbenchTests(TaskCase):
         key = await self.staged()
         await self.client.post(DOC + "/add", json={"items": [key]})
         assert (await self.client.post(DOC + "/parse", json=[key])).status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         data = (await self.client.get(DOC + "/" + key + "/content")).json()
         assert data["content"] == "alpha\nbeta"
         assert data["line_location"]["reason"] == "document_not_indexed"
         assert (await self.client.post(DOC + "/index-pending")).status_code == 202
-        await task_worker.work_once()
+        await task_execution.work_once()
         data = (await self.client.get(DOC + "/" + key + "/content")).json()
         assert data["line_location"]["available"]
         assert data["lines"][0]["start_line"] == 1
@@ -602,10 +602,10 @@ class WorkbenchTests(TaskCase):
         from uuid import uuid4
 
         from backend.configs import config
-        from backend.knowledge.store.milvus.milvus import MilvusKnowledge
-        from backend.knowledge.store.neo4j.neo4j_store import Neo4jGraphStore
-        from backend.service import knowledge_cleanup_service as cleanup
-        from backend.storage.minio import MinioStorage
+        from backend.infrastructure.storage.minio import MinioStorage
+        from backend.services.knowledge_service import cleanup
+        from backend.services.knowledge_service.store.milvus.milvus import MilvusKnowledge
+        from backend.services.knowledge_service.store.neo4j.neo4j_store import Neo4jGraphStore
 
         for url in (config.milvus.uri, config.neo4j.uri, "http://" + config.minio_endpoint):
             self.assertIn(urlsplit(url).hostname, {"127.0.0.1", "localhost", "::1"})
@@ -645,7 +645,7 @@ class WorkbenchTests(TaskCase):
         async def execute(route, body):
             task = await self.client.post(path + route, json=body)
             assert task.status_code in (200, 202), task.text
-            assert await task_worker.work_once()
+            assert await task_execution.work_once()
             result = await self.client.get(path + "/jobs/" + task.json()["job_id"])
             assert result.json()["status"] == "completed", result.text
 

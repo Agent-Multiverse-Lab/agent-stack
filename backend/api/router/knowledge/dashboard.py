@@ -6,8 +6,8 @@ from sqlalchemy import func, select
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database
 from backend.api.responses.knowledge import KnowledgeRoute
-from backend.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile
-from backend.knowledge.access import principal
+from backend.infrastructure.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeFile
+from backend.services.knowledge_service.access import principal
 
 router = APIRouter(prefix="/dashboard", tags=["knowledge"], route_class=KnowledgeRoute)
 
