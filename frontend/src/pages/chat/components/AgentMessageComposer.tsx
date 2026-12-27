@@ -53,6 +53,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useReceiveChatEntry } from "@/context/ChatEntry";
 import { useTranslation } from "@/i18n";
 import { Attachment } from "@/pages/chat/components/Attachment";
 import ModelSelector from "@/pages/chat/components/ModelSelector";
@@ -196,6 +197,7 @@ export function AgentMessageComposer({
   cancel,
 }: AgentMessageComposerProps) {
   const { t, i18n } = useTranslation();
+  useReceiveChatEntry(!threadId && agents !== undefined, draft, setDraft, selectAgent);
   const selectedAgent = agents?.find((item) => item.id === agentId);
   const composer = useRef<HTMLFormElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router";
 
+import { ChatEntryProvider } from "@/context/ChatEntry";
 import { useAuth } from "@/context/AuthContext";
 import { useTranslation } from "@/i18n";
 import AuthenticationPage, {
@@ -8,13 +9,14 @@ import AuthenticationPage, {
 } from "@/pages/auth/AuthenticationPage";
 import MainLayout from "@/layouts/MainLayout/MainLayout";
 import ChatPage from "@/pages/chat/ChatPage";
+import { HomePage } from "@/pages/home/HomePage";
 import KnowledgePage from "@/pages/knowledge/KnowledgePage";
 import KnowledgeBaseDetailPage from "@/pages/knowledge/KnowledgeBaseDetailPage";
 import AgentPage from "@/pages/agent/AgentPage";
 import SandboxPage from "@/pages/sandbox/SandboxPage";
 
 function useRestoredSession() {
-  const { accessToken, restore } = useAuth();
+  const { accessToken, user, restore } = useAuth();
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -27,7 +29,7 @@ function useRestoredSession() {
     };
   }, [restore]);
 
-  return { accessToken, ready };
+  return { accessToken, ready, user };
 }
 
 function RouteLoading() {
@@ -52,11 +54,15 @@ function GuestRoute() {
 }
 
 function ProtectedRoute() {
-  const { accessToken, ready } = useRestoredSession();
+  const { accessToken, ready, user } = useRestoredSession();
   const location = useLocation();
 
   if (!ready) return <RouteLoading />;
-  return accessToken ? <Outlet /> : (
+  return accessToken ? (
+    <ChatEntryProvider key={user?.uid}>
+      <Outlet />
+    </ChatEntryProvider>
+  ) : (
     <Navigate to="/login" state={{ from: location }} replace />
   );
 }
@@ -68,6 +74,7 @@ export default function AppRoutes() {
         <Route path="login" element={<AuthenticationPage />} />
       </Route>
       <Route element={<ProtectedRoute />}>
+        <Route path="home" element={<HomePage />} />
         <Route element={<MainLayout />}>
           <Route index element={<ChatPage />} />
           <Route path="c/:threadId" element={<ChatPage />} />

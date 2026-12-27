@@ -18,6 +18,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。
 
+首页路由与一次性输入交接见 [AM 首页与新对话草稿](implemented/2026-12-27-home.md)。
+
 ## 生命周期目录
 
 按需在 `docs/develop-guides/decisions/` 下创建对应子目录（仅在存在记录时创建空目录以外的文件）：

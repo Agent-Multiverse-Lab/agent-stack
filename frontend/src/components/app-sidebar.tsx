@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   BoxIcon,
   HardDriveIcon,
+  HouseIcon,
   LibraryBigIcon,
   MessageCircleIcon,
   MessageCirclePlusIcon,
@@ -65,6 +66,7 @@ export function AppSidebar({
   const chat = { title: "Chat", url: lastChat, icon: <MessageCircleIcon />, isActive: isChat };
   const newChat = { title: "New chat", url: newChatUrl, icon: <MessageCirclePlusIcon />, isActive: location.pathname === "/" };
   const sections = [
+    { title: "Home", url: "/home", icon: <HouseIcon />, isActive: location.pathname === "/home" },
     { title: "Agent", url: "/agent", icon: <BoxIcon />, isActive: location.pathname.startsWith("/agent") },
     { title: "Sandbox", url: "/sandbox", icon: <HardDriveIcon />, isActive: location.pathname.startsWith("/sandbox") },
     { title: "Knowledge", url: "/knowledge", icon: <LibraryBigIcon />, isActive: location.pathname.startsWith("/knowledge") },

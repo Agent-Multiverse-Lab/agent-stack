@@ -7,6 +7,14 @@ type Language = (typeof supportedLanguages)[number];
 
 const translations = {
   "Choose project folder": "选择项目目录",
+  "Home": "首页",
+  "Home navigation": "首页导航",
+  "Question or task": "问题或任务",
+  "Continue in chat": "带到新对话",
+  "Review your draft in chat before sending.": "进入对话后，可继续编辑再发送。",
+  "Use @ in chat to reference a knowledge base.": "在对话中输入 @ 即可引用知识库。",
+  "Could not load agents": "无法加载智能体",
+  "Switch theme (current: {{theme}})": "切换主题（当前为{{theme}}）",
   "Home folder": "主目录",
   "Folder path": "目录路径",
   "Edit folder path": "编辑目录路径",

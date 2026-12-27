@@ -12,6 +12,7 @@ export default function App() {
   useEffect(() => {
     const titles: Record<string, string> = {
       "/": "Chat",
+      "/home": "Home",
       "/login": "Log in",
       "/knowledge": "Knowledge",
       "/agent": "Agent",
