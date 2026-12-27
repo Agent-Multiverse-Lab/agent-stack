@@ -1,13 +1,13 @@
 import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 import { Label } from "@/components/ui/label"
 import { useEffect, useRef, useState } from "react"
-import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Check, Download, FileText, Filter, FolderUp, MoreHorizontal, Pencil, Rows3, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
+import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Check, Download, FileText, Filter, FolderSearch, FolderUp, MoreHorizontal, Pencil, Rows3, Search, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { deleteKnowledgeFile, downloadKnowledgeFile, getKnowledgeSettings, processPendingFiles, listKnowledgeFiles, listKnowledgeTasks, saveKnowledgeFolder, startKnowledgeTask, updateKnowledgeFile, uploadKnowledgeFile } from "@/api/knowledge"
 import { DocumentReader } from "@/components/common/DocumentReader"
 import { Checkbox } from "@/components/ui/checkbox"
-import { ALL_KNOWLEDGE_FILES, FolderSelect, KnowledgeFolderSidebar } from "./KnowledgeFolderSidebar"
+import { ALL_KNOWLEDGE_FILES, folderPath, FolderSelect, KnowledgeFolderSidebar } from "./KnowledgeFolderSidebar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -18,9 +18,12 @@ import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTranslation } from "@/i18n"
+import { FileSearchDialog } from "./FileSearchDialog"
+import { FileProcessingDialog } from "./FileProcessingDialog"
+import { FileUploadDialog } from "./FileUploadDialog"
 import { FileChunksDialog } from "@/pages/knowledge/components/FileChunksDialog"
 import { formatDateTime, formatFileSize } from "@/pages/knowledge/lib/format"
-import type { KnowledgeFile, KnowledgeFileStatus, KnowledgeFolder, KnowledgeOperation, KnowledgeTask } from "@/api/knowledge"
+import type { KnowledgeFile, KnowledgeFileStatus, KnowledgeFolder, KnowledgeOperation, KnowledgeProcessingOptions, KnowledgeTask, KnowledgeUploadOptions } from "@/api/knowledge"
 
 const supported = new Set([
   "pdf", "doc", "docx",
@@ -60,6 +63,9 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
   const [reload, setReload] = useState(0)
   const [folderVersion, setFolderVersion] = useState(0)
   const [query, setQuery] = useState("")
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [processing, setProcessing] = useState<{ files: KnowledgeFile[]; operation: "parse" | "index" } | null>(null)
   const [uploading, setUploading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [busyStatus, setBusyStatus] = useState<KnowledgeFileStatus | null>(null)
@@ -181,8 +187,11 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
     } catch (caught) { setError(caught instanceof Error ? caught.message : t("Request failed")) }
   }
 
-  async function handleUpload(selected: File[]) {
-    if (!selected.length || mutationRef.current) return
+  const uploadTarget = folderId === ALL_KNOWLEDGE_FILES ? null : folderId
+
+  async function handleUpload(selected: File[], destination = uploadTarget, options?: KnowledgeUploadOptions) {
+    if (!selected.length || mutationRef.current) return selected
+    const failed: File[] = []
     mutationRef.current = true
     setUploading(true)
     try {
@@ -194,18 +203,21 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
         const extension = dotIndex > 0 ? file.name.slice(dotIndex + 1).toLowerCase() : ""
         if (!supported.has(extension)) {
           toast.warning(t("{{file}} is not a supported source type.", { file: file.name }))
+          failed.push(file)
           continue
         }
         if (file.size === 0) {
           toast.warning(t("{{file}} is empty and cannot be uploaded.", { file: file.name }))
+          failed.push(file)
           continue
         }
         if (file.size > MAX_UPLOAD_SIZE) {
           toast.warning(t("{{file}} exceeds the 100 MB size limit.", { file: file.name }))
+          failed.push(file)
           continue
         }
         try {
-          let target = folderId === ALL_KNOWLEDGE_FILES ? null : folderId
+          let target = destination
           const segments = (file.webkitRelativePath || "").split("/").filter(Boolean).slice(0, -1)
           for (const name of segments) {
             let folder = knownFolders.find(item => item.name === name && item.parent_id === target)
@@ -216,16 +228,23 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
             }
             target = folder.folder_id
           }
-          await uploadKnowledgeFile(kbId, file, target)
+          if (options) await uploadKnowledgeFile(kbId, file, target, options)
+          else await uploadKnowledgeFile(kbId, file, target)
           uploadedCount += 1
+        } catch (caught) {
+          failed.push(file)
+          toast.error(caught instanceof Error ? caught.message : t("Request failed"))
         }
-        catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Request failed")) }
       }
-      if (createdFolder) setFolderVersion(value => value + 1)
+      if (createdFolder) {
+        setFolders(knownFolders)
+        setFolderVersion(value => value + 1)
+      }
       if (uploadedCount > 0) {
         await refresh()
         toast.success(t("Successfully uploaded {{files}} file(s)", { files: uploadedCount }))
       }
+      return failed
     } finally { mutationRef.current = false; setUploading(false) }
   }
 
@@ -258,13 +277,18 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
     finally { mutationRef.current = false; setDeleting(false) }
   }
 
-  async function runBatch(operation: KnowledgeOperation) {
-    if (!selectedIds.length || metadataBusy) return
+  async function runBatch(operation: KnowledgeOperation, params?: KnowledgeProcessingOptions) {
+    const ids = processing ? processing.files.map(file => file.file_id) : selectedIds
+    if (!ids.length || metadataBusy) return
     setMetadataBusy(true)
     try {
-      await startKnowledgeTask(kbId, operation, selectedIds)
-      setTaskPending(true); setSelectedIds([]); setBulkDelete(false)
-      toast.success(t("Batch task submitted"))
+      if (params) await startKnowledgeTask(kbId, operation, ids, params)
+      else await startKnowledgeTask(kbId, operation, ids)
+      setTaskPending(true)
+      setSelectedIds(current => current.filter(id => !ids.includes(id)))
+      setBulkDelete(false)
+      setProcessing(null)
+      toast.success(t(params ? "Task submitted. Check progress in Tasks." : "Batch task submitted"))
     } catch (caught) { toast.error(caught instanceof Error ? caught.message : t("Failed to submit task")) }
     finally { setMetadataBusy(false) }
   }
@@ -290,6 +314,7 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
     if (statusFilter === "processing") return PROCESSING.includes(file.status)
     if (statusFilter === "indexed") return ["indexed", "extracting", "extracted"].includes(file.status)
     if (statusFilter === "graph_failed") return graphFailure(file)
+    if (statusFilter === "index_failed") return indexFailure(file)
     return file.status === statusFilter
   }
   const lastOperations = new Map<string, KnowledgeTask["operation"]>()
@@ -300,6 +325,9 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
   }
   const graphFailure = (file: KnowledgeFile) =>
     file.status === "indexed" && !!file.error_message && lastOperations.get(file.file_id) !== "parse"
+
+  const indexFailure = (file: KnowledgeFile) =>
+    file.status === "parsed" && !!file.error_message && lastOperations.get(file.file_id) === "index"
 
   const visibleFiles = files.filter((file) => (folderId === ALL_KNOWLEDGE_FILES || (file.folder_id ?? null) === folderId) && file.original_file_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) && statusMatches(file))
   if (sort) {
@@ -329,6 +357,9 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
   const pendingIndex = files.filter(file => file.status === "parsed").length
   const pendingParse = files.filter(canParse).length
   const graphFailed = files.filter(graphFailure).length
+  const indexFailed = files.filter(indexFailure).length
+  const selected = files.filter(file => selectedIds.includes(file.file_id))
+  const batchOperation = selected.every(canParse) ? "parse" : selected.every(file => file.status === "parsed") ? "index" : null
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -339,7 +370,7 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
             {!loading && <Badge variant="secondary" className="rounded-md tabular-nums">{files.length}</Badge>}
           </Button>
           <Button variant={statusFilter === "indexed" ? "secondary" : "ghost"} size="sm" onClick={() => handleStatusFilterChange(statusFilter === "indexed" ? "all" : "indexed")}>{t("{{count}} indexed", { count: indexedCount })}</Button>
-          {([["parsed", t("Parsed"), pendingIndex], ["failed", t("Parse failed"), files.filter(file => file.status === "failed").length], ["graph_failed", t("Graph failed"), graphFailed]] as const).map(([key, label, count]) =>
+          {([["parsed", t("Parsed"), pendingIndex], ["failed", t("Parse failed"), files.filter(file => file.status === "failed").length], ["index_failed", t("Index failed"), indexFailed], ["graph_failed", t("Graph failed"), graphFailed]] as const).map(([key, label, count]) =>
             count > 0 && <Button key={key} size="sm" variant={statusFilter === key ? "secondary" : "ghost"} onClick={() => handleStatusFilterChange(statusFilter === key ? "all" : key)}>{label} {count}</Button>
           )}
           <span aria-hidden="true" className="text-border">|</span>
@@ -357,25 +388,32 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {[
-                ["all", t("All statuses")],
-                ["uploaded", t("Uploaded")],
-                ["parsed", t("Parsed")],
-                ["indexed", t("Indexed")],
-                ["processing", t("Processing")],
-                ["failed", t("Failed")]
-              ].map(([value, label]) => (
-                <DropdownMenuItem key={value} onClick={() => handleStatusFilterChange(value)}>
+                ["all", t("All statuses"), files.length],
+                ["uploaded", t("Uploaded"), files.filter(file => file.status === "uploaded").length],
+                ["parsed", t("Parsed"), pendingIndex],
+                ["indexed", t("Indexed"), indexedCount],
+                ["processing", t("Processing"), files.filter(file => PROCESSING.includes(file.status)).length],
+                ["failed", t("Failed"), files.filter(file => file.status === "failed").length],
+                ["index_failed", t("Index failed"), indexFailed],
+                ["graph_failed", t("Graph failed"), graphFailed]
+              ].map(([value, label, count]) => (
+                <DropdownMenuItem key={value} onClick={() => handleStatusFilterChange(String(value))}>
                   {statusFilter === value ? <Check /> : <span className="size-3.5" />}
                   {label}
+                  <span aria-hidden="true" className="ml-auto pl-4 text-xs text-muted-foreground tabular-nums">{count}</span>
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
           <div role="search" className="relative w-40 xl:w-48">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Button variant="ghost" size="icon-xs" className="absolute top-1/2 left-1.5 -translate-y-1/2 text-muted-foreground"
+              aria-label={t("Search all folders")} title={t("Search all folders")} onClick={() => setSearchOpen(true)}>
+              <FolderSearch />
+            </Button>
             <Input
               value={query}
               onChange={(event) => handleQueryChange(event.target.value)}
+              onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) setSearchOpen(true) }}
               placeholder={t("Search files")}
               aria-label={t("Search files")}
               className="h-8 pl-9 pr-8"
@@ -394,14 +432,20 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
           </div>
           {pendingParse > 0 && <Button variant="outline" size="sm" disabled={metadataBusy} onClick={() => processPending("parse")}>{t("Parse pending")}</Button>}
           {pendingIndex > 0 && <Button variant="outline" size="sm" disabled={metadataBusy || modelUnavailable} onClick={() => processPending("index")}>{t("Index pending")}</Button>}
+          <div className="flex gap-px">
           <Button
-            className="h-8 gap-1.5"
+            className="h-8 gap-1.5 rounded-r-none"
             onClick={() => fileInput.current?.click()}
             disabled={uploading || busyId !== null || deleting}
           >
             {uploading ? <Spinner /> : <Upload />}
             {t("Upload files")}
           </Button>
+          <Button size="icon-sm" className="h-8 rounded-l-none" disabled={uploading || busyId !== null || deleting}
+            aria-label={t("Upload options")} title={t("Upload options")} onClick={() => setUploadOpen(true)}>
+            <SlidersHorizontal />
+          </Button>
+          </div>
           <Button variant="outline" size="sm" disabled={uploading} onClick={() => folderInput.current?.click()}><FolderUp />{t("Upload folder")}</Button>
           <Input ref={folderInput} type="file" multiple {...{ webkitdirectory: "" }} className="hidden" aria-label={t("Choose folder to upload")} onChange={event => { void handleUpload(Array.from(event.target.files ?? [])); event.target.value = "" }} />
           <Input
@@ -423,7 +467,36 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
           {t("The bound embedding model is disabled or unavailable. You can still parse, read, and download files. Restore the model before indexing or extracting graphs.")}
         </p>
       )}
-      {selectedIds.length > 0 && <div className="flex items-center gap-2 border-b border-border px-(--page-padding) py-2"><span className="mr-2 text-xs">{t("{{count}} files selected", { count: selectedIds.length })}</span>{([["parse", t("Batch parse")], ["index", t("Batch index")], ["extract", t("Batch extract")]] as const).map(([operation, label]) => <Button key={operation} variant="outline" size="sm" disabled={metadataBusy || (modelUnavailable && operation !== "parse")} onClick={() => runBatch(operation)}>{label}</Button>)}<Button variant="destructive" size="sm" disabled={metadataBusy} onClick={() => setBulkDelete(true)}>{t("Batch delete")}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>{t("Clear selection")}</Button></div>}
+      {searchOpen && <FileSearchDialog files={files} folders={folders} initialQuery={query}
+        onClose={() => setSearchOpen(false)} onChoose={file => {
+          resetFilters()
+          setSelectedIds([])
+          setFolderId(file.folder_id ?? null)
+          setSelectedId(file.file_id)
+          setPreviewOpen(true)
+          setSearchOpen(false)
+        }} />}
+      {uploadOpen && <FileUploadDialog initialFolder={uploadTarget} folders={folders} accept={acceptedFiles}
+        busy={uploading} modelUnavailable={modelUnavailable} onUpload={handleUpload} onClose={() => setUploadOpen(false)} />}
+      {processing && <FileProcessingDialog {...processing} modelUnavailable={modelUnavailable} busy={metadataBusy}
+        onSubmit={params => runBatch(processing.operation, params)} onClose={() => setProcessing(null)} />}
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-(--page-padding) py-2">
+          <span className="mr-2 text-xs">{t("{{count}} files selected", { count: selectedIds.length })}</span>
+          {([["parse", t("Batch parse")], ["index", t("Batch index")], ["extract", t("Batch extract")]] as const).map(([operation, label]) => (
+            <Button key={operation} variant="outline" size="sm" disabled={metadataBusy || (modelUnavailable && operation !== "parse")}
+              onClick={() => runBatch(operation)}>{label}</Button>
+          ))}
+          {batchOperation && (
+            <Button variant="outline" size="sm" disabled={metadataBusy || selected.some(isBusy) || (modelUnavailable && batchOperation === "index")}
+              onClick={() => setProcessing({ operation: batchOperation, files: selected })}>
+              <SlidersHorizontal />{t("Processing options")}
+            </Button>
+          )}
+          <Button variant="destructive" size="sm" disabled={metadataBusy} onClick={() => setBulkDelete(true)}>{t("Batch delete")}</Button>
+          <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>{t("Clear selection")}</Button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
       <KnowledgeFolderSidebar kbId={kbId} selected={folderId} onSelect={handleFolderChange} onLoaded={setFolders} version={reload + folderVersion} />
       {loading ? (
@@ -522,6 +595,12 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
                               <DropdownMenuItem disabled={isBusy(file) || modelUnavailable || file.status !== "parsed"} onClick={() => runOperation(file, "indexing")}>
                                 <Search />{t("Build index")}
                               </DropdownMenuItem>
+                              {(canParse(file) || file.status === "parsed") && (
+                                <DropdownMenuItem disabled={isBusy(file) || metadataBusy || (file.status === "parsed" && modelUnavailable)}
+                                  onClick={() => setProcessing({ operation: canParse(file) ? "parse" : "index", files: [file] })}>
+                                  <SlidersHorizontal />{t("Processing options")}
+                                </DropdownMenuItem>
+                              )}
                               <DropdownMenuItem disabled={isBusy(file) || modelUnavailable || !canExtract(file)} onClick={() => runOperation(file, "extracting")}>
                                 <Sparkles />{t("Extract graph")}
                               </DropdownMenuItem>
@@ -568,6 +647,9 @@ export function FilesPanel({ kbId, settingsVersion = 0 }: { kbId: string; settin
                   </Button>
                 </div>
                 <h3 className="truncate text-sm font-medium" title={selectedFile.original_file_name}>{selectedFile.original_file_name}</h3>
+                <p className="mt-1 truncate text-xs text-muted-foreground">
+                  {folderPath(folders, selectedFile.folder_id, t("Root folder"))} · {formatFileSize(selectedFile.file_size)}
+                </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <StatusBadge file={fileStatus(selectedFile)} />
                   {canParse(selectedFile) && (

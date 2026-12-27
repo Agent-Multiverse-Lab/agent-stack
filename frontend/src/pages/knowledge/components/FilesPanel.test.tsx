@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 import {
   getKnowledgeSettings,
+  getOriginalFile,
   listKnowledgeFiles,
   listKnowledgeFolders,
   listKnowledgeTasks,
@@ -236,4 +237,85 @@ it("sorts documents by the visible columns without changing selection or server 
   expect(selected.getAttribute("aria-checked")).toBe("true")
   expect(listKnowledgeFiles).toHaveBeenCalledTimes(1)
   expect(files[0]?.file_id).toBe("a")
+})
+
+it("finds files outside the current folder and opens the matched path with stale filters cleared", async () => {
+  vi.mocked(getOriginalFile).mockResolvedValue(new Blob(["manual"]))
+  vi.mocked(listKnowledgeFolders).mockResolvedValue([
+    { folder_id: "f1", parent_id: null, name: "Team" },
+    { folder_id: "f2", parent_id: "f1", name: "Manuals" }
+  ])
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([
+    makeFile({ file_id: "first", folder_id: "f1", original_file_name: "other.pdf" }),
+    makeFile({ file_id: "second", folder_id: "f2", original_file_name: "manual.pdf" })
+  ])
+  render(<FilesPanel kbId="kb-1" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Team" }))
+  fireEvent.change(screen.getByRole("textbox", { name: "Search files" }), { target: { value: "MANU" } })
+  expect(screen.getByText("No matching documents")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Search all folders" }))
+  const input = await screen.findByRole("textbox", { name: "File name" })
+  expect(screen.getByText("Root folder / Team / Manuals")).toBeTruthy()
+  fireEvent.keyDown(input, { key: "Enter" })
+  expect(await screen.findByRole("region", { name: "Document preview" })).toBeTruthy()
+  expect(screen.getByRole("checkbox", { name: "Select manual.pdf" })).toBeTruthy()
+  expect(screen.queryByRole("checkbox", { name: "Select other.pdf" })).toBeNull()
+  expect(listKnowledgeFiles).toHaveBeenCalledTimes(1)
+})
+
+it("stages upload-only files and retries just the failed subset", async () => {
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([])
+  vi.mocked(uploadKnowledgeFile).mockResolvedValueOnce({ ...makeFile({}), task_id: null })
+    .mockRejectedValueOnce(new Error("failed"))
+    .mockResolvedValue({ ...makeFile({}), task_id: null })
+  render(<FilesPanel kbId="kb-1" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Folder B" }))
+  fireEvent.click(screen.getByRole("button", { name: "Upload options" }))
+  const first = new File(["ok"], "first.pdf")
+  const second = new File(["oops"], "second.pdf")
+  fireEvent.change(await screen.findByLabelText("Add files to upload"), { target: { files: [first, second] } })
+  fireEvent.click(screen.getByRole("checkbox", { name: "Parse after upload" }))
+  fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }))
+  expect(await screen.findByRole("alert")).toBeTruthy()
+  expect(uploadKnowledgeFile).toHaveBeenNthCalledWith(1, "kb-1", first, "folder-b", { auto_parse: false })
+  expect(screen.queryByText("first.pdf")).toBeNull()
+  fireEvent.click(screen.getByRole("checkbox", { name: "Parse after upload" }))
+  fireEvent.click(screen.getByRole("checkbox", { name: "Build index after parsing" }))
+  fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }))
+  await waitFor(() => expect(uploadKnowledgeFile).toHaveBeenNthCalledWith(3, "kb-1", second, "folder-b", { auto_parse: true, auto_index: true }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+})
+
+it("passes parsing overrides for selected documents without changing the collection settings", async () => {
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([
+    makeFile({ file_id: "a" }), makeFile({ file_id: "b", original_file_name: "news.html" })
+  ])
+  render(<FilesPanel kbId="kb-1" />)
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select all visible files" }))
+  fireEvent.click(screen.getByRole("button", { name: "Processing options" }))
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Use RapidOCR for PDFs and images" }))
+  fireEvent.click(screen.getByRole("checkbox", { name: "Extract plain text from HTML" }))
+  fireEvent.click(screen.getByRole("button", { name: "Start parsing" }))
+  await waitFor(() => expect(startKnowledgeTask).toHaveBeenCalledWith("kb-1", "parse", ["a", "b"], {
+    auto_index: false, ocr_engine: "rapid_ocr", html_text_only: true
+  }))
+})
+
+it("submits a custom separator and numeric chunk settings for a parsed file", async () => {
+  vi.mocked(listKnowledgeFiles).mockResolvedValue([makeFile({ status: "parsed" })])
+  render(<FilesPanel kbId="kb-1" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open file actions" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Processing options" }))
+  fireEvent.click(await screen.findByRole("combobox", { name: "Chunk preset" }))
+  const option = await screen.findByRole("option", { name: "Strict separator" })
+  fireEvent.pointerDown(option)
+  fireEvent.click(option)
+  fireEvent.change(screen.getByLabelText("Tokens per chunk"), { target: { value: "768" } })
+  fireEvent.change(screen.getByLabelText("Overlap (%)"), { target: { value: "12" } })
+  fireEvent.change(screen.getByLabelText("Delimiter"), { target: { value: "###" } })
+  fireEvent.click(screen.getByRole("button", { name: "Build index" }))
+  await waitFor(() => expect(startKnowledgeTask).toHaveBeenCalledWith("kb-1", "index", ["file-1"], {
+    chunk_preset_id: "separator",
+    chunk_parser_config: { chunk_token_num: 768, overlapped_percent: 12, delimiter: "###" }
+  }))
 })
