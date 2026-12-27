@@ -1,27 +1,47 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
-import { listAgents, getAgentContext, updateAgent } from "@/api/agent"
-import { createModelProvider, deleteModelProvider, discoverProviderModels, getModelProvider, listModelProviders, saveModelProvider, testProviderConnection } from "@/api/model"
+import { createMemoryRouter, RouterProvider } from "react-router"
+
+import { getAgentContext, getMcpSettings, listAgents, saveAgentModel, saveAgentPrompt, saveAgentSummary, saveMcpBinding, updateAgent } from "@/api/agent"
+import { ApiError } from "@/api/client"
+import { createModelProvider, deleteModelProvider, discoverProviderModels, getModelProvider, listModelProviders, listModels, saveModelProvider, testProviderConnection } from "@/api/model"
 import chatgptLogo from "@/assets/models/chatgpt-color.svg"
 import AgentPage from "@/pages/agent/AgentPage"
 import { installBrowserStubs } from "@/test/browserStubs"
 import type { Agent } from "@/types/agent"
 
-const refreshModelsMock = vi.fn().mockResolvedValue(undefined)
+function renderAgentPage(entry = "/agent") {
+  const router = createMemoryRouter([{ path: "/agent", element: <AgentPage /> }], { initialEntries: [entry] })
+  render(<RouterProvider router={router} />)
+  return router
+}
 
-vi.mock("@/api/agent", () => ({ listAgents: vi.fn(), getAgentContext: vi.fn(), updateAgent: vi.fn() }))
+const refreshModelsMock = vi.fn().mockResolvedValue(undefined)
+const testUser = { uid: "test-user", is_admin: false }
+
+vi.mock("@/api/agent", () => ({
+  listAgents: vi.fn(),
+  getAgentContext: vi.fn(),
+  updateAgent: vi.fn(),
+  getMcpSettings: vi.fn(),
+  saveAgentModel: vi.fn(),
+  saveAgentPrompt: vi.fn(),
+  saveAgentSummary: vi.fn(),
+  saveMcpBinding: vi.fn(),
+}))
 vi.mock("@/api/model", () => ({
   createModelProvider: vi.fn(),
   deleteModelProvider: vi.fn(),
   discoverProviderModels: vi.fn(),
   getModelProvider: vi.fn(),
   listModelProviders: vi.fn(),
+  listModels: vi.fn(),
   saveModelProvider: vi.fn(),
   testProviderConnection: vi.fn(),
 }))
 vi.mock("@/context/AuthContext", () => ({
-  useAuth: () => ({ accessToken: "test-token" }),
+  useAuth: () => ({ accessToken: "test-token", user: testUser }),
 }))
 vi.mock("@/context/ModelContext", () => ({
   useOptionalModel: () => ({
@@ -66,6 +86,7 @@ const agentList: Agent[] = [
 
 beforeEach(() => {
   installBrowserStubs()
+  testUser.is_admin = false
   refreshModelsMock.mockResolvedValue(undefined)
   vi.mocked(listAgents).mockResolvedValue(agentList)
   vi.mocked(deleteModelProvider).mockResolvedValue({
@@ -114,7 +135,7 @@ afterEach(() => {
 })
 
 it("shows database names and descriptions in one list with independent visibility labels", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
 
   const leader = await screen.findByRole("article", { name: "DB coordinator" })
   expect(within(leader).getByText("Coordinator description from the database")).toBeTruthy()
@@ -131,8 +152,267 @@ it("shows database names and descriptions in one list with independent visibilit
   expect(within(agents.getByRole("article", { name: "DB specialist" })).getByText("Enabled")).toBeTruthy()
 })
 
+it("links to a new chat only for enabled public agents and keeps details separately accessible", async () => {
+  vi.mocked(listAgents).mockResolvedValue([{ ...agentList[0]!, id: "agent+research" }, ...agentList.slice(1)])
+  const router = renderAgentPage()
+  const research = within(await screen.findByRole("article", { name: "DB research" }))
+  expect(research.getByRole("link", { name: "Go to chat" }).getAttribute("href")).toBe("/?agent_id=agent%2Bresearch")
+  for (const name of ["DB specialist", "DB offline"]) {
+    expect(within(screen.getByRole("article", { name })).queryByRole("link")).toBeNull()
+  }
+  fireEvent.click(research.getByRole("button", { name: "View DB research details" }))
+  expect(await screen.findByRole("dialog", { name: "DB research" })).toBeTruthy()
+  expect(router.state.location.search).toBe("?tab=agents&agent=agent%2Bresearch")
+})
+
+it("restores agent details from a link and clears the selection without losing unrelated parameters", async () => {
+  const router = renderAgentPage("/agent?ref=chat&agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Assigned skills" }))
+  const skills = await details.findByRole("link", { name: "Manage skills" })
+  expect(skills.getAttribute("href")).toBe("/agent?tab=skills&agent=LeaderAgent")
+  fireEvent.click(details.getByRole("button", { name: "Tool settings" }))
+  expect(details.getByText("documents")).toBeTruthy()
+  expect(getMcpSettings).not.toHaveBeenCalled()
+  expect(details.queryByRole("button", { name: "Save MCP settings" })).toBeNull()
+  fireEvent.click(details.getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(router.state.location.search).toBe("?ref=chat&tab=agents")
+  fireEvent.click(screen.getByRole("button", { name: "Models" }))
+  expect(await screen.findByRole("article", { name: "DeepSeek" })).toBeTruthy()
+  expect(router.state.location.search).toBe("?ref=chat&tab=models")
+})
+
+it("recovers from an unknown agent without requesting another agent's configuration", async () => {
+  const router = renderAgentPage("/agent?tab=bad&agent=gone")
+  const alert = within(await screen.findByRole("alert"))
+  expect(alert.getByText("This agent is unavailable.")).toBeTruthy()
+  expect(getAgentContext).not.toHaveBeenCalled()
+  fireEvent.click(alert.getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+  expect(router.state.location.search).toBe("?tab=agents")
+})
+
+it("keeps the selected chat model across a conflict and only saves after comparison", async () => {
+  testUser.is_admin = true
+  const spec = "deepseek:deepseek-v4-flash"
+  vi.mocked(listModels).mockResolvedValue({
+    deepseek: {
+      provider_id: "deepseek", display_name: "DeepSeek",
+      models: [
+        { model_id: "deepseek-v4-flash", category: "chat", capabilities: [] },
+        { model_id: "embedding", category: "embedding", capabilities: [] },
+      ],
+    },
+  })
+  vi.mocked(saveAgentModel).mockRejectedValueOnce(new ApiError("stale", 409)).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Model settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit collaboration model" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit collaboration model" }))
+  const option = await editor.findByRole("button", { name: spec })
+  expect(listModels).toHaveBeenCalledWith("chat")
+  expect(editor.queryByRole("button", { name: /embedding/ })).toBeNull()
+  fireEvent.click(option)
+  fireEvent.keyDown(option, { key: "Escape" })
+  fireEvent.click(editor.getByRole("button", { name: "Save model" }))
+  expect(await editor.findByRole("alert")).toBeTruthy()
+  expect(saveAgentModel).toHaveBeenCalledWith("LeaderAgent", "provider:model", spec)
+  const initial = await vi.mocked(getAgentContext).mock.results[0].value
+  vi.mocked(getAgentContext).mockResolvedValueOnce({ ...initial, provider_id: "", model: "" })
+  fireEvent.click(editor.getByRole("button", { name: "Compare latest" }))
+  await waitFor(() => expect(editor.queryByText("provider:model")).toBeNull())
+  expect(option.getAttribute("aria-pressed")).toBe("true")
+  expect(saveAgentModel).toHaveBeenCalledTimes(1)
+  fireEvent.click(editor.getByRole("button", { name: "Save model" }))
+  await waitFor(() => expect(details.getByRole("textbox", { name: "Agent model" })).toHaveProperty("value", spec))
+  expect(saveAgentModel).toHaveBeenLastCalledWith("LeaderAgent", null, spec)
+  expect(updateAgent).not.toHaveBeenCalled()
+  expect(refreshModelsMock).not.toHaveBeenCalled()
+})
+
+it("can clear a retired collaboration model even if the catalog fails to load", async () => {
+  testUser.is_admin = true
+  vi.mocked(listModels).mockRejectedValueOnce(new Error("Cannot load models"))
+  vi.mocked(saveAgentModel).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Model settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit collaboration model" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit collaboration model" }))
+  expect(await editor.findByText("Cannot load models")).toBeTruthy()
+  fireEvent.click(editor.getByRole("button", { name: "Inherit caller’s model" }))
+  fireEvent.click(editor.getByRole("button", { name: "Save model" }))
+  await waitFor(() => expect(details.getByRole("textbox", { name: "Agent model" })).toHaveProperty("value", ""))
+  expect(saveAgentModel).toHaveBeenCalledWith("LeaderAgent", "provider:model", null)
+})
+
+it("validates summary settings and compares a conflict without losing admin edits", async () => {
+  testUser.is_admin = true
+  vi.mocked(saveAgentSummary).mockRejectedValueOnce(new ApiError("stale", 409)).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Summary settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit summary settings" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit summary settings" }))
+  const prompt = editor.getByRole("textbox", { name: "Summary prompt" })
+  const save = editor.getByRole("button", { name: "Save summary settings" })
+  const threshold = editor.getByRole("spinbutton", { name: "Summary threshold (K tokens)" })
+  const keep = editor.getByRole("spinbutton", { name: "Recent messages retained" })
+  const limit = editor.getByRole("spinbutton", { name: "Tool result token limit" })
+  fireEvent.change(threshold, { target: { value: "48" } })
+  fireEvent.change(limit, { target: { value: "0" } })
+  for (const value of ["{{messages}}", "{messages!r}", "{messages} {messages}", "{messages.__class__}"]) {
+    fireEvent.change(prompt, { target: { value } })
+    expect(save).toHaveProperty("disabled", true)
+  }
+  const template = "Summarize {{facts}} from {messages}"
+  fireEvent.change(prompt, { target: { value: template } })
+  for (const value of ["", "0", "-1", "1.5", "2147483648"]) {
+    fireEvent.change(keep, { target: { value } })
+    expect(save).toHaveProperty("disabled", true)
+  }
+  fireEvent.change(keep, { target: { value: "6" } })
+  fireEvent.keyDown(prompt, { key: "Escape" })
+  fireEvent.click(save)
+  expect(await editor.findByRole("alert")).toBeTruthy()
+  const expected = {
+    summary_threshold: 64, summary_keep_messages: 8, summary_tool_result_token_limit: 250, summary_prompt: "Summarize findings",
+  }
+  const next = { summary_threshold: 48, summary_keep_messages: 6, summary_tool_result_token_limit: 0, summary_prompt: template }
+  expect(saveAgentSummary).toHaveBeenCalledWith("LeaderAgent", expected, next)
+  const latest = { ...expected, summary_threshold: 96, summary_prompt: "Updated {messages}" }
+  const initial = await vi.mocked(getAgentContext).mock.results[0].value
+  vi.mocked(getAgentContext).mockResolvedValueOnce({ ...initial, ...latest })
+  fireEvent.click(editor.getByRole("button", { name: "Compare latest" }))
+  expect(await editor.findByText("Updated {messages}")).toBeTruthy()
+  expect(editor.getByText("Latest value 96")).toBeTruthy()
+  expect(prompt).toHaveProperty("value", template)
+  expect(saveAgentSummary).toHaveBeenCalledTimes(1)
+  fireEvent.click(editor.getByRole("button", { name: "Save summary settings" }))
+  await waitFor(() => expect(details.getByText("48 K tokens")).toBeTruthy())
+  expect(saveAgentSummary).toHaveBeenLastCalledWith("LeaderAgent", latest, next)
+  expect(updateAgent).not.toHaveBeenCalled()
+})
+
+it("allows administrators to clear an existing custom summary prompt", async () => {
+  testUser.is_admin = true
+  vi.mocked(saveAgentSummary).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Summary settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit summary settings" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit summary settings" }))
+  fireEvent.change(editor.getByRole("textbox", { name: "Summary prompt" }), { target: { value: "" } })
+  fireEvent.click(editor.getByRole("button", { name: "Save summary settings" }))
+  await waitFor(() => expect(details.getByRole("textbox", { name: "Summary prompt" })).toHaveProperty("value", ""))
+  expect(saveAgentSummary).toHaveBeenCalledWith("LeaderAgent", expect.anything(), expect.objectContaining({ summary_prompt: "" }))
+})
+
+it("compares prompt changes while retaining the administrator's draft until an explicit save", async () => {
+  testUser.is_admin = true
+  vi.mocked(saveAgentPrompt).mockRejectedValueOnce(new ApiError("stale", 409)).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Model settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit system prompt" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit system prompt" }))
+  const draft = editor.getByRole("textbox", { name: "Prompt draft" })
+  fireEvent.change(draft, { target: { value: " My draft\n" } })
+  fireEvent.keyDown(draft, { key: "Escape" })
+  expect(editor.getByRole("textbox", { name: "Prompt draft" })).toHaveProperty("value", " My draft\n")
+  fireEvent.click(editor.getByRole("button", { name: "Save prompt" }))
+  expect(await editor.findByRole("alert")).toBeTruthy()
+  expect(saveAgentPrompt).toHaveBeenCalledWith("LeaderAgent", "Persisted system prompt", " My draft\n")
+  const initial = await vi.mocked(getAgentContext).mock.results[0].value
+  vi.mocked(getAgentContext).mockResolvedValueOnce({ ...initial, system_prompt: "Updated elsewhere" })
+  fireEvent.click(editor.getByRole("button", { name: "Compare latest" }))
+  expect(await editor.findByText("Updated elsewhere")).toBeTruthy()
+  expect(draft).toHaveProperty("value", " My draft\n")
+  expect(saveAgentPrompt).toHaveBeenCalledTimes(1)
+  fireEvent.click(editor.getByRole("button", { name: "Save prompt" }))
+  await waitFor(() => expect(details.getByRole("textbox", { name: "System prompt" })).toHaveProperty("value", " My draft\n"))
+  expect(saveAgentPrompt).toHaveBeenLastCalledWith("LeaderAgent", "Updated elsewhere", " My draft\n")
+  expect(updateAgent).not.toHaveBeenCalled()
+})
+
+it("lets an administrator edit one agent's MCP bindings independently of the profile", async () => {
+  testUser.is_admin = true
+  vi.mocked(getMcpSettings).mockResolvedValue({
+    servers: ["documents", "browser"],
+    agents: [
+      { id: "LeaderAgent", name: "DB coordinator", mcps: ["documents", "removed"] },
+      { id: "research-agent", name: "DB research", mcps: [] },
+    ],
+  })
+  vi.mocked(saveMcpBinding).mockRejectedValueOnce(new Error("Save failed")).mockResolvedValueOnce(["documents", "browser"])
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  expect(getMcpSettings).not.toHaveBeenCalled()
+  fireEvent.change(details.getByRole("textbox", { name: "Agent name" }), { target: { value: "Draft" } })
+  fireEvent.click(details.getByRole("button", { name: "Tool settings" }))
+  const save = await details.findByRole("button", { name: "Save MCP settings" })
+  expect(details.queryByText("DB research")).toBeNull()
+  const browser = details.getByRole("checkbox", { name: "browser" })
+  fireEvent.click(browser)
+  expect(save.hasAttribute("disabled")).toBe(true)
+  fireEvent.click(details.getByRole("checkbox", { name: /removed/ }))
+  fireEvent.click(details.getByRole("button", { name: "Basic information" }))
+  fireEvent.click(details.getByRole("button", { name: "Tool settings" }))
+  expect(getMcpSettings).toHaveBeenCalledTimes(1)
+  expect(browser.getAttribute("aria-checked")).toBe("true")
+  fireEvent.click(save)
+  expect(await details.findByRole("alert")).toBeTruthy()
+  expect(saveMcpBinding).toHaveBeenCalledWith("LeaderAgent", ["documents", "browser"])
+  fireEvent.click(save)
+  await waitFor(() => expect(details.queryByRole("alert")).toBeNull())
+  expect(saveMcpBinding).toHaveBeenCalledTimes(2)
+  expect(save.hasAttribute("disabled")).toBe(true)
+  expect(updateAgent).not.toHaveBeenCalled()
+  fireEvent.click(details.getByRole("button", { name: "Basic information" }))
+  expect((details.getByRole("textbox", { name: "Agent name" }) as HTMLInputElement).value).toBe("Draft")
+})
+
+it("protects outstanding MCP changes when saving the profile or leaving the dialog", async () => {
+  testUser.is_admin = true
+  vi.mocked(getMcpSettings).mockResolvedValue({
+    servers: ["documents"],
+    agents: [{ id: "LeaderAgent", name: "DB coordinator", mcps: [] }],
+  })
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const dialog = await screen.findByRole("dialog", { name: "DB coordinator" })
+  const details = within(dialog)
+  fireEvent.change(details.getByRole("textbox", { name: "Agent name" }), { target: { value: "Draft" } })
+  fireEvent.click(details.getByRole("button", { name: "Tool settings" }))
+  const all = await details.findByRole("checkbox", { name: "All configured servers" })
+  fireEvent.click(all)
+  fireEvent.click(details.getByRole("button", { name: "Basic information" }))
+  const save = details.getByRole("button", { name: "Save changes" })
+  expect(save.hasAttribute("disabled")).toBe(true)
+  fireEvent.click(save)
+  expect(updateAgent).not.toHaveBeenCalled()
+  fireEvent.click(details.getByRole("button", { name: "Review MCP changes" }))
+  fireEvent.click(details.getByRole("button", { name: "Revert MCP changes" }))
+  expect(all.getAttribute("aria-checked")).toBe("true")
+  expect(save.hasAttribute("disabled")).toBe(false)
+  fireEvent.click(all)
+  fireEvent.click(details.getByRole("checkbox", { name: "documents" }))
+  fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" })
+  const confirm = await screen.findByRole("dialog", { name: "Discard unsaved changes?" })
+  fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Discard unsaved changes?" })).toBeNull())
+  expect(details.getByRole("checkbox", { name: "documents" }).getAttribute("aria-checked")).toBe("true")
+  fireEvent.click(details.getByRole("button", { name: "Close" }))
+  const again = await screen.findByRole("dialog", { name: "Discard unsaved changes?" })
+  fireEvent.click(within(again).getByRole("button", { name: "Discard changes" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(saveMcpBinding).not.toHaveBeenCalled()
+  expect(updateAgent).not.toHaveBeenCalled()
+})
+
 it("combines visibility and search without changing counts or refetching the list", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB specialist" })
   expect(screen.getByText("4 agents")).toBeTruthy()
   expect(screen.getByText("3 enabled")).toBeTruthy()
@@ -159,7 +439,7 @@ it("combines visibility and search without changing counts or refetching the lis
 })
 
 it("keeps the provider and agent searches separate across tabs", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB specialist" })
   fireEvent.change(screen.getByRole("textbox", { name: "Search agents" }), { target: { value: "DB offline" } })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
@@ -177,7 +457,7 @@ it("shows a failed request and retries to load the agents", async () => {
   vi.mocked(listAgents)
     .mockRejectedValueOnce(new Error("Agent service unavailable"))
     .mockResolvedValueOnce(agentList)
-  render(<AgentPage />)
+  renderAgentPage()
 
   const alert = await screen.findByRole("alert")
   expect(within(alert).getByText("Agent service unavailable")).toBeTruthy()
@@ -190,7 +470,7 @@ it("shows a failed request and retries to load the agents", async () => {
 
 it("shows the empty state without agent cards or group headings", async () => {
   vi.mocked(listAgents).mockResolvedValue([])
-  render(<AgentPage />)
+  renderAgentPage()
 
   expect(await screen.findByText("No agents yet")).toBeTruthy()
   expect(screen.queryByRole("article")).toBeNull()
@@ -199,7 +479,7 @@ it("shows the empty state without agent cards or group headings", async () => {
 
 it("shows internal agents without a leader", async () => {
   vi.mocked(listAgents).mockResolvedValue(agentList.filter((agent) => agent.internal_only))
-  render(<AgentPage />)
+  renderAgentPage()
 
   expect(await screen.findByRole("article", { name: "DB specialist" })).toBeTruthy()
   expect(screen.getAllByRole("region")).toEqual([
@@ -213,7 +493,7 @@ it("shows one public agent without an empty group", async () => {
   vi.mocked(listAgents).mockResolvedValue(
     agentList.filter((agent) => agent.id === "LeaderAgent")
   )
-  render(<AgentPage />)
+  renderAgentPage()
 
   expect(await screen.findByRole("article", { name: "DB coordinator" })).toBeTruthy()
   expect(screen.getAllByRole("region")).toHaveLength(1)
@@ -221,7 +501,7 @@ it("shows one public agent without an empty group", async () => {
 })
 
 it("opens the main agent details, closes with Escape, and opens a different agent", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB coordinator details" }))
   const mainDialog = await screen.findByRole("dialog", { name: "DB coordinator" })
@@ -246,8 +526,12 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   const prompt = await mainDetails.findByRole("textbox", { name: "System prompt" }) as HTMLTextAreaElement
   expect(prompt.value).toBe("Persisted system prompt")
   expect(prompt.readOnly).toBe(true)
+  expect(mainDetails.queryByRole("button", { name: "Edit system prompt" })).toBeNull()
+  expect(mainDetails.queryByRole("button", { name: "Edit collaboration model" })).toBeNull()
+  expect(listModels).not.toHaveBeenCalled()
   fireEvent.click(menu.getByRole("button", { name: "Summary settings" }))
   expect(mainDetails.getByText("64 K tokens")).toBeTruthy()
+  expect(mainDetails.queryByRole("button", { name: "Edit summary settings" })).toBeNull()
   fireEvent.click(menu.getByRole("button", { name: "Tool settings" }))
   expect(mainDetails.getByText("documents")).toBeTruthy()
   fireEvent.click(menu.getByRole("button", { name: "Assigned skills" }))
@@ -274,7 +558,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
 })
 
 it("allows inspecting disabled agents and separately opens subagent details", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
 
   const disabledTrigger = await screen.findByRole("button", { name: "View DB offline details" })
   expect(disabledTrigger.hasAttribute("disabled")).toBe(false)
@@ -315,7 +599,7 @@ it("saves edited fields, prevents closing while saving, and reopens the updated 
   }
   let resolveUpdate!: (agent: Agent) => void
   vi.mocked(updateAgent).mockReturnValue(new Promise((resolve) => { resolveUpdate = resolve }))
-  render(<AgentPage />)
+  renderAgentPage()
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB coordinator details" }))
   const dialog = await screen.findByRole("dialog", { name: "DB coordinator" })
@@ -359,7 +643,7 @@ it("saves edited fields, prevents closing while saving, and reopens the updated 
 })
 
 it.each(["Cancel", "Close", "Escape"])("discards the unsaved draft when closing with %s", async (closeAction) => {
-  render(<AgentPage />)
+  renderAgentPage()
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB research details" }))
   const dialog = await screen.findByRole("dialog", { name: "DB research" })
@@ -399,7 +683,7 @@ it("keeps the draft after a failed save and retries it successfully", async () =
   vi.mocked(updateAgent)
     .mockRejectedValueOnce(new Error("Agent update unavailable"))
     .mockResolvedValueOnce(updated)
-  render(<AgentPage />)
+  renderAgentPage()
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB specialist details" }))
   const details = within(await screen.findByRole("dialog", { name: "DB specialist" }))
@@ -435,7 +719,7 @@ it("keeps the draft after a failed save and retries it successfully", async () =
 it("rejects a whitespace-only name and lets a disabled agent be enabled and saved", async () => {
   const updated: Agent = { ...agentList[2]!, enabled: true }
   vi.mocked(updateAgent).mockResolvedValue(updated)
-  render(<AgentPage />)
+  renderAgentPage()
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB offline details" }))
   const details = within(await screen.findByRole("dialog", { name: "DB offline" }))
@@ -464,7 +748,7 @@ it("rejects a whitespace-only name and lets a disabled agent be enabled and save
 })
 
 it("renders the management header, switches between Agents and Models tabs, and refreshes agents", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   expect(screen.getByRole("heading", { name: "Agent management", level: 1 })).toBeTruthy()
   expect(screen.queryByRole("main")).toBeNull()
@@ -510,7 +794,7 @@ it("renders the management header, switches between Agents and Models tabs, and 
 })
 
 it("allows creating a new model provider from the Models tab", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
   await screen.findByRole("article", { name: "DeepSeek" })
@@ -550,7 +834,7 @@ it("keeps builtin environment metadata out of provider save, test and discovery 
   vi.mocked(testProviderConnection).mockResolvedValue({ success: true, elapsed_ms: 12, error: null, status_code: null })
   vi.mocked(discoverProviderModels).mockResolvedValue([])
   vi.mocked(saveModelProvider).mockResolvedValue({ provider_id: "deepseek", cache_refreshed: true })
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
   fireEvent.click(await screen.findByRole("button", { name: "DeepSeek" }))
@@ -579,7 +863,7 @@ it("keeps builtin environment metadata out of provider save, test and discovery 
 })
 
 it("keeps unsaved provider edits off cards, discards drafts on cancel, and disables Save until dirty", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
   const card = await screen.findByRole("article", { name: "DeepSeek" })
@@ -635,7 +919,7 @@ it("maps OpenAI to chatgpt-color logo, hides delete for built-in providers, and 
       models: [],
     },
   ])
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
 
@@ -665,7 +949,7 @@ it("maps OpenAI to chatgpt-color logo, hides delete for built-in providers, and 
 })
 
 it("validates provider_id format and length inline and enforces maxLength on create provider form", async () => {
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
   await screen.findByRole("article", { name: "DeepSeek" })
@@ -713,7 +997,7 @@ it("retries agent configuration errors, formats model without empty provider pre
       skill_root: "",
       skills: [],
     })
-  render(<AgentPage />)
+  renderAgentPage()
 
   fireEvent.click(await screen.findByRole("button", { name: "View DB coordinator details" }))
   const dialog = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
@@ -746,7 +1030,7 @@ it("mounts create-provider dialog on list error, supports form Enter submit, rea
         models: [],
       },
     ])
-  render(<AgentPage />)
+  renderAgentPage()
   await screen.findByRole("article", { name: "DB coordinator" })
   fireEvent.click(screen.getByRole("button", { name: "Models" }))
   await screen.findByRole("alert")

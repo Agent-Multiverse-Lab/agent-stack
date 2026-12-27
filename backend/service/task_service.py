@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from backend.database.models import KnowledgeTask
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
-from backend.database.repositories.task_repository import list_owned, require_owned
+from backend.database.repositories.task_repository import count_owned, list_owned, require_owned
 from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.rag_eval.evaluator import RetrievalEvaluator
 from backend.knowledge.rag_eval.types import RetrievalDataset
@@ -34,11 +34,19 @@ def task_data(row):
     }
 
 
-async def list_tasks(db, uid, kb_id=None, *, status=None, operation=None, limit=100, offset=0):
+async def list_tasks(db, uid, kb_id=None, *, status=None, operation=None, limit=100, offset=0, q=None, include_kb_name=False):
     if kb_id is not None:
         await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id)
-    rows = await list_owned(db, uid, kb_id, status=status, operation=operation, limit=limit, offset=offset)
-    return [task_data(row) for row in rows]
+    rows = await list_owned(db, uid, kb_id, status=status, operation=operation, limit=limit, offset=offset, q=q)
+    if include_kb_name:
+        return [{**task_data(row), "kb_name": name} for row, name in rows]
+    return [task_data(row) for row, _ in rows]
+
+
+async def task_summary(db, uid, kb_id=None, *, operation=None, q=None):
+    if kb_id is not None:
+        await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id)
+    return {"status_counts": await count_owned(db, uid, kb_id, operation=operation, q=q)}
 
 
 async def get_task(db, uid, task_id):

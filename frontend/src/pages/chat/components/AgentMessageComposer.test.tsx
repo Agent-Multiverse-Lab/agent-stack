@@ -60,15 +60,63 @@ describe("AgentMessageComposer", () => {
     const openPicker = vi.spyOn(input, "click");
 
     fireEvent.click(screen.getByRole("button", { name: "Action menu" }));
-    expect(
-      screen.getByRole("menuitem", { name: /Connectors/ }).getAttribute("aria-disabled"),
-    ).toBe("true");
+    expect(screen.getByRole("searchbox", { name: "Search resources" })).toBeTruthy();
     fireEvent.click(screen.getByRole("menuitem", { name: /Add attachment/ }));
     expect(openPicker).toHaveBeenCalledOnce();
 
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });
     fireEvent.change(input, { target: { files: [file] } });
     expect(upload).toHaveBeenCalledWith([file]);
+  });
+
+  it("searches public agents and links to the selected configuration", () => {
+    const agents = ["Writer", "Reviewer"].map((name) => ({
+      id: name.toLowerCase(), name, description: "", internal_only: false, enabled: true,
+    }));
+    render(<AgentMessageComposer {...baseProps} agents={agents} agentId="writer" selectAgent={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Select agent" }));
+    const search = screen.getByRole("searchbox", { name: "Search agents" });
+    fireEvent.change(search, { target: { value: "review" } });
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
+    expect(screen.getByRole("menuitemradio", { name: "Reviewer" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Agent management" }).getAttribute("href"))
+      .toBe("/agent?tab=agents&agent=writer");
+  });
+
+  it("inserts grouped resources at the selection from the action menu without sending", () => {
+    const mention = {
+      files: [], sessions: [],
+      knowledgeBases: [{ type: "knowledge" as const, value: "GIS Docs", label: "GIS Docs" }],
+      skills: [{ type: "skill" as const, value: "review", label: "Review" }],
+      agents: [{ type: "agent" as const, value: "writer", label: "Writer" }],
+      mcps: [{ type: "mcp" as const, value: "maps", label: "Maps" }],
+    };
+    render(<AgentMessageComposer {...baseProps} draft="Read this now" mention={mention} />);
+    const editor = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    editor.setSelectionRange(5, 10);
+    fireEvent.click(screen.getByRole("button", { name: "Action menu" }));
+    for (const name of ["GIS Docs", "Review", "Writer", "Maps"]) {
+      expect(screen.getByRole("menuitem", { name })).toBeTruthy();
+    }
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "gis" } });
+    expect(screen.queryByRole("menuitem", { name: "Review" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "GIS Docs" }));
+    expect(baseProps.setDraft).toHaveBeenCalledWith('Read @knowledge:"GIS Docs" now');
+    expect(baseProps.submit).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it.each([8, 10])("keeps an existing token intact when adding a reference at offset %s", (offset) => {
+    const mention = {
+      files: [], sessions: [], knowledgeBases: [], agents: [], mcps: [],
+      skills: [{ type: "skill" as const, value: "new", label: "New skill" }],
+    };
+    render(<AgentMessageComposer {...baseProps} draft="@skill:abc" mention={mention} />);
+    const editor = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    editor.setSelectionRange(offset, offset);
+    fireEvent.click(screen.getByRole("button", { name: "Action menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "New skill" }));
+    expect(baseProps.setDraft).toHaveBeenCalledWith("@skill:abc @skill:new ");
   });
 
   it("opens the shadcn action menu and closes it on Escape or outside click", () => {

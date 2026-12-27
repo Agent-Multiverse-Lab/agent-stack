@@ -1,3 +1,4 @@
+import type { RunInspection } from "./message-inspection"
 import type {
   ThreadMessageAttachmentResponse,
   UploadedAttachmentResponse,
@@ -6,6 +7,7 @@ import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
 } from "@/api/agent-run"
+import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { AnswerSource } from "./answer-sources"
 import type { PresentedArtifact } from "@/pages/chat/artifacts"
 
@@ -27,7 +29,7 @@ export type ToolExecutionStatus =
   | "stopped"
 
 export interface ChatMessagePayload extends Record<string, unknown> {
-  type: "text" | "tool"
+  type: "text" | "tool" | "audit"
   event: unknown
 }
 
@@ -66,6 +68,7 @@ export interface BaseContentBlock {
 export interface MarkdownBlock extends BaseContentBlock {
   kind: "markdown"
   sources?: AnswerSource[]
+  feedback?: AnswerFeedback | null
   content: string
   attachments: ThreadMessageAttachmentResponse[]
 }
@@ -108,6 +111,7 @@ export type ChatRenderItem =
     }
   | {
       kind: "agent_run"
+      inspection?: RunInspection
       stopReason?: string
       key: string
       runId: string

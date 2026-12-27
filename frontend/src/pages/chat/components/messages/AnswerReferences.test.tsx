@@ -35,6 +35,16 @@ function answer(content: string, overrides: Record<string, unknown> = {}): ChatM
   return { type: "ai", payload: { type: "text", event: { run, content, ...overrides } } }
 }
 
+it("keeps web snippets and scores attached to the same reference number", () => {
+  render(<AgentSessionMessages {...props} messages={[
+    tool({ results: [{ ...result, content: undefined, snippet: "Snippets are evidence.", score: 0.89, score_max: 1 }] }),
+    answer("Snippets are evidence."),
+  ]} />)
+  fireEvent.click(screen.getByRole("button", { name: show }))
+  expect(screen.getByText(/0\.89 \/ 1$/)).toBeTruthy()
+  expect(screen.getByRole("link", { name: "1. Web page" })).toBeTruthy()
+})
+
 it("marks explicit links and exact prose, preserves code and deduplicates repeated results", () => {
   const { container } = render(<AgentSessionMessages {...props} messages={[
     tool({ content: JSON.stringify({ results: [result, { ...result, url: "javascript:alert(1)" }] }) }),
@@ -135,4 +145,42 @@ it("opens the knowledge document at its cited revision and rejects stale content
   expect(await screen.findByText(/reference is no longer valid|引用已失效/i)).toBeTruthy()
   expect(getKnowledgeFileMarkdown).toHaveBeenCalledWith("kb", "file")
   expect(screen.queryByText("Changed")).toBeNull()
+})
+
+it("groups accessible chunks by collection and document, keeping citation targets stable across filters", async () => {
+  vi.mocked(listKnowledgeBases).mockResolvedValue([
+    { kb_id: "kb", name: "Books", description: "", status: "ready" },
+    { kb_id: "other", name: "Archive", description: "", status: "ready" }
+  ])
+  const sibling = { ...knowledge.hits[0], content: "Documents are timestamped.", chunk_id: "file:4" }
+  const older = { ...knowledge.hits[0], content: "Previous editions." }
+  render(<AgentSessionMessages {...props} messages={[
+    tool({ results: [{ title: result.title, url: result.url, snippet: result.content, score: 0 }] }),
+    tool({ ...knowledge, hits: [...knowledge.hits, sibling] }, { name: "knowledge_search" }),
+    tool({ kb_id: "other", hits: [older] }, { name: "knowledge_search" }),
+    tool({ kb_id: "denied", hits: [{ ...older, content: "Private details." }] }, { name: "knowledge_search" }),
+    answer("Documents are timestamped. Previous editions. The evidence is here."),
+  ]} />)
+  fireEvent.click(screen.getByRole("button", { name: show }))
+  const marker = await screen.findByRole("link", { name: "3. Guide.pdf" })
+  const href = marker.getAttribute("href")
+  expect(href).toBe("#" + screen.getByText(sibling.content).closest("li")?.id)
+  expect(screen.getByText("2 chunks")).toBeTruthy()
+  expect(screen.getByText("Archive")).toBeTruthy()
+  expect(screen.queryByText("Private details.")).toBeNull()
+  expect(screen.getByText("Relevance 0.00")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Knowledge sources 3" }))
+  expect(screen.queryByRole("link", { name: "1. Web page" })).toBeNull()
+  const filter = screen.getByRole("textbox", { name: "Filter sources" })
+  fireEvent.change(filter, { target: { value: "TIMESTAMPED" } })
+  expect(screen.getByRole("link", { name: "3. Guide.pdf" }).getAttribute("href")).toBe(href)
+  expect(screen.queryByText("Archive")).toBeNull()
+  fireEvent.change(filter, { target: { value: "private" } })
+  expect(screen.getByText("No matching sources")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Web sources 1" }))
+  fireEvent.change(filter, { target: { value: "example.org" } })
+  expect(screen.getByRole("link", { name: "1. Web page" }).getAttribute("href"))
+    .toBe("#" + screen.getByRole("link", { name: /Web page · example.org/ }).closest("li")?.id)
+  expect(screen.queryByRole("link", { name: "3. Guide.pdf" })).toBeNull()
+  expect(listKnowledgeBases).toHaveBeenCalledTimes(1)
 })

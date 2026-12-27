@@ -1,18 +1,20 @@
 import { useId, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Bot, ChevronRight, Microscope, Settings2, SlidersHorizontal, Wrench, X } from "lucide-react"
+import { Link } from "react-router"
 import { toast } from "sonner"
 
 import { updateAgent } from "@/api/agent"
 import { AgentAvatar } from "@/components/common/AgentAvatar"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import {
   Dialog,
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -22,9 +24,11 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { AgentConfiguration } from "@/pages/agent/components/AgentConfiguration"
+import { Mcp } from "@/pages/agent/components/extensions/Mcp"
 import type { Agent } from "@/types/agent"
 
 const sections = [
@@ -39,15 +43,23 @@ type Section = (typeof sections)[number]["key"]
 
 export function AgentCard({
   agent,
+  open,
+  onOpenChange,
   onUpdated,
 }: {
   agent: Agent
+  open: boolean
+  onOpenChange: (open: boolean) => void
   onUpdated: (updated: Agent) => void
 }) {
   const { t } = useTranslation()
   const formId = useId()
   const nameInput = useRef<HTMLInputElement>(null)
-  const [open, setOpen] = useState(false)
+  const { user } = useAuth()
+  const [toolsVisited, setToolsVisited] = useState(false)
+  const [mcpSaving, setMcpSaving] = useState(false)
+  const [mcpDirty, setMcpDirty] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [section, setSection] = useState<Section>("basic")
   const [name, setName] = useState(agent.name)
   const [description, setDescription] = useState(agent.description)
@@ -57,19 +69,27 @@ export function AgentCard({
   const trimmedName = name.trim()
   const nameError = trimmedName.length === 0 ? t("Agent name cannot be empty") : ""
   const hasChanges = trimmedName !== agent.name || description !== agent.description || enabled !== agent.enabled
-  const canSave = hasChanges && !nameError && trimmedName.length <= 128 && !saving
+  const busy = saving || mcpSaving
+  const canSave = hasChanges && !nameError && trimmedName.length <= 128 && !busy && !mcpDirty
   const scopeLabel = t(agent.internal_only ? "Internal" : "Public")
 
   function handleOpenChange(nextOpen: boolean) {
-    if (saving) return
+    if (busy) return
+    if (!nextOpen && mcpDirty) {
+      setConfirmDiscard(true)
+      return
+    }
     if (nextOpen) {
+      setMcpDirty(false)
+      setConfirmDiscard(false)
       setSection("basic")
+      setToolsVisited(false)
       setName(agent.name)
       setDescription(agent.description)
       setEnabled(agent.enabled)
       setError("")
     }
-    setOpen(nextOpen)
+    onOpenChange(nextOpen)
   }
 
   async function handleSave(event: FormEvent<HTMLFormElement>) {
@@ -80,7 +100,7 @@ export function AgentCard({
     try {
       const updated = await updateAgent(agent.id, { name: trimmedName, description, enabled })
       onUpdated(updated)
-      setOpen(false)
+      onOpenChange(false)
       toast.success(t("Agent updated"))
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t("Request failed"))
@@ -112,10 +132,20 @@ export function AgentCard({
           </p>
           <div className="mt-auto flex min-h-6 items-center justify-between gap-2">
             <Badge variant="secondary" className="rounded-sm px-2 text-xs font-normal">{scopeLabel}</Badge>
-            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground group-hover/card:text-primary">
-              {t("View details")}
-              <ChevronRight aria-hidden className="size-3.5" />
-            </span>
+            {agent.enabled && !agent.internal_only ? (
+              <Link
+                to={`/?agent_id=${encodeURIComponent(agent.id)}`}
+                className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "relative z-10 px-1 text-muted-foreground hover:text-primary")}
+              >
+                {t("Go to chat")}
+                <ChevronRight aria-hidden className="size-3.5" />
+              </Link>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground group-hover/card:text-primary">
+                {t("View details")}
+                <ChevronRight aria-hidden className="size-3.5" />
+              </span>
+            )}
           </div>
           <DialogTrigger
             render={
@@ -138,17 +168,27 @@ export function AgentCard({
             <DialogDescription className="sr-only">{t("Agent details")}</DialogDescription>
             {hasChanges && (
               <div className="order-last flex w-full justify-end gap-2 sm:order-none sm:w-auto">
-                <DialogClose render={<Button variant="outline" disabled={saving} />}>{t("Cancel")}</DialogClose>
+                <DialogClose render={<Button variant="outline" disabled={busy} />}>{t("Cancel")}</DialogClose>
                 <Button type="submit" form={formId} disabled={!canSave}>
                   {saving && <Spinner aria-hidden className="motion-reduce:animate-none" />}
                   {t(saving ? "Saving..." : "Save changes")}
                 </Button>
               </div>
             )}
-            <DialogClose render={<Button variant="ghost" size="icon-sm" disabled={saving} aria-label={t("Close")} />}>
+            <DialogClose render={<Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t("Close")} />}>
               <X aria-hidden />
             </DialogClose>
           </DialogHeader>
+          {mcpDirty && (hasChanges || section !== "tools") && (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2 text-xs md:px-6">
+              {t("Save or revert your MCP changes first.")}
+              {section !== "tools" && (
+                <Button type="button" size="sm" variant="outline" onClick={() => setSection("tools")}>
+                  {t("Review MCP changes")}
+                </Button>
+              )}
+            </div>
+          )}
           {error && (
             <div className="shrink-0 px-4 pb-2 md:px-6">
               <FieldError>{error}</FieldError>
@@ -166,7 +206,10 @@ export function AgentCard({
                   variant="ghost"
                   aria-pressed={section === key}
                   aria-controls={formId}
-                  onClick={() => setSection(key)}
+                  onClick={() => {
+                    setSection(key)
+                    if (key === "tools") setToolsVisited(true)
+                  }}
                   className={cn(
                     "h-auto min-h-[34px] justify-start px-2 py-1.5 text-left text-[13px] font-medium md:whitespace-normal",
                     section === key && "bg-foreground/[0.06] font-semibold hover:bg-foreground/[0.06]"
@@ -181,7 +224,7 @@ export function AgentCard({
               id={formId}
               className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-6 md:pr-6 md:pl-2"
               onSubmit={handleSave}
-              aria-busy={saving}
+              aria-busy={busy}
             >
               {section === "basic" && (
                 <div className="space-y-5">
@@ -197,7 +240,7 @@ export function AgentCard({
                         maxLength={128}
                         required
                         aria-invalid={Boolean(nameError) || undefined}
-                        disabled={saving}
+                        disabled={busy}
                       />
                       {nameError && <FieldError>{nameError}</FieldError>}
                     </Field>
@@ -220,18 +263,47 @@ export function AgentCard({
                       onChange={(event) => setDescription(event.target.value)}
                       rows={5}
                       className="field-sizing-fixed resize-y"
-                      disabled={saving}
+                      disabled={busy}
                     />
                   </Field>
                   <Field orientation="horizontal" className="border-t pt-4">
                     <FieldLabel htmlFor={`${formId}-enabled`} className="flex-1">{t("Enable agent")}</FieldLabel>
-                    <Switch id={`${formId}-enabled`} checked={enabled} onCheckedChange={setEnabled} disabled={saving} />
+                    <Switch id={`${formId}-enabled`} checked={enabled} onCheckedChange={setEnabled} disabled={busy} />
                   </Field>
                 </div>
               )}
               {open && <AgentConfiguration agentId={agent.id} section={section} />}
+              {open && user?.is_admin && toolsVisited && (
+                <div className="mt-5" hidden={section !== "tools"}>
+                  <Mcp
+                    isAdmin
+                    agentId={agent.id}
+                    onSavingChange={setMcpSaving}
+                    onDirtyChange={setMcpDirty}
+                    disabled={saving}
+                  />
+                </div>
+              )}
             </form>
           </div>
+          {confirmDiscard && (
+            <Dialog open onOpenChange={setConfirmDiscard}>
+              <DialogContent forceRenderOverlay className="max-w-[min(94vw,380px)]">
+                <DialogHeader>
+                  <DialogTitle>{t("Discard unsaved changes?")}</DialogTitle>
+                  <DialogDescription>{t("Your unsaved changes will be lost.")}</DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <DialogClose render={<Button variant="outline" />}>{t("Cancel")}</DialogClose>
+                  <Button variant="destructive" onClick={() => {
+                    setConfirmDiscard(false)
+                    setMcpDirty(false)
+                    onOpenChange(false)
+                  }}>{t("Discard changes")}</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
         </DialogContent>
       </Dialog>
     </article>

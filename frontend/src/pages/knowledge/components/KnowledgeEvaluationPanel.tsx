@@ -1,15 +1,70 @@
-import { Label } from "@/components/ui/label"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
-import { startKnowledgeEvaluation } from "@/api/knowledge"
-import type { KnowledgeEvaluationInput } from "@/api/knowledge"
+
+import { ApiError } from "@/api/client"
+import { startKnowledgeEvaluation, type KnowledgeEvaluationInput } from "@/api/knowledge"
+import { getEvaluationAccess, type EvaluationAccess } from "@/api/knowledge-evaluation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Spinner } from "@/components/ui/spinner"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
+import { EvaluationWorkspace } from "./evaluation/EvaluationWorkspace"
 import { KnowledgeTasksPanel } from "./KnowledgeTasksPanel"
 
-export function KnowledgeEvaluationPanel({ kbId }: { kbId: string }) {
+export function KnowledgeEvaluationPanel({ kbId, active = true }: { kbId: string; active?: boolean }) {
+  const { t } = useTranslation()
+  const [access, setAccess] = useState<EvaluationAccess | null>()
+  const [error, setError] = useState("")
+  const [retry, setRetry] = useState(0)
+  const [tab, setTab] = useState("benchmarks")
+  const [visitedQuick, setVisitedQuick] = useState(false)
+
+  useEffect(() => {
+    if (!active) return
+    let current = true
+    getEvaluationAccess(kbId).then(result => {
+      if (current) { setAccess(result); setError("") }
+    }).catch((caught: unknown) => {
+      if (!current) return
+      setAccess(null)
+      setError(caught instanceof ApiError && caught.status === 403
+        ? "" : caught instanceof Error ? caught.message : t("Request failed"))
+    })
+    return () => { current = false }
+  }, [kbId, active, retry, t])
+
+  if (access === undefined) return <div role="status" className="grid h-full place-items-center"><Spinner /></div>
+  if (!access) return <div className="flex h-full min-h-0 flex-col">
+    {error && <div className="flex items-center gap-3 px-(--page-padding) pt-3 text-sm text-destructive" role="alert">
+      {error}<Button size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>{t("Retry")}</Button>
+    </div>}
+    <RetrievalEvaluation kbId={kbId} />
+  </div>
+
+  const canManage = access.permission === "manage"
+  const canUsePersonal = canManage && access.supports_documents
+  return <Tabs value={canUsePersonal ? tab : "benchmarks"} onValueChange={value => {
+    if (value === "quick") setVisitedQuick(true)
+    setTab(String(value))
+  }} className="h-full min-h-0">
+    {canUsePersonal && <TabsList className="shrink-0 gap-5 px-(--page-padding) pt-4">
+      <TabsTrigger value="benchmarks">{t("Benchmarks and runs")}</TabsTrigger>
+      <TabsTrigger value="quick">{t("Retrieval evaluation")}</TabsTrigger>
+    </TabsList>}
+    <TabsContent value="benchmarks" keepMounted className="min-h-0">
+      <EvaluationWorkspace kbId={kbId} canManage={canManage} supportsDocuments={access.supports_documents}
+        active={active && (!canUsePersonal || tab === "benchmarks")} />
+    </TabsContent>
+    {canUsePersonal && <TabsContent value="quick" keepMounted className="min-h-0">
+      {visitedQuick && <RetrievalEvaluation kbId={kbId} />}
+    </TabsContent>}
+  </Tabs>
+}
+
+function RetrievalEvaluation({ kbId }: { kbId: string }) {
   const { t } = useTranslation()
   const [dataset, setDataset] = useState<KnowledgeEvaluationInput | null>(null)
   const [text, setText] = useState("")

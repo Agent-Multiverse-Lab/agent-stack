@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -32,6 +33,8 @@ import type { WorkspaceEntry, WorkspaceFileAction } from "@/pages/sandbox/types"
 interface WorkspaceFileListProps {
   entries: WorkspaceEntry[];
   selectedPath: string | null;
+  checked: Set<string> | null;
+  onCheck: (paths: Set<string>) => void;
   isFiltered: boolean;
   onSelect: (entry: WorkspaceEntry) => void;
   onOpenFolder: (path: string) => void;
@@ -64,6 +67,8 @@ function formatModifiedAt(value: string, locale: string): string {
 export default function WorkspaceFileList({
   entries,
   selectedPath,
+  checked,
+  onCheck,
   isFiltered,
   onSelect,
   onOpenFolder,
@@ -71,11 +76,17 @@ export default function WorkspaceFileList({
   onDownload,
 }: WorkspaceFileListProps) {
   const { t, i18n } = useTranslation();
+  const selectable = entries.filter((entry) => entry.kind !== "directory" || entry.path !== "/workspace/outputs");
+  const allChecked = selectable.length > 0 && selectable.every((entry) => checked?.has(entry.path));
   return (
     <div className="@container">
       <Table aria-label={t("Workspace files")} className="table-fixed text-[13px]">
         <TableHeader>
           <TableRow>
+            {checked && <TableHead className="w-9 pl-3">
+              <Checkbox aria-label={t("Select all rows")} checked={allChecked} disabled={!selectable.length}
+                onCheckedChange={(value) => onCheck(new Set(value ? selectable.map((entry) => entry.path) : []))} />
+            </TableHead>}
             <TableHead className="px-3 text-muted-foreground">{t("Name")}</TableHead>
             <TableHead className="hidden w-[86px] px-3 text-muted-foreground @min-[320px]:table-cell">{t("Size")}</TableHead>
             <TableHead className="hidden w-40 px-3 text-muted-foreground @min-[520px]:table-cell">{t("Updated")}</TableHead>
@@ -86,7 +97,8 @@ export default function WorkspaceFileList({
           {entries.map((entry) => {
             const selected = entry.path === selectedPath;
             const isDir = entry.kind === "directory";
-            const nonEditable = entry.fileType === "image" || isImagePath(entry.path) || isBinaryPath(entry.path);
+            const protectedFolder = isDir && entry.path === "/workspace/outputs";
+            const nonEditable = isDir || entry.fileType === "image" || isImagePath(entry.path) || isBinaryPath(entry.path);
             const modified = formatModifiedAt(entry.modifiedAt, i18n.language);
             return (
               <TableRow
@@ -96,6 +108,16 @@ export default function WorkspaceFileList({
                   selected && "bg-selection text-selection-foreground hover:bg-selection",
                 )}
               >
+                {checked && <TableCell className="pl-3">
+                  <Checkbox className="z-10" aria-label={t("Select {{name}}", { name: entry.name })}
+                    checked={checked.has(entry.path)} disabled={protectedFolder}
+                    onCheckedChange={(value) => {
+                      const next = new Set(checked);
+                      if (value) next.add(entry.path);
+                      else next.delete(entry.path);
+                      onCheck(next);
+                    }} />
+                </TableCell>}
                 <TableCell className="p-0">
                   <Button
                     type="button"
@@ -121,7 +143,7 @@ export default function WorkspaceFileList({
                   {modified && <time dateTime={entry.modifiedAt}>{modified}</time>}
                 </TableCell>
                 <TableCell className="p-0 text-center">
-                  {!isDir && (
+                  {!protectedFolder && (
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         render={
@@ -139,7 +161,7 @@ export default function WorkspaceFileList({
                         <MoreHorizontal />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-36">
-                        {onDownload && (
+                        {!isDir && onDownload && (
                           <DropdownMenuItem
                             onClick={() => onDownload(entry)}
                           >
@@ -147,12 +169,12 @@ export default function WorkspaceFileList({
                             {t("Download")}
                           </DropdownMenuItem>
                         )}
-                        <DropdownMenuItem
+                        {!isDir && <DropdownMenuItem
                           onClick={() => onAction(entry, "rename")}
                         >
                           <Pencil />
                           {t("Rename")}
-                        </DropdownMenuItem>
+                        </DropdownMenuItem>}
                         {!nonEditable && (
                           <DropdownMenuItem
                             onClick={() => onAction(entry, "edit")}

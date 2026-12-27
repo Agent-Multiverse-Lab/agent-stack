@@ -47,6 +47,17 @@ export const listAccessibleSkills = (agentId: string, signal?: AbortSignal) =>
 export const getSkill = (slug: string) =>
   apiClient.apiGet<SkillDetail>(`${resource(slug)}/content`, auth)
 
+export async function readSkillFile(slug: string, path: string, signal: AbortSignal) {
+  const response = await apiClient.apiFetch(`${resource(slug)}/file?path=${encodeURIComponent(path)}`, { ...auth, signal })
+  const data = await response.arrayBuffer()
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data)
+    return text.includes("\0") ? null : text
+  } catch {
+    return null
+  }
+}
+
 export function prepareSkill(file: File) {
   const form = new FormData()
   form.append("file", file)
@@ -60,7 +71,10 @@ export function confirmSkill(id: string, shared: boolean, options: SkillOptions)
   )
 }
 
-export async function updateSkill(item: SkillDetail, changes: Partial<SkillOptions> & { content?: string }): Promise<SkillDetail> {
+export async function updateSkill(
+  item: Pick<SkillSummary, "slug" | "revision">,
+  changes: Partial<SkillOptions> & { content?: string; files?: Record<string, string> },
+): Promise<SkillDetail> {
   const response = await apiClient.apiFetch(resource(item.slug), {
     ...auth,
     method: "PATCH",
@@ -70,7 +84,7 @@ export async function updateSkill(item: SkillDetail, changes: Partial<SkillOptio
   return response.json()
 }
 
-export const removeSkill = (item: SkillDetail) =>
+export const removeSkill = (item: Pick<SkillSummary, "slug" | "revision">) =>
   apiClient.apiDelete(`${resource(item.slug)}?expected_revision=${encodeURIComponent(item.revision)}`, auth)
 
 export async function exportSkill(slug: string) {

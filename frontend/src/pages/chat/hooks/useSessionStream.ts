@@ -148,7 +148,7 @@ export function useSessionStream({ setError, onQueue, onTurnChange }: StreamOpti
           return monitorRun(id, expected);
         }
         if (end?.status === "failed" || run.getState().runStatus === "failed") {
-          setError(end?.error || t("Agent execution failed"));
+          setError(t("Agent execution failed"));
         } else if (!end && !run.isActive()) {
           setError("");
         }

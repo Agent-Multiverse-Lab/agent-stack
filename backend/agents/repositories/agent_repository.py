@@ -25,6 +25,10 @@ class AgentRepository:
         definition: AgentLibrary,
     ) -> None:
         """按预设补齐缺失的 Agent，已有 slug 的记录保持原样。"""
+        await self.insert_agent(definition=definition, enabled=True)
+
+    async def insert_agent(self, *, definition: AgentLibrary, enabled: bool) -> bool:
+        """原子新增全局角色，冲突时保留原记录并返回 False。"""
         agent_config = deepcopy(definition.context)
         values = {
             "backend_id": definition.backend_id,
@@ -33,9 +37,10 @@ class AgentRepository:
             "agent_config": agent_config,
             "internal_only": definition.internal_only,
         }
-        statement = insert(Agent).values(slug=definition.slug, enabled=True, **values)
+        statement = insert(Agent).values(slug=definition.slug, enabled=enabled, **values)
         statement = statement.on_conflict_do_nothing(index_elements=[Agent.slug])
-        await self.session.execute(statement)
+        result = await self.session.execute(statement.returning(Agent.slug))
+        return result.scalar_one_or_none() is not None
 
     async def list_agents(self, *, public_only: bool = False, include_disabled: bool = False) -> list[Agent]:
         """公开会话过滤内部配置。协作可使用所有启用的 Agent。"""

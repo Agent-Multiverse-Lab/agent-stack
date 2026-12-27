@@ -26,6 +26,7 @@ from backend.database.repositories.knowledge_cleanup_repository import enqueue_c
 from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository, translate_name_conflict
 from backend.database.repositories.task_repository import LeaseLost, TaskLease
 from backend.exception.knowledge_exception import KnowledgeConflict
+from backend.knowledge.agent_documents import MAX_MARKDOWN_BYTES, document_window, validate_window
 from backend.knowledge.base import KnowledgeRecord
 from backend.knowledge.chunking.presets import resolve_chunk_processing_params
 from backend.knowledge.chunking.ragflow_like.nlp import count_tokens
@@ -1427,6 +1428,75 @@ async def agent_search(db, *, uid, thread_id, run_id, query, kb_id=None, limit=N
             return {"available_bases": bases, "message": "请从当前会话已选择的知识库中指定 kb_id"}
         kb_id = next(iter(bases))
     return await search_chunks(db, uid=uid, kb_id=kb_id, query=query.strip(), limit=limit)
+
+
+def _validate_agent_page(offset, limit):
+    if type(offset) is not int or not 0 <= offset <= 10000 or type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("偏移量应在 0 到 10000 之间，返回条数应在 1 到 20 之间")
+
+
+async def agent_search_files(db, *, uid, thread_id, run_id, kb_id, query, offset, limit):
+    """按字面文件名查找可阅读的已发布原文。"""
+    _validate_agent_page(offset, limit)
+    if len(query) > 128 or "\0" in query:
+        raise ValueError("请提供最多 128 个字符的文件名片段")
+    selected = await KnowledgeBaseRepository(db).selected_for_run(uid=uid, thread_id=thread_id, run_id=run_id)
+    if kb_id not in selected:
+        raise LookupError("当前会话未选择该知识库或已无权访问")
+    rows = await KnowledgeFileRepository(db).search_published_files(uid, kb_id, query.strip(), offset, limit + 1)
+    return {
+        "kb_id": kb_id,
+        "files": [{"file_id": row.file_id, "file_name": row.original_file_name} for row in rows[:limit]],
+        "has_more": len(rows) > limit,
+    }
+
+
+async def agent_list_bases(db, *, uid, thread_id, run_id, offset, limit):
+    """只列出当前运行可见的库名和业务 ID，不返回配置、连接或用户信息。"""
+    _validate_agent_page(offset, limit)
+    bases = await KnowledgeBaseRepository(db).selected_for_run(uid=uid, thread_id=thread_id, run_id=run_id)
+    items = sorted(bases.items())[offset:offset + limit]
+    return {
+        "knowledge_bases": [{"kb_id": key, "name": name} for key, name in items],
+        "has_more": offset + limit < len(bases),
+    }
+
+
+async def agent_document(db, *, uid, thread_id, run_id, kb_id, file_id, start_line, limit, start_column=1, query=None):
+    """下载前后都核验运行权限与发布修订，避免慢请求返回已被撤回的旧原文。"""
+    if not (0 < len(kb_id) <= 128 and 0 < len(file_id) <= 64) or "\0" in kb_id + file_id:
+        raise ValueError("请使用检索结果中的知识库和文件 ID")
+    validate_window(start_line, start_column, limit, query)
+    bases = KnowledgeBaseRepository(db)
+    files = KnowledgeFileRepository(db)
+
+    async def current():
+        selected = await bases.selected_for_run(uid=uid, thread_id=thread_id, run_id=run_id)
+        if kb_id not in selected:
+            return None
+        return await files.published_document(uid, kb_id, file_id)
+
+    document = await current()
+    if not document or not document.markdown_object_name:
+        raise LookupError("当前会话不可读取该文档或文档尚未发布")
+    try:
+        raw = await get_storage().adownload_file(
+            _KNOWLEDGE_BUCKET, document.markdown_object_name, max_bytes=MAX_MARKDOWN_BYTES,
+        )
+        markdown = raw.decode("utf-8")
+    except Exception:
+        # 存储错误可能包含内部对象名、连接地址或访问参数。
+        raise LookupError("无法读取原文，请改用知识库检索。原文读取上限为 4 MiB") from None
+    window = await asyncio.to_thread(
+        document_window, markdown, start_line=start_line, start_column=start_column, limit=limit, query=query,
+    )
+    if document != await current():
+        raise LookupError("文档或访问范围已变化，请重新检索")
+    return {
+        "kb_id": kb_id, "file_id": file_id, "file_name": document.original_file_name,
+        "revision": document.markdown_revision, "generation": document.index_generation or file_id,
+        **window,
+    }
 
 
 async def search_chunks(

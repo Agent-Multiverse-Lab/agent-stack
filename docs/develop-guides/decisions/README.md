@@ -4,21 +4,47 @@
 
 当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。 执行段接续、等待点与结果归属见 [Turn 统一管理执行段与结果](implemented/2026-12-21-turn-lifecycle.md)。会话、轮次、输入与命令边界见[轮次与输入回执](implemented/2026-12-22-turn-resources.md)。创建子会话、委派输入和恢复方式见[协作会话与检查点恢复](implemented/2026-12-22-cooperation-sessions.md)。路由和客户端迁移见 [Agent 会话 API](implemented/2026-12-22-agent-session-api.md)。
 
-知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)和[工作台的导入、发布和共享](implemented/2026-12-21-knowledge-workbench.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
+知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)、[工作台的导入、发布和共享](implemented/2026-12-21-knowledge-workbench.md)和[个人知识库与共享管理目录](implemented/2026-12-27-knowledge-management.md)。评估任务与报告见[知识库评估基准与运行记录](implemented/2026-12-27-knowledge-evaluation.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
+
+回答评价的归属和管理员可见范围见[本人回答反馈](implemented/2026-12-27-answer-feedback.md)。
 
 聊天资源的访问范围与证据关联见[聊天资源提及、文件副本与回答引用](implemented/2026-12-23-chat-resources.md)。
 
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
+工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。
+
 成员间通信、用户接管和整树控制见[协作会话的访问、通信与停止](implemented/2026-12-23-session-cooperation.md)。
 
 取消收尾、任务补投和定时触发恢复见[Agent 取消、故障收尾与重启恢复](implemented/2026-12-24-run-recovery.md)。
 
+个人空间的搜索范围、目录上传与删除保护见[个人工作区的文件管理和搜索](implemented/2026-12-27-workspace-files.md)。
+
 项目目录、容器挂载和旧库兼容见[项目工作目录与运行容器](implemented/2026-12-26-project-workdir.md)。
 
-智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。
+智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。
+
+按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。
+
+技能发版、文件比较和恢复见[Skill 历史版本与恢复](implemented/2026-12-27-skill-versions.md)。
 
 账户资料、个人消息活动和令牌失效规则见[账户资料与本人改密](implemented/2026-12-27-account-security.md)。
+
+全站聚合统计的权限和时间范围见[管理员数据总览](implemented/2026-12-27-admin-dashboard.md)。
+
+定时任务的配置、手动运行及历史归属见[定时任务管理](implemented/2026-12-27-schedule-management.md)。
+
+个人任务的跨库查询、计数与操作见[个人任务中心](implemented/2026-12-27-job-center.md)。
+
+聊天页的计量范围、时序与失败提示见[消息详情与用量](implemented/2026-12-27-message-inspector.md)。
+
+账号查询范围、管理员保护与停用后的访问行为见[管理员查看与启停用户](implemented/2026-12-27-user-admin.md)。
+
+技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
+
+首页路由与一次性输入交接见 [AM 首页与新对话草稿](implemented/2026-12-27-home.md)。
+
+技能编辑的离开确认与登录回跳见[技能编辑的站内导航确认](implemented/2026-12-27-skill-navigation.md)。
 
 ## 生命周期目录
 

@@ -18,6 +18,8 @@ WORKSPACE_PATH = "/workspace"
 MAX_ARTIFACT_DOWNLOAD_BYTES = 128 * 1024 * 1024
 MAX_FILE_PREVIEW_LINES = 2000
 MAX_FILE_PREVIEW_CHARS = 200_000
+MAX_FOLDER_DEPTH = 64
+MAX_DELETE_ENTRIES = 10_000
 
 
 def normalize_workspace_path(path: str) -> str:
@@ -89,6 +91,55 @@ def _replace(parent: int, name: str, data: bytes, previous: os.stat_result | Non
             pass
 
 
+def _delete_tree(parent: int, name: str) -> None:
+    # 先限定删除范围，超出预算时不动任何条目。第二遍只删除预检记录的目录项。
+    plan: dict[tuple[int, int], list[tuple[str, os.stat_result]]] = {}
+    remaining = MAX_DELETE_ENTRIES
+
+    def visit(parent: int, name: str, expected: os.stat_result, depth: int, *, remove: bool) -> None:
+        nonlocal remaining
+        if depth > MAX_FOLDER_DEPTH:
+            raise ValueError("Folder is too deep to delete")
+        directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            if not os.path.samestat(expected, os.fstat(directory)):
+                raise FileExistsError("Folder changed during deletion")
+            key = (expected.st_dev, expected.st_ino)
+            if not remove:
+                plan[key] = []
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        remaining -= 1
+                        if remaining < 0:
+                            raise ValueError("Too many entries to delete at once")
+                        plan[key].append((entry.name, entry.stat(follow_symlinks=False)))
+            for child, info in plan[key]:
+                if stat.S_ISDIR(info.st_mode):
+                    visit(directory, child, info, depth + 1, remove=remove)
+                elif remove:
+                    # 目录内的符号链接只移除链接本身。
+                    if not os.path.samestat(info, os.stat(child, dir_fd=directory, follow_symlinks=False)):
+                        raise FileExistsError("File changed during deletion")
+                    os.unlink(child, dir_fd=directory)
+        finally:
+            os.close(directory)
+        if remove:
+            if not os.path.samestat(expected, os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                raise FileExistsError("Folder changed during deletion")
+            os.rmdir(name, dir_fd=parent)
+
+    root = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISDIR(root.st_mode):
+        raise ValueError("Choose a directory without symbolic links")
+    try:
+        visit(parent, name, root, 1, remove=False)
+        visit(parent, name, root, 1, remove=True)
+    except OSError as exc:
+        if exc.errno in {errno.ENOENT, errno.ENOTEMPTY, errno.ENOTDIR, errno.ELOOP, errno.EISDIR}:
+            raise FileExistsError("Folder changed during deletion") from exc
+        raise
+
+
 @dataclass(frozen=True)
 class WorkspaceFiles:
     root: Path
@@ -106,7 +157,7 @@ class WorkspaceFiles:
             pass
 
     @contextmanager
-    def _directory(self, path: str, *, create: bool = False) -> Generator[int]:
+    def _directory(self, path: str, *, create: bool = False, subdirs: tuple[str, ...] = ()) -> Generator[int]:
         """逐层打开目录，后续操作只使用相对目录描述符，避免校验后被替换成链接。"""
         if os.name != "posix":
             raise RuntimeError("Workspace access requires Linux or WSL")
@@ -123,8 +174,10 @@ class WorkspaceFiles:
                 child = os.open(component, flags if depth == len(parts) else search_flags, dir_fd=directory)
                 os.close(directory)
                 directory = child
-            for part in relative.parts:
-                if create:
+            # 文件夹上传只允许补齐相对路径，用户选择的目标目录必须已经存在。
+            for index, part in enumerate((*relative.parts, *subdirs)):
+                if create or index >= len(relative.parts):
+                    _filename(part)
                     try:
                         os.mkdir(part, dir_fd=directory)
                     except FileExistsError:
@@ -217,13 +270,22 @@ class WorkspaceFiles:
                 raise ValueError("file is too large to download")
             return data
 
-    def upload(self, directory: str, filename: str, content: bytes, *, parents: bool = False, create_only: bool = False) -> None:
+    def upload(
+        self,
+        directory: str,
+        filename: str,
+        content: bytes,
+        *,
+        parents: bool = False,
+        create_only: bool = False,
+        subdirs: tuple[str, ...] = (),
+    ) -> None:
         name = _filename(filename)
         if len(content) > MAX_ARTIFACT_DOWNLOAD_BYTES:
             raise ValueError("File exceeds maximum upload size")
-        with self._directory(directory, create=parents) as parent:
+        with self._directory(directory, create=parents, subdirs=subdirs) as parent:
             if create_only:
-                # Agent 的 write 只能新建文件，在打开时原子判定目标是否存在。
+                # 在打开时原子判定目标是否存在。
                 fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=parent)
                 with os.fdopen(fd, "wb") as dest:
                     dest.write(content)
@@ -264,3 +326,7 @@ class WorkspaceFiles:
         with self._file(path) as (parent, name):
             _regular(parent, name)
             os.unlink(name, dir_fd=parent)
+
+    def delete_directory(self, path: str) -> None:
+        with self._file(path) as (parent, name):
+            _delete_tree(parent, name)

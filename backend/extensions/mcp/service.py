@@ -3,12 +3,14 @@
 import asyncio
 from collections.abc import Sequence
 from datetime import timedelta
+from time import monotonic
 from typing import Any
 
 from langchain_core.tools import BaseTool
 
 from backend.utils import logger
 
+from .catalog import Discovery, build_discovery, publish_discovery, read_discovery
 from .client import (
     _CALL_SEMAPHORE,
     _CONFIG_ERRORS,
@@ -24,12 +26,28 @@ _TOOLS: dict[str, BaseTool] = {}
 _TOOL_ROUTES: dict[str, tuple[str, str]] = {}
 _TOOLS_LOADED = False
 _TOOLS_LOCK = asyncio.Lock()
+_DISCOVERY: Discovery | None = None
+_NEXT_CACHE_CHECK = 0.0
 
 
 def list_mcp_servers() -> tuple[str, ...]:
     """列出已经配置并启用的 MCP Server。"""
 
     return tuple(sorted(_CONNECTIONS))
+
+
+async def read_mcp_catalog() -> tuple[dict[str, str | None], Discovery | None]:
+    """查询配置和共享快照，不创建客户端或触发工具发现。"""
+    transports = {}
+    for name in list_mcp_servers():
+        transport = _CONNECTIONS[name].get("transport")
+        transports[name] = transport if transport in ("streamable_http", "sse", "websocket") else None
+    return transports, await read_discovery(_CONNECTIONS)
+
+
+def selected_mcp_servers(server_names: Sequence[str] | None) -> set[str]:
+    """空集合表示全部。保留失效的显式选择，避免误判为全部。"""
+    return {str(name).strip() for name in server_names or () if str(name).strip()}
 
 
 def get_mcp_server_errors() -> dict[str, str]:
@@ -46,12 +64,10 @@ async def get_mcp_tools(
     async with _TOOLS_LOCK:
         if not _TOOLS_LOADED:
             await _reload_mcp_tools()
+        elif _DISCOVERY is not None and monotonic() >= _NEXT_CACHE_CHECK:
+            await _share_discovery(if_missing=True)
 
-        selected_servers = {
-            str(server_name).strip()
-            for server_name in server_names or ()
-            if str(server_name).strip()
-        }
+        selected_servers = selected_mcp_servers(server_names)
         tools = (
             tool
             for tool_name, tool in _TOOLS.items()
@@ -111,7 +127,7 @@ async def call_mcp_tool(
 async def _reload_mcp_tools() -> None:
     """并行发现工具，并隔离单个 Server 的失败。"""
 
-    global _TOOLS, _TOOL_ROUTES, _TOOLS_LOADED
+    global _TOOLS, _TOOL_ROUTES, _TOOLS_LOADED, _DISCOVERY
 
     results = await asyncio.gather(*(_load_server_tools(name) for name in _CONNECTIONS))
     tools, routes, errors, loaded_server_count = build_registry(results, _CONFIG_ERRORS)
@@ -120,9 +136,19 @@ async def _reload_mcp_tools() -> None:
     _SERVER_ERRORS.clear()
     _SERVER_ERRORS.update(errors)
     _TOOLS_LOADED = True
+    _DISCOVERY = build_discovery(_CONNECTIONS, routes, errors) if _CONNECTIONS else None
+    await _share_discovery(if_missing=False)
     logger.info(
         "MCP 工具加载完成：servers=%s, tools=%s, failed=%s",
         loaded_server_count,
         len(_TOOLS),
         len(_SERVER_ERRORS),
     )
+
+
+async def _share_discovery(*, if_missing: bool) -> None:
+    """长驻 Worker 仅在使用工具时低频补回过期缓存，保留原发现时间。"""
+    global _NEXT_CACHE_CHECK
+    if _DISCOVERY is not None:
+        _NEXT_CACHE_CHECK = monotonic() + 300
+        await publish_discovery(_CONNECTIONS, _DISCOVERY, if_missing=if_missing)

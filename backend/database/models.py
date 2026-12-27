@@ -28,6 +28,7 @@ from backend.agents.models.inputs import AgentRunRequest as AgentRunRequest
 from backend.agents.models.messages import AUDIT_MESSAGE_TYPES as AUDIT_MESSAGE_TYPES
 from backend.agents.models.messages import MODEL_AUDIT_MESSAGE_TYPE as MODEL_AUDIT_MESSAGE_TYPE
 from backend.agents.models.messages import TOOL_AUDIT_MESSAGE_TYPE as TOOL_AUDIT_MESSAGE_TYPE
+from backend.agents.models.messages import AnswerFeedback as AnswerFeedback
 from backend.agents.models.messages import Message as Message
 from backend.agents.models.messages import ToolCall as ToolCall
 from backend.agents.models.runs import AgentRun as AgentRun
@@ -150,6 +151,24 @@ class Skill(Base):
 
     user = relationship("User")
     agents: Mapped[list[Agent]] = relationship("Agent", secondary="skill_agent", order_by="Agent.slug", lazy="raise")
+
+
+class SkillVersion(Base):
+    """某次发版的完整文件树，归属与访问权限由当前 Skill 决定。"""
+
+    __tablename__ = "skill_version"
+    __table_args__ = (
+        UniqueConstraint("skill_id", "version", name="uq_skill_version_version"),
+        UniqueConstraint("skill_id", "content_hash", name="uq_skill_version_content_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    skill_id: Mapped[int] = mapped_column(Integer, ForeignKey("skill.id", ondelete="CASCADE"), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_assets: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class SkillAgent(Base):
@@ -500,9 +519,15 @@ class AgentSchedule(Base):
     """定时向已有会话提交普通 Agent 请求。"""
 
     __tablename__ = "agent_schedule"
-    __table_args__ = (Index("ix_agent_schedule_due", "enabled", "next_fire_at"),)
+    __table_args__ = (
+        Index("ix_agent_schedule_due", "enabled", "next_fire_at"),
+        Index("uq_agent_schedule_create_key", "uid", "create_key", unique=True),
+    )
 
     schedule_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(255))
+    create_key: Mapped[str | None] = mapped_column(String(36))
+    create_signature: Mapped[str | None] = mapped_column(String(64))
     uid: Mapped[str] = mapped_column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False, index=True)
     thread_id: Mapped[str] = mapped_column(String(64), nullable=False)
     agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -533,6 +558,7 @@ class AgentScheduleOccurrence(Base):
     occurrence_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     schedule_id: Mapped[str] = mapped_column(String(32), ForeignKey("agent_schedule.schedule_id", ondelete="CASCADE"), nullable=False)
     scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False, server_default="scheduled")
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

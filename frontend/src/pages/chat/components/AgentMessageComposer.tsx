@@ -42,8 +42,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -53,13 +53,16 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useReceiveChatEntry } from "@/context/ChatEntry";
 import { useTranslation } from "@/i18n";
 import { Attachment } from "@/pages/chat/components/Attachment";
+import { ChatAgentPicker } from "./ChatAgentPicker";
 import ModelSelector from "@/pages/chat/components/ModelSelector";
 import {
   expandMentionDeletionRange,
   findActiveMentionQuery,
   formatMentionItem,
+  parseMentionText,
   replaceRawRange,
   splitTextByQuery,
   type MentionItem,
@@ -76,6 +79,7 @@ type AgentMessageComposerProps = {
   uploading: number;
   running: boolean;
   canSteer?: boolean;
+  sendDisabled?: boolean;
   disabled: boolean;
   modelId: string;
   models: ChatModelOption[];
@@ -170,6 +174,22 @@ function MentionItemIcon({ item }: { item: MentionItem }) {
   return <PlugIcon className="size-4 shrink-0 text-muted-foreground" />;
 }
 
+function MentionItemContent({ item, query }: { item: MentionItem; query: string }) {
+  return (
+    <>
+      <MentionItemIcon item={item} />
+      <span className="max-w-1/2 truncate font-medium">
+        <HighlightedText text={item.label} query={query} />
+      </span>
+      {item.description && (
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          <HighlightedText text={item.description} query={query} />
+        </span>
+      )}
+    </>
+  );
+}
+
 export function AgentMessageComposer({
   draft,
   messageLabel,
@@ -178,6 +198,7 @@ export function AgentMessageComposer({
   uploading,
   running,
   canSteer = true,
+  sendDisabled = false,
   disabled,
   modelId,
   models,
@@ -196,7 +217,7 @@ export function AgentMessageComposer({
   cancel,
 }: AgentMessageComposerProps) {
   const { t, i18n } = useTranslation();
-  const selectedAgent = agents?.find((item) => item.id === agentId);
+  useReceiveChatEntry(!threadId && agents !== undefined, draft, setDraft, selectAgent);
   const composer = useRef<HTMLFormElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -212,6 +233,8 @@ export function AgentMessageComposer({
   const [speechSupported, setSpeechSupported] = useState<boolean | null>(null);
   const [listening, setListening] = useState(false);
   const [modelSweep, setModelSweep] = useState(0);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [actionQuery, setActionQuery] = useState("");
   const [caretOffset, setCaretOffset] = useState<number | null>(null);
   const [dismissedMentionStart, setDismissedMentionStart] = useState<
     number | null
@@ -277,7 +300,7 @@ export function AgentMessageComposer({
   const actionDisabled =
     disabled ||
     (!running &&
-      (uploading > 0 || (!draft.trim() && attachments.length === 0)));
+      (sendDisabled || uploading > 0 || (!draft.trim() && attachments.length === 0)));
 
   useEffect(() => {
     const speechWindow = window as SpeechRecognitionWindow;
@@ -333,10 +356,10 @@ export function AgentMessageComposer({
   const activeMention =
     disabled || composing ? null : findActiveMentionQuery(draft, resolvedCaret);
   const mentionOpen =
-    Boolean(activeMention) && dismissedMentionStart !== activeMention?.start;
+    !actionsOpen && Boolean(activeMention) && dismissedMentionStart !== activeMention?.start;
 
-  const mentionQuery = activeMention?.query ?? "";
-  const candidates = useMentionSources(mentionOpen ? mentionQuery : null, agentId, threadId, mention, projectId);
+  const mentionQuery = actionsOpen ? actionQuery : activeMention?.query ?? "";
+  const candidates = useMentionSources(actionsOpen || mentionOpen ? mentionQuery : null, agentId, threadId, mention, projectId);
 
   useEffect(() => {
     setSelectedMention(null);
@@ -463,6 +486,11 @@ export function AgentMessageComposer({
   const itemKey = (item: MentionItem) => `${item.type}:${item.value}`;
   const selectedIndex = Math.max(0, flatMentionItems.findIndex((item) => itemKey(item) === selectedMention));
   const selectedItem = flatMentionItems[selectedIndex];
+  const resourceStatus = (candidates.pending || candidates.failed || !selectedItem) && (
+    <div role="status" className="px-3 py-2 text-center text-[13px] text-muted-foreground">
+      {candidates.pending ? t("Loading") : candidates.failed ? t("Search failed") : t("No matching items to mention")}
+    </div>
+  );
 
   useLayoutEffect(() => {
     if (selectedMention) {
@@ -472,16 +500,24 @@ export function AgentMessageComposer({
   }, [selectedMention, selectedIndex]);
 
   const selectMentionItem = (item: MentionItem) => {
-    if (disabled || !activeMention) return;
-    const tokenText = `${formatMentionItem(item)} `;
-    const nextDraft = replaceRawRange(
-      draft,
-      activeMention.start,
-      activeMention.end,
-      tokenText,
-    );
-    const nextCaret = activeMention.start + tokenText.length;
-    setDismissedMentionStart(activeMention.start);
+    if (disabled) return;
+    const textarea = editor.current;
+    if (!textarea) return;
+    const selection = { start: textarea.selectionStart, end: textarea.selectionEnd };
+    // 添加菜单尊重当前选区，光标落在引用内部时从整条引用之后插入。
+    let range = activeMention ?? selection;
+    if (actionsOpen) {
+      range = selection.start !== selection.end
+        ? expandMentionDeletionRange(draft, selection.start, selection.end) ?? selection
+        : findActiveMentionQuery(draft, selection.start) ?? selection;
+    }
+    const previous = parseMentionText(draft).find((segment) =>
+      segment.kind === "mention" && segment.start < range.start && segment.end >= range.start);
+    if (previous) range = { start: previous.end, end: Math.max(previous.end, range.end) };
+    const tokenText = `${previous ? " " : ""}${formatMentionItem(item)} `;
+    const nextDraft = replaceRawRange(draft, range.start, range.end, tokenText);
+    const nextCaret = range.start + tokenText.length;
+    setDismissedMentionStart(range.start);
     setCaretOffset(nextCaret);
     setDraft(nextDraft);
     requestAnimationFrame(() => {
@@ -690,6 +726,7 @@ export function AgentMessageComposer({
                     type="button"
                     variant="ghost"
                     role="option"
+                    aria-label={item.label}
                     aria-selected={selected}
                     onMouseEnter={() => setSelectedMention(itemKey(item))}
                     onClick={() => selectMentionItem(item)}
@@ -699,29 +736,14 @@ export function AgentMessageComposer({
                         : "text-foreground"
                     }`}
                   >
-                    <MentionItemIcon item={item} />
-                    <span className="max-w-1/2 truncate font-medium">
-                      <HighlightedText text={item.label} query={mentionQuery} />
-                    </span>
-                    {item.description && (
-                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        <HighlightedText
-                          text={item.description}
-                          query={mentionQuery}
-                        />
-                      </span>
-                    )}
+                    <MentionItemContent item={item} query={mentionQuery} />
                   </Button>
                 );
               })}
             </div>
           ))}
 
-          {(candidates.pending || candidates.failed || !selectedItem) && (
-            <div role="status" className="px-3 py-2 text-center text-[13px] text-muted-foreground">
-              {candidates.pending ? t("Loading") : candidates.failed ? t("Search failed") : t("No matching items to mention")}
-            </div>
-          )}
+          {resourceStatus}
         </div>
       )}
 
@@ -794,7 +816,10 @@ export function AgentMessageComposer({
 
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <div className="flex min-w-0 shrink-0 items-center gap-0.5">
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(open) => {
+              setActionsOpen(open);
+              if (!open) setActionQuery("");
+            }}>
               <DropdownMenuTrigger
                 render={<Button variant="ghost" size="icon" />}
                 type="button"
@@ -810,8 +835,21 @@ export function AgentMessageComposer({
                 side={placement}
                 align="start"
                 aria-label={t("Actions menu")}
-                className="p-2"
+                className="max-h-[min(22rem,var(--available-height))] p-2"
               >
+                <Input
+                  type="search"
+                  aria-label={t("Search resources")}
+                  placeholder={t("Search resources")}
+                  value={actionQuery}
+                  onChange={(event) => setActionQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape" && event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+                      event.stopPropagation();
+                    }
+                  }}
+                  className="sticky -top-2 z-10 mb-1 h-9 border-0 bg-popover px-2 shadow-none focus-visible:ring-0"
+                />
                 <DropdownMenuItem
                   className="gap-2 rounded-md px-2 py-1.5"
                   onClick={() => fileInput.current?.click()}
@@ -824,45 +862,31 @@ export function AgentMessageComposer({
                     </span>
                   </span>
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled className="gap-2 rounded-md px-2 py-1.5">
-                  <PlugIcon aria-hidden="true" />
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span>{t("Connectors")}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {t("Not yet available")}
-                    </span>
-                  </span>
-                </DropdownMenuItem>
+                {groups.map(({ label, items }) => items.length > 0 && (
+                  <DropdownMenuGroup key={label}>
+                    <DropdownMenuLabel className="mt-1 border-t">{label}</DropdownMenuLabel>
+                    {items.map((item) => (
+                      <DropdownMenuItem
+                        key={itemKey(item)}
+                        aria-label={item.label}
+                        onClick={() => selectMentionItem(item)}
+                        className="gap-2 text-[13px]"
+                      >
+                        <MentionItemContent item={item} query={mentionQuery} />
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                ))}
+                {resourceStatus}
               </DropdownMenuContent>
             </DropdownMenu>
-            {selectedAgent && agents && selectAgent ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={<Button variant="ghost" size="sm" />}
-                  type="button"
-                  disabled={disabled || running}
-                  aria-label={t("Select agent")}
-                  aria-description={selectedAgent.name}
-                  title={selectedAgent.name}
-                  className="h-8 max-w-36 gap-1.5 rounded-lg px-1.5 text-[13px] text-muted-foreground"
-                >
-                  <AgentAvatar seed={selectedAgent.id} className="size-5 rounded-md" />
-                  <span className="truncate @max-[30rem]:sr-only">{selectedAgent.name}</span>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-64 max-w-[calc(100vw-2rem)]">
-                  <DropdownMenuRadioGroup value={agentId} onValueChange={(id) => selectAgent(id)}>
-                    {agents.map((agent) => (
-                      <DropdownMenuRadioItem key={agent.id} value={agent.id} closeOnClick className="gap-2 py-2">
-                        <AgentAvatar seed={agent.id} className="size-6 rounded-md" />
-                        <span className="grid min-w-0">
-                          <span className="truncate">{agent.name}</span>
-                          {agent.description && <span className="truncate text-xs text-muted-foreground">{agent.description}</span>}
-                        </span>
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
+            {agents?.length && selectAgent ? (
+              <ChatAgentPicker
+                agents={agents}
+                agentId={agentId}
+                selectAgent={selectAgent}
+                disabled={disabled || running}
+              />
             ) : threadId && agentId ? (
               <span className="flex max-w-36 items-center gap-1.5 px-1.5 text-[13px] text-muted-foreground" title={agentId}>
                 <AgentAvatar seed={agentId} className="size-5 rounded-md" />

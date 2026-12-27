@@ -39,7 +39,13 @@ async def _allocate_workdir(db: AsyncSession, uid: str, project_id: str) -> str:
     return await asyncio.to_thread(allocate_directory, uid, base, set(paths.scalars()))
 
 
+async def lock_workspace_bindings(db: AsyncSession, uid: str) -> None:
+    # 分配新目录、绑定已有目录和递归删除共用用户行锁，避免检查后才出现新绑定。
+    await db.scalar(select(User.uid).where(User.uid == uid).with_for_update())
+
+
 async def create_implicit_project(db: AsyncSession, *, uid: str) -> Project:
+    await lock_workspace_bindings(db, uid)
     project_id = str(uuid4())
     path = await _allocate_workdir(db, uid, project_id)
     return await ProjectRepository(db).create(
@@ -52,9 +58,9 @@ async def create_project(
 ) -> dict:
     if not workdir_path:
         raise ValueError("请选择项目工作目录")
+    await lock_workspace_bindings(db, uid)
     project_id = str(uuid4())
     if key is not None:
-        await db.scalar(select(User.uid).where(User.uid == uid).with_for_update())
         project_id = str(uuid5(NAMESPACE_URL, f"project:{uid}:{key}"))
         existing = await db.scalar(select(Project).where(Project.uid == uid, Project.project_id == project_id))
         if existing:

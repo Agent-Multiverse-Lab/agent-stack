@@ -60,3 +60,24 @@ class MessageActivityResponse(BaseModel):
     """按日期升序排列的近一年消息活动。"""
 
     daily_message_counts: list[MessageActivityDay]
+
+
+class ManagedUser(BaseModel):
+    """管理员跨账号查询的字段白名单。"""
+
+    id: int
+    uid: str
+    email: str
+    is_active: bool
+    is_admin: bool
+
+
+class ManagedUserPage(BaseModel):
+    items: list[ManagedUser]
+    total: int
+
+
+class UserStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_active: bool = Field(strict=True)

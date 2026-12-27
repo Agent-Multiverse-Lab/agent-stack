@@ -2,7 +2,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.extensions.tools.repository import get_registered_tools, get_tool_metadata
+from backend.extensions.tools.repository import ToolMetadata, get_registered_tools, get_tool_metadata
 
 
 class ToolArgumentItem(BaseModel):
@@ -69,27 +69,22 @@ def list_tools(category: str | None = None) -> list[ToolCatalogItem]:
     _load_builtin_tools()
     items: list[ToolCatalogItem] = []
     for tool_obj in get_registered_tools():
-        extra = get_tool_metadata(tool_obj.name)
-        tool_category = extra.category if extra is not None else "builtin"
+        extra = get_tool_metadata(tool_obj.name) or ToolMetadata()
+        tool_category = extra.category or "builtin"
         if category is not None and tool_category != category:
             continue
-        metadata = dict(tool_obj.metadata or {})
-        display_name = (
-            extra.display_name
-            if extra is not None and extra.display_name
-            else str(metadata.get("name") or tool_obj.name)
-        )
         items.append(
             ToolCatalogItem(
                 slug=tool_obj.name,
-                name=display_name,
+                name=extra.display_name or tool_obj.name,
                 description=tool_obj.description,
-                metadata=metadata,
+                # 保留响应字段，但运行时 metadata 可能包含凭据，不参与目录展示。
+                metadata={},
                 args=_tool_arguments(tool_obj),
                 category=tool_category,
-                tags=list(extra.tags) if extra is not None else [],
-                icon=extra.icon if extra is not None else "",
-                config_guide=extra.config_guide if extra is not None else "",
+                tags=extra.tags,
+                icon=extra.icon,
+                config_guide=extra.config_guide,
             )
         )
     return items
