@@ -4,6 +4,8 @@ from .agents.lifecycle import router as agent_lifecycle_router
 from .agents.management import agent_router
 from .agents.mention_files import router as mention_files_router
 from .agents.mention_sessions import router as mention_resources_router
+from .api_apps.invocation import router as app_invocation_router
+from .api_apps.management import router as app_management_router
 from .dashboard.overview import router as dashboard_router
 from .extensions.skills import router as skill_router
 from .extensions.tools import router as tool_router
@@ -20,6 +22,8 @@ from .workspace.sandbox import router as sandbox_router
 api_router = APIRouter()
 api_router.include_router(task_router)
 api_router.include_router(public_agents_router)
+api_router.include_router(app_invocation_router)
+api_router.include_router(app_management_router)
 api_router.include_router(agent_router)
 api_router.include_router(agent_lifecycle_router)
 api_router.include_router(mention_files_router)

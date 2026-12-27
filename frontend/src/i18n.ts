@@ -1,5 +1,6 @@
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { integrationTranslations } from "@/pages/agent/components/integration/translations";
 
 const storageKey = "am-language";
 const supportedLanguages = ["en", "zh-CN"] as const;
@@ -769,6 +770,7 @@ const translations = {
   "Choose at least one enabled server and remove unavailable ones.": "请至少选择一项已启用的服务，并取消不可用的服务。",
   "All configured servers": "全部已配置服务",
   "Not configured": "未配置",
+  ...integrationTranslations,
   "Agent name": "智能体名称",
   "View details": "查看详情",
   "Go to chat": "去对话",

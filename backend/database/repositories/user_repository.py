@@ -14,7 +14,7 @@ class UserRepository:
         self.session = session
 
     async def get_by_email(self, email: str) -> User | None:
-        return await self.session.scalar(select(User).where(User.email == email))
+        return await self.session.scalar(select(User).where(User.email == email, User.is_app_user.is_(False)))
 
     async def get_by_uid(self, uid: str) -> User | None:
         """按业务 UID 读取用户。"""
@@ -40,7 +40,7 @@ class UserRepository:
     async def list_for_admin(
         self, *, query: str, is_active: bool | None, offset: int, limit: int,
     ) -> tuple[list[User], int]:
-        filters = []
+        filters = [User.is_app_user.is_(False)]
         if query:
             filters.append(or_(
                 User.email.icontains(query, autoescape=True),
@@ -59,7 +59,7 @@ class UserRepository:
     async def lock_for_status_update(self, user_id: int) -> User | None:
         """在当前事务内锁定并重新读取目标账号，供权限检查与状态变更共用。"""
         return await self.session.scalar(
-            select(User).options(_ADMIN_FIELDS).where(User.id == user_id)
+            select(User).options(_ADMIN_FIELDS).where(User.id == user_id, User.is_app_user.is_(False))
             .with_for_update().execution_options(populate_existing=True)
         )
 

@@ -36,6 +36,9 @@ from backend.agents.models.runs import AgentRunExecution as AgentRunExecution
 from backend.agents.models.sessions import AgentSession as AgentSession
 from backend.agents.models.sessions import AgentSessionRelation as AgentSessionRelation
 from backend.agents.models.turns import AgentTurn as AgentTurn
+from backend.database.api_apps import ApiApplication as ApiApplication
+from backend.database.api_apps import AppEndUser as AppEndUser
+from backend.database.api_apps import AppKey as AppKey
 from backend.database.base import Base
 
 
@@ -84,6 +87,7 @@ class User(Base):
     uid = Column(String, nullable=False, unique=True, index=True, comment="登录标识")  
 
     password_hash = Column(String(255), nullable=False, comment="密码哈希")
+    is_app_user = Column(Boolean, nullable=False, default=False, server_default=false())
     is_active = Column(Boolean, nullable=False, default=True, comment="是否启用")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(
         ), comment="创建时间")

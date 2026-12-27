@@ -67,6 +67,8 @@ def custom_openapi():
             if (path, method.lower()) in PUBLIC_OPENAPI_OPERATIONS:
                 continue
             security = operation.setdefault("security", [])
+            if {"AppKey": []} in security:
+                continue
             if {"BearerAuth": []} not in security:
                 security.append({"BearerAuth": []})
 
