@@ -73,6 +73,16 @@ export async function loadCatalogTypes() {
   return result.kb_types
 }
 
+export async function generateCatalogDescription(name: string, description: string, signal: AbortSignal) {
+  const body = { name, current_description: description }
+  const result = await apiClient.apiPost<{ status?: unknown; description?: unknown }, typeof body>(
+    "/api/knowledge/generate-description", body, { ...auth, signal }
+  )
+  if (result?.status !== "success" || typeof result.description !== "string") return null
+  const text = result.description.trim()
+  return text && text.length <= 10000 && !text.includes("\0") ? text : null
+}
+
 export async function saveCatalogBase(payload: CatalogInput, kbId?: string): Promise<void> {
   if (kbId === undefined) {
     await apiClient.apiPost(root, payload, auth)

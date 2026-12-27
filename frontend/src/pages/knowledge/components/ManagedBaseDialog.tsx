@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
+import { Sparkles } from "lucide-react"
 import { toast } from "sonner"
 
-import { saveCatalogBase } from "@/api/knowledge-catalog"
+import { generateCatalogDescription, saveCatalogBase } from "@/api/knowledge-catalog"
 import type { CatalogBase, CatalogInput, CatalogTypes, ShareScope } from "@/api/knowledge-catalog"
 import { listModels } from "@/api/model"
 import { Button } from "@/components/ui/button"
@@ -12,6 +13,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
+
+type DescriptionAssist =
+  | { kind: "pending" }
+  | { kind: "preview"; text: string }
+  | { kind: "applied"; previous: string }
+  | { kind: "error"; message: string }
 
 type ScopeDraft = { level: ShareScope["access_level"] | "private"; members: string }
 
@@ -70,6 +77,8 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
   const { t } = useTranslation()
   const [name, setName] = useState(base?.name ?? "")
   const [description, setDescription] = useState(base?.description ?? "")
+  const [assist, setAssist] = useState<DescriptionAssist>()
+  const generation = useRef<AbortController | null>(null)
   const [kind, setKind] = useState(base?.kb_type ?? (types.milvus ? "milvus" : Object.keys(types)[0] ?? ""))
   const [params, setParams] = useState<Record<string, string>>({})
   const [read, setRead] = useState(() => scopeDraft(base?.share_config?.read_scope))
@@ -85,7 +94,42 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
   const fields = types[kind]?.create_params?.options ?? []
   const replaceConnection = !base || Object.values(params).some(value => value.trim())
   const missingParams = replaceConnection && fields.some(field => field.required && !params[field.key]?.trim())
-  const canSave = name.trim() && kind && !missingParams && (!needsModel || model) && !saving
+  const canAssist = !base || base.can_manage === true
+  const reviewing = assist?.kind === "pending" || assist?.kind === "preview"
+  const canSave = name.trim() && kind && !missingParams && (!needsModel || model) && !saving && !reviewing
+
+  useEffect(() => () => { generation.current?.abort() }, [])
+
+  function resetAssist() {
+    generation.current?.abort()
+    generation.current = null
+    setAssist(undefined)
+  }
+
+  function close() {
+    if (pending.current) return
+    resetAssist()
+    onClose()
+  }
+
+  async function generate() {
+    if (!canAssist || !name.trim() || pending.current || generation.current) return
+    const controller = new AbortController()
+    generation.current = controller
+    setAssist({ kind: "pending" })
+    try {
+      const text = await generateCatalogDescription(name.trim(), description, controller.signal)
+      if (controller.signal.aborted) return
+      if (text) setAssist({ kind: "preview", text })
+      else setAssist({ kind: "error", message: t("The model did not return a usable description.") })
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        setAssist({ kind: "error", message: caught instanceof Error ? caught.message : t("Request failed") })
+      }
+    } finally {
+      if (generation.current === controller) generation.current = null
+    }
+  }
 
   useEffect(() => {
     if (!needsModel) return
@@ -151,7 +195,7 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
   }
 
   return (
-    <Dialog open onOpenChange={open => { if (!open && !pending.current) onClose() }}>
+    <Dialog open onOpenChange={open => { if (!open) close() }}>
       <DialogContent className="max-h-[85vh] overflow-auto" showCloseButton={!saving}>
         <DialogHeader>
           <DialogTitle>{base ? t("Edit knowledge base") : t("Create managed knowledge base")}</DialogTitle>
@@ -160,15 +204,54 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
         <form className="grid gap-4" onSubmit={handleSave}>
           <fieldset className="grid min-w-0 gap-4" disabled={saving}>
             <Label className="grid gap-2">{t("Knowledge base name")}
-              <Input value={name} maxLength={255} onChange={event => setName(event.target.value)} autoFocus required />
+              <Input value={name} maxLength={255} onChange={event => { resetAssist(); setName(event.target.value) }} autoFocus required />
             </Label>
-            <Label className="grid gap-2">{t("Description (optional)")}
-              <Textarea value={description} rows={2} maxLength={10000} onChange={event => setDescription(event.target.value)} />
-            </Label>
+            <div className="grid min-w-0 gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="catalog-description">{t("Description (optional)")}</Label>
+                {canAssist && !reviewing && (
+                  <Button type="button" variant="outline" size="sm" disabled={!name.trim() || saving}
+                    aria-describedby="catalog-assist-info" onClick={() => void generate()}>
+                    <Sparkles aria-hidden />{description.trim() ? t("Polish description") : t("Generate description")}
+                  </Button>
+                )}
+                {assist?.kind === "pending" && (
+                  <Button type="button" variant="ghost" size="sm" onClick={resetAssist}>
+                    <Spinner aria-hidden />{t("Cancel generation")}
+                  </Button>
+                )}
+              </div>
+              <Textarea id="catalog-description" value={description} rows={2} maxLength={10000}
+                onChange={event => { resetAssist(); setDescription(event.target.value) }} />
+              {canAssist && <p id="catalog-assist-info" className="text-xs leading-5 text-muted-foreground">
+                {t("Generating or polishing sends the name and current description to the configured model. Review the Chinese suggestion before using it.")}
+              </p>}
+              {assist?.kind === "error" && <p role="alert" className="text-sm text-destructive">{assist.message}</p>}
+              {assist?.kind === "preview" && (
+                <section aria-label={t("Suggested description")} className="grid min-w-0 gap-2 rounded-lg bg-muted p-3">
+                  <h3 className="text-xs font-medium">{t("Suggested description")}</h3>
+                  <p role="status" className="max-h-40 overflow-y-auto text-sm leading-6 break-all whitespace-pre-wrap">{assist.text}</p>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button type="button" size="sm" variant="ghost" onClick={resetAssist}>{t("Keep current draft")}</Button>
+                    <Button type="button" size="sm" onClick={() => {
+                      setAssist({ kind: "applied", previous: description })
+                      setDescription(assist.text)
+                    }}>{t("Use suggestion")}</Button>
+                  </div>
+                </section>
+              )}
+              {assist?.kind === "applied" && (
+                <Button type="button" size="sm" variant="ghost" className="justify-self-end"
+                  onClick={() => { setDescription(assist.previous); resetAssist() }}>
+                  {t("Restore previous draft")}
+                </Button>
+              )}
+            </div>
             {!base && <div className="grid gap-2">
               <Label htmlFor="catalog-kind">{t("Knowledge source")}</Label>
               <Select value={kind} onValueChange={value => {
                 if (!value || kind === value) return
+                resetAssist()
                 setKind(value)
                 setParams({})
                 setError("")
@@ -209,7 +292,7 @@ export function ManagedBaseDialog({ base, types, onClose, onSaved }: {
           </fieldset>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{t("Cancel")}</Button>
+            <Button type="button" variant="ghost" disabled={saving} onClick={close}>{t("Cancel")}</Button>
             <Button type="submit" disabled={!canSave}>{saving && <Spinner />}{t("Save")}</Button>
           </DialogFooter>
         </form>
