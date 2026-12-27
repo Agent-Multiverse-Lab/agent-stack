@@ -192,6 +192,16 @@ it("hides the project list when empty and collapses or expands projects like ses
   expect(within(group).getByRole("button", { name: "Roadmap" })).toBeTruthy()
 })
 
+it("starts a project chat directly from the folder row", async () => {
+  mount()
+  await menu("Start chat in Research")
+  expect(screen.getByRole("button", { name: "Research", expanded: true })).toBeTruthy()
+  const picker = within(screen.getByRole("main"))
+  expect(picker.getByRole("button", { name: "Research" })).toBeTruthy()
+  expect(screen.getByRole("link", { name: "New chat" }).getAttribute("href")).toBe("/?project=proj-1")
+  expect(createProject).not.toHaveBeenCalled()
+})
+
 it("expands projects independently without repeating the new chat link", async () => {
   projects.push({ ...projects[0], name: "Design", project_id: "proj-2" })
   threads[0].project_id = "proj-1"

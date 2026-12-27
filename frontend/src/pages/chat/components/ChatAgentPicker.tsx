@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bot, Search, Settings2 } from "lucide-react";
+import { Bot, ChevronDown, Search, Settings2 } from "lucide-react";
 
 import { AgentAvatar } from "@/components/common/AgentAvatar";
 import { Button } from "@/components/ui/button";
@@ -40,10 +40,11 @@ export function ChatAgentPicker({ agents, agentId, disabled, selectAgent }: {
         aria-label={t("Select agent")}
         aria-description={label}
         title={label}
-        className="h-8 max-w-36 gap-1.5 rounded-lg px-1.5 text-[13px] text-muted-foreground"
+        className="h-[30px] max-w-36 gap-1 rounded-lg px-1.5 text-[13px] text-muted-foreground"
       >
         {current ? <AgentAvatar seed={current.id} className="size-5 rounded-md" /> : <Bot />}
         <span className="truncate @max-[30rem]:sr-only">{label}</span>
+        <ChevronDown aria-hidden className="size-3.5 @max-[30rem]:hidden" />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-72 max-w-[calc(100vw-2rem)]">
         <div className="flex items-center gap-2 border-b px-2 py-1">

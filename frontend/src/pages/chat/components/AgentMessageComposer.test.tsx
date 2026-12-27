@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "@/test/browserStubs";
 import i18n from "@/i18n";
 import { apiClient } from "@/api/client";
+import { Button } from "@/components/ui/button";
 import { HumanMessageSection } from "@/pages/chat/components/messages/HumanMessageSection";
 import { AgentMessageComposer } from "@/pages/chat/components/AgentMessageComposer";
 
@@ -133,6 +134,59 @@ describe("AgentMessageComposer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Action menu" }));
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("places context usage before the model control without submitting the draft", () => {
+    const open = vi.fn();
+    render(
+      <AgentMessageComposer {...baseProps} draft="unsent"
+        contextUsage={<Button type="button" onClick={open}>Usage</Button>} />,
+    );
+    const usage = screen.getByRole("button", { name: "Usage" });
+    const model = screen.getByRole("button", { name: "Select model" });
+    expect(usage.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(usage);
+    expect(open).toHaveBeenCalledOnce();
+    expect(baseProps.submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("form"));
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+  });
+
+  it("marks file drops only while the composer can accept them", () => {
+    const file = new File(["content"], "review.md");
+    const transfer = { dataTransfer: { types: ["Files"], files: [file] } };
+    const { rerender } = render(<AgentMessageComposer {...baseProps} />);
+    const form = screen.getByRole("form");
+    fireEvent.dragEnter(form, { dataTransfer: { types: ["text/plain"] } });
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.dragEnter(form, transfer);
+    expect(screen.getByRole("status").textContent).toBe("Drop to upload attachments");
+    fireEvent.dragLeave(form);
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.dragOver(form, transfer);
+    fireEvent.drop(form, transfer);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(baseProps.upload).toHaveBeenCalledExactlyOnceWith([file]);
+
+    rerender(<AgentMessageComposer {...baseProps} disabled />);
+    fireEvent.dragOver(form, transfer);
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.drop(form, transfer);
+    expect(baseProps.upload).toHaveBeenCalledOnce();
+  });
+
+  it("does not submit the final IME confirmation key or queue a pending upload", () => {
+    const { rerender } = render(<AgentMessageComposer {...baseProps} draft="你好" />);
+    const editor = screen.getByRole("textbox");
+    fireEvent.keyDown(editor, { key: "Enter", keyCode: 229 });
+    expect(baseProps.submit).not.toHaveBeenCalled();
+
+    rerender(<AgentMessageComposer {...baseProps} draft="你好" running uploading={1} />);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.submit(screen.getByRole("form"));
+    expect(baseProps.submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel response" }));
+    expect(baseProps.cancel).toHaveBeenCalledOnce();
   });
 
   it("submits with Enter and preserves Shift+Enter for a new line", () => {
@@ -393,6 +447,22 @@ describe("AgentMessageComposer", () => {
     rerender(<AgentMessageComposer {...props} draft="@data" />);
     fireEvent.click(screen.getByRole("option", { name: /data-check/ }));
     expect(setDraft).toHaveBeenLastCalledWith("@skill:data-check ");
+  });
+
+  it("copies the original question with mentions intact and skips empty attachment captions", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const content = "Read @file:/workspace/report.md";
+      const view = render(<HumanMessageSection content={content} attachments={[]} />);
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(content);
+      expect(await screen.findByRole("button", { name: "Message copied" })).toBeTruthy();
+      view.rerender(<HumanMessageSection content="" attachments={[]} />);
+      expect(screen.queryByRole("button")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("suggests recent sessions, excludes the active thread and shows only the title in history", async () => {

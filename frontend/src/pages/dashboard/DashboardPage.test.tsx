@@ -36,9 +36,9 @@ const stats: DashboardStats = {
   },
 };
 
-function mount() {
+function mount(path = "/dashboard") {
   return render(
-    <MemoryRouter initialEntries={["/dashboard"]}>
+    <MemoryRouter initialEntries={[path]}>
       <SidebarProvider>
         <AppSidebar onProfile={vi.fn()} onSettings={vi.fn()} onSearch={vi.fn()} />
         <Routes>
@@ -126,4 +126,72 @@ it("aborts stale ranges, retries in place and distinguishes unavailable usage fr
   await act(async () => finish(stats));
   expect(screen.queryByText("knowledge_search")).toBeNull();
   expect(get.mock.calls.map(([path]) => path)).toEqual([14, 7, 7].map((n) => `/api/dashboard/stats?days=${n}`));
+  fireEvent.click(screen.getByRole("button", { name: "Reported tokens —" }));
+  expect(screen.getByText("Reported daily average").nextElementSibling?.textContent).toBe("—");
+  expect(screen.getByText("Reported daily peak").nextElementSibling?.textContent).toBe("—");
+  expect(screen.queryByRole("slider")).toBeNull();
+});
+
+it("keeps the period total exact and divides reported usage by every day in the selected range", async () => {
+  const total = 123_456_789;
+  vi.spyOn(apiClient, "apiGet").mockResolvedValue({
+    ...stats,
+    usage: {
+      ...stats.usage, total_tokens: total, input_tokens: 11_000_000, output_tokens: total - 11_000_000,
+      daily: stats.usage.daily.map((day, index) => ({ ...day, total_tokens: index ? 0 : total })),
+    },
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Reported tokens 123,456,789" }));
+  expect(screen.getByText("Partial reporting")).toBeTruthy();
+  expect(screen.getByText("11.0M input · 112M output")).toBeTruthy();
+  expect(screen.getByText("Reported daily average").nextElementSibling?.textContent).toBe("8.82M");
+  const peak = screen.getByText("Reported daily peak").nextElementSibling;
+  expect(peak?.textContent).toBe("123M");
+  expect(peak?.getAttribute("title")).toBe("123,456,789");
+  const slider = screen.getByRole("slider");
+  fireEvent.keyDown(slider, { key: "Home" });
+  expect(slider.getAttribute("aria-valuetext")).toBe("2026-12-14 · 123,456,789");
+});
+
+it("shows a genuine reported zero and keeps the user average separate from unique users", async () => {
+  vi.spyOn(apiClient, "apiGet").mockResolvedValue({
+    ...stats,
+    usage: {
+      ...stats.usage, reported_calls: 4, total_tokens: 0, input_tokens: 0, output_tokens: 0,
+      daily: stats.usage.daily.map((day) => ({
+        ...day, total_tokens: 0, reported_calls: day.model_calls, active_users: 2,
+      })),
+    },
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Total tokens 0" }));
+  expect(screen.getByText("Fully reported")).toBeTruthy();
+  expect(screen.getByText("Reported token usage is zero.")).toBeTruthy();
+  expect(screen.getByText("Daily average").nextElementSibling?.textContent).toBe("0");
+  fireEvent.click(screen.getByRole("button", { name: "Active users 2" }));
+  expect(screen.getByText("Daily average").nextElementSibling?.textContent).toBe("2");
+  expect(screen.getByRole("list", { name: "Daily active users" }).children.length).toBe(14);
+});
+
+it("loads feedback on demand and returns to the existing overview without reloading statistics", async () => {
+  const get = vi.spyOn(apiClient, "apiGet").mockResolvedValueOnce(stats)
+    .mockResolvedValueOnce({ items: [{ rating: "like", reason: "Useful" }], next_before: null });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /Reported tokens/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "Answer feedback" }));
+  expect(await screen.findByText("Useful")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Refresh statistics" })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "System overview" }));
+  expect(await screen.findByRole("button", { name: /Reported tokens/, pressed: true })).toBeTruthy();
+  expect(get.mock.calls.map(([url]) => url)).toEqual([
+    "/api/dashboard/stats?days=14", "/api/agent/settings/answer-feedback?limit=20",
+  ]);
+});
+
+it("does not load statistics when opening feedback directly", async () => {
+  const get = vi.spyOn(apiClient, "apiGet").mockResolvedValue({ items: [], next_before: null });
+  mount("/dashboard?tab=feedback");
+  expect(await screen.findByText("No feedback yet.")).toBeTruthy();
+  expect(get.mock.calls.map(([url]) => url)).toEqual(["/api/agent/settings/answer-feedback?limit=20"]);
 });

@@ -19,6 +19,7 @@ import logoUrl from "@/assets/logo.svg";
 import { BackgroundJobsDrawer } from "@/components/common/job-center/BackgroundJobsDrawer";
 import { NavMain } from "@/components/nav-main";
 import { NavProjects } from "@/components/nav-projects";
+import { NavSessionPanel } from "@/components/nav-session-panel";
 import { NavPinned } from "@/components/nav-pinned";
 import { NavProjectList } from "@/components/nav-project-list";
 import { useProjects } from "@/context/projects";
@@ -59,6 +60,8 @@ export function AppSidebar({
 
   const { open, compact, setOpen } = useSidebar();
   const isChat = location.pathname === "/" || location.pathname.startsWith("/c/");
+  const [rail, setRail] = React.useState<HTMLDivElement | null>(null);
+  const showPanel = !compact && !open && isChat && !!accessToken;
   const [lastChat, setLastChat] = React.useState("/");
   React.useEffect(() => {
     if (isChat) setLastChat(location.pathname + location.search);
@@ -79,7 +82,18 @@ export function AppSidebar({
     ...(user?.is_admin ? [{ title: "Dashboard", url: "/dashboard", icon: <ChartColumnIcon />, isActive: location.pathname === "/dashboard" }] : []),
   ];
 
-  return (
+  const sessionList = accessToken && <>
+    <NavPinned projects={projects} revision={revision} onChanged={refresh} onOpenProject={(id) => {
+      expand(id);
+      const target = document.getElementById(`project-${id}`);
+      target?.scrollIntoView({ block: "nearest" });
+      target?.focus();
+    }} />
+    <NavProjectList />
+    <NavProjects revision={revision} onChanged={refresh} />
+  </>;
+
+  return <>
     <Sidebar collapsible="icon" {...props} onKeyDown={(event) => {
       if (compact && event.key === "Escape" && !event.defaultPrevented) setOpen(false);
     }}>
@@ -122,18 +136,10 @@ export function AppSidebar({
         </SidebarTrigger>
       </SidebarHeader>
       <NavMain items={[newChat, ...sections]} />
-      <SidebarContent className="mt-3 gap-1 scroll-pb-8 pt-0 pb-8">
-        {accessToken && <>
-          <NavPinned projects={projects} revision={revision} onChanged={refresh} onOpenProject={(id) => {
-            expand(id);
-            document.getElementById(`project-${id}`)?.scrollIntoView({ block: "nearest" });
-            document.getElementById(`project-${id}`)?.focus();
-          }} />
-          <NavProjectList />
-          <NavProjects revision={revision} onChanged={refresh} />
-        </>}
+      <SidebarContent className="mt-4 gap-4 scroll-pb-10 overscroll-contain pb-10">
+        {showPanel ? <div ref={setRail} /> : sessionList}
       </SidebarContent>
-      <SidebarFooter className="relative px-2 pt-0 pb-1.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-8 before:bg-linear-to-t before:from-sidebar before:to-transparent">
+      <SidebarFooter className="relative px-2 pt-0 pb-1.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-10 before:bg-linear-to-t before:from-sidebar before:to-transparent">
         {accessToken && user?.is_active && <BackgroundJobsDrawer key={user.uid} />}
         <NavUser
           user={{ name: name || t("AM User"), email: user?.email ?? "", avatar: "" }}
@@ -150,5 +156,10 @@ export function AppSidebar({
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
-  );
+    {showPanel && (
+      <NavSessionPanel rail={rail} onSearch={onSearch} newChatUrl={newChatUrl}>
+        {sessionList}
+      </NavSessionPanel>
+    )}
+  </>;
 }

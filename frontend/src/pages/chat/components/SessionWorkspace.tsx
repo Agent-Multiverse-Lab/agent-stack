@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { ArrowDown, Gauge, PanelRight, Square, X } from "lucide-react";
 import type { Agent } from "@/types/agent";
@@ -30,6 +30,11 @@ import {
   ChatWorkspaceSidebar,
   type ChatSidebarTab,
 } from "@/pages/chat/components/ChatWorkspaceSidebar";
+import { contextUsage } from "@/pages/chat/context-usage";
+import { useSummaryThreshold } from "@/pages/chat/hooks/useSummaryThreshold";
+import { ContextUsagePanel } from "./ContextUsagePanel";
+import { ContextUsageRing } from "./ContextUsageRing";
+import { inspectMessages } from "@/pages/chat/message-inspection";
 import { AgentSessionMessages } from "@/pages/chat/components/AgentSessionMessages";
 import { Thinking } from "@/pages/chat/components/Thinking";
 import { useSessionStream, waitWithAbort } from "@/pages/chat/hooks/useSessionStream";
@@ -973,10 +978,17 @@ export function SessionWorkspace(props: WorkspaceProps) {
   }
 
   const threadState = thread.state;
+  const history = useMemo(
+    () => inspectMessages(threadState.messages, threadState.thread?.thread_id),
+    [threadState.messages, threadState.thread?.thread_id],
+  );
   const attachmentState = attachments.state;
   const runState = run.state;
   const active = run.isActive();
   const loadedId = !loading && threadState.thread?.thread_id === threadId ? threadId ?? "" : "";
+  const showUsage = !embedded && Boolean(loadedId);
+  const threshold = useSummaryThreshold(showUsage && history.latest ? threadState.thread?.agent_id : undefined);
+  const usage = contextUsage(history.latest, threshold);
   const setThreadProject = useContext(ProjectContext)?.setThreadProject;
   const boundProjectId = threadState.thread?.project_id ?? null;
   useEffect(() => {
@@ -1061,7 +1073,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
             )}
           </header>
         ) : threadId ? (
-          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-card pr-2 pl-4">
+          <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b bg-card pr-2 pl-4">
             <div className="flex min-w-0 items-center gap-2">
               {editingTitle ? (
                 <Input
@@ -1103,18 +1115,19 @@ export function SessionWorkspace(props: WorkspaceProps) {
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-8 gap-1.5 rounded-lg text-[13px] text-muted-foreground aria-expanded:bg-selection aria-expanded:text-selection-foreground"
+                className="h-7 gap-1.5 rounded-md px-[7px] text-[13px] text-muted-foreground aria-expanded:bg-selection aria-expanded:text-selection-foreground"
                 aria-expanded={sidebarOpen && sidebarTab === "state"}
                 aria-controls={sidebarOpen ? "chat-workspace-panel" : undefined}
                 onClick={() => togglePanel("state")}
               >
                 <Gauge className="size-4" />
-                {t("Status")}
+                <span className="@max-[420px]/workspace:sr-only">{t("Status")}</span>
               </Button>
               <Button
                 variant="ghost"
                 size="icon"
                 type="button"
+                className="size-7 text-muted-foreground"
                 aria-label={t("Open workspace")}
                 title={t("Open workspace")}
                 aria-expanded={sidebarOpen && sidebarTab === "files"}
@@ -1154,6 +1167,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   </div>
                 )}
                 <AgentSessionMessages
+                  inspections={history.runs}
                   messages={threadState.messages}
                   threadId={threadState.thread?.thread_id}
                   currentRunId={runState.runId}
@@ -1279,6 +1293,9 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   </div>
                 )}
                 <AgentMessageComposer
+                  contextUsage={showUsage && (
+                    <ContextUsageRing usage={usage} open={sidebarOpen && sidebarTab === "state"} onToggle={() => togglePanel("state")} />
+                  )}
                   agents={threadId ? undefined : entryAgents}
                   selectAgent={props.embedded ? undefined : props.onSelectAgent}
                   sendDisabled={!threadId && !entryAgentId}
@@ -1316,6 +1333,9 @@ export function SessionWorkspace(props: WorkspaceProps) {
 
       {!embedded && <ChatWorkspaceSidebar
         open={sidebarOpen && Boolean(threadId)}
+        contextUsage={showUsage && (
+          <ContextUsagePanel key={loadedId} usage={usage} history={history} hasEarlier={threadState.nextBeforeMessageId !== null} />
+        )}
         cooperation={cooperation}
         tab={sidebarTab}
         onTabChange={setSidebarTab}

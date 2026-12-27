@@ -39,7 +39,7 @@ const modelIcons: Record<string, string> = {
   zhipu: zhipuIcon,
 };
 
-export default function ModelSelector({
+export function ModelSelector({
   models,
   selectedId,
   loading,
@@ -98,12 +98,12 @@ export default function ModelSelector({
         aria-label={t("Select model")}
         title={triggerLabel}
         aria-description={triggerLabel}
-        className="flex h-8 w-auto min-w-0 max-w-[168px] shrink-0 items-center gap-1 rounded-lg px-2 text-[13px] leading-none font-normal text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
+        className="flex h-[30px] w-auto min-w-0 max-w-[168px] shrink-0 items-center gap-1 rounded-lg px-2 @max-[21rem]:w-[30px] @max-[21rem]:px-0 text-[13px] leading-none font-normal text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground"
       >
-        <CpuIcon className="hidden size-4 @max-[16rem]:block" aria-hidden />
-        <span className="truncate @max-[16rem]:sr-only">{triggerLabel}</span>
+        <CpuIcon className="hidden size-4 @max-[21rem]:block" aria-hidden />
+        <span className="truncate @max-[21rem]:sr-only">{triggerLabel}</span>
         <ChevronDownIcon
-          className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-aria-expanded/button:rotate-180 motion-reduce:transition-none"
+          className="size-3.5 shrink-0 opacity-70 @max-[21rem]:hidden transition-transform duration-200 group-aria-expanded/button:rotate-180 motion-reduce:transition-none"
           aria-hidden="true"
         />
       </DropdownMenuTrigger>

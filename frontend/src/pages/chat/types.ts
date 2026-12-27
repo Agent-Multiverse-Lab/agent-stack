@@ -108,6 +108,7 @@ export type AgentContentBlock =
 export type ChatRenderItem =
   | {
       kind: "human"
+      sentAt?: number | null
       key: string
       messageId: string | number
       content: string

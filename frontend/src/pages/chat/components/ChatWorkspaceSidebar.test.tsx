@@ -10,6 +10,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it("resizes the split preview by keyboard and restores the divider on double-click", () => {
+  render(
+    <ChatWorkspaceSidebar
+      open tab="files" onTabChange={vi.fn()} onClose={vi.fn()}
+      runId={null} runStatus={null} statusLabel="" statusDotClass="" active={false} messages={[]}
+    />,
+  )
+  const handle = screen.getByRole("separator", { name: "Resize preview" })
+  expect(handle.getAttribute("aria-valuenow")).toBe("50")
+  fireEvent.keyDown(handle, { key: "ArrowLeft" })
+  expect(handle.getAttribute("aria-valuenow")).toBe("55")
+  fireEvent.keyDown(handle, { key: "End" })
+  fireEvent.keyDown(handle, { key: "ArrowLeft" })
+  expect(handle.getAttribute("aria-valuenow")).toBe("75")
+  fireEvent.doubleClick(handle)
+  expect(handle.getAttribute("aria-valuenow")).toBe("50")
+  fireEvent.click(screen.getByRole("button", { name: "Expand preview" }))
+  expect(screen.queryByRole("separator", { name: "Resize preview" })).toBeNull()
+})
+
 async function searchWorkspace() {
   render(
     <ChatWorkspaceSidebar
@@ -108,6 +128,7 @@ it("labels the task progressbar and displays Run ID in agent state", () => {
       onTabChange={vi.fn()}
       onClose={vi.fn()}
       runId="run-42"
+      contextUsage={<span>12K / 128K</span>}
       runStatus="running"
       statusLabel="In progress"
       statusDotClass="bg-primary"
@@ -132,6 +153,7 @@ it("labels the task progressbar and displays Run ID in agent state", () => {
     />,
   )
 
+  expect(screen.getByText("12K / 128K")).toBeTruthy()
   expect(screen.getByText("Run ID")).toBeTruthy()
   expect(screen.getByText("run-42")).toBeTruthy()
   const progressbar = screen.getByRole("progressbar", { name: "Task progress" })

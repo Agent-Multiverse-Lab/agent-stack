@@ -25,7 +25,7 @@ export function NewChatProject({ projectId, disabled }: { projectId?: string; di
   return (
     <div className="min-w-0 max-w-1/2">
       <Popover.Root onOpenChange={(visible) => { if (!visible) setQuery("") }}>
-        <Popover.Trigger disabled={disabled} render={<Button variant="ghost" size="sm" className="h-7 min-w-0 max-w-full gap-1.5 rounded-md text-[13px] text-muted-foreground" />}>
+        <Popover.Trigger disabled={disabled} title={current?.workdir_path ? t("Personal workspace · /{{path}}", { path: current.workdir_path }) : label} render={<Button variant="ghost" size="sm" className="h-7 min-w-0 max-w-full gap-1.5 rounded-md text-[13px] text-muted-foreground" />}>
           <Folder /><span className="truncate">{label}</span><ChevronDown />
         </Popover.Trigger>
         <Popover.Portal>
@@ -60,7 +60,7 @@ export function NewChatProject({ projectId, disabled }: { projectId?: string; di
                     ref={index === 0 ? firstMatch : undefined}
                     aria-pressed={item === current}
                     onClick={() => choose(item.project_id)}
-                    title={item.workdir_path ?? item.name}
+                    title={item.workdir_path ? t("Personal workspace · /{{path}}", { path: item.workdir_path }) : item.name}
                     render={<Button variant="ghost" className={row} />}
                   >
                     <Folder /><span className="truncate">{item.name}</span>{item === current && <Check className="ml-auto text-primary" />}

@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AgentSessionMessages } from "./AgentSessionMessages";
 import type { ChatMessage } from "@/pages/chat/types";
@@ -42,6 +42,19 @@ function toolCall(
 const reasoning: ChatMessage = { type: "ai", payload: { type: "tool", event: {
   type: "reasoning", content: "Check the sources", run_id: "run", thread_id: "thread",
 } } };
+
+it("shows a Shanghai time label only after more than one hour since the preceding reply", () => {
+  const sent = (created_at: string): ChatMessage => ({
+    type: "human", payload: { type: "text", event: { content: "Next", message_id: 2, created_at } },
+  })
+  const history = { ...props, active: false, status: "completed", currentRunId: null }
+  const view = render(<AgentSessionMessages {...history} messages={[text("Answer"), sent("2026-10-24T11:00:05")]} />)
+  expect(view.container.querySelector("time")).toBeNull()
+  view.rerender(<AgentSessionMessages {...history} messages={[text("Answer"), sent("2026-10-24T11:01:00")]} />)
+  expect(view.container.querySelector("time")?.textContent).toMatch(/19:01$/)
+  view.rerender(<AgentSessionMessages {...history} messages={[text("Answer"), sent("invalid")]} />)
+  expect(view.container.querySelector("time")).toBeNull()
+})
 
 it("keeps expanded tool details mounted between narration and the next tool call", () => {
   const messages = [toolCall("search-1", "web_search", "completed", { query: "latest" }, "Search results")];
@@ -136,10 +149,20 @@ it("keeps child-agent output inside the process", () => {
   expect(screen.getByText("Child result")).toBeTruthy();
 });
 
-it("does not create an empty process group for a completed plain answer", () => {
-  render(<AgentSessionMessages {...props} active={false} status="completed" messages={[text("Plain answer")]} />);
-  expect(screen.getByText("Plain answer")).toBeTruthy();
-  expect(screen.queryByRole("button")).toBeNull();
+it("offers a copy action without an empty process group for a completed plain answer", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    render(<AgentSessionMessages {...props} active={false} status="completed" messages={[text("**Plain answer**")]} />);
+    expect(screen.getByText("Plain answer")).toBeTruthy();
+    const copy = screen.getByRole("button");
+    expect(copy.getAttribute("aria-label")).toMatch(/Copy message|复制消息/);
+    fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("**Plain answer**");
+    expect(await screen.findByRole("button", { name: /Message copied|消息已复制/ })).toBeTruthy();
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
 });
 
 it("stops the live indicator while waiting for user input", () => {

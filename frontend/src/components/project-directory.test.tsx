@@ -50,6 +50,7 @@ async function open() {
 
 it("shows siblings and children, navigates by breadcrumb and leaves a hidden subtree when hidden again", async () => {
   await open()
+  expect(screen.getByText(/personal workspace on the server/)).toBeTruthy()
   expect(listSandboxWorkspace).toHaveBeenCalledWith("@personal", "/workspace", expect.any(AbortSignal))
   expect(screen.queryByText("note.txt")).toBeNull()
   expect(screen.queryByText(".config")).toBeNull()

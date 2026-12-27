@@ -4,7 +4,11 @@ import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } fr
 import {
   ArrowRightIcon,
   ChevronDownIcon,
+  CircleAlertIcon,
+  ClockIcon,
   FolderIcon,
+  LoaderCircleIcon,
+  MessageCircleQuestionMarkIcon,
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
@@ -30,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   SidebarGroup,
   SidebarGroupLabel,
@@ -40,6 +45,27 @@ import {
 } from "@/components/ui/sidebar"
 import { useTranslation } from "@/i18n"
 import type { ThreadMetadataResponse } from "@/api/thread"
+
+function SessionActivity({ turn }: { turn: ThreadMetadataResponse["current_turn"] }) {
+  const { t } = useTranslation()
+  if (!turn || turn.status === "completed" || turn.status === "cancelled") return null
+
+  const label = t({
+    queued: "Queued",
+    in_progress: "Running",
+    requires_action: "Waiting for your response",
+    failed: "Failed",
+  }[turn.status])
+
+  return (
+    <span role="status" aria-label={label} title={label} className="shrink-0 text-muted-foreground [&_svg]:size-3.5">
+      {turn.status === "queued" && <ClockIcon />}
+      {turn.status === "in_progress" && <LoaderCircleIcon className="motion-safe:animate-spin" />}
+      {turn.status === "requires_action" && <MessageCircleQuestionMarkIcon className="text-primary" />}
+      {turn.status === "failed" && <CircleAlertIcon className="text-destructive" />}
+    </span>
+  )
+}
 
 export interface NavProjectsProps {
   onSearch?: () => void
@@ -201,7 +227,10 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
   return (
     <>
       <SidebarGroup
-        className="min-h-0 shrink-0 pt-1 group-data-[collapsible=icon]:hidden"
+        className={projectId === undefined
+          ? "min-h-0 shrink-0 py-0 group-data-[collapsible=icon]:hidden"
+          : "min-h-0 shrink-0 p-0 group-data-[collapsible=icon]:hidden"
+        }
         aria-label={t(pinnedOnly ? "Pinned" : projectId === undefined ? "Session history" : "Project sessions")}
       >
         {projectId === undefined && <SidebarGroupLabel className="h-7 px-0">
@@ -217,7 +246,7 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
             <span>{t(pinnedOnly ? "Pinned" : "Sessions")}</span>
           </Button>
         </SidebarGroupLabel>}
-        <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 gap-0.5">
+        <SidebarMenu id={listId} style={expanded ? undefined : { display: "none" }} className="min-h-0 flex-1 gap-0">
           {leading}
           {visibleThreads.map((item) => (
             <SidebarMenuItem key={item.thread_id}>
@@ -228,11 +257,10 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                     state={{ projectId: item.project_id }}
                   />
                 }
-                className={
-                  pinnedOnly
-                    ? "px-2 pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14 text-[13px]"
-                    : "px-2 text-[13px]"
-                }
+                aria-label={item.title}
+                className={`text-[13px] font-normal data-active:font-semibold data-active:text-foreground data-active:hover:text-foreground pointer-coarse:h-10 motion-reduce:transition-none ${
+                  projectId === undefined ? "pl-2" : "pl-[30px]"
+                } ${pinnedOnly ? "group-has-data-[sidebar=menu-action]/menu-item:pr-14" : ""}`}
                 isActive={threadId === item.thread_id}
                 title={item.title}
                 aria-current={
@@ -240,14 +268,15 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                 }
               >
                 <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                <SessionActivity turn={item.current_turn} />
               </SidebarMenuButton>
-              {pinnedOnly && <SidebarMenuAction className="right-7" disabled={saving} aria-label={t("Unpin {{name}}", { name: item.title })} onClick={() => void organize(item, { pinned: false })}><PinOffIcon /></SidebarMenuAction>}
+              {pinnedOnly && <SidebarMenuAction className="right-7 size-6 focus-visible:ring-2 focus-visible:ring-ring/50 peer-data-[size=default]/menu-button:top-1 pointer-coarse:peer-data-[size=default]/menu-button:top-2" disabled={saving} aria-label={t("Unpin {{name}}", { name: item.title })} onClick={() => void organize(item, { pinned: false })}><PinOffIcon /></SidebarMenuAction>}
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
                     <SidebarMenuAction
                       showOnHover
-                      className="aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
+                      className="size-6 focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1 pointer-coarse:opacity-100 pointer-coarse:peer-data-[size=default]/menu-button:top-2"
                     />
                   }
                   aria-label={t("Session actions: {{title}}", {
@@ -255,7 +284,6 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
                   })}
                 >
                   <MoreHorizontalIcon />
-                  {/* <span className="sr-only">{t("More")}</span> */}
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   className="w-fit"
@@ -305,14 +333,19 @@ export function NavProjects({ onSearch, query = "", projectId, pinnedOnly = fals
           )}
           {!error && ((loading && !threads.length) || loadingMore) && (
             <SidebarMenuItem>
-              <p role="status" className="px-2 py-1 text-xs text-muted-foreground">
-                {t("Loading…")}
-              </p>
+              <span role="status" className="sr-only">{t("Loading…")}</span>
+              <div aria-hidden="true" className={projectId === undefined ? "px-2" : "pl-[30px]"}>
+                {(loadingMore ? ["w-1/2"] : ["w-3/5", "w-2/5", "w-2/3", "w-1/2"]).map((width) => (
+                  <div key={width} className="flex h-8 items-center">
+                    <Skeleton className={`h-2.5 rounded-sm motion-reduce:animate-none ${width}`} />
+                  </div>
+                ))}
+              </div>
             </SidebarMenuItem>
           )}
           {!error && !loading && !threads.length && !pinnedOnly && (
             <SidebarMenuItem>
-              <p className="px-2 py-1 text-xs text-muted-foreground">
+              <p className={`py-1 text-xs text-muted-foreground ${projectId === undefined ? "px-2" : "pl-[30px]"}`}>
                 {t("No sessions")}
               </p>
             </SidebarMenuItem>

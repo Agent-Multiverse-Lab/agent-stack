@@ -167,7 +167,7 @@ export function ProjectDirectory({ path, onChange, disabled, onCancel, onCreate,
     <DialogFooter className="flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t px-6 py-4">
       <div className="basis-full space-y-1 text-xs text-muted-foreground">
         <DialogDescription className="text-xs">
-          {t("The selected folder becomes the project workspace. Files are saved directly inside it without creating another folder.")}
+          {t("Choose a folder in your personal workspace on the server. Chats in this project share the files in that folder.")}
         </DialogDescription>
         {children}
       </div>

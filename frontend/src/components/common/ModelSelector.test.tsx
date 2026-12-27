@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import qwenIcon from "@/assets/models/qwen-color.svg";
 
-import ModelSelector from "@/pages/chat/components/ModelSelector";
+import { ModelSelector } from "@/components/common/ModelSelector";
 import { installBrowserStubs } from "@/test/browserStubs";
 
 afterEach(cleanup);

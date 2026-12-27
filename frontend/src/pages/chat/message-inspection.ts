@@ -5,8 +5,11 @@ import { toolLabels } from "./tool-labels"
 const record = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value)
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0
-const time = (value: unknown) => {
-  const parsed = typeof value === "string" ? Date.parse(value) : NaN
+export function parseMessageTime(value: unknown) {
+  if (typeof value !== "string") return null
+  // 旧版历史记录中的无时区时间是 UTC。
+  const iso = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(value) ? value + "Z" : value
+  const parsed = Date.parse(iso)
   return Number.isFinite(parsed) ? parsed : null
 }
 
@@ -74,6 +77,8 @@ function accumulate(summary: UsageSummary, metrics: ModelUsage | null) {
 export function inspectMessages(messages: ChatMessage[], threadId?: string) {
   const runs = new Map<string, RunInspection>()
   const loaded: RunInspection["loaded"] = new Map()
+  const summary = emptySummary()
+  let latest: ModelUsage | null = null
   const seen = new Set<number>()
   for (const { payload: { event } } of messages) {
     if (!record(event) || !record(event.run) || typeof event.run.run_id !== "string" ||
@@ -87,7 +92,7 @@ export function inspectMessages(messages: ChatMessage[], threadId?: string) {
       const model = typeof run.model_spec === "string" ? run.model_spec.trim() || null : null
       details = {
         model, failureKind: record(run.metadata) ? String(run.metadata.failure_kind ?? "") : "",
-        start: time(run.started_at), end: time(run.finished_at), rows: [], summary: emptySummary(), loaded,
+        start: parseMessageTime(run.started_at), end: parseMessageTime(run.finished_at), rows: [], summary: emptySummary(), loaded,
       }
       runs.set(id, details)
     }
@@ -99,17 +104,22 @@ export function inspectMessages(messages: ChatMessage[], threadId?: string) {
       id: event.message_id, sequence: count(event.sequence) ? event.sequence : null, kind,
       tool: kind === "Tool" ? toolLabels.get(String(event.name)) : undefined,
       status: statuses.get(String(event.execution_status ?? event.status)),
-      startedAt: time(event.started_at) ?? (kind === "User input" ? time(event.created_at) : null),
-      finishedAt: time(event.finished_at),
+      startedAt: parseMessageTime(event.started_at) ?? (kind === "User input" ? parseMessageTime(event.created_at) : null),
+      finishedAt: parseMessageTime(event.finished_at),
       durationMs: count(event.duration_ms) ? event.duration_ms : null,
       usage: metrics,
     })
     if (kind === "Model") {
+      // 历史按显示顺序返回。最近一次未上报时不能沿用上一轮的输入量。
+      latest = metrics
+      accumulate(summary, metrics)
       const bucket = loaded.get(details.model) ?? emptySummary()
       accumulate(bucket, metrics)
       loaded.set(details.model, bucket)
       accumulate(details.summary, metrics)
     }
   }
-  return runs
+  return { runs, loaded, summary, latest }
 }
+
+export type HistoryInspection = ReturnType<typeof inspectMessages>

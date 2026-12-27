@@ -74,7 +74,7 @@ it("separates loaded models, zero, missing and non-cache observations", () => {
     ...history({ message_id: 4, run: { ...run, run_id: "b", model_spec: "other" },
       is_model_operation: true, usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } }),
   ]
-  const inspection = inspectMessages([...messages, ...messages], "thread")
+  const { runs: inspection } = inspectMessages([...messages, ...messages], "thread")
   expect(inspection.get("a")?.summary).toMatchObject({ calls: 2, missing: 1, observedInput: 8, cache: 4, total: 20 })
   expect(inspection.get("a")?.loaded.get("other")).toMatchObject({ calls: 1, missing: 0, total: 0 })
 })

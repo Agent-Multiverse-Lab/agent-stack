@@ -1,4 +1,4 @@
-import { ShieldAlert, ShieldCheck } from "lucide-react";
+import { ChevronDown, Hand, ShieldAlert } from "lucide-react";
 import type { ToolApprovalMode } from "@/api/agent-run";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,22 +24,24 @@ export function ToolApprovalModeSelector({ mode, select, placement, disabled }: 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={<Button variant="ghost" size="icon" />}
+        render={<Button variant="ghost" size="sm" />}
         type="button"
         aria-label={t("Tool approval mode")}
         title={title}
+        aria-description={title}
         disabled={disabled}
-        className={trusted ? "bg-destructive-muted text-destructive" : "text-muted-foreground"}
+        className={`h-[30px] gap-1 rounded-lg px-2 text-[13px] @max-[40rem]:w-[30px] @max-[40rem]:px-0 ${trusted ? "bg-destructive-muted text-destructive" : "text-muted-foreground"}`}
       >
-        {trusted ? <ShieldAlert /> : <ShieldCheck />}
-        <span className="sr-only">{title}</span>
+        {trusted ? <ShieldAlert className="size-4" /> : <Hand className="hidden size-4 @max-[40rem]:block" />}
+        <span className="@max-[40rem]:sr-only">{title}</span>
+        <ChevronDown aria-hidden className="size-3.5 @max-[40rem]:hidden" />
       </DropdownMenuTrigger>
       <DropdownMenuContent side={placement} align="start" className="w-72 max-w-[90vw]">
         <DropdownMenuRadioGroup value={mode} onValueChange={(value) => {
           if (value === "default" || value === "always_trust") select(value);
         }}>
           <DropdownMenuRadioItem value="default" className="items-start">
-            <ShieldCheck className="mt-0.5" />
+            <Hand className="mt-0.5" />
             <span className="grid gap-1">
               <span>{t("Ask before running")}</span>
               <span className="text-xs text-muted-foreground">

@@ -9,7 +9,7 @@ import type {
   ToolCallBlock,
   ToolExecutionStatus,
 } from "@/pages/chat/types"
-import { inspectMessages } from "./message-inspection"
+import { inspectMessages, parseMessageTime, type HistoryInspection } from "./message-inspection"
 import { deliveredImage } from "./image-result"
 import { collectAnswerSources, type AnswerSource } from "./answer-sources"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
@@ -44,11 +44,6 @@ const isToolExecutionStatus = (value: unknown): value is ToolExecutionStatus =>
 function formatValue(value: unknown): string {
   if (typeof value === "string") return value
   return JSON.stringify(value, null, 2) ?? String(value)
-}
-
-function parseTimestamp(value: unknown): number | null {
-  const result = typeof value === "string" ? Date.parse(value) : NaN
-  return Number.isFinite(result) ? result : null
 }
 
 function extractMessageId(event: Record<string, unknown>, fallback: string): string | number {
@@ -153,6 +148,7 @@ interface RunGroup {
 }
 
 interface BuildOptions {
+  inspections?: HistoryInspection["runs"]
   threadId?: string
   currentRunId?: string | null
   status?: string | null
@@ -165,7 +161,7 @@ export function buildChatRenderItems(
   messages: Message[],
   options: BuildOptions = {},
 ): ChatRenderItem[] {
-  const inspections = inspectMessages(messages, options.threadId)
+  const inspections = options.inspections ?? inspectMessages(messages, options.threadId).runs
   const items: ChatRenderItem[] = []
   const runGroups = new Map<string, RunGroup>()
   const runOrder: string[] = []
@@ -190,6 +186,7 @@ export function buildChatRenderItems(
       items.push({
         kind: "human",
         key: `human-${messageId}`,
+        sentAt: parseMessageTime(event.created_at),
         messageId,
         content,
         attachments,
@@ -272,9 +269,9 @@ export function buildChatRenderItems(
 
     const startedAt = isCurrent
       ? (options.startedAt ?? null)
-      : parseTimestamp(metadata.started_at)
-    const finishedAt = parseTimestamp(metadata.finished_at)
-    const answerCreatedAt = hasAnswer ? parseTimestamp(lastEvent.created_at) : null
+      : parseMessageTime(metadata.started_at)
+    const finishedAt = parseMessageTime(metadata.finished_at)
+    const answerCreatedAt = hasAnswer ? parseMessageTime(lastEvent.created_at) : null
 
     const artifacts = extractArtifactsFromMessages(group.messages, options.threadId)
 

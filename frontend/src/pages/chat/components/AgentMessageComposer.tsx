@@ -4,6 +4,7 @@ import type {
   ClipboardEvent,
   DragEvent,
   KeyboardEvent,
+  ReactNode,
   SubmitEvent,
 } from "react";
 import {
@@ -59,7 +60,7 @@ import { Attachment } from "@/pages/chat/components/Attachment";
 import { ChatAgentPicker } from "./ChatAgentPicker";
 import { ToolApprovalModeSelector } from "./ToolApprovalModeSelector";
 import type { ToolApprovalMode } from "@/api/agent-run";
-import ModelSelector from "@/pages/chat/components/ModelSelector";
+import { ModelSelector } from "@/components/common/ModelSelector";
 import {
   expandMentionDeletionRange,
   findActiveMentionQuery,
@@ -76,6 +77,7 @@ import type { ChatModelOption } from "@/types/model";
 type AgentMessageComposerProps = {
   draft: string;
   messageLabel?: string;
+  contextUsage?: ReactNode;
   setDraft: (value: string) => void;
   attachments: UploadedAttachmentResponse[];
   uploading: number;
@@ -197,6 +199,7 @@ function MentionItemContent({ item, query }: { item: MentionItem; query: string 
 export function AgentMessageComposer({
   draft,
   messageLabel,
+  contextUsage,
   setDraft,
   attachments,
   uploading,
@@ -235,6 +238,7 @@ export function AgentMessageComposer({
   const setDraftRef = useRef(setDraft);
   const [dispatchPolicy, setDispatchPolicy] = useState<"enqueue" | "steer">("enqueue");
   const [composing, setComposing] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [speechSupported, setSpeechSupported] = useState<boolean | null>(null);
   const [listening, setListening] = useState(false);
@@ -303,10 +307,9 @@ export function AgentMessageComposer({
 
   setDraftRef.current = setDraft;
 
-  const actionDisabled =
-    disabled ||
-    (!running &&
-      (sendDisabled || uploading > 0 || (!draft.trim() && attachments.length === 0)));
+  const hasContent = Boolean(draft.trim() || attachments.length);
+  const sendBlocked = disabled || sendDisabled || uploading > 0 || !hasContent;
+  const showDispatch = running && hasContent;
 
   useEffect(() => {
     const speechWindow = window as SpeechRecognitionWindow;
@@ -538,8 +541,18 @@ export function AgentMessageComposer({
     if (files?.length) upload(Array.from(files));
   };
 
-  const onDrop = (event: DragEvent) => {
+  const onDragFiles = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
+    event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+    setDraggingFiles(!disabled);
+  };
+
+  const onDrop = (event: DragEvent) => {
+    setDraggingFiles(false);
+    if (!event.dataTransfer.files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
     if (!disabled) selectFiles(event.dataTransfer.files);
   };
 
@@ -592,6 +605,8 @@ export function AgentMessageComposer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Safari can dispatch compositionend before the Enter confirming an IME candidate.
+    if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (mentionOpen && activeMention) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -610,12 +625,7 @@ export function AgentMessageComposer({
           setSelectedMention(itemKey(flatMentionItems[(selectedIndex + offset + count) % count]));
           return;
         }
-        if (
-          (event.key === "Enter" || event.key === "Tab") &&
-          !event.shiftKey &&
-          !event.nativeEvent.isComposing &&
-          !composing
-        ) {
+        if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
           event.preventDefault();
           selectMentionItem(selectedItem);
           return;
@@ -623,11 +633,7 @@ export function AgentMessageComposer({
       }
     }
 
-    if (
-      (event.key === "Backspace" || event.key === "Delete") &&
-      !event.nativeEvent.isComposing &&
-      !composing
-    ) {
+    if (event.key === "Backspace" || event.key === "Delete") {
       const textarea = event.currentTarget;
       const start = textarea.selectionStart ?? draft.length;
       const end = textarea.selectionEnd ?? start;
@@ -658,20 +664,15 @@ export function AgentMessageComposer({
       }
     }
 
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing &&
-      !composing
-    ) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (!actionDisabled && (draft.trim() || attachments.length)) submitMessage();
+      if (!sendBlocked) submitMessage();
     }
   };
 
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!actionDisabled && (draft.trim() || attachments.length)) submitMessage();
+    if (!sendBlocked) submitMessage();
   };
 
   const onSelectModel = (id: string) => {
@@ -694,9 +695,21 @@ export function AgentMessageComposer({
       aria-label={t("Agent message composer")}
       aria-busy={uploading > 0}
       data-expanded={expanded}
-      className="@container relative isolate flex w-full min-w-0 flex-col rounded-[1.4rem] border border-border bg-card px-3 pt-3 pb-2.5 shadow-sm transition-shadow duration-200 focus-within:border-ring/30 focus-within:ring-2 focus-within:ring-ring/10"
+      className="@container relative isolate flex w-full min-w-0 flex-col rounded-[1.4rem] border border-border bg-card px-3 pt-[0.8rem] pb-[0.6rem] shadow-sm transition-shadow duration-200 focus-within:border-ring/30 focus-within:ring-2 focus-within:ring-ring/10 motion-reduce:transition-none max-[520px]:rounded-[15px] max-[520px]:px-3.5 max-[520px]:py-2.5"
       onSubmit={onSubmit}
-      onDragOver={(event) => event.preventDefault()}
+      onClick={(event) => {
+        const target = event.target;
+        if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
+        if (!target.closest("button,a,input,textarea,select,[role=menuitem],[role=option]")) {
+          editor.current?.focus();
+        }
+      }}
+      onDragEnter={onDragFiles}
+      onDragOver={onDragFiles}
+      onDragLeave={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setDraggingFiles(false);
+      }}
       onDrop={onDrop}
       onPaste={onPaste}
     >
@@ -708,7 +721,12 @@ export function AgentMessageComposer({
         style={{ borderRadius: "inherit" }}
       />
 
-      {mentionOpen && activeMention && !disabled && (
+      {draggingFiles && !disabled && (
+        <div role="status" className="pointer-events-none absolute inset-1.5 z-50 grid place-items-center rounded-xl border border-dashed border-primary bg-card/95 text-[13px] font-medium text-primary">
+          {t("Drop to upload attachments")}
+        </div>
+      )}
+      {mentionOpen && activeMention && !disabled && !draggingFiles && (
         <div
           ref={mentionPopupRef}
           role="listbox"
@@ -754,7 +772,7 @@ export function AgentMessageComposer({
       )}
 
       {(attachments.length > 0 || uploading > 0) && (
-        <ul className="relative z-10 m-0 flex w-full list-none flex-wrap gap-1.5 px-1 pb-2">
+        <ul className="relative z-10 m-0 flex w-full list-none flex-wrap gap-2 p-0 pb-2 [&>li]:max-w-full">
           {attachments.map((item) => (
             <Attachment
               key={item.file_id}
@@ -817,10 +835,10 @@ export function AgentMessageComposer({
           aria-label={messageLabel ?? t("Message")}
           placeholder={listening ? t("Listening…") : t("Ask anything. Use @ to reference chats, files, skills or agents.")}
           rows={1}
-          className="field-sizing-fixed max-h-[200px] min-h-11 @max-[28rem]:min-h-[54px] @max-[19rem]:min-h-[76px] min-w-0 resize-none rounded-none border-0 bg-transparent px-1 pt-0.5 pb-1 text-[15px] leading-[1.5] shadow-none focus-visible:ring-0 disabled:bg-transparent disabled:opacity-60 placeholder:text-muted-foreground"
+          className="field-sizing-fixed max-h-[200px] min-h-11 @max-[28rem]:min-h-[54px] @max-[19rem]:min-h-[76px] min-w-0 resize-none rounded-none border-0 bg-transparent p-0 text-[15px] leading-[1.5] shadow-none focus-visible:ring-0 disabled:bg-transparent disabled:opacity-60 placeholder:text-muted-foreground"
         />
 
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex items-center justify-between gap-2 @max-[19rem]:flex-wrap">
           <div className="flex min-w-0 shrink-0 items-center gap-0.5">
             <DropdownMenu onOpenChange={(open) => {
               setActionsOpen(open);
@@ -832,7 +850,7 @@ export function AgentMessageComposer({
                 disabled={disabled}
                 aria-label={t("Action menu")}
                 data-composer-control="actions"
-                className="size-8 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="size-[30px] rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <PlusIcon className="transition-transform duration-200 group-aria-expanded/button:rotate-45 motion-reduce:transition-none" />
               </DropdownMenuTrigger>
@@ -886,10 +904,6 @@ export function AgentMessageComposer({
                 {resourceStatus}
               </DropdownMenuContent>
             </DropdownMenu>
-            {toolApprovalMode && selectToolApproval && (
-              <ToolApprovalModeSelector mode={toolApprovalMode} select={selectToolApproval}
-                placement={placement} disabled={disabled} />
-            )}
             {agents?.length && selectAgent ? (
               <ChatAgentPicker
                 agents={agents}
@@ -898,17 +912,45 @@ export function AgentMessageComposer({
                 disabled={disabled || running}
               />
             ) : threadId && agentId ? (
-              <span className="flex max-w-36 items-center gap-1.5 px-1.5 text-[13px] text-muted-foreground" title={agentId}>
+              <span className="flex h-[30px] max-w-36 items-center gap-1.5 px-1.5 text-[13px] text-muted-foreground" title={agentId}>
                 <AgentAvatar seed={agentId} className="size-5 rounded-md" />
                 <span className="truncate @max-[30rem]:sr-only">{agentId}</span>
               </span>
             ) : null}
+            {toolApprovalMode && selectToolApproval && (
+              <ToolApprovalModeSelector mode={toolApprovalMode} select={selectToolApproval}
+                placement={placement} disabled={disabled} />
+            )}
           </div>
 
-          <div className="flex min-w-0 items-center justify-end gap-1.5">
+          <div className="ml-auto flex min-w-0 items-center justify-end gap-0.5 @max-[19rem]:flex-wrap">
+            {showDispatch && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={<Button variant="ghost" size="sm" />}
+                  type="button"
+                  className="h-7 gap-1 rounded-md px-1.5 text-muted-foreground"
+                  disabled={disabled}
+                  aria-label={t("Dispatch policy")}
+                  title={t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
+                >
+                  {effectiveDispatchPolicy === "enqueue"
+                    ? <ListEndIcon aria-hidden className="hidden @max-[27rem]:block" />
+                    : <CornerDownRightIcon aria-hidden className="hidden @max-[27rem]:block" />}
+                  <span className="@max-[27rem]:sr-only">
+                    {t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
+                  </span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side={placement}>
+                  <DropdownMenuItem onClick={() => setDispatchPolicy("enqueue")}>{t("Queue message")}</DropdownMenuItem>
+                  <DropdownMenuItem disabled={!canSteer} onClick={() => setDispatchPolicy("steer")}>{t("Steer response")}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {contextUsage}
             <div
               data-composer-control="model"
-              className="min-w-0 max-w-[168px] [&>button]:max-w-full"
+              className="min-w-[30px] max-w-[168px] [&>button]:max-w-full"
             >
               <ModelSelector
                 models={models}
@@ -929,7 +971,7 @@ export function AgentMessageComposer({
                 aria-pressed={listening}
                 data-composer-control="dictation"
                 onClick={toggleDictation}
-                className="size-8 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="mr-1.5 size-[30px] rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 {listening ? (
                   <span className="flex h-4 items-center gap-0.5" aria-hidden="true">
@@ -944,52 +986,26 @@ export function AgentMessageComposer({
               <TooltipContent>{dictationLabel}</TooltipContent>
             </Tooltip>
 
-            {running && (draft.trim() || attachments.length > 0) && (
-              <>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={<Button variant="ghost" size="sm" />}
-                    disabled={disabled}
-                    aria-label={t("Dispatch policy")}
-                    title={t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
-                  >
-                    {effectiveDispatchPolicy === "enqueue"
-                      ? <ListEndIcon aria-hidden className="hidden @max-[24rem]:block" />
-                      : <CornerDownRightIcon aria-hidden className="hidden @max-[24rem]:block" />}
-                    <span className="@max-[24rem]:sr-only">
-                      {t(effectiveDispatchPolicy === "enqueue" ? "Queue message" : "Steer response")}
-                    </span>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent>
-                    <DropdownMenuItem onClick={() => setDispatchPolicy("enqueue")}>{t("Queue message")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={!canSteer} onClick={() => setDispatchPolicy("steer")}>{t("Steer response")}</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={<Button variant="default" size="icon" />}
-                    type="button"
-                    disabled={disabled || uploading > 0}
-                    aria-label={t("Send message")}
-                    onClick={submitMessage}
-                    className="size-8 rounded-full shadow-sm disabled:shadow-none"
-                  >
-                    <ArrowUpIcon />
-                  </TooltipTrigger>
-                  <TooltipContent>{t("Send")}</TooltipContent>
-                </Tooltip>
-              </>
+            {showDispatch && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={<Button variant="default" size="icon" />}
+                  type="button"
+                  disabled={sendBlocked}
+                  aria-label={t("Send message")}
+                  onClick={submitMessage}
+                  className="mr-1 size-8 rounded-full shadow-sm disabled:shadow-none"
+                >
+                  <ArrowUpIcon />
+                </TooltipTrigger>
+                <TooltipContent>{t("Send")}</TooltipContent>
+              </Tooltip>
             )}
             <Tooltip>
               <TooltipTrigger
-                render={
-                  <Button
-                    variant={running ? "secondary" : "default"}
-                    size="icon"
-                  />
-                }
+                render={<Button variant="default" size="icon" />}
                 type="button"
-                disabled={actionDisabled}
+                disabled={running ? disabled : sendBlocked}
                 aria-label={running ? t("Cancel response") : t("Send message")}
                 data-composer-control="submit"
                 onClick={running ? cancel : submitMessage}

@@ -2,6 +2,8 @@ import type { AgentContentBlock, ChatRenderItem } from "@/pages/chat/types"
 import { Thinking } from "@/pages/chat/components/Thinking"
 import { ArtifactList } from "@/pages/chat/components/ArtifactCard"
 import { ToolCall } from "@/pages/chat/components/ToolCall"
+import { Bot } from "lucide-react"
+import { CopyMessageButton } from "./CopyMessageButton"
 import { AnswerFeedbackControl } from "./AnswerFeedbackControl"
 import { MessageInspector } from "./MessageInspector"
 import { AgentMarkdownSection } from "./AgentMarkdownSection"
@@ -38,6 +40,7 @@ export function AgentBlockSwitch({ block, runId }: { block: AgentContentBlock; r
 export function AgentRunSection({ item }: AgentRunSectionProps) {
   const { t } = useTranslation()
   const hasAnswer = Boolean(item.answerBlock)
+  const model = item.inspection?.model
   const isProcessActive = item.active && !hasAnswer
   const toolBlocks = item.processBlocks.filter(
     (block): block is Extract<AgentContentBlock, { kind: "tool_call" }> =>
@@ -125,13 +128,24 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
         />
       )}
 
-      {item.threadId && item.answerBlock?.feedback !== undefined && typeof item.answerBlock.messageId === "number" && (
-        <AnswerFeedbackControl
-          key={`${item.threadId}:${item.answerBlock.messageId}`}
-          threadId={item.threadId}
-          messageId={item.answerBlock.messageId}
-          initial={item.answerBlock.feedback}
-        />
+      {!item.active && item.answerBlock && (
+        <div className="-mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground empty:hidden">
+          {item.threadId && item.answerBlock.feedback !== undefined && typeof item.answerBlock.messageId === "number" && (
+            <AnswerFeedbackControl
+              key={`${item.threadId}:${item.answerBlock.messageId}`}
+              threadId={item.threadId}
+              messageId={item.answerBlock.messageId}
+              initial={item.answerBlock.feedback}
+            />
+          )}
+          {model && (
+            <span className="flex min-w-0 max-w-[60%] items-center gap-1 px-1" title={model}>
+              <Bot aria-hidden className="size-3.5 shrink-0" />
+              <span className="truncate">{model}</span>
+            </span>
+          )}
+          {item.answerBlock.content && <CopyMessageButton content={item.answerBlock.content} />}
+        </div>
       )}
 
       {item.artifacts.length > 0 && (
