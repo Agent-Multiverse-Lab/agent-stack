@@ -171,7 +171,7 @@ class SandboxProviderService:
             raise
 
     @asynccontextmanager
-    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, workdir: str | None = None):
+    async def prepare(self, uid: str, thread_id: str, *, run_id: str, skill_root: Path, command: str, timeout: int, workdir: str | None = None, environment: dict[str, str] | None = None):
         sid = await self.acquire_async(uid, thread_id, skill_root=skill_root, workdir=workdir)
         try:
             backend = self.get(sid)
@@ -180,6 +180,8 @@ class SandboxProviderService:
 
             async def start(_guard: LaunchGuard):
                 # Cube 领取后直接调用同步 SDK，没有独立的启动握手。
+                if environment:
+                    return await asyncio.to_thread(backend.execute, command, timeout=timeout, environment=environment)
                 return await asyncio.to_thread(backend.execute, command, timeout=timeout)
 
             yield start

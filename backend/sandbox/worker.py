@@ -10,16 +10,18 @@ from arq.worker import Worker
 from backend.configs import config
 from backend.database import postgres_manager
 from backend.sandbox import docker_runtime, service
+from backend.sandbox.probe import probe_environment
 from backend.sandbox.providers.factory import create_provider
 from backend.sandbox.transport import (
     QUEUE_SECONDS,
     RESULT_SECONDS,
     SETUP_SECONDS,
-    ExecutionRequest,
+    EnvironmentProbe,
     codec,
     deserialize,
     discard_request,
     request_key,
+    sandbox_request,
     serialize,
 )
 
@@ -91,7 +93,7 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
             payload = await ctx["redis"].getex(key, ex=SETUP_SECONDS)
         if not payload:
             raise ValueError("Missing or expired request")
-        request = ExecutionRequest.model_validate_json(codec().decrypt(payload, ttl=QUEUE_SECONDS))
+        request = sandbox_request.validate_json(codec().decrypt(payload, ttl=QUEUE_SECONDS))
         if request.command_id != command_id:
             raise ValueError("Invalid request identity")
 
@@ -103,6 +105,9 @@ async def execute_command(ctx: dict, command_id: str) -> dict:
             if current != payload:
                 raise PermissionError("Request cancelled, expired or replaced")
 
+        if isinstance(request, EnvironmentProbe):
+            await claim()
+            return await probe_environment(request, ctx["provider"], ctx["locks"])
         return await service.execute(request, provider=ctx["provider"], locks=ctx["locks"], claim=claim)
     except Exception as exc:
         logger.warning("Sandbox command failed: id=%s error=%s", command_id, type(exc).__name__)

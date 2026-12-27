@@ -5,14 +5,16 @@ import base64
 import hashlib
 import json
 from contextvars import ContextVar
+from typing import Literal
 
 from cryptography.fernet import Fernet
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from backend.configs import config
 
 # 仅由领取 Run 的 Worker 设置，运行身份不来自 Agent 配置或模型参数。
 run_owner: ContextVar[str] = ContextVar("sandbox_run_owner", default="")
+run_environment: ContextVar[tuple[str, dict[str, str]] | None] = ContextVar("sandbox_run_environment", default=None)
 QUEUE_SECONDS = 30
 SETUP_SECONDS = 90
 RESULT_SECONDS = 60
@@ -30,6 +32,21 @@ class ExecutionRequest(BaseModel):
     timeout: int = Field(gt=0)
     skill_dir: str
     skill_view: bool = False
+    environment: dict[str, str] = Field(default_factory=dict, repr=False)
+
+
+class EnvironmentProbe(BaseModel):
+    """验证请求不接受命令、目录、角色或 Run 参数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["environment"]
+    command_id: str = Field(pattern="^[a-f0-9]{32}$")
+    uid: str
+    environment: dict[str, str] = Field(min_length=1, repr=False)
+    timeout: Literal[15] = 15
+
+
+sandbox_request = TypeAdapter(ExecutionRequest | EnvironmentProbe)
 
 
 def codec() -> Fernet:

@@ -59,6 +59,30 @@ class SandboxServiceTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.redis.set.await_args.args[0], transport.request_key(args[1]))
         return await worker.execute_command(self.ctx, args[1])
 
+    async def test_fixed_probe_claims_encrypted_request_once_and_returns_only_flags(self):
+        request = transport.EnvironmentProbe(kind="environment", command_id="b" * 32, uid="u1", environment={"TOKEN": "probe-secret"})
+        self.execute.return_value = ExecuteResponse(output="[null]", exit_code=0, truncated=False)
+        reply = await client.submit(request)
+        self.assertEqual(reply, {"matches": {"TOKEN": False}})
+        self.assertNotIn(b"probe-secret", self.redis.set.await_args.args[1])
+        self.assertNotIn("probe-secret", self.execute.call_args.args[0])
+        self.assertEqual(self.execute.call_args.kwargs["environment"], {"TOKEN": "probe-secret"})
+        self.assertFalse(self.requests)
+        replay = await worker.execute_command(self.ctx, request.command_id)
+        self.assertEqual(replay["exit_code"], 1)
+        self.execute.assert_called_once()
+
+    async def test_environment_uses_encrypted_payload_and_masks_tool_output(self):
+        env = {"MY_SECRET": "offline-probe-value"}
+        token = transport.run_environment.set(("u1", env))
+        self.addCleanup(transport.run_environment.reset, token)
+        self.execute.return_value = ExecuteResponse(output="MY_SECRET=offline-probe-value", exit_code=0, truncated=False)
+        response = await self.backend.aexecute("env")
+        self.assertEqual(response.output, "MY_SECRET=••••")
+        self.execute.assert_called_once_with("env", timeout=180, environment=env)
+        self.assertNotIn(b"offline-probe-value", self.redis.set.await_args.args[1])
+        self.assertNotIn("offline-probe-value", str(self.redis.enqueue_job.call_args))
+
     async def test_release_notification_uses_sandbox_queue_only_in_docker_mode(self):
         with patch.object(config, "sandbox_provider", "cube"):
             await client.enqueue_sandbox_release("r1")

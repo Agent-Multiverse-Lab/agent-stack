@@ -81,3 +81,26 @@ class UserStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     is_active: bool = Field(strict=True)
+
+
+class AgentEnvironmentView(BaseModel):
+    """仅列出变量名，浏览器无法取回旧值。"""
+
+    revision: int
+    names: list[str]
+
+
+class AgentEnvironmentUpdate(BaseModel):
+    """按版本替换环境。null 保留原值，省略键删除。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int = Field(ge=0)
+    env: dict[str, SecretStr | None] = Field(max_length=200)
+
+
+class AgentEnvironmentVerification(BaseModel):
+    """最近一次探测的配置版本及逐项结果。"""
+
+    revision: int
+    verified_at: datetime
+    matches: dict[str, bool]

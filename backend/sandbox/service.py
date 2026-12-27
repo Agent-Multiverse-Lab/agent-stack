@@ -15,6 +15,7 @@ from backend.configs import config
 from backend.database import get_session_maker
 from backend.database.models import AgentRun, AgentSession
 from backend.sandbox import docker_runtime
+from backend.sandbox.environment import redact_environment, validate_environment
 from backend.sandbox.providers.base import SandboxProvider
 from backend.sandbox.transport import MAX_OUTPUT_BYTES, SETUP_SECONDS, ExecutionRequest
 from backend.workspace.paths import is_skill_view, skill_view_path, workspace_paths
@@ -70,6 +71,7 @@ async def _guard_start(request: ExecutionRequest, *, container_id: str | None = 
 
 
 async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks, claim: Callable[[], Awaitable[None]]) -> dict:
+    validate_environment(request.environment)
     save = Path(config.save_dir).resolve()
     root = save / "skill-views" / request.uid if request.skill_view else save / "skills"
     _, skills = workspace_paths(request.uid, request.thread_id, root / request.skill_dir)
@@ -100,6 +102,7 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                             expected_id=entry.container_id if entry else None,
                             skill_root=skills,
                             command=request.command,
+                            environment=request.environment,
                             timeout=timeout,
                         )
                     )
@@ -128,6 +131,7 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                         workdir=workdir,
                         skill_root=skills,
                         command=request.command,
+                        environment=request.environment,
                         timeout=timeout,
                     )
                 )
@@ -136,7 +140,7 @@ async def execute(request: ExecutionRequest, *, provider: SandboxProvider, locks
                 await claim()
                 setup.reschedule(None)
                 result = await start(_guard_start(request))
-    data = result.output.encode("utf-8")
+    data = redact_environment(result.output, request.environment).encode("utf-8")
     return {
         "command_id": request.command_id,
         "output": data[:MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore"),
