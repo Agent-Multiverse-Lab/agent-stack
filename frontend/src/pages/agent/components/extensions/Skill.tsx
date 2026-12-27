@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react"
-import { BlocksIcon, ChevronRightIcon, SearchIcon, UploadIcon } from "lucide-react"
+import { BlocksIcon, RefreshCwIcon, SearchIcon, UploadIcon } from "lucide-react"
 
 import { listAgents } from "@/api/agent"
-import { getSkill, listSkills, prepareSkill, type SkillDetail, type SkillDraft, type SkillSummary } from "@/api/skill"
+import { getSkill, listSkills, prepareSkill, updateSkill, type SkillDetail, type SkillDraft, type SkillSummary } from "@/api/skill"
 import type { Agent } from "@/types/agent"
 import { Badge } from "@/components/ui/badge"
+import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
@@ -13,56 +14,85 @@ import { useTranslation } from "@/i18n"
 import { SettingsExtensions } from "../SettingsExtensions"
 import { SkillEditor } from "./SkillEditor"
 
-export function Skill({ isAdmin = false }: { isAdmin?: boolean }) {
+export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boolean; initialSearch?: string }) {
   const { t } = useTranslation()
   const input = useRef<HTMLInputElement>(null)
   const [skills, setSkills] = useState<SkillSummary[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
   const [selection, setSelection] = useState<SkillDraft | SkillDetail | null>(null)
-  const [search, setSearch] = useState("")
+  const [search, setSearch] = useState(initialSearch)
+  const [isToggling, setIsToggling] = useState(false)
   const [isPreview, setIsPreview] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [isOpening, setIsOpening] = useState(false)
-  const [error, setError] = useState("")
+  const [error, setError] = useState<{ message: string; retry?: () => void } | null>(null)
   const [generation, setGeneration] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     setIsLoading(true)
-    setError("")
+    setError(null)
     Promise.all([listSkills(signal), listAgents(signal)]).then(([items, roles]) => {
       if (signal.aborted) return
       setSkills(items)
       setAgents(roles)
     }).catch((cause) => {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : t("Request failed"))
+      if (!signal.aborted) setError({ message: cause instanceof Error ? cause.message : t("Request failed") })
     }).finally(() => {
       if (!signal.aborted) setIsLoading(false)
     })
     return () => controller.abort()
   }, [generation, t])
 
-  async function open(request: Promise<SkillDraft | SkillDetail>) {
-    setError("")
+  async function open(source: File | string) {
+    if (typeof source !== "string" && (!/\.(md|zip)$/i.test(source.name) || !source.size || source.size > 8 * 1024 * 1024)) {
+      setError({
+        message: t("Choose a non-empty Markdown or ZIP file up to 8 MiB."),
+        retry: () => input.current?.click(),
+      })
+      return
+    }
+    setError(null)
     setIsOpening(true)
     try {
-      setSelection(await request)
+      setSelection(await (typeof source === "string" ? getSkill(source) : prepareSkill(source)))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("Request failed"))
+      setError({
+        message: cause instanceof Error ? cause.message : t("Request failed"),
+        retry: () => void open(source),
+      })
     } finally {
       setIsOpening(false)
+    }
+  }
+
+  async function toggle(skill: SkillSummary) {
+    setError(null)
+    setIsToggling(true)
+    try {
+      const updated = await updateSkill(skill, { enabled: !skill.enabled })
+      setSkills((old) => old.map((item) => item.slug === skill.slug ? updated : item))
+    } catch (cause) {
+      setError({ message: cause instanceof Error ? cause.message : t("Request failed") })
+    } finally {
+      setIsToggling(false)
     }
   }
 
   if (isPreview) return <SettingsExtensions kind="skills" onExit={() => setIsPreview(false)} />
 
   const query = search.trim().toLowerCase()
-  const results = skills.filter((skill) => [skill.name, skill.description, ...skill.agent_slugs]
-    .some((text) => text.toLowerCase().includes(query)))
+  const names = new Map(agents.map((agent) => [agent.id, agent.name]))
+  const assignedNames = (skill: SkillSummary) => skill.agent_slugs.map((id) => names.get(id) ?? id)
+  const results = skills.filter((skill) => {
+    if (initialSearch && search === initialSearch) return skill.agent_slugs.includes(initialSearch)
+    return [skill.name, skill.slug, skill.description, ...skill.agent_slugs, ...assignedNames(skill)]
+      .some((text) => text.toLowerCase().includes(query))
+  })
 
   return (
-    <div className="flex min-w-0 flex-col gap-4" aria-busy={isOpening || isLoading}>
+    <div className="flex min-w-0 flex-col gap-4" aria-busy={isOpening || isLoading || isToggling}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <InputGroup className="min-w-0 max-w-[280px] flex-1">
           <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
@@ -73,36 +103,60 @@ export function Skill({ isAdmin = false }: { isAdmin?: boolean }) {
           onChange={(event) => {
             const file = event.target.files?.[0]
             event.target.value = ""
-            if (file) void open(prepareSkill(file))
+            if (file) void open(file)
           }} />
-        <Button disabled={isOpening || isLoading} onClick={() => input.current?.click()}>
-          <UploadIcon aria-hidden="true" />{t("Import skill")}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button disabled={isOpening || isLoading || isToggling} variant="outline" size="icon"
+            aria-label={t("Refresh skills")} onClick={() => setGeneration((v) => v + 1)}>
+            <RefreshCwIcon aria-hidden="true" />
+          </Button>
+          <Button disabled={isOpening || isLoading || isToggling} onClick={() => input.current?.click()}>
+            <UploadIcon aria-hidden="true" />{t("Import skill")}
+          </Button>
+        </div>
       </div>
       {error && <div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">
-        {error}<Button size="sm" variant="outline" onClick={() => setGeneration((v) => v + 1)}>{t("Retry")}</Button>
+        {error.message}
+        <Button size="sm" variant="outline" onClick={error.retry ?? (() => setGeneration((v) => v + 1))}>{t("Retry")}</Button>
       </div>}
       {isLoading || isOpening ? <p role="status" className="text-sm text-muted-foreground">{t("Loading…")}</p>
         : results.length ? (
-          <ul aria-label={t("Installed skills")} className="m-0 list-none divide-y p-0">
-            {results.map((item) => (
-              <li key={item.slug}>
-                <Button variant="ghost" aria-label={item.name} aria-haspopup="dialog"
-                  className="grid h-auto w-full grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-3 px-2 py-3 text-left"
-                  onClick={() => void open(getSkill(item.slug))}>
-                  <span className="flex min-w-0 flex-col gap-1">
-                    <span className="truncate font-medium">{item.name}</span>
-                    <span className="truncate text-xs font-normal text-muted-foreground">{item.description}</span>
-                    <span className="truncate text-xs font-normal text-muted-foreground">
-                      {item.agent_slugs.map((slug) => agents.find((agent) => agent.id === slug)?.name ?? slug).join(" · ") || t("No agents assigned")}
-                    </span>
-                  </span>
-                  <Badge variant="outline">{t(item.visibility === "shared" ? "Shared skill" : "Personal skill")}</Badge>
-                  <Badge variant="secondary">{t(item.enabled ? "Enabled" : "Disabled")}</Badge>
-                  <ChevronRightIcon aria-hidden="true" className="text-muted-foreground" />
-                </Button>
-              </li>
-            ))}
+          <ul aria-label={t("Installed skills")} className="space-y-5">
+            {(["private", "shared"] as const).map((visibility) => {
+              const group = results.filter((skill) => skill.visibility === visibility)
+              if (!group.length) return null
+              return (
+                <li key={visibility} className="space-y-2">
+                  <h3 className="flex items-center gap-2 text-sm font-medium">
+                    {t(visibility === "private" ? "Personal skills" : "Shared skills")}
+                    <Badge variant="secondary">{group.length}</Badge>
+                  </h3>
+                  <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-3">
+                    {group.map((item) => (
+                      <li key={item.slug} className="relative flex min-w-0 rounded-xl border bg-card text-card-foreground">
+                        <Button variant="ghost" aria-label={item.name} aria-haspopup="dialog" disabled={isToggling}
+                          className="flex h-auto w-full flex-col items-stretch justify-start gap-2 rounded-xl p-4 text-left"
+                          onClick={() => void open(item.slug)}>
+                          <span className="flex min-w-0 items-center gap-2 pr-14">
+                            <BlocksIcon aria-hidden="true" className="text-muted-foreground" />
+                            <span className="truncate font-medium">{item.name}</span>
+                          </span>
+                          <span className="line-clamp-2 min-h-9 text-xs leading-[18px] whitespace-normal break-words text-muted-foreground">{item.description}</span>
+                          <span className="mt-auto truncate text-xs text-muted-foreground">
+                            {assignedNames(item).join(" · ") || t("No agents assigned")}
+                          </span>
+                        </Button>
+                        {item.can_manage && item.source_type !== "builtin" ? (
+                          <Switch className="absolute top-4 right-4" checked={item.enabled} disabled={isToggling}
+                            aria-label={t(item.enabled ? "Disable {{name}}" : "Enable {{name}}", { name: item.name })}
+                            onCheckedChange={() => void toggle(item)} />
+                        ) : <Badge variant="outline" className="absolute top-4 right-4 pointer-events-none">{t("Read only")}</Badge>}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              )
+            })}
           </ul>
         ) : !error && (
           <Empty className="min-h-60 border-0">
@@ -117,9 +171,9 @@ export function Skill({ isAdmin = false }: { isAdmin?: boolean }) {
         )}
       {selection && <SkillEditor key={"id" in selection ? selection.id : selection.revision}
         item={selection} agents={agents} isAdmin={isAdmin} onReload={setSelection}
+        defaultAgentId={search === initialSearch ? initialSearch : undefined}
         onClose={() => setSelection(null)} onSaved={() => {
           setSelection(null)
-          setSearch("")
           setGeneration((v) => v + 1)
         }} />}
     </div>
