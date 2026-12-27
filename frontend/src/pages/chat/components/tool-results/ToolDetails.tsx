@@ -5,6 +5,7 @@ import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { renderFileResult } from "./FileResult"
 import { renderKnowledgeDocumentResult } from "./KnowledgeDocumentResult"
+import { renderOcrParseFileTool } from "./OcrParseFileTool"
 import { renderSearchResult } from "./SearchResult"
 import { textBlock, toolSummary } from "./tool-output"
 
@@ -38,6 +39,8 @@ export function ToolDetails({ name, args, output, completed, sections }: Props) 
       case "find_kb_document":
       case "open_kb_document":
         return renderKnowledgeDocumentResult(name, value, t)
+      case "ocr_parse_file":
+        return renderOcrParseFileTool(value, args, t)
       case "calculator": {
         const number = typeof value === "number" ? String(value) : value
         if (typeof number !== "string" || !/^-?\d+$/.test(number)) return null

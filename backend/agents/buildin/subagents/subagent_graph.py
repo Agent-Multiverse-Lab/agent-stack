@@ -25,6 +25,7 @@ from backend.extensions.tools.builtin.knowledge import (
     search_file,
     web_search,
 )
+from backend.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
 from backend.model import load_chat_model
 
 
@@ -60,7 +61,7 @@ class SubAgentGraph(BaseAgent):
     description: str = "按配置构建专项任务执行图"
     agent_context = SubAgentContext
     builtin_tools = (
-        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, *COLLABORATION_TOOLS, web_search,
+        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, ocr_parse_file, *COLLABORATION_TOOLS, web_search,
     )
 
     async def get_agent(self, context: SubAgentContext):

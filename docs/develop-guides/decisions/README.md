@@ -14,6 +14,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。
 
+会话文件的读取权限和解析产物见[会话文件的本地 OCR 与解析结果](implemented/2026-12-27-ocr-parse-file.md)。
+
 成员间通信、用户接管和整树控制见[协作会话的访问、通信与停止](implemented/2026-12-23-session-cooperation.md)。
 
 取消收尾、任务补投和定时触发恢复见[Agent 取消、故障收尾与重启恢复](implemented/2026-12-24-run-recovery.md)。

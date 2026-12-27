@@ -3,6 +3,7 @@ export const toolLabels = new Map<string, string>([
   ["calculator", "Calculate"],
   ["ask_user", "Ask user"],
   ["present_artifacts", "Present artifacts"],
+  ["ocr_parse_file", "OCR recognition"],
   ["web_search", "Search the web"],
   ["knowledge_search", "Search knowledge base"],
   ["list_kbs", "List selected knowledge bases"],

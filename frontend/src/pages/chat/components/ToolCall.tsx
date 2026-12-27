@@ -6,6 +6,7 @@ import { toolLabels } from "@/pages/chat/tool-labels"
 import { cooperationAction } from "@/pages/chat/cooperation-tools"
 import { CooperationTool } from "./CooperationTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
+import { ocrSummary } from "./tool-results/OcrParseFileTool"
 import { formatValue, ToolDetails } from "./tool-results/ToolDetails"
 import { commandFooter, fields, parseJson, text, textBlock, toolSummary } from "./tool-results/tool-output"
 
@@ -60,11 +61,14 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         : ""
 
   const error = block?.error ?? event?.error ?? ("content" in wrapper ? wrapper.error : undefined)
+    ?? (rawName === "ocr_parse_file" && wrapper.status === "error" ? text(output) : undefined)
   const args = block?.args !== undefined ? block.args : event?.args
 
   const input = useMemo(() => fields(parseJson(args)), [args])
-  const summary = useMemo(() => toolSummary(rawName, input).slice(0, 240), [rawName, input])
   const completed = status === "completed" && !error && wrapper.status !== "error"
+  const summary = useMemo(() => (
+    rawName === "ocr_parse_file" ? ocrSummary(input, completed ? output : undefined) : toolSummary(rawName, input)
+  ).slice(0, 240), [rawName, input, completed, output])
   const exitCode = rawName === "execute" && completed
     ? commandFooter(text(textBlock(output)))?.[2] : undefined
   const commandFailed = exitCode !== undefined && exitCode !== "0"

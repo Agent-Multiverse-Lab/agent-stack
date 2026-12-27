@@ -31,6 +31,7 @@ from backend.extensions.tools.builtin.ask_user import ask_user
 from backend.extensions.tools.builtin.calculator import calculator
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.extensions.tools.builtin.knowledge import web_search
+from backend.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
 from backend.extensions.tools.builtin.present_artifacts import present_artifacts
 from backend.model import load_chat_model
 
@@ -42,7 +43,7 @@ class LeaderAgent(BaseAgent):
     description = "通用多智能体编排器"
     context = LeaderAgentContext
     agent_context = LeaderAgentContext
-    builtin_tools = (*COLLABORATION_TOOLS, ask_user, calculator, present_artifacts, web_search)
+    builtin_tools = (*COLLABORATION_TOOLS, ask_user, calculator, ocr_parse_file, present_artifacts, web_search)
 
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):
         backend = create_composite_backend(context)
