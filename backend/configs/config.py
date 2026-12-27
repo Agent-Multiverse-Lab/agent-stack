@@ -128,6 +128,10 @@ class Config(BaseSettings):
     run_stream_max_len: int = Field(default=10000, description="单个 run 事件流保留长度")
 
     # ---------- JWT ----------
+    knowledge_mcp_allowed_hosts: str = Field(
+        default="localhost,localhost:*,127.0.0.1,127.0.0.1:*,[::1],[::1]:*,api,api:*",
+        description="知识库 MCP 可用 Host（逗号分隔，可指定端口或 :*）",
+    )
     jwt_secret: str = Field(default="", description="JWT 签名密钥")
     jwt_algorithm: str = Field(default="HS256", description="JWT 加密算法")
     jwt_expire_minutes: int = Field(default=10080, description="Token 有效期（分钟），默认 7 天")

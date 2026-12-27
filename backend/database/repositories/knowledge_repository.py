@@ -230,13 +230,25 @@ class KnowledgeFileRepository:
         ).where(KnowledgeFile.file_id == file_id)
         return (await self.session.execute(query)).one_or_none()
 
-    async def search_published_files(self, uid: str, kb_id: str, query: str, offset: int, limit: int):
-        statement = (
-            self._published_documents(uid, kb_id)
-            .where(KnowledgeFile.original_file_name.icontains(query, autoescape=True))
-            .order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id)
-            .offset(offset).limit(limit)
+    def _matching_documents(self, uid: str, kb_id: str, query: str):
+        return self._published_documents(uid, kb_id).where(
+            KnowledgeFile.original_file_name.icontains(query, autoescape=True)
         )
+
+    async def count_published_files(self, uid: str, kb_id: str, query: str):
+        documents = self._matching_documents(uid, kb_id, query).subquery()
+        return await self.session.scalar(select(func.count()).select_from(documents))
+
+    async def search_published_files(
+        self, uid: str, kb_id: str, query: str, offset: int, limit: int, *, details: bool = False
+    ):
+        statement = self._matching_documents(uid, kb_id, query)
+        if details:
+            statement = statement.add_columns(
+                KnowledgeFile.content_type, KnowledgeFile.status, KnowledgeFile.file_size,
+                KnowledgeFile.created_at, KnowledgeFile.updated_at,
+            )
+        statement = statement.order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id).offset(offset).limit(limit)
         return (await self.session.execute(statement)).all()
 
     async def published(self, uid, kb_id, file_ids, *, graph=False):

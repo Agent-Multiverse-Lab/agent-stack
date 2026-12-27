@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useTranslation } from "@/i18n"
 import type { KnowledgeBase } from "@/api/knowledge"
 import { toast } from "sonner"
+import { KnowledgeMcpButton } from "./components/KnowledgeMcpDialog"
 import { KnowledgeSettingsDialog } from "./components/KnowledgeSettingsDialog"
 import { KnowledgeTasksPanel } from "./components/KnowledgeTasksPanel"
 import { KnowledgeEvaluationPanel } from "./components/KnowledgeEvaluationPanel"
@@ -104,7 +105,8 @@ export default function KnowledgeBaseDetailPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          <div className="flex min-w-18 flex-1 justify-end gap-1">
+          <div className="flex min-w-26 flex-1 justify-end gap-1">
+            <KnowledgeMcpButton kbId={kbId} name={base.name} />
             <Button size="icon-sm" variant="ghost" aria-label={t("Copy ID")} title={t("Copy ID")} onClick={() => { void navigator.clipboard.writeText(kbId).then(() => toast.success(t("Collection ID copied"))).catch(() => toast.error(t("Unable to copy collection ID"))) }}><Copy /></Button>
             <Button size="icon-sm" variant="ghost" aria-label={t("Configure knowledge base")} title={t("Configure knowledge base")} onClick={() => setSettingsOpen(true)}><Settings /></Button>
           </div>

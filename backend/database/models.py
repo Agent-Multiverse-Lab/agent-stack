@@ -347,6 +347,21 @@ class KnowledgeFile(Base):
     __table_args__ = (Index("uq_knowledge_file_sibling", kb_id, func.coalesce(folder_id, ""), original_file_name, unique=True),)
 
 
+class KnowledgeMcpKey(Base):
+    """只读单库 MCP 授权。仅签发响应包含明文。"""
+
+    __tablename__ = "knowledge_mcp_key"
+
+    id = Column(String(32), primary_key=True)
+    kb_id = Column(String(128), ForeignKey("knowledge_base.kb_id", ondelete="CASCADE"), nullable=False, index=True)
+    uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), nullable=False)
+    name = Column(String(80), nullable=False)
+    prefix = Column(String(16), nullable=False)
+    digest = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class KnowledgeIdentity(Base):
     """运维配置知识库角色和部门，缺省账号无跨库管理权限。"""
 

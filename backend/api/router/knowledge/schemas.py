@@ -17,6 +17,25 @@ from backend.service.knowledge_catalog import CreatableKnowledgeType as Creatabl
 from backend.service.knowledge_catalog import CreateBase as CreateBase
 
 
+class McpKeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f]+$")
+    ttl_days: int = Field(default=30, ge=1, le=365)
+
+
+class McpKeyInfo(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    prefix: str
+    created_at: datetime
+    expires_at: datetime
+
+
+class IssuedMcpKey(McpKeyInfo):
+    token: str
+
+
 class KnowledgeBaseCreateRequest(BaseModel):
     """知识库创建请求。"""
 
