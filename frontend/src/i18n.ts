@@ -66,6 +66,8 @@ const translations = {
   "No project": "不使用项目",
   "Project unavailable": "项目不可用",
   "Add from chat history": "从历史对话添加",
+  "Search past messages": "搜索历史消息",
+  "Read past messages": "读取历史消息",
   "Choose a chat to reuse its folder. The original chat stays where it is.": "选择一条对话来复用其目录。原对话保留在原处。",
   "No chats with a separate folder found.": "未找到有独立目录的对话。",
   "The original chat and new project will share files.": "原对话和新项目将共享文件。",

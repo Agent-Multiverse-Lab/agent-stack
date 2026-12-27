@@ -20,6 +20,10 @@ export function CooperationToolProvider({ children, ...navigation }: Navigation 
   return <NavigationContext.Provider value={navigation}>{children}</NavigationContext.Provider>
 }
 
+export function useOpenSession() {
+  return useContext(NavigationContext)?.onOpen
+}
+
 export function CooperationReceipts({ children, items }: { children: ReactNode; items: ChatRenderItem[] }) {
   return <ReceiptsContext.Provider value={cooperationReceipts(items)}>{children}</ReceiptsContext.Provider>
 }

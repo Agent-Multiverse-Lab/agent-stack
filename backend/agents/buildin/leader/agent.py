@@ -32,6 +32,7 @@ from backend.extensions.tools.builtin.calculator import calculator
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.extensions.tools.builtin.knowledge import web_search
 from backend.extensions.tools.builtin.present_artifacts import present_artifacts
+from backend.extensions.tools.builtin.thread_messages import thread_message_tools
 from backend.model import load_chat_model
 
 
@@ -76,9 +77,10 @@ class LeaderAgent(BaseAgent):
             provider_id=runtime_context.provider_id,
             model_id=runtime_context.model,
         )
+        history_tools = await thread_message_tools(runtime_context)
         return await self._build_agent(
             runtime_context,
-            tools=[*self.builtin_tools, *mcp_tools],
+            tools=[*self.builtin_tools, *history_tools, *mcp_tools],
             chat_model=chat_model,
         )
 

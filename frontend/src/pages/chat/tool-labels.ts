@@ -13,6 +13,8 @@ export const toolLabels = new Map<string, string>([
   ["list_agents", "List agents"],
   ["create_session", "Start collaboration"],
   ["list_sessions", "List sessions"],
+  ["search_thread_messages", "Search past messages"],
+  ["read_thread_messages", "Read past messages"],
   ["submit_input", "Send follow-up task"],
   ["send_message", "Send a session message"],
   ["get_result", "Check task"],

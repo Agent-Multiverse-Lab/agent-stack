@@ -10,6 +10,8 @@
 
 聊天资源的访问范围与证据关联见[聊天资源提及、文件副本与回答引用](implemented/2026-12-23-chat-resources.md)。
 
+会话提及后的读取、历史搜索与结果展示见[主智能体查询历史消息](implemented/2026-12-27-thread-messages.md)。
+
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
 工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。

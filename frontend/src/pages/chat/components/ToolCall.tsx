@@ -5,6 +5,7 @@ import { useTranslation } from "@/i18n"
 import { toolLabels } from "@/pages/chat/tool-labels"
 import { cooperationAction } from "@/pages/chat/cooperation-tools"
 import { CooperationTool } from "./CooperationTool"
+import { ThreadMessagesTool } from "./ThreadMessagesTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
 import { formatValue, ToolDetails } from "./tool-results/ToolDetails"
 import { commandFooter, fields, parseJson, text, textBlock, toolSummary } from "./tool-results/tool-output"
@@ -75,6 +76,11 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
     { label: "Output", value: error && error === output ? undefined : output },
     { label: "Error", value: error },
   ].filter((item) => item.value !== undefined)
+
+  if (rawName === "search_thread_messages" || rawName === "read_thread_messages") {
+    return <ThreadMessagesTool search={rawName === "search_thread_messages"} label={name} input={input} output={output}
+      status={status === "completed" && !completed ? "error" : status} statusLabel={statusLabel} />
+  }
 
   const renderStatusIcon = () => {
     if (status === "completed" && !commandFailed) {

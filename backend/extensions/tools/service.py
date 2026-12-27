@@ -32,9 +32,9 @@ class ToolOptionItem(BaseModel):
 def _load_builtin_tools() -> None:
     """导入静态工具模块，触发扩展 ``@tool`` 的注册逻辑。"""
 
-    from .builtin import ask_user, calculator, collaboration, knowledge, present_artifacts
+    from .builtin import ask_user, calculator, collaboration, knowledge, present_artifacts, thread_messages
 
-    _ = ask_user, calculator, collaboration, knowledge, present_artifacts
+    _ = ask_user, calculator, collaboration, knowledge, present_artifacts, thread_messages
 
 
 def _argument_type(schema: dict[str, Any]) -> str:
