@@ -1,17 +1,13 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { Check, ChevronsUpDown, LoaderCircle, Pause, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useTranslation } from "@/i18n"
-import { cn } from "@/lib/utils"
 import { toolLabels } from "@/pages/chat/tool-labels"
 import { cooperationAction } from "@/pages/chat/cooperation-tools"
 import { CooperationTool } from "./CooperationTool"
 import type { ToolCallBlock, ToolExecutionStatus } from "@/pages/chat/types"
-
-const formatValue = (value: unknown): string => {
-  if (typeof value === "string") return value
-  return JSON.stringify(value, null, 2) ?? String(value)
-}
+import { formatValue, ToolDetails } from "./tool-results/ToolDetails"
+import { commandFooter, fields, parseJson, text, textBlock, toolSummary } from "./tool-results/tool-output"
 
 const statusLabels: Record<ToolExecutionStatus, string> = {
   pending: "In progress",
@@ -49,10 +45,12 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
   const statusLabel = t(statusLabels[status])
 
   const rawOutput = block?.output !== undefined ? block.output : event?.output
-  const output =
-    typeof rawOutput === "object" && rawOutput !== null && "content" in rawOutput
-      ? (rawOutput as { content: unknown }).content
-      : rawOutput
+  const wrapper = fields(rawOutput)
+  const output = "content" in wrapper && !(rawName === "web_fetch" && wrapper.url)
+    ? wrapper.content
+    : rawOutput
+  const isSearch = rawName === "web_search" || rawName === "knowledge_search" || rawName === "web_fetch"
+  const structured = isSearch && !wrapper.error ? fields(wrapper.artifact).structured_content : undefined
 
   const rawProgress =
     block?.progress !== undefined
@@ -61,18 +59,25 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         ? event.output_deltas.map(formatValue).join("")
         : ""
 
-  const error = block?.error ?? event?.error
+  const error = block?.error ?? event?.error ?? ("content" in wrapper ? wrapper.error : undefined)
   const args = block?.args !== undefined ? block.args : event?.args
 
+  const input = useMemo(() => fields(parseJson(args)), [args])
+  const summary = useMemo(() => toolSummary(rawName, input).slice(0, 240), [rawName, input])
+  const completed = status === "completed" && !error && wrapper.status !== "error"
+  const exitCode = rawName === "execute" && completed
+    ? commandFooter(text(textBlock(output)))?.[2] : undefined
+  const commandFailed = exitCode !== undefined && exitCode !== "0"
+  const description = commandFailed ? `${summary} · ${t("Execution failed")} (${exitCode})` : summary
   const sections = [
     { label: "Arguments", value: args },
     { label: "Progress", value: rawProgress || undefined },
-    { label: "Output", value: output },
+    { label: "Output", value: error && error === output ? undefined : output },
     { label: "Error", value: error },
   ].filter((item) => item.value !== undefined)
 
   const renderStatusIcon = () => {
-    if (status === "completed") {
+    if (status === "completed" && !commandFailed) {
       return (
         <Check
           className="size-3.5 motion-safe:zoom-in-75 text-muted-foreground/70"
@@ -81,7 +86,7 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
         />
       )
     }
-    if (status === "error") {
+    if (status === "error" || commandFailed) {
       return (
         <X
           className="size-3.5 text-destructive/80"
@@ -125,6 +130,7 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
           type="button"
           variant="ghost"
           aria-label={`${name} ${statusLabel}`}
+          aria-description={description || undefined}
           aria-expanded={open}
           onClick={() => setOpen((current) => !current)}
           className="flex h-7 w-full cursor-pointer items-center justify-start gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent hover:text-inherit active:bg-transparent aria-expanded:bg-transparent aria-expanded:text-inherit focus-visible:ring-2 focus-visible:ring-ring/25"
@@ -139,6 +145,11 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
           <span className="truncate text-[13px] font-medium text-muted-foreground/90">
             {name}
           </span>
+          {summary && (
+            <span className="min-w-0 max-w-[55%] truncate font-mono text-xs text-muted-foreground" title={description}>
+              {summary}
+            </span>
+          )}
           <span className="text-muted-foreground/30 select-none" aria-hidden="true">
             |
           </span>
@@ -147,7 +158,9 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
             aria-live="polite"
             aria-atomic="true"
           >
-            {statusLabel}
+            {commandFailed
+              ? <span className="text-destructive">{t("Execution failed")} ({exitCode})</span>
+              : statusLabel}
           </span>
           <ChevronsUpDown
             className="size-3.5 shrink-0 text-muted-foreground/50 ml-auto"
@@ -165,25 +178,13 @@ export function ToolCall({ block, event, runId }: ToolCallProps) {
       >
         <div className="overflow-hidden">
           {open && sections.length > 0 && (
-            <div className="ml-[6.5px] border-l border-muted-foreground/30 hover:border-muted-foreground/70 transition-colors duration-150 pl-3.5 my-1.5 flex min-w-0 flex-col gap-2">
-              {sections.map((item) => (
-                <div key={item.label} className="w-full min-w-0">
-                  <div className="mb-0.5 flex items-center justify-between">
-                    <span className="text-[11.5px] font-medium text-muted-foreground/70">
-                      {t(item.label)}
-                    </span>
-                  </div>
-                  <pre
-                    className={cn(
-                      "m-0 max-h-60 w-full overflow-auto rounded-md bg-muted/50 border border-border/40 p-2 font-mono text-[11.5px] leading-5 whitespace-pre-wrap break-words tabular-nums text-foreground/85",
-                      item.label === "Error" && "bg-destructive/10 text-destructive border-destructive/20",
-                    )}
-                  >
-                    {formatValue(item.value)}
-                  </pre>
-                </div>
-              ))}
-            </div>
+            <ToolDetails
+              name={rawName}
+              args={input}
+              output={structured ?? output}
+              completed={completed}
+              sections={sections}
+            />
           )}
         </div>
       </div>
