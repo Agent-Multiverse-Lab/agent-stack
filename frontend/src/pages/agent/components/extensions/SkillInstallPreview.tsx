@@ -1,4 +1,4 @@
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { JSON_SCHEMA, load } from "js-yaml"
 import { XIcon } from "lucide-react"
 
@@ -7,8 +7,12 @@ import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
+import { BundledSkillFile, validInstallationName } from "./skill-catalog"
 
 export interface SkillUpload {
   file: File
@@ -21,7 +25,7 @@ interface Props {
   items: Array<SkillUpload & { conflict?: string }>
   isBusy: boolean
   onRemove: (file: File) => void
-  onRetry: (file: File) => void
+  onRetry: (file: File, replacement?: BundledSkillFile) => void
 }
 
 const groups = { tool_dependencies: "Tools", mcp_dependencies: "MCP", skill_dependencies: "Skills" }
@@ -82,12 +86,52 @@ function PackagePreview({ draft }: { draft: SkillDraft }) {
   )
 }
 
+function InstallationName({ file, onRetry, isBusy }: Pick<Props, "onRetry" | "isBusy"> & { file: BundledSkillFile }) {
+  const { t } = useTranslation()
+  const [name, setName] = useState<string | null>(null)
+  const valid = name !== null && validInstallationName(name)
+  return (
+    <Dialog open={name !== null} onOpenChange={open => { if (!open) setName(null) }}>
+      <Button size="sm" variant="outline" disabled={isBusy} aria-haspopup="dialog"
+        aria-label={t("Change installation name for {{name}}", { name: file.slug })}
+        onClick={() => setName(file.slug)}>{t("Change installation name")}</Button>
+      {name !== null && (
+        <DialogContent overlayClassName="z-[120]" className="z-[121] max-w-md" forceRenderOverlay>
+          <DialogHeader>
+            <DialogTitle>{t("Change installation name")}</DialogTitle>
+            <DialogDescription>
+              {t("Choose a unique name for this copy. Review the updated SKILL.md before confirming installation.")}
+            </DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={event => {
+            event.preventDefault()
+            if (isBusy || !valid || name === file.slug) return
+            setName(null)
+            onRetry(file, new BundledSkillFile(file.entry, name))
+          }}>
+            <Label className="grid gap-2">{t("Installation name")}
+              <Input autoFocus value={name} aria-invalid={!valid} onChange={event => setName(event.target.value)} />
+            </Label>
+            <p className={valid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
+              {t("Use 1–64 lowercase letters or digits with single hyphens between words.")}
+            </p>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setName(null)}>{t("Cancel")}</Button>
+              <Button type="submit" disabled={isBusy || !valid || name === file.slug}>{t("Prepare again")}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      )}
+    </Dialog>
+  )
+}
+
 export function SkillInstallPreview({ items, isBusy, onRemove, onRetry }: Props) {
   const { t } = useTranslation()
   return (
     <div className="space-y-2">
       {items.map(({ file, draft, conflict, error, installed }, index) => (
-        <Collapsible key={draft?.id ?? index} defaultOpen={items.length === 1}
+        <Collapsible key={draft?.id ?? index} defaultOpen={items.length === 1 || (file instanceof BundledSkillFile && file.slug !== file.entry.slug)}
           className="rounded-lg border p-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-sm font-medium" title={file.name}>
@@ -98,6 +142,9 @@ export function SkillInstallPreview({ items, isBusy, onRemove, onRetry }: Props)
             {draft && <CollapsibleTrigger render={<Button variant="outline" size="sm" />}>
               {t("Package details")}
             </CollapsibleTrigger>}
+            {file instanceof BundledSkillFile && !installed && (
+              <InstallationName file={file} onRetry={onRetry} isBusy={isBusy} />
+            )}
             {error && <Button size="sm" variant="outline" disabled={isBusy} onClick={() => onRetry(file)}>{t("Prepare again")}</Button>}
             {!installed && items.length > 1 && (
               <Button size="icon-sm" variant="ghost" aria-label={t("Remove {{file}}", { file: file.name })}

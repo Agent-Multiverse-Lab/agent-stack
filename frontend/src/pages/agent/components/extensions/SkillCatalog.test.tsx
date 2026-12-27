@@ -76,6 +76,73 @@ it("browses locally, previews exact Markdown and sends only the chosen skill thr
   expect(request).toHaveBeenCalledTimes(6)
 })
 
+it("recovers a private catalog name collision without changing the agent or reinstalling a successful package", async () => {
+  const alias = "notes-2026"
+  const content = audit.content.replace("name: " + audit.slug, 'name: "notes-2026"')
+  const roles = [...agents, { id: "Research", name: "Research", enabled: true }]
+  const draft = { files: [], expires_at: "2030-01-01T00:00:00Z", version: "1.0" }
+  const saved = (slug: string) => ({
+    ...installed(slug), agent_slugs: ["Research"], visibility: "private", can_manage: true,
+  })
+  reply([])
+  reply(roles)
+  reply({ ...draft, ...brief, id: "first" }, 201)
+  reply({ ...draft, ...audit, id: "taken" }, 201)
+  reply(saved(brief.slug), 201)
+  reply({ detail: "Name already taken" }, 409)
+  reply({ ...draft, ...audit, slug: alias, content, id: "replacement" }, 201)
+  reply(saved(alias), 201)
+  reply([saved(brief.slug), saved(alias)])
+  reply(roles)
+
+  render(<Skill initialSearch="Research" isAdmin />)
+  const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }))
+  await click("Research and sources")
+  await click("Review installation (2)")
+  await click("Confirm installation")
+  await screen.findByText("Name already taken")
+  expect(screen.queryByRole("button", { name: "Change installation name for " + brief.slug })).toBeNull()
+  await click("Change installation name for " + audit.slug)
+  const rename = within(await screen.findByRole("dialog", { name: "Change installation name" }))
+  const input = rename.getByRole("textbox", { name: "Installation name" })
+  const prepare = rename.getByRole("button", { name: "Prepare again" })
+  for (const value of [audit.slug, "", "Doc", "x--y", "-abc", "123-", "a".repeat(65)]) {
+    fireEvent.change(input, { target: { value } })
+    expect(prepare).toHaveProperty("disabled", true)
+  }
+  expect(request).toHaveBeenCalledTimes(6)
+  fireEvent.change(input, { target: { value: alias } })
+  fireEvent.click(prepare)
+  expect(await screen.findByRole("textbox", { name: "SKILL.md" })).toHaveProperty("value", content)
+  expect(request).toHaveBeenCalledTimes(7)
+  expect(request.mock.calls[6][0]).toBe("/api/skills/import/prepare")
+  const file: File = request.mock.calls[6][1].body.get("file")
+  expect(file.name).toBe(alias + ".md")
+  const reader = new FileReader()
+  const actual = new Promise((resolve) => { reader.onload = () => resolve(reader.result) })
+  reader.readAsText(file)
+  expect(await actual).toBe(content)
+  await click("Confirm installation")
+  await screen.findByRole("button", { name: alias })
+  expect(request.mock.calls[7][0]).toBe("/api/skills/personal/install-drafts/replacement/confirm")
+  expect(JSON.parse(request.mock.calls[7][1].body)).toEqual({
+    enabled: true, agent_slugs: ["Research"], allowed_uids: null,
+  })
+  expect(request).toHaveBeenCalledTimes(10)
+})
+
+it("does not offer rewriting for an upload named like a bundled package", async () => {
+  reply([])
+  reply(agents)
+  reply({ ...audit, id: "upload", files: [], expires_at: "2030-01-01T00:00:00Z" }, 201)
+  render(<Skill />)
+  await screen.findByText("No installed skills")
+  const file = new File([audit.content], audit.slug + ".md")
+  fireEvent.change(screen.getByLabelText("Skill package"), { target: { files: [file] } })
+  await screen.findByRole("dialog", { name: /am-source-audit/ })
+  expect(screen.queryByRole("button", { name: /Change installation name/ })).toBeNull()
+})
+
 it("finds a suite by skill slug and keeps already installed packages out of the new drafts", async () => {
   reply([installed(brief.slug), installed(audit.slug)])
   reply(agents)

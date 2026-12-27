@@ -11,6 +11,7 @@ function entry(title: string, content: string) {
   const header = /^---\r?\n([\s\S]+?)\r?\n---\r?\n/.exec(content)
   const data = header && load(header[1], { schema: JSON_SCHEMA })
   if (!data || typeof data !== "object" || !("name" in data) || typeof data.name !== "string"
+    || !validInstallationName(data.name) || header?.[1].split(/\r?\n/, 1)[0] !== "name: " + data.name
     || !("description" in data) || typeof data.description !== "string") {
     throw new Error(`Invalid bundled skill manifest: ${title}`)
   }
@@ -37,3 +38,24 @@ export const skillSuites = [
 ]
 
 export type SkillSuite = (typeof skillSuites)[number]
+type Entry = SkillSuite["entries"][number]
+
+export function validInstallationName(value: string) {
+  return value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
+}
+
+// Only bundled packages may be rebuilt. Never infer their origin from an uploaded filename.
+export class BundledSkillFile extends File {
+  readonly entry: Entry
+  readonly slug: string
+
+  constructor(entry: Entry, slug = entry.slug) {
+    if (!validInstallationName(slug)) throw new Error("Invalid installation name")
+    // Quote numeric or boolean-like names so the server always receives a YAML string.
+    const content = slug === entry.slug ? entry.content
+      : entry.content.replace(/^(---\r?\nname: )[a-z0-9-]+(?=\r?\n)/, "$1" + JSON.stringify(slug))
+    super([content], slug + ".md", { type: "text/markdown" })
+    this.entry = entry
+    this.slug = slug
+  }
+}

@@ -9,7 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { useTranslation } from "@/i18n"
-import { skillSuites, type SkillSuite } from "./skill-catalog"
+import { BundledSkillFile, skillSuites, type SkillSuite } from "./skill-catalog"
 
 interface Props {
   query: string
@@ -95,7 +95,7 @@ export function SkillCatalog({ query, installed, disabled, onPrepare }: Props) {
               <Button variant="outline" onClick={() => setSuite(null)}>{t("Close")}</Button>
               <Button disabled={disabled || !ready.length} onClick={() => {
                 setSuite(null)
-                onPrepare(ready.map(({ slug, content }) => new File([content], `${slug}.md`, { type: "text/markdown" })))
+                onPrepare(ready.map(entry => new BundledSkillFile(entry)))
               }}>{t("Review installation ({{count}})", { count: ready.length })}</Button>
             </DialogFooter>
           </DialogContent>

@@ -155,8 +155,8 @@ export function SkillEditor({ item, agents, isAdmin, defaultAgentId, existingSlu
         <div className="min-h-0 space-y-4 overflow-y-auto px-1 pb-1">
           {!installed && <SkillInstallPreview items={review} isBusy={isBusy}
             onRemove={(file) => setUploads((old) => old.filter((entry) => entry.file !== file))}
-            onRetry={(file) => void submit(async () => {
-              const next = await onPrepare(file)
+            onRetry={(file, replacement) => void submit(async () => {
+              const next = await onPrepare(replacement ?? file)
               setUploads((old) => old.map((entry) => entry.file === file ? next : entry))
             })} />}
           <div className="flex items-center justify-between">
