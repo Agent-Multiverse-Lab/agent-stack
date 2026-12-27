@@ -77,6 +77,8 @@ type WorkspaceProps = { tree: Cooperation } & (
       embedded?: false;
       threadId?: string;
       projectId?: string;
+      requestedAgentId?: string;
+      onSelectAgent: (id: string) => void;
       onCreated: (id: string) => void;
       onStatus: (current: { id: string; active: boolean }) => void;
     }
@@ -135,30 +137,39 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("state");
 
-  const [entryAgents, setEntryAgents] = useState<Agent[]>([]);
-  const [chosenAgentId, setChosenAgentId] = useState<string>();
-  const entryAgentId = entryAgents.find((agent) => agent.id === chosenAgentId)?.id ?? entryAgents[0]?.id;
+  const [entryAgents, setEntryAgents] = useState<Agent[]>();
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const requestedAgentId = props.embedded ? undefined : props.requestedAgentId;
+  const entryAgent = requestedAgentId
+    ? entryAgents?.find((agent) => agent.id === requestedAgentId)
+    : entryAgents?.[0];
+  const entryAgentId = entryAgent?.id;
+  const catalogError = catalogFailed
+    ? t("Could not load agents")
+    : entryAgents && !entryAgent
+      ? requestedAgentId && entryAgents.length
+        ? t("This agent is unavailable. Select another agent.")
+        : t("No agent is available for chat")
+      : "";
 
   // 仅新对话可选择公开智能体，技能候选和首次提交共用这一选择。
   useEffect(() => {
-    if (threadId) {
-      setEntryAgents([]);
-      setChosenAgentId(undefined);
-      return;
-    }
+    setEntryAgents(undefined);
+    setCatalogFailed(false);
+    if (threadId) return;
     let current = true;
     async function loadEntryAgent() {
       try {
         const agents = await listChatAgents();
         if (current) setEntryAgents(agents);
       } catch {
-        // 预加载失败时在提交阶段重试，由发送流程展示错误。
-        if (current) setEntryAgents([]);
+        if (current) setCatalogFailed(true);
       }
     }
     void loadEntryAgent();
     return () => { current = false; };
-  }, [threadId]);
+  }, [threadId, catalogRevision]);
 
   /** 关闭不再需要或全部的 Request SSE 订阅。 */
   const abortRequestStreams = (keepIds?: Set<string>) => {
@@ -689,6 +700,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
    * 运行中无论是 enqueue 还是 steer 均立即发送 会话事件接口 持久化到数据库等待区。
    */
   async function submit(dispatchPolicy: "enqueue" | "steer" = "enqueue") {
+    if (!threadId && !entryAgentId) return;
     if (run.getState().pendingInteraction || (threadId && thread.getState().thread?.thread_id !== threadId)) return;
     if (run.isActive() || run.getState().queuedRequests.length > 0) {
       const currentThread = thread.getState().thread;
@@ -720,10 +732,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
       let currentThread = thread.getState().thread;
       if (!currentThread) {
         if (props.embedded) throw new Error(t("Session is unavailable"));
-        const agentId = entryAgentId ?? (await listChatAgents())[0]?.id;
-        if (operation.current !== expected) return;
-        if (!agentId) throw new Error(t("No agent is available for chat"));
-        const created = await createThread(agentId, selectedModelId || undefined, projectId);
+        if (!entryAgentId) throw new Error(t("No agent is available for chat"));
+        const created = await createThread(entryAgentId, selectedModelId || undefined, projectId);
         if (operation.current !== expected) return;
         currentThread = created;
         thread.setThread(currentThread);
@@ -1186,6 +1196,14 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   </h1>
                 </div>
               )}
+              {!threadId && catalogError && (
+                <div role="alert" className="flex items-center justify-between gap-2 rounded-md bg-destructive-muted px-3 py-1 text-sm text-destructive">
+                  {catalogError}
+                  <Button variant="link" size="sm" onClick={() => setCatalogRevision((value) => value + 1)}>
+                    {t("Retry")}
+                  </Button>
+                </div>
+              )}
               {displayedError && (
                 <div
                   role="alert"
@@ -1243,7 +1261,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 {!embedded && !threadId && <NewChatProject projectId={projectId} disabled={submitting} />}
                 <AgentMessageComposer
                   agents={threadId ? undefined : entryAgents}
-                  selectAgent={setChosenAgentId}
+                  selectAgent={props.embedded ? undefined : props.onSelectAgent}
+                  sendDisabled={!threadId && !entryAgentId}
                   messageLabel={session ? t("Message {{name}}", { name: session.name }) : undefined}
                   draft={draft}
                   setDraft={setDraft}

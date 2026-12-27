@@ -98,6 +98,8 @@ vi.mock("@/pages/chat/components/AgentMessageComposer", () => ({
   AgentMessageComposer: (props: {
     draft: string;
     setDraft: (draft: string) => void;
+    agentId?: string;
+    selectAgent?: (id: string) => void;
     modelId: string;
     models: ChatModelOption[];
     selectModel: (model: string) => void;
@@ -108,6 +110,8 @@ vi.mock("@/pages/chat/components/AgentMessageComposer", () => ({
   }) => (
     <div>
       <Input aria-label="Question" value={props.draft} onChange={(event) => props.setDraft(event.target.value)} />
+      <output aria-label="Agent">{props.agentId}</output>
+      <Button onClick={() => props.selectAgent?.("research")}>Choose Research</Button>
       <output aria-label="Model">{props.modelId}</output>
       {props.models.map((model) => (
         <Button key={model.id} onClick={() => props.selectModel(model.id)}>{model.name}</Button>
@@ -206,6 +210,52 @@ it("starts a session with the first public agent without requiring a specific sl
   await waitFor(() => expect(mocks.createRun).toHaveBeenCalled());
   expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, undefined);
   expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research" }));
+});
+
+it("uses the linked agent for resources and the first turn, preserving it when choosing a project", async () => {
+  function ProjectChoice() {
+    const { choose } = useProjects();
+    return <Button onClick={() => choose("proj-1")}>Choose project</Button>;
+  }
+  mocks.listChatAgents.mockResolvedValue([{ id: "LeaderAgent" }, { id: "research" }]);
+  mocks.createThread.mockResolvedValue({ ...thread, agent_id: "research" });
+  render(
+    <ModelProvider>
+      <MemoryRouter initialEntries={["/?agent_id=research"]}>
+        <ProjectProvider><ProjectChoice /><ChatPage /></ProjectProvider>
+      </MemoryRouter>
+    </ModelProvider>,
+  );
+  await waitFor(() => expect(screen.getByLabelText("Agent").textContent).toBe("research"));
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Draft" } });
+  fireEvent.click(screen.getByText("Choose project"));
+  expect(screen.getByLabelText("Agent").textContent).toBe("research");
+  fireEvent.click(screen.getByText("Submit"));
+  await waitFor(() => expect(mocks.createRun).toHaveBeenCalledWith(expect.objectContaining({ agentId: "research", query: "Draft" })));
+  expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, "proj-1");
+});
+
+it("keeps a draft until an unavailable linked agent is explicitly replaced", async () => {
+  mocks.listChatAgents.mockResolvedValue([{ id: "LeaderAgent" }, { id: "research" }]);
+  renderChat("/?agent_id=missing&project=proj-1");
+  expect((await screen.findByRole("alert")).textContent).toContain("This agent is unavailable");
+  fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Keep me" } });
+  fireEvent.click(screen.getByText("Submit"));
+  expect(mocks.createThread).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Question")).toHaveProperty("value", "Keep me");
+  fireEvent.click(screen.getByText("Choose Research"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByText("Submit"));
+  await waitFor(() => expect(mocks.createThread).toHaveBeenCalledWith("research", qwen, "proj-1"));
+});
+
+it("retries a failed agent catalog without silently substituting the first agent", async () => {
+  mocks.listChatAgents.mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue([{ id: "LeaderAgent" }, { id: "research" }]);
+  renderChat("/?agent_id=research");
+  fireEvent.click(await screen.findByText("Retry"));
+  await waitFor(() => expect(screen.getByLabelText("Agent").textContent).toBe("research"));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("keeps an unsent draft when choosing a different project", async () => {
