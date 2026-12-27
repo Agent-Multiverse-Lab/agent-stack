@@ -9,6 +9,9 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import Mock, patch
 
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.schema import CreateTable
+
 from backend.database.manger import Base, PostgreManger
 
 
@@ -17,9 +20,15 @@ class _SQLiteStartupConnection:
         self.db = db
         self.statements = []
         db.create_function("to_regclass", 1, self._table_name)
+        # 根据真实建表结果模拟 PostgreSQL 列目录，重复启动时也要核实迁移字段。
+        db.execute(
+            "CREATE TEMP VIEW pg_attribute AS "
+            "SELECT t.name AS attrelid, c.name AS attname, 0 AS attisdropped "
+            "FROM sqlite_master AS t JOIN pragma_table_info(t.name) AS c WHERE t.type = 'table'"
+        )
 
     def _table_name(self, name):
-        row = self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        row = self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name.strip('"'),)).fetchone()
         return row[0] if row else None
 
     async def run_sync(self, callback):
@@ -45,11 +54,6 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
-        self.db.execute("CREATE TABLE agent (slug TEXT PRIMARY KEY, role TEXT)")
-        self.db.executemany(
-            "INSERT INTO agent VALUES (?, ?)",
-            [("leader", "leader"), ("child", "subagent")],
-        )
         self.connection = _SQLiteStartupConnection(self.db)
 
         @asynccontextmanager
@@ -63,6 +67,10 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
 
         def create_all(*, bind, checkfirst):
             self.assertTrue(checkfirst)
+            # 直接使用注册的 ORM 表结构，覆盖默认部门创建及第二次启动的身份字段检查。
+            for table in ("user", "department", "knowledge_identity"):
+                ddl = CreateTable(Base.metadata.tables[table], if_not_exists=checkfirst)
+                bind.execute(str(ddl.compile(dialect=sqlite.dialect())))
             bind.execute(
                 "CREATE TABLE IF NOT EXISTS agent_run "
                 "(id INTEGER PRIMARY KEY, agent_id TEXT, agent_status TEXT)"
@@ -80,6 +88,11 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
         self.create_all.assert_not_called()
 
     async def test_repeated_startup_preserves_run_types_and_lifecycle_states(self):
+        self.db.execute("CREATE TABLE agent (slug TEXT PRIMARY KEY, role TEXT)")
+        self.db.executemany(
+            "INSERT INTO agent VALUES (?, ?)",
+            [("leader", "leader"), ("child", "subagent")],
+        )
         self.db.execute(
             "CREATE TABLE agent_run (id INTEGER PRIMARY KEY, agent_id TEXT, "
             "run_type VARCHAR(32) NOT NULL DEFAULT 'chat', agent_status TEXT)"
@@ -148,12 +161,11 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_sessions_require_queue_pause_migration(self):
         self.db.execute("CREATE TABLE agent_session (id INTEGER PRIMARY KEY)")
-        self.db.execute("CREATE TABLE pg_attribute (attrelid TEXT, attname TEXT, attisdropped INTEGER)")
         self.db.commit()
         with self.assertRaisesRegex(RuntimeError, "0053_cooperation_queue_pause"):
             await self.manager.ensure_tables_exist()
         self.create_all.assert_not_called()
-        self.db.execute("INSERT INTO pg_attribute VALUES ('agent_session', 'queue_paused', 0)")
+        self.db.execute("ALTER TABLE agent_session ADD COLUMN queue_paused INTEGER")
         for table, column in (("agent_session", "workdir_path"), ("project", "workdir_path"), ("project", "managed")):
             self.db.commit()
             with self.assertRaisesRegex(RuntimeError, "0057_workspace_binding"):
@@ -161,7 +173,7 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
             self.create_all.assert_not_called()
             if table == "project" and column == "workdir_path":
                 self.db.execute("CREATE TABLE project (id INTEGER PRIMARY KEY)")
-            self.db.execute("INSERT INTO pg_attribute VALUES (?, ?, 0)", (table, column))
+            self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once()
 
@@ -180,11 +192,54 @@ class PostgresStartupRunTypeTest(unittest.IsolatedAsyncioTestCase):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once()
 
+    async def test_existing_knowledge_identities_require_directory_upgrade(self):
+        self.db.execute("CREATE TABLE knowledge_identity (uid TEXT PRIMARY KEY, department_id INTEGER)")
+        self.db.execute("INSERT INTO knowledge_identity VALUES ('owner', 7)")
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "0071_departments"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+        self.assertIsNone(self.connection._table_name("department"))
+
+        self.db.execute("CREATE TABLE department (id INTEGER PRIMARY KEY, name TEXT, is_active INTEGER)")
+        self.db.execute("INSERT INTO department VALUES (1, '原默认部门', 0), (7, '研发', 1)")
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "0071_departments"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+
+        self.db.execute("ALTER TABLE knowledge_identity ADD COLUMN is_department_admin INTEGER NOT NULL DEFAULT 0")
+        await self.manager.ensure_tables_exist()
+        self.assertEqual(self.db.execute("SELECT * FROM knowledge_identity").fetchall(), [("owner", 7, 0)])
+        self.assertEqual(
+            self.db.execute("SELECT * FROM department ORDER BY id").fetchall(),
+            [(1, "原默认部门", 0), (7, "研发", 1)],
+        )
+
+    async def test_existing_users_require_app_identity_upgrade_before_creating_tables(self):
+        self.db.execute('CREATE TABLE "user" (uid TEXT PRIMARY KEY)')
+        self.db.execute('INSERT INTO "user" VALUES (?)', ("owner",))
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "0066_api_apps"):
+            await self.manager.ensure_tables_exist()
+        self.create_all.assert_not_called()
+        self.assertIsNone(self.connection._table_name("department"))
+
+        self.db.execute('ALTER TABLE "user" ADD COLUMN is_app_user INTEGER NOT NULL DEFAULT 0')
+        await self.manager.ensure_tables_exist()
+        self.assertEqual(self.db.execute('SELECT * FROM "user"').fetchall(), [("owner", 0)])
+
     async def test_empty_database_still_invokes_create_all(self):
         await self.manager.ensure_tables_exist()
         self.create_all.assert_called_once_with(bind=self.db, checkfirst=True)
         self.assertEqual(self.db.execute("SELECT count(*) FROM agent_run").fetchone()[0], 0)
         self.assertIn("run_type", {row[1] for row in self.db.execute("PRAGMA table_info(agent_run)")})
+        await self.manager.ensure_tables_exist()
+        self.assertEqual(
+            self.db.execute("SELECT id, name, is_active FROM department").fetchall(),
+            [(1, "默认部门", 1)],
+        )
+        self.assertEqual(self.db.execute("SELECT count(*) FROM knowledge_identity").fetchone()[0], 0)
 
     async def test_uninitialized_manager_does_not_execute_sql(self):
         self.manager.initialized = False

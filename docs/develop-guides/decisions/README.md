@@ -55,7 +55,7 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 外部服务的授权、密钥轮换和会话归属见[应用密钥与终端用户的隔离](implemented/2026-12-27-api-apps.md)。
 
-成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。
+成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。存量库启动条件见[身份表升级和空库初始化](implemented/2026-12-27-identity-bootstrap.md)。
 
 技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
 
