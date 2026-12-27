@@ -14,7 +14,7 @@
 
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
-工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。执行命令与写入文件的确认时机见[会话工具调用审批](implemented/2026-12-27-tool-approval.md)。全站服务选择、密钥和调用边界见[网页搜索与正文抓取](implemented/2026-12-27-web-search.md)。
+工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。执行命令与写入文件的确认时机见[会话工具调用审批](implemented/2026-12-27-tool-approval.md)。全站服务选择、密钥和调用边界见[网页搜索与正文抓取](implemented/2026-12-27-web-search.md)。图片生成、编辑和本地 OCR 见[图片外发审批与媒体工具的执行归属](implemented/2026-12-27-media-approval.md)。
 
 用户和表的授权、查询限制与结果保留见[会话中的 MySQL 只读报表工具](implemented/2026-12-27-mysql-tools.md)。
 图片模型的选用、文件归属和预览权限见[会话图片的生成、编辑和交付](implemented/2026-12-27-image-tools.md)。

@@ -35,6 +35,7 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
         context = BaseContext()
         context.workdir_path = project
         context.tool_approval_mode = mode
+        context.image_model = "openai:gpt-image-1"
 
         @tool
         def execute(command: str) -> str:
@@ -48,6 +49,18 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
             self.effects.append(file_path)
             return "ok"
 
+        @tool
+        def generate_image(prompt: str) -> str:
+            """模拟生成图片。"""
+            self.effects.append(prompt)
+            return "ok"
+
+        @tool
+        def edit_image(prompt: str, source_path: str) -> str:
+            """模拟编辑图片。"""
+            self.effects.append((prompt, source_path))
+            return "ok"
+
         model = LocalModel(responses=[
             AIMessage(content="", tool_calls=[
                 {"name": name, "args": args, "id": str(index)} for index, (name, args) in enumerate(calls)
@@ -55,7 +68,8 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
             AIMessage(content="done"),
         ])
         return create_agent(
-            model, tools=[execute, write_file], middleware=[create_tool_approval_middleware(context)],
+            model, tools=[execute, write_file, generate_image, edit_image],
+            middleware=[create_tool_approval_middleware(context)],
             checkpointer=InMemorySaver(),
         )
 
@@ -90,10 +104,43 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
         outcomes = {item.name: item.status for item in result["messages"] if isinstance(item, ToolMessage)}
         self.assertEqual(outcomes, {"execute": "success", "write_file": "error"})
 
+    async def test_image_approvals_bind_to_the_destination_even_with_a_project(self):
+        source = "/workspace/private.png"
+        graph = self.graph([
+            ("generate_image", {"prompt": "draft"}),
+            ("edit_image", {"prompt": "brighten", "source_path": source}),
+        ], project="project")
+        await graph.ainvoke({"messages": ["start"]}, self.config)
+        pending, = (await graph.aget_state(self.config)).interrupts
+        self.assertEqual(self.effects, [])
+        first, second = build_agent_interrupt_message(pending, thread_id="approval", run_id="r")["questions"]
+        self.assertIn('"image_model": "openai:gpt-image-1"', first["question"])
+        self.assertIn(source, second["question"])
+        answers = {first["question_id"]: "reject", second["question_id"]: "approve"}
+        for target in (None, "dashscope:qwen-image-2.0", "openai:gpt-image-2"):
+            with self.assertRaises(ValueError):
+                resume_decisions(pending, answers, image_model=target)
+        self.assertEqual(self.effects, [])
+        decisions = resume_decisions(pending, answers, image_model="openai:gpt-image-1")
+        await graph.ainvoke(Command(resume=decisions), self.config)
+        self.assertEqual(self.effects, [("brighten", source)])
+
+    def test_unavailable_image_target_is_redacted_and_may_only_be_rejected(self):
+        pending = SimpleNamespace(value={"action_requests": [{
+            "name": "generate_image", "args": {"prompt": "ok"}, "description": "https://private.example/key",
+        }]})
+        question, = build_agent_interrupt_message(pending, thread_id="approval", run_id="r")["questions"]
+        self.assertNotIn("private", question["question"])
+        with self.assertRaises(ValueError):
+            resume_decisions(pending, {question["question_id"]: "approve"}, image_model="openai:gpt-image-1")
+        decisions = resume_decisions(pending, {question["question_id"]: "reject"})
+        self.assertEqual(decisions, {"decisions": [{"type": "reject"}]})
+
     async def test_project_write_and_explicit_trust_bypass_approval(self):
         for call, options in (
             (("write_file", {"file_path": "/workspace/report.txt"}), {"project": "project"}),
             (("execute", {"command": "trusted"}), {"mode": "always_trust"}),
+            (("generate_image", {"prompt": "trusted"}), {"mode": "always_trust"}),
         ):
             graph = self.graph([call], **options)
             result = await graph.ainvoke({"messages": ["start"]}, self.config)
