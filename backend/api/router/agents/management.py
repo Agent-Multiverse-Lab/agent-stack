@@ -13,7 +13,7 @@ from backend.agents.repositories.cooperation_settings import (
 from backend.agents.services import agent_service
 from backend.api.dependencies.auth import AdminUser, AuthenticatedUser
 from backend.database import get_db
-from backend.extensions.mcp.service import list_mcp_servers
+from backend.extensions.mcp.service import list_mcp_servers, read_mcp_catalog, selected_mcp_servers
 
 from .schemas import (
     AgentContext,
@@ -24,6 +24,9 @@ from .schemas import (
     AgentUpdateRequest,
     CooperationSettingsResponse,
     CooperationSettingsUpdate,
+    McpAssignedAgent,
+    McpCatalog,
+    McpCatalogServer,
 )
 
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
@@ -87,6 +90,34 @@ async def read_mcp_settings(
             AgentMcpBinding(id=a.slug, name=a.name, mcps=(a.agent_config or {}).get("mcps") or [])
             for a in agents
         ],
+    )
+
+
+@agent_router.get("/settings/mcp/catalog", response_model=McpCatalog)
+async def list_mcp_catalog(
+    current_user: AuthenticatedUser, db: AsyncSession = Depends(get_db),
+) -> McpCatalog:
+    """按启用的服务列出角色分配和最近发现的工具名。"""
+    transports, discovery = await read_mcp_catalog()
+    servers = {
+        name: McpCatalogServer(
+            name=name, transport=transport, agents=[],
+            tools=discovery.tools[name] if discovery else [],
+            discovery_failed=bool(discovery and name in discovery.failed),
+        )
+        for name, transport in transports.items()
+    }
+    if servers:
+        for agent in await AgentRepository(db).list_agents(include_disabled=True):
+            selected = selected_mcp_servers((agent.agent_config or {}).get("mcps"))
+            binding = McpAssignedAgent(
+                id=agent.slug, name=agent.name, enabled=agent.enabled, all_servers=not selected,
+            )
+            for name in selected or servers:
+                if name in servers:
+                    servers[name].agents.append(binding)
+    return McpCatalog(
+        discovered_at=discovery.discovered_at if discovery else None, servers=list(servers.values()),
     )
 
 

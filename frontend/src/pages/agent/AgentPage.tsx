@@ -10,7 +10,7 @@ import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { AgentCard } from "@/pages/agent/components/AgentCard"
-import { Mcp } from "@/pages/agent/components/extensions/Mcp"
+import { McpCatalog } from "@/pages/agent/components/extensions/McpCatalog"
 import { Skill } from "@/pages/agent/components/extensions/Skill"
 import { ModelProviderCards } from "@/pages/agent/components/ModelProviderCards"
 import type { Agent } from "@/types/agent"
@@ -158,7 +158,7 @@ export default function AgentPage() {
         {activeTab === "skills" ? (
           <Skill key={user?.uid} isAdmin={user?.is_admin} />
         ) : activeTab === "mcp" ? (
-          <Mcp key={user?.uid} isAdmin={user?.is_admin} />
+          <McpCatalog key={user?.uid} isAdmin={user?.is_admin} />
         ) : activeTab === "models" ? (
           <ModelProviderCards
             createOpen={createProviderOpen}

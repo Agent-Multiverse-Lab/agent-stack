@@ -1,7 +1,7 @@
 """Agent 管理和会话提及接口的请求与响应模型。"""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
@@ -34,6 +34,26 @@ class AgentMcpBinding(BaseModel):
 class AgentMcpSettings(BaseModel):
     servers: list[str]
     agents: list[AgentMcpBinding]
+
+
+class McpAssignedAgent(BaseModel):
+    id: str
+    name: str
+    enabled: bool
+    all_servers: bool
+
+
+class McpCatalogServer(BaseModel):
+    name: str
+    transport: Literal["streamable_http", "sse", "websocket"] | None
+    agents: list[McpAssignedAgent]
+    tools: list[str]
+    discovery_failed: bool
+
+
+class McpCatalog(BaseModel):
+    discovered_at: datetime | None
+    servers: list[McpCatalogServer]
 
 
 class AgentMcpUpdate(BaseModel):

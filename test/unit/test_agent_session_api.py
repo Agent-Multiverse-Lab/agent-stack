@@ -17,6 +17,7 @@ class AgentSessionApiTest(unittest.TestCase):
         for path, methods in {
             "/api/agent": {"get"},
             "/api/agent/settings/cooperation": {"get", "put", "delete"},
+            "/api/agent/settings/mcp/catalog": {"get"},
             "/api/agent/{agent_id}": {"get", "put"},
             "/api/v1/agents/": {"get"},
             "/api/v1/agents/files": {"get", "post"},
@@ -47,6 +48,7 @@ class AgentSessionApiTest(unittest.TestCase):
             {
                 "/api/agent/{agent_id}", "/api/agent/settings/cooperation",
                 "/api/agent/settings/mcp", "/api/agent/{agent_id}/mcp",
+                "/api/agent/settings/mcp/catalog",
             },
         )
         self.assertFalse(any(path.startswith(("/api/chat/", "/api/library")) for path in paths))
