@@ -13,6 +13,7 @@ import {
 import { useLocation, useNavigate } from "react-router";
 
 import logoUrl from "@/assets/logo.svg";
+import { BackgroundJobsDrawer } from "@/components/common/job-center/BackgroundJobsDrawer";
 import { NavMain } from "@/components/nav-main";
 import { NavProjects } from "@/components/nav-projects";
 import { NavPinned } from "@/components/nav-pinned";
@@ -125,6 +126,7 @@ export function AppSidebar({
         </>}
       </SidebarContent>
       <SidebarFooter className="relative px-2 pt-0 pb-1.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-8 before:bg-linear-to-t before:from-sidebar before:to-transparent">
+        {accessToken && user?.is_active && <BackgroundJobsDrawer key={user.uid} />}
         <NavUser
           user={{ name: user?.email.split("@")[0] || t("AM User"), email: user?.email ?? "", avatar: "" }}
           onProfile={onProfile}

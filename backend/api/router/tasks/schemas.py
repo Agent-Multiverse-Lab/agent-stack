@@ -29,6 +29,14 @@ class TaskView(BaseModel):
     finished_at: datetime | None
 
 
+class TaskListItem(TaskView):
+    kb_name: str
+
+
+class TaskSummary(BaseModel):
+    status_counts: dict[TaskStatus, int]
+
+
 class TaskDetail(TaskView):
     results: list[dict[str, Any]]
     report: dict[str, Any] | None
