@@ -2,13 +2,23 @@ import type { KnowledgeSource } from "@/api/knowledge"
 import type { ChatMessage } from "./types"
 
 export type AnswerSource = { title: string; excerpt: string } & (
-  | { kind: "web"; url: string }
+  | { kind: "web"; url: string; relevance?: string }
   | { kind: "knowledge"; kbId: string; fileId: string; chunkId: string; source?: KnowledgeSource }
 )
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? value as Record<string, unknown> : {}
 const text = (value: unknown) => typeof value === "string" ? value.trim() : ""
+
+// Keep result cards and answer references consistent across search providers.
+export function webEvidence(row: Record<string, unknown>) {
+  const excerpt = text(row.snippet) || text(row.relevant_content) || text(row.content) ||
+    text(row.raw_content) || text(row.content_preview)
+  const { score, score_max: max } = row
+  if (typeof score !== "number" || !Number.isFinite(score)) return { excerpt }
+  const scale = typeof max === "number" && Number.isFinite(max) && max > 0 ? ` / ${max}` : ""
+  return { excerpt, relevance: score.toFixed(2) + scale }
+}
 
 export function webUrl(value: unknown) {
   try {
@@ -73,9 +83,9 @@ function extractResults(name: string, output: unknown): AnswerSource[] {
   return results.flatMap((result) => {
     const row = record(result)
     const url = webUrl(row.url)
-    const excerpt = text(row.content) || text(row.raw_content) || text(row.content_preview)
-    if (!url || !excerpt) return []
-    return [{ kind: "web" as const, url, title: text(row.title) || new URL(url).hostname, excerpt }]
+    const evidence = webEvidence(row)
+    if (!url || !evidence.excerpt) return []
+    return [{ kind: "web" as const, url, title: text(row.title) || new URL(url).hostname, ...evidence }]
   })
 }
 

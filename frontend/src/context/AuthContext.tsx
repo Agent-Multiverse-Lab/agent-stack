@@ -9,8 +9,8 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 
-import { getCurrentUser, loginUser, registerUser } from "@/api/auth";
-import type { LoginRequest, RegisterRequest, UserResponse } from "@/api/auth";
+import { changePassword, getCurrentUser, loginUser, registerUser } from "@/api/auth";
+import type { ChangePasswordRequest, LoginRequest, RegisterRequest, UserResponse } from "@/api/auth";
 import { ApiError, onUnauthorized } from "@/api/client";
 import {
   clearAccessToken,
@@ -24,7 +24,8 @@ interface AuthState {
   login: (payload: LoginRequest) => Promise<void>;
   register: (payload: RegisterRequest) => Promise<UserResponse>;
   logout: () => void;
-  restore: () => Promise<boolean>;
+  restore: (refresh?: boolean) => Promise<boolean>;
+  updatePassword: (payload: ChangePasswordRequest) => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -59,20 +60,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => onUnauthorized(logout), [logout]);
 
-  const restore = useCallback(async () => {
+  const restore = useCallback(async (refresh = false) => {
     const token = tokenRef.current;
-    if (!token) return false;
+    if (!token || getAccessToken() !== token) return false;
     if (isExpired(token)) {
       logout();
       return false;
     }
-    if (validatedToken.current === token && userRef.current) return true;
+    if (!refresh && validatedToken.current === token && userRef.current) return true;
     if (restorePromise.current) return restorePromise.current;
 
     const request = (async () => {
       try {
         const currentUser = await getCurrentUser();
-        if (tokenRef.current !== token) return false;
+        if (tokenRef.current !== token || getAccessToken() !== token) return false;
+        if (userRef.current && currentUser.uid !== userRef.current.uid) return false;
         userRef.current = currentUser;
         setUser(currentUser);
         validatedToken.current = token;
@@ -80,6 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         if (
           tokenRef.current === token &&
+          getAccessToken() === token &&
           error instanceof ApiError &&
           (error.status === 401 || error.status === 403)
         ) {
@@ -95,6 +98,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (restorePromise.current === request) restorePromise.current = null;
     }
   }, [logout]);
+
+  const updatePassword = useCallback(async (payload: ChangePasswordRequest) => {
+    // A different tab may have signed in since the form opened.
+    if (!accessToken || accessToken !== tokenRef.current) return false;
+    await changePassword(payload, accessToken);
+    if (accessToken !== tokenRef.current || accessToken !== getAccessToken()) return false;
+    logout();
+    return true;
+  }, [accessToken, logout]);
 
   const login = useCallback(async (payload: LoginRequest) => {
     const response = await loginUser(payload);
@@ -114,8 +126,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       register: registerUser,
       logout,
       restore,
+      updatePassword,
     }),
-    [accessToken, user, login, logout, restore],
+    [accessToken, user, login, logout, restore, updatePassword],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

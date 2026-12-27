@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   Gauge,
   ChevronDown,
@@ -89,6 +89,7 @@ interface ChatWorkspaceSidebarProps {
   active: boolean;
   messages: ChatMessage[];
   cooperation?: Cooperation;
+  contextUsage?: ReactNode;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -169,9 +170,28 @@ export function ChatWorkspaceSidebar({
   active,
   messages,
   cooperation,
+  contextUsage,
 }: ChatWorkspaceSidebarProps) {
   const { t } = useTranslation();
   const [maximized, setMaximized] = useState(false);
+  const [fileWidth, setFileWidth] = useState(50);
+  const panel = useRef<HTMLElement>(null);
+  const [available, setAvailable] = useState(0);
+  const resizable = open && tab === "files" && !maximized;
+
+  // Measure the split view, not the viewport. The left rail can resize independently.
+  useEffect(() => {
+    const host = panel.current?.parentElement;
+    if (!resizable || !host || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width));
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [resizable]);
+
+  const minimum = available > 768 ? Math.max(25, (320 / available) * 100) : 25;
+  const maximum = available > 768 ? Math.min(75, 100 - (350 / available) * 100) : 75;
+  const clampWidth = (value: number) => Math.min(maximum, Math.max(minimum, value));
+  const percent = clampWidth(fileWidth);
   const [currentPath, setCurrentPath] = useState("/workspace");
   const [entries, setEntries] = useState<WorkspaceEntryItem[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
@@ -389,6 +409,8 @@ export function ChatWorkspaceSidebar({
 
   return (
     <aside
+      ref={panel}
+      style={resizable ? { "--files-width": `${percent}%` } as CSSProperties : undefined}
       aria-label={t("Workspace sidebar")}
       id="chat-workspace-panel"
       onKeyDown={(event) => {
@@ -405,10 +427,42 @@ export function ChatWorkspaceSidebar({
         maximized
           ? "absolute inset-0"
           : tab === "state"
-            ? "absolute top-14 right-2 max-h-[calc(100%-4rem)] w-[min(340px,calc(100%-1rem))] overflow-hidden rounded-[10px] border shadow-lg @min-[1060px]/workspace:shadow-none"
-            : "h-full w-[min(44%,480px)] border-l @max-[800px]/workspace:absolute @max-[800px]/workspace:inset-0 @max-[800px]/workspace:w-full",
+            ? "absolute top-12 right-2 max-h-[calc(100%-3.5rem)] w-[min(340px,calc(100%-1.5rem))] overflow-hidden rounded-[10px] border shadow-lg @min-[1060px]/workspace:shadow-none"
+            : "relative h-full w-(--files-width) border-l @max-[769px]/workspace:absolute @max-[769px]/workspace:inset-0 @max-[769px]/workspace:w-full",
       )}
     >
+      {resizable && (
+        <div
+          role="separator"
+          aria-label={t("Resize preview")}
+          aria-orientation="vertical"
+          aria-controls="chat-workspace-panel"
+          aria-valuemin={Math.round(minimum)}
+          aria-valuemax={Math.round(maximum)}
+          aria-valuenow={Math.round(percent)}
+          tabIndex={0}
+          className="absolute top-1/2 left-0 z-10 flex h-12 w-4 -translate-x-1/2 -translate-y-1/2 cursor-col-resize touch-none items-center justify-center rounded-sm text-muted-foreground/50 outline-none hover:text-primary focus-visible:text-primary focus-visible:ring-2 focus-visible:ring-ring @max-[769px]/workspace:hidden"
+          onDoubleClick={() => setFileWidth(50)}
+          onKeyDown={(event) => {
+            const widths: Record<string, number> = {
+              ArrowLeft: percent + 5, ArrowRight: percent - 5, Home: minimum, End: maximum,
+            };
+            if (!Object.hasOwn(widths, event.key)) return;
+            event.preventDefault();
+            setFileWidth(clampWidth(widths[event.key]));
+          }}
+          onPointerDown={(event) => {
+            if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const rect = panel.current?.parentElement?.getBoundingClientRect();
+            if (rect?.width) setFileWidth(clampWidth((rect.right - event.clientX) / rect.width * 100));
+          }}
+        >
+          <span className="h-8 w-1 rounded-full bg-current" />
+        </div>
+      )}
       <Tabs
         value={tab}
         onValueChange={(value) => onTabChange(value as ChatSidebarTab)}
@@ -416,7 +470,7 @@ export function ChatWorkspaceSidebar({
       >
         <div className={cn(
           "flex shrink-0 items-center justify-between gap-2 px-3",
-          tab === "state" ? "pt-2.5" : "h-12 border-b bg-muted",
+          tab === "state" ? "pt-2.5" : "h-10 border-b bg-muted",
         )}>
           <TabsList className="h-8 min-w-0 gap-1">
             <TabsTrigger
@@ -480,6 +534,7 @@ export function ChatWorkspaceSidebar({
               {statusLabel}
             </span>
           </div>
+          {contextUsage}
           {runId && (
             <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
               <span className="shrink-0">{t("Run ID")}</span>

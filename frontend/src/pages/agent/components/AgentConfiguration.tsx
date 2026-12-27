@@ -1,14 +1,20 @@
 import { useEffect, useId, useState } from "react"
+import { ExternalLink } from "lucide-react"
+import { Link } from "react-router"
 
 import { getAgentContext } from "@/api/agent"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
+import { AgentModelEditor } from "./AgentModelEditor"
+import { AgentPromptEditor } from "./AgentPromptEditor"
+import { AgentSummaryEditor } from "./AgentSummaryEditor"
 
 type AgentConfigurationProps = {
   agentId: string
@@ -17,6 +23,7 @@ type AgentConfigurationProps = {
 
 export function AgentConfiguration({ agentId, section }: AgentConfigurationProps) {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const id = useId()
   const [configuration, setConfiguration] = useState<AgentContext | null>(null)
   const [error, setError] = useState("")
@@ -72,7 +79,16 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
     return (
       <section className="space-y-4" aria-label={t("Model and prompt")}>
         <Field>
-          <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${id}-model`}>{t("Agent model")}</FieldLabel>
+            {user?.is_admin && (
+              <AgentModelEditor
+                agentId={agentId}
+                value={modelDisplay}
+                onChange={(provider_id, model) => setConfiguration({ ...configuration, provider_id, model })}
+              />
+            )}
+          </div>
           <Input
             id={`${id}-model`}
             value={modelDisplay}
@@ -80,9 +96,21 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
             placeholder={empty}
             className="bg-muted font-mono text-xs"
           />
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("This model applies when a collaboration selects this agent without a saved model. It leaves regular chats unchanged.")}
+          </p>
         </Field>
         <Field>
-          <FieldLabel htmlFor={`${id}-prompt`}>{t("System prompt")}</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${id}-prompt`}>{t("System prompt")}</FieldLabel>
+            {user?.is_admin && (
+              <AgentPromptEditor
+                agentId={agentId}
+                value={configuration.system_prompt}
+                onChange={(prompt) => setConfiguration({ ...configuration, system_prompt: prompt })}
+              />
+            )}
+          </div>
           <Textarea
             id={`${id}-prompt`}
             value={configuration.system_prompt}
@@ -112,7 +140,16 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
           ))}
         </dl>
         <Field>
-          <FieldLabel htmlFor={`${id}-summary`}>{t("Summary prompt")}</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${id}-summary`}>{t("Summary prompt")}</FieldLabel>
+            {user?.is_admin && (
+              <AgentSummaryEditor
+                agentId={agentId}
+                value={configuration}
+                onChange={(summary) => setConfiguration({ ...configuration, ...summary })}
+              />
+            )}
+          </div>
           <Textarea
             id={`${id}-summary`}
             value={configuration.summary_prompt}
@@ -126,7 +163,20 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
   }
 
   if (section === "skills") {
-    return <ResourceList title={t("Assigned skills")} items={configuration.skills} empty={empty} />
+    return (
+      <div className="space-y-4">
+        <ResourceList title={t("Assigned skills")} items={configuration.skills} empty={empty} />
+        <Link
+          to={`/agent?tab=skills&agent=${encodeURIComponent(agentId)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+        >
+          {t("Manage skills")}
+          <ExternalLink aria-hidden />
+        </Link>
+      </div>
+    )
   }
 
   return (
@@ -141,7 +191,9 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
           </pre>
         </section>
       )}
-      <ResourceList title={t("MCP servers")} items={configuration.mcps} empty={t("All configured servers")} />
+      {!user?.is_admin && (
+        <ResourceList title={t("MCP servers")} items={configuration.mcps} empty={t("All configured servers")} />
+      )}
     </div>
   )
 }

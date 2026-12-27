@@ -26,6 +26,7 @@ export function NavMain({ items }: { items: NavItem[] }) {
               <SidebarMenuButton
                 render={item.url ? <Link to={item.url} /> : undefined}
                 disabled={item.url === null}
+                className="border border-transparent data-active:font-semibold data-active:text-foreground data-active:hover:text-foreground motion-reduce:transition-none"
                 aria-label={t(item.title)}
                 isActive={item.isActive}
                 tooltip={item.url ? t(item.title) : undefined}

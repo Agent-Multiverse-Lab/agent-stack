@@ -21,8 +21,16 @@ import {
   getKnowledgeFileChunks,
   searchKnowledgeChunks,
 } from "@/api/knowledge"
+import { ApiError } from "@/api/client"
+import { getEvaluationAccess, listEvaluationDatasets, listEvaluationRuns } from "@/api/knowledge-evaluation"
 import KnowledgeBaseDetailPage from "@/pages/knowledge/KnowledgeBaseDetailPage"
 import { installBrowserStubs } from "@/test/browserStubs"
+
+vi.mock("@/api/knowledge-evaluation", () => ({
+  getEvaluationAccess: vi.fn(),
+  listEvaluationDatasets: vi.fn(),
+  listEvaluationRuns: vi.fn()
+}))
 
 vi.mock("@/api/knowledge", () => ({
   getKnowledgeBase: vi.fn(),
@@ -55,9 +63,9 @@ vi.mock("@/api/knowledge", () => ({
   searchKnowledgeChunks: vi.fn()
 }))
 
-function renderPage() {
+function renderPage(url = "/knowledge/kb-1") {
   return render(
-    <MemoryRouter initialEntries={["/knowledge/kb-1"]}>
+    <MemoryRouter initialEntries={[url]}>
       <Routes>
         <Route path="/knowledge" element={<div>Knowledge List</div>} />
         <Route path="/knowledge/:kbId" element={<KnowledgeBaseDetailPage />} />
@@ -68,6 +76,7 @@ function renderPage() {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(getEvaluationAccess).mockRejectedValue(new ApiError("Admin required", 403))
   installBrowserStubs()
   HTMLElement.prototype.scrollTo = vi.fn()
   vi.mocked(listKnowledgeFolders).mockResolvedValue([])
@@ -448,7 +457,7 @@ it("browses indexed chunks for a document", async () => {
   renderPage()
   await screen.findAllByText("manual.pdf")
   fireEvent.click(screen.getByRole("tab", { name: "Chunks" }))
-  expect(await screen.findByText(/refund policy/)).toBeTruthy()
+  expect(await screen.findByText(/refund policy/, { selector: "pre" })).toBeTruthy()
   expect(screen.getByText("Chunk 1")).toBeTruthy()
   expect(screen.getByText("Chunk 2")).toBeTruthy()
 })
@@ -544,7 +553,18 @@ it("uses temporary hybrid options, renders safe text and returns to the same sea
   fireEvent.click(screen.getByRole("button", { name: /View document/ }))
   expect(await screen.findByText("renamed.pdf")).toBeTruthy()
   expect(screen.getByText("实际条款").parentElement?.className).toContain("bg-selection")
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }))
+  const preview = screen.getByRole("complementary", { name: "Matched document" })
+  expect(within(preview).getByText("实际条款")).toBeTruthy()
+  fireEvent.click(within(preview).getByRole("button", { name: "Close preview" }))
+  expect(screen.queryByText("实际条款")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Raw JSON" }))
+  const results = screen.getByRole("region", { name: "Search results" })
+  expect(JSON.parse(results.textContent ?? "")).toMatchObject({
+    hits: [{ chunk_id: "file-1:0", content: "<img>保修期", source }]
+  })
+  expect(results.querySelector("img")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Raw JSON" }))
+  expect(within(results).getByText("保修期", { selector: "mark" })).toBeTruthy()
   expect(screen.getByRole("textbox", { name: "Query" })).toHaveProperty("value", "保修期")
   expect(searchKnowledgeChunks).toHaveBeenCalledTimes(1)
 })
@@ -633,6 +653,37 @@ it("allows editing and reparsing extracted files with index and graph invalidati
   expect(screen.getByText(/indexes and knowledge graph will be invalidated/i)).toBeTruthy()
 })
 
+it("loads only the selected evaluation workspace and keeps the personal draft across switches", async () => {
+  vi.mocked(getEvaluationAccess).mockResolvedValue({ kb_id: "kb-1", name: "Docs", permission: "manage", supports_documents: true })
+  vi.mocked(listEvaluationDatasets).mockResolvedValue([])
+  vi.mocked(listEvaluationRuns).mockResolvedValue([])
+  renderPage()
+  await screen.findAllByText("manual.pdf")
+  vi.mocked(listKnowledgeTasks).mockClear()
+  fireEvent.click(screen.getByRole("tab", { name: "Evaluation" }))
+  expect(await screen.findByRole("button", { name: "Upload benchmark" })).toBeTruthy()
+  expect(listKnowledgeTasks).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("tab", { name: "Retrieval evaluation" }))
+  const draft = await screen.findByRole("textbox", { name: "Paste evaluation dataset JSON" })
+  fireEvent.change(draft, { target: { value: "draft" } })
+  fireEvent.click(screen.getByRole("tab", { name: "Benchmarks and runs" }))
+  fireEvent.click(screen.getByRole("tab", { name: "Retrieval evaluation" }))
+  expect(screen.getByRole("textbox", { name: "Paste evaluation dataset JSON" })).toHaveProperty("value", "draft")
+})
+
+it("opens a shared evaluation link without loading personal files or exposing read-only actions", async () => {
+  vi.mocked(getEvaluationAccess).mockResolvedValue({ kb_id: "kb-1", name: "Shared", permission: "read", supports_documents: true })
+  vi.mocked(listEvaluationDatasets).mockResolvedValue([])
+  vi.mocked(listEvaluationRuns).mockResolvedValue([])
+  renderPage("/knowledge/kb-1?tab=evaluation")
+  expect(await screen.findByText("No benchmarks yet")).toBeTruthy()
+  expect(getEvaluationAccess).toHaveBeenCalledWith("kb-1")
+  expect(getKnowledgeBase).not.toHaveBeenCalled()
+  expect(listKnowledgeFiles).not.toHaveBeenCalled()
+  expect(screen.queryByRole("button", { name: "Upload benchmark" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "New evaluation" })).toBeNull()
+})
+
 it("keeps chat, search, and evaluation tab state mounted and syncs settings silently on save", async () => {
   vi.mocked(chatWithKnowledgeBase).mockResolvedValue({
     kb_id: "kb-1",
@@ -700,7 +751,7 @@ it("keeps chat, search, and evaluation tab state mounted and syncs settings sile
 
   // Evaluation tab: type JSON draft
   fireEvent.click(screen.getByRole("tab", { name: "Evaluation" }))
-  const evalInput = screen.getByRole("textbox", { name: "Paste evaluation dataset JSON" })
+  const evalInput = await screen.findByRole("textbox", { name: "Paste evaluation dataset JSON" })
   fireEvent.change(evalInput, { target: { value: '{"dataset_id":"draft-1"}' } })
 
   // Switch away and back to verify keepMounted preserves state

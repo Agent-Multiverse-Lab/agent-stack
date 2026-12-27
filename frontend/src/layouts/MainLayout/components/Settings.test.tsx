@@ -2,11 +2,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { ThemeProvider } from "next-themes";
 
+import { listAnswerFeedback } from "@/api/answer-feedback";
 import { getCooperationSettings, resetCooperationSettings, saveCooperationSettings } from "@/api/cooperation";
 import i18n from "@/i18n";
 import { Settings } from "@/layouts/MainLayout/components/Settings";
 import { installBrowserStubs } from "@/test/browserStubs";
 
+vi.mock("@/context/AuthContext", () => ({ useAuth: () => ({ accessToken: null }) }));
+
+vi.mock("@/api/answer-feedback", () => ({ listAnswerFeedback: vi.fn() }));
 vi.mock("@/api/cooperation", () => ({
   getCooperationSettings: vi.fn(),
   resetCooperationSettings: vi.fn(),
@@ -134,7 +138,7 @@ it("shows translated preference descriptions and the signed-in administrator’s
   expect(general.getByRole("combobox", { name: "语言", description: "选择界面显示语言。" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "账户" }));
   const account = within(screen.getByRole("region", { name: "账户" }));
-  expect(account.getByText(admin.uid)).toBeTruthy();
+  expect(account.getByText("用户 UID").nextElementSibling?.textContent).toBe(admin.uid);
   expect(account.getByText("管理员")).toBeTruthy();
   expect(screen.queryByRole("form")).toBeNull();
 });
@@ -246,7 +250,7 @@ it("retries failed settings reads and keeps unsaved input when a write fails", a
   expect(screen.getByRole("button", { name: "Save changes" }).hasAttribute("disabled")).toBe(false);
 });
 
-it.each([false, true])("keeps agent configuration out of personal settings with is_admin=%s", (isAdmin) => {
+it.each([false, true])("only opens answer feedback for admins with is_admin=%s", async (isAdmin) => {
   installBrowserStubs();
   vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
   const user = {
@@ -259,5 +263,14 @@ it.each([false, true])("keeps agent configuration out of personal settings with 
   render(<Settings open close={() => {}} user={user} />);
 
   const sidebar = within(screen.getByLabelText("Settings sections"));
-  expect(sidebar.getAllByRole("button").map((item) => item.textContent)).toEqual(["General", "Account"]);
+  expect(sidebar.getAllByRole("button").map((item) => item.textContent))
+    .toEqual(isAdmin
+      ? ["General", "Account", "API keys", "Environment variables", "Sandbox", "User management", "Department management", "Answer feedback", "Diagnostics", "Web search"]
+      : ["General", "Account", "API keys", "Environment variables", "Sandbox"]);
+  expect(listAnswerFeedback).not.toHaveBeenCalled();
+  if (isAdmin) {
+    vi.mocked(listAnswerFeedback).mockResolvedValue({ items: [], next_before: null });
+    fireEvent.click(sidebar.getByRole("button", { name: "Answer feedback" }));
+    expect(await screen.findByText("No feedback yet.")).toBeTruthy();
+  }
 });

@@ -1,5 +1,6 @@
 import i18n from "@/i18n"
 import type { ChatMessage } from "@/pages/chat/types"
+import { deliveredImage } from "./image-result"
 
 export const PRESENT_ARTIFACTS_TOOL = "present_artifacts"
 
@@ -113,7 +114,7 @@ export function artifactErrorMessage(event: Record<string, unknown>): string {
   return i18n.t("Failed to register artifact")
 }
 
-/** 从运行分组中提取 present_artifacts 调用；同一路径以最后一次状态为准。 */
+/** 普通成果按登记参数展示进度，图片只从成功的工具结果提取真实路径。 */
 export function extractArtifactsFromMessages(
   messages: ChatMessage[],
   threadId?: string | null,
@@ -122,10 +123,14 @@ export function extractArtifactsFromMessages(
   for (const message of messages) {
     if (message.type !== "ai" || message.payload.type !== "tool") continue
     const event = record(message.payload.event)
-    if (event.type !== "tool_call" || event.name !== PRESENT_ARTIFACTS_TOOL) continue
+    if (event.type !== "tool_call") continue
+    if (event.name !== PRESENT_ARTIFACTS_TOOL) {
+      const image = deliveredImage(event, threadId)
+      if (image) byPath.set(image.path, { path: image.path, name: artifactName(image.path), status: "generated" })
+      continue
+    }
     const eventThread = typeof event.thread_id === "string" ? event.thread_id : null
     if (threadId && eventThread && eventThread !== threadId) continue
-
     const paths = parseArtifactArguments(event.args)
     if (!paths.length) continue
     const status = artifactStatus(event.status)

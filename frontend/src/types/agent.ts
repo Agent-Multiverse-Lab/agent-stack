@@ -12,6 +12,10 @@ export interface AgentContext {
   skills: string[]
 }
 
+export type AgentSummary = Pick<AgentContext,
+  "summary_threshold" | "summary_keep_messages" | "summary_tool_result_token_limit" | "summary_prompt"
+>
+
 export interface Agent {
   id: string
   name: string

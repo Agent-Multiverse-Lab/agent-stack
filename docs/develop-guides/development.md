@@ -20,7 +20,7 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
-已有 0050 至 0056 数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 为 `0057_workspace_binding` 后启动新版服务。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+已有 0050 至 `0061_parity_merge` 或已启用部分后续专题迁移的数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 已到 `0079_capabilities` 后启动新版服务。个人设置、工具授权与集成的十项并行迁移及回退限制见[组合部署](decisions/implemented/2026-12-27-capabilities.md)。技能版本、定时任务及回答反馈的迁移按[并行功能的迁移汇合](decisions/implemented/2026-12-27-parity-migrations.md)升级。技能历史的降级条件见[Skill 安装与运行验证](#skill-安装与运行验证)。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
 
 管理员可在“设置 → 通用 → 会话协作”调整最大深度和每棵树的并发上限。保存后，新建子会话和下一次任务认领会读取最新设置，无需重启。恢复部署默认值时，API 和 Worker 分别读取启动时加载的 `MAX_COOPERATION_DEPTH` 和 `MAX_COOPERATION_CONCURRENCY`，请保持两端一致。详见[协作限制和模型上下文](decisions/implemented/2026-12-23-session-cooperation.md#协作限制和模型上下文)。
 
@@ -45,10 +45,11 @@ uv run --no-sync python -m backend.worker.task_worker
 - 向 `POST /search` 提交 `{"query":"GX-17","limit":8,"options":{"search_mode":"hybrid","required_terms":"采购","excluded_terms":"草案","rerank":false}}` 可单次测试混合检索。向量和 BM25 默认权重分别为 0.7 和 0.3。切换为 `keyword` 可跳过查询嵌入。测试选项不写入库配置。
 - 已发布旧分块缺少行号时，引用可打开文件。新分块在入库时记录行号，正文修订或代次变化后请重新检索。抽取图谱会对每个分块调用模型，长文件请先核对配额和任务超时。详见[检索与引用规则](decisions/implemented/2026-12-21-knowledge-retrieval.md)。
 - 使用内置 `knowledge_search` 时，在 `POST /api/v1/agents/sessions`（创建时需提供 `Idempotency-Key` 请求头）或 `POST /api/v1/agents/sessions/{session_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
-- `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
+- `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。可选参数 `q` 按任务 ID、知识库 ID 或库名搜索。用 `GET /api/tasks/summary` 按相同的知识库、操作类型与搜索条件读取各状态的任务总数。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
+- 存量数据库先升级到包含[迁移 0059](../../migrate/versions/0059_schedule_management.py) 的版本，再启动 API 和 Agent Worker。在侧栏“定时任务”或 `/schedules` 管理本人计划。降级影响和重试规则见[定时任务管理](decisions/implemented/2026-12-27-schedule-management.md)。
 - API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
-- `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、切换 `enabled` 或删除。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
+- `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、修改配置或删除。PATCH 可切换 `enabled`、修改指令、名称、模型和执行时间或间隔。向 `/api/scheduled-tasks/{schedule_id}/run-now` 发起 POST 可手动触发，需传 UUID 格式的 `Idempotency-Key` 请求头。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
 - `GET /api/scheduled-tasks/{schedule_id}/occurrences` 按原定时刻倒序查询自己的计划，可按 `limit` 和 `offset` 分页。`submitted` 表示输入已提交，可用 `request_id` 和 `turn_id` 继续查询。停机错过的周期合并触发一次，上一轮尚未结束时本次记为 `skipped`。停用会取消未提交的触发，删除计划会删除触发历史。
 
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
@@ -61,8 +62,9 @@ uv run --no-sync python -m pytest -q test/integration/services test/unit/test_ag
 
 [工作台决策](decisions/implemented/2026-12-21-knowledge-workbench.md)列出业务边界。
 先备份并排空旧写任务，按上节升级至 `0045_knowledge_workbench`，让 API 和任务进程使用相同版本。
-在可信数据库管理通道为已核验的用户维护 `knowledge_identity(uid, role, department_id)`。
-无记录默认 `user`。工作台要求 `admin` 或 `superadmin`，再按库校验读取或管理权限。
+升级至包含 [0071 部门目录](../../migrate/versions/0071_departments.py) 的版本后，站点管理员在“设置 → 部门管理”维护成员与部门授权。
+独立知识角色仍由可信数据库管理通道维护。无记录默认 `user`。工作台要求有效角色为 `admin` 或 `superadmin`，再按库校验读取或管理权限。
+迁移产生的部门名称、停用引用与回退影响见[部门授权决策](decisions/implemented/2026-12-27-departments.md)。
 `GET /api/knowledge/knowledge-bases/accessible` 对已登录成员返回授权库简表。
 
 1. 向 `POST /api/knowledge/knowledge-bases` 提交库名和已启用的 `embedding_model_spec`。使用显式 `share_config` 开放读取或管理范围。
@@ -167,7 +169,8 @@ RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/integration/
 
 ## Skill 安装与运行验证
 
-已有数据库升级时，先备份并执行 `uv run --no-sync alembic upgrade head`，检查迁移链包含 `0039_skill_installation`。
+已有数据库升级时，先备份并执行 `uv run --no-sync alembic upgrade head`，检查迁移链包含 `0039_skill_installation` 和 [`0058_skill_versions`](../../migrate/versions/0058_skill_versions.py)。
+升级时保留现有包，历史版本从首次手动发版开始记录。降级至 `0058_implicit_projects` 前，先备份并清空技能历史版本。存在快照时迁移会拒绝降级。
 升级 API、Agent Worker 和 Sandbox Service 时使用相同版本。API 和 Worker 需要共享可写的
 `SAVE_DIR/skill-views`。原有的 `SAVE_DIR/skills` 继续保存只读内置包。源码部署和 Compose 均需确保共享盘支持文件锁与目录重命名。
 已有 Skill 记录不自动分配给 Agent。请先核对其正文符合包格式，再设置关联。
@@ -192,7 +195,9 @@ description: 检查表格列名与缺失值
 
 ## 网页搜索
 
-`web_search` 使用 Tavily，读取 `.env` 中的 `TAVILY_API_KEY`，每次返回最多 5 条搜索结果。
+管理员在「设置 → 网页检索」分别选择搜索与正文抓取服务。自动选择按 Tavily、DeepSeek、豆包 Custom 的顺序使用首个已配置且支持该操作的服务。豆包仅支持搜索。`web_search` 默认返回 5 条结果，`web_fetch` 读取公开网页正文。测试会向供应商发出请求并消耗额度，草稿不会保存。
+
+API 与 Agent Worker 使用相同的 `MODEL_CREDENTIAL_KEY` 和部署配置。设置页保存的密钥优先，清除后读取对应的 `TAVILY_API_KEY`、`DEEPSEEK_API_KEY` 或 `DOUBAO_SEARCH_API_KEY`。部署变量变化需重启相应进程。已有数据库先执行迁移，降级 0073 前先备份、清除已保存的网页服务密钥，并将两项服务恢复为自动选择。详见[网页搜索与正文抓取](decisions/implemented/2026-12-27-web-search.md)。
 
 ## 业务日志
 

@@ -167,7 +167,8 @@ function renderChat() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // 清除未消费的一次性响应，避免上一用例提前退出后影响下一次重连。
+  for (const mock of Object.values(mocks)) mock.mockReset();
   streams.length = 0;
   reqStreams.length = 0;
   HTMLElement.prototype.scrollTo = vi.fn();
@@ -549,7 +550,8 @@ it("handles 409 already-promoted conflicts, paused Continue queue, and Request S
   expect(screen.getByText("Paused")).toBeTruthy();
   expect(screen.getByText("Previous run failed. Waiting queue is paused.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
-  expect(screen.getByRole("alert").textContent).toBe("Boom");
+  expect(screen.getByRole("alert").textContent).toBe("Agent execution failed");
+  expect(screen.queryByText("Boom")).toBeNull();
   expect(mocks.getThreadDetail).toHaveBeenCalledTimes(2);
 
   // 验证 Request SSE 推送 failed（毒丸模型不可用）时提示错误并刷新队列快照

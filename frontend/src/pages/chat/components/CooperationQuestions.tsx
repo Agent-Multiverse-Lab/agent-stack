@@ -43,7 +43,7 @@ export function SessionQuestion({ session, refresh }: {
   return (
     <section className="grid min-w-0 gap-1.5" aria-label={t("Agent questions")}>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <AskUser interaction={question} disabled={sending} submit={(answers) => void answer(answers)} />
+      <AskUser interaction={question} actor={session.path} disabled={sending} submit={(answers) => void answer(answers)} />
     </section>
   );
 }

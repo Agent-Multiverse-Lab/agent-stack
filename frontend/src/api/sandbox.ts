@@ -139,9 +139,9 @@ export const downloadSandboxFile = async (
 }
 
 /**
- * 重命名沙箱工作区中的文件或目录。
+ * 重命名沙箱工作区中的文件。
  * @param threadId 会话 ID。
- * @param path 原文件或目录路径。
+ * @param path 原文件路径。
  * @param name 新的名称。
  * @returns 重命名后的目标路径。
  */
@@ -171,9 +171,9 @@ export const updateSandboxFile = async (
 }
 
 /**
- * 删除沙箱工作区中的指定文件或目录。
+ * 删除沙箱工作区中的指定文件。
  * @param threadId 会话 ID。
- * @param path 目标文件或目录路径。
+ * @param path 目标文件路径。
  * @returns 删除完成后的空响应。
  */
 export const deleteSandboxFile = (threadId: string, path: string) => {
@@ -186,17 +186,25 @@ export const deleteSandboxFile = (threadId: string, path: string) => {
  * @param threadId 会话 ID。
  * @param path 目标目录路径。
  * @param file 待上传的本地文件。
+ * @param relativePath 个人工作区内相对上传目录的路径，包含文件名。指定时仅新建，不覆盖。
  * @returns 上传后新建的工作区文件条目信息。
  */
 export const uploadSandboxFile = (
   threadId: string,
   path: string,
   file: File,
+  relativePath?: string,
 ) => {
   const form = new FormData()
   form.append("thread_id", threadId)
   form.append("path", path)
-  form.append("file", file)
+  if (relativePath !== undefined) {
+    form.append("relative_path", relativePath)
+    // Folder pickers may otherwise submit the entire relative path as the multipart filename.
+    form.append("file", file, file.name)
+  } else {
+    form.append("file", file)
+  }
   return apiClient.apiPost<SandboxWorkspaceResponse["entries"][number], FormData>(
     "/api/sandbox/workspace/upload",
     form,
@@ -204,3 +212,7 @@ export const uploadSandboxFile = (
   )
 }
 
+export function deleteWorkspaceDirectory(path: string) {
+  const params = new URLSearchParams({ path })
+  return apiClient.apiDelete(`/api/sandbox/workspace/directory?${params}`, { requiresAuth: true })
+}

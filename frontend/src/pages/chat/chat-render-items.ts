@@ -9,12 +9,24 @@ import type {
   ToolCallBlock,
   ToolExecutionStatus,
 } from "@/pages/chat/types"
+import { inspectMessages, parseMessageTime, type HistoryInspection } from "./message-inspection"
+import { deliveredImage } from "./image-result"
 import { collectAnswerSources, type AnswerSource } from "./answer-sources"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
+import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
+
+function answerFeedback(event: Record<string, unknown>): AnswerFeedback | null | undefined {
+  if (event.can_rate !== true) return undefined
+  const value = event.feedback
+  if (value === null) return null
+  if (isRecord(value) && (value.rating === "like" || value.rating === "dislike") && typeof value.reason === "string") {
+    return { rating: value.rating, reason: value.reason }
+  }
+}
 
 const statusLabels: Record<string, ToolExecutionStatus> = {
   pending: "pending",
@@ -34,11 +46,6 @@ function formatValue(value: unknown): string {
   return JSON.stringify(value, null, 2) ?? String(value)
 }
 
-function parseTimestamp(value: unknown): number | null {
-  const result = typeof value === "string" ? Date.parse(value) : NaN
-  return Number.isFinite(result) ? result : null
-}
-
 function extractMessageId(event: Record<string, unknown>, fallback: string): string | number {
   if (typeof event.message_id === "string" || typeof event.message_id === "number") {
     return event.message_id
@@ -53,7 +60,7 @@ function extractRunId(message: Message): string | null {
   return typeof id === "string" ? id : null
 }
 
-function toContentBlock(message: Message, indexFallback: number): AgentContentBlock {
+function toContentBlock(message: Message, indexFallback: number, threadId?: string): AgentContentBlock {
   const event = isRecord(message.payload.event) ? message.payload.event : {}
   const messageId = extractMessageId(event, `block-${indexFallback}`)
   const content = typeof event.content === "string" ? event.content : ""
@@ -85,8 +92,10 @@ function toContentBlock(message: Message, indexFallback: number): AgentContentBl
         ? event.output_deltas.map(formatValue).join("")
         : undefined
 
+      const image = deliveredImage(event, threadId)
       const toolBlock: ToolCallBlock = {
         kind: "tool_call",
+        ...(threadId && image ? { imagePreview: { threadId, ...image } } : {}),
         messageId,
         toolCallId,
         name,
@@ -139,6 +148,7 @@ interface RunGroup {
 }
 
 interface BuildOptions {
+  inspections?: HistoryInspection["runs"]
   threadId?: string
   currentRunId?: string | null
   status?: string | null
@@ -151,6 +161,7 @@ export function buildChatRenderItems(
   messages: Message[],
   options: BuildOptions = {},
 ): ChatRenderItem[] {
+  const inspections = options.inspections ?? inspectMessages(messages, options.threadId).runs
   const items: ChatRenderItem[] = []
   const runGroups = new Map<string, RunGroup>()
   const runOrder: string[] = []
@@ -175,11 +186,13 @@ export function buildChatRenderItems(
       items.push({
         kind: "human",
         key: `human-${messageId}`,
+        sentAt: parseMessageTime(event.created_at),
         messageId,
         content,
         attachments,
       })
-      continue
+      // 失败可能发生在第一条模型消息之前，此时只有输入携带执行段。
+      if (!isRecord(event.run) || event.run.status !== "failed" || !extractRunId(message)) continue
     }
 
     const runId = extractRunId(message) ?? (options.currentRunId || `fallback-run-${messageCounter}`)
@@ -196,7 +209,7 @@ export function buildChatRenderItems(
   // Ensure active/waiting current run exists even before any message chunks arrive
   if (
     options.currentRunId &&
-    (options.active || options.waiting) &&
+    (options.active || options.waiting || options.status === "failed") &&
     !runGroups.has(options.currentRunId)
   ) {
     runGroups.set(options.currentRunId, { runId: options.currentRunId, messages: [] })
@@ -219,7 +232,8 @@ export function buildChatRenderItems(
     const waiting = Boolean(isCurrent && options.waiting)
 
     // Check if the last message is a main-thread answer text
-    const last = group.messages.at(-1)
+    const visible = group.messages.filter((m) => m.type === "ai" && m.payload.type !== "audit")
+    const last = visible.at(-1)
     const lastEvent = isRecord(last?.payload.event) ? last.payload.event : {}
     const hasAnswer =
       last?.payload.type === "text" &&
@@ -227,8 +241,8 @@ export function buildChatRenderItems(
       Boolean(lastEvent.content.trim()) &&
       (!lastEvent.thread_id || lastEvent.thread_id === options.threadId)
 
-    const processMessages = hasAnswer ? group.messages.slice(0, -1) : group.messages
-    const processBlocks = processMessages.map((m, idx) => toContentBlock(m, idx))
+    const processMessages = hasAnswer ? visible.slice(0, -1) : visible
+    const processBlocks = processMessages.map((m, idx) => toContentBlock(m, idx, options.threadId))
 
     // A waiting turn may resume in another run. Only explicit turn IDs join runs.
     const turnId = typeof metadata.turn_id === "string" ? metadata.turn_id : null
@@ -241,6 +255,7 @@ export function buildChatRenderItems(
       ? {
           kind: "markdown",
           messageId: extractMessageId(lastEvent, `ans-${rId}`),
+          feedback: status === "completed" && !active && !waiting ? answerFeedback(lastEvent) : undefined,
           sources: status === "completed" && !active && !waiting && extractRunId(last) ? sources : undefined,
           content: typeof lastEvent.content === "string" ? lastEvent.content : "",
           attachments: Array.isArray(lastEvent.attachments)
@@ -254,14 +269,15 @@ export function buildChatRenderItems(
 
     const startedAt = isCurrent
       ? (options.startedAt ?? null)
-      : parseTimestamp(metadata.started_at)
-    const finishedAt = parseTimestamp(metadata.finished_at)
-    const answerCreatedAt = hasAnswer ? parseTimestamp(lastEvent.created_at) : null
+      : parseMessageTime(metadata.started_at)
+    const finishedAt = parseMessageTime(metadata.finished_at)
+    const answerCreatedAt = hasAnswer ? parseMessageTime(lastEvent.created_at) : null
 
     const artifacts = extractArtifactsFromMessages(group.messages, options.threadId)
 
     items.push({
       kind: "agent_run",
+      inspection: inspections.get(rId),
       stopReason: isRecord(metadata.metadata) && typeof metadata.metadata.stop_reason === "string" ? metadata.metadata.stop_reason : undefined,
       key: rId,
       runId: rId,

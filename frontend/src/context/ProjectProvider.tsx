@@ -47,7 +47,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   function choose(id: string | null) {
     if (id) expand(id)
-    void navigate(chatUrl(id))
+    const params = new URLSearchParams()
+    if (id) params.set("project", id)
+    const agentId = location.pathname === "/" && new URLSearchParams(location.search).get("agent_id")
+    if (agentId) params.set("agent_id", agentId)
+    void navigate({ pathname: "/", search: params.toString() })
   }
 
   // 列表跳转时先用随路由带来的归属，直达和刷新则由当前会话详情提供。

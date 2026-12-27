@@ -20,7 +20,23 @@ Owner：Knowledge、Task Worker
 - [外部清理记录](../../../../backend/database/repositories/knowledge_cleanup_repository.py)独立于库和文件。删除与回收意图同事务提交，清理进程按存储分别重试。解析和入库先登记临时产物，发布时撤销回收。接管后迟到的写入返回时再次检查回收记录。
 - [内置检索工具](../../../../backend/extensions/tools/builtin/knowledge.py)每次从运行记录核对账号状态、运行归属、会话选择和当前可用的个人库。协作会话通过有效的会话关系读取直接发起会话的选择，关系解除后停止继承。独立会话人工恢复时仍读取本会话，创建 Run 的来源字段不决定授权。模型只能指定业务库和查询参数。
 
+### 专项智能体读取原文
+
+`list_kbs` 列出会话已选且仍有权访问的库，`search_file` 在指定库中按文件名查询。
+`find_kb_document` 在已知文件中定位字面关键词，`open_kb_document` 按行列读取 Markdown。
+名称列表最多返回 20 项，偏移量不超过 10000。原文大小上限为 4 MiB。
+每次查找最多返回 20 个匹配行，每次阅读最多返回 80 行。两者均限制为 8000 个字符。
+回执仅包含业务 ID、名称、发布版本、纯文本和定位信息，保留原始回执供核对。
+
+四个工具和 `knowledge_search` 都通过 [selected_for_run](../../../../backend/database/repositories/knowledge_repository.py)
+复核运行身份、有效关系和原库权限。受管库所有者失去知识管理员角色后，旧会话和协作会话也会失去该访问权。
+文件名检索与原文读取仅限本地已发布文件。对象下载前后分别核对权限、对象名、发布代次和修订，
+防止慢请求在撤权、文档删除或重新发布后返回过时内容。
+
 ## 替代方案
+
+直接读取管理页编辑稿可能泄露未入库的修订。字面关键词定位能限制执行开销，
+不接受模型传入的正则表达式或对象路径。超出原文读取上限的文件仍可按已发布分块检索。
 
 API 进程内加锁无法约束多个消费者。让数据库锁跨越整次解析或模型推理会阻塞同库的其他操作。
 固定物理主键节约了回收工作，但过期请求最后抵达时仍会覆盖有效向量。
@@ -33,6 +49,9 @@ API 进程内加锁无法约束多个消费者。让数据库锁跨越整次解�
 检索最多扩大到 4096 个候选，清理严重积压时返回条数可能少于请求值。
 
 ## 验证
+
+[SQLite 工具权限测试](../../../../test/integration/services/test_agent_knowledge_tools.py)覆盖角色降权、继承会话、发布修订变化和分页上限。
+[工具回执测试](../../../../frontend/src/pages/chat/components/tool-results/KnowledgeDocumentResult.test.tsx)验证纯文本呈现、定位与异常处理。
 
 [PostgreSQL 集成测试](../../../../test/integration/services/test_knowledge_publication.py)覆盖并发同名、重复登记、编辑冲突、失联接管、迟到写入、删除与重试、会话权限撤回和历史数据迁移。
 启动与验证命令见[开发指南](../../development.md#知识任务和定时计划)。

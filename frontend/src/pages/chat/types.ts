@@ -1,3 +1,5 @@
+import type { RunInspection } from "./message-inspection"
+import type { ImagePreview } from "./image-result"
 import type {
   ThreadMessageAttachmentResponse,
   UploadedAttachmentResponse,
@@ -5,7 +7,9 @@ import type {
 import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
+  ToolApprovalMode,
 } from "@/api/agent-run"
+import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { AnswerSource } from "./answer-sources"
 import type { PresentedArtifact } from "@/pages/chat/artifacts"
 
@@ -27,7 +31,7 @@ export type ToolExecutionStatus =
   | "stopped"
 
 export interface ChatMessagePayload extends Record<string, unknown> {
-  type: "text" | "tool"
+  type: "text" | "tool" | "audit"
   event: unknown
 }
 
@@ -46,6 +50,7 @@ export interface AgentRunCreateInput {
   threadId: string
   attachmentFileIds: string[]
   modelSpec?: string
+  toolApprovalMode?: ToolApprovalMode
 }
 
 export type ChatAttachment =
@@ -66,6 +71,7 @@ export interface BaseContentBlock {
 export interface MarkdownBlock extends BaseContentBlock {
   kind: "markdown"
   sources?: AnswerSource[]
+  feedback?: AnswerFeedback | null
   content: string
   attachments: ThreadMessageAttachmentResponse[]
 }
@@ -78,6 +84,7 @@ export interface ReasoningBlock extends BaseContentBlock {
 export interface ToolCallBlock extends BaseContentBlock {
   kind: "tool_call"
   toolCallId: string
+  imagePreview?: ImagePreview
   name: string
   status: ToolExecutionStatus
   index?: number
@@ -101,6 +108,7 @@ export type AgentContentBlock =
 export type ChatRenderItem =
   | {
       kind: "human"
+      sentAt?: number | null
       key: string
       messageId: string | number
       content: string
@@ -108,6 +116,7 @@ export type ChatRenderItem =
     }
   | {
       kind: "agent_run"
+      inspection?: RunInspection
       stopReason?: string
       key: string
       runId: string

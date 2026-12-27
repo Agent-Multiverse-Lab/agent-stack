@@ -74,6 +74,50 @@ it("collapses and expands the session history", async () => {
   expect(screen.getByRole("link", { name: "Old title" })).toBeTruthy()
 })
 
+it("exposes pending actions without changing the accessible session name", async () => {
+  installBrowserStubs()
+  vi.mocked(listThreads).mockResolvedValue({
+    items: [{
+      ...thread,
+      current_turn: {
+        id: "turn", status: "requires_action", created_at: thread.created_at,
+        started_at: null, completed_at: null, current_run_id: null, current_run: null,
+        result_run_id: null, waitpoint: null, cancellation_pending: false,
+      },
+    }],
+    has_more: false, next_cursor: null,
+  })
+  render(<MemoryRouter><SidebarProvider><NavProjects /></SidebarProvider></MemoryRouter>)
+  expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
+  expect(screen.getByRole("status", { name: "Waiting for your response" })).toBeTruthy()
+})
+
+it("peeks, pins and dismisses the session list without expanding the icon rail", async () => {
+  installBrowserStubs()
+  vi.mocked(listThreads).mockImplementation(async (options) => ({
+    items: options?.pinned ? [] : [thread], has_more: false, next_cursor: null,
+  }))
+  vi.mocked(listProjects).mockResolvedValue([])
+  render(<MemoryRouter><SidebarProvider open={false}>
+    <ProjectProvider><AppSidebar onSearch={vi.fn()} onProfile={vi.fn()} onSettings={vi.fn()} /></ProjectProvider>
+  </SidebarProvider></MemoryRouter>)
+  const trigger = await screen.findByRole("button", { name: "Session history" })
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  fireEvent.keyDown(trigger, { key: "ArrowDown" })
+  expect(await screen.findByRole("link", { name: "Old title" })).toBeTruthy()
+  fireEvent.keyDown(window, { key: "Escape" })
+  expect(document.activeElement).toBe(trigger)
+  expect(screen.queryByRole("link", { name: "Old title" })).toBeNull()
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByRole("button", { name: "Pin session list" }))
+  fireEvent.keyDown(window, { key: "Escape" })
+  expect(screen.getByRole("link", { name: "Old title" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Unpin session list" }))
+  expect(trigger.getAttribute("aria-expanded")).toBe("false")
+  expect(document.activeElement).toBe(trigger)
+  expect(listThreads).toHaveBeenCalledTimes(2)
+})
+
 it("refreshes the sidebar after an automatic title update", async () => {
   installBrowserStubs()
   mockThreads()

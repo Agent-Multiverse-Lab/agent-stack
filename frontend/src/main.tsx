@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { createBrowserRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { ThemeProvider } from "next-themes";
 
 import App from "@/app/App";
@@ -8,14 +9,21 @@ import { ModelProvider } from "@/context/ModelContext";
 import "@/i18n";
 import "@/styles/index.css";
 
-createRoot(document.getElementById("app")!).render(
-  <ThemeProvider attribute="class" defaultTheme="light" storageKey="am-theme">
-    <BrowserRouter>
+const router = createBrowserRouter([
+  {
+    path: "*",
+    element: (
       <AuthProvider>
         <ModelProvider>
           <App />
         </ModelProvider>
       </AuthProvider>
-    </BrowserRouter>
+    ),
+  },
+]);
+
+createRoot(document.getElementById("app")!).render(
+  <ThemeProvider attribute="class" defaultTheme="light" storageKey="am-theme">
+    <RouterProvider router={router} />
   </ThemeProvider>,
 );
