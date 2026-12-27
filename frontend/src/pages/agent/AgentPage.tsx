@@ -10,6 +10,7 @@ import { useAuth } from "@/context/AuthContext"
 import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { AgentCard } from "@/pages/agent/components/AgentCard"
+import { CreateAgentDialog } from "@/pages/agent/components/CreateAgentDialog"
 import { Mcp } from "@/pages/agent/components/extensions/Mcp"
 import { Skill } from "@/pages/agent/components/extensions/Skill"
 import { ModelProviderCards } from "@/pages/agent/components/ModelProviderCards"
@@ -146,6 +147,13 @@ export default function AgentPage() {
               >
                 <RefreshCw className={cn("size-3.5", isLoading && "animate-spin motion-reduce:animate-none")} aria-hidden />
               </Button>
+              {isAgents && user?.is_admin && !loading && !error && (
+                <CreateAgentDialog key={user.uid} agents={allAgents} onRefresh={() => {
+                  setAgentSearch("")
+                  setVisibility("All")
+                  refresh()
+                }} />
+              )}
               {activeTab === "models" && (
                 <Button type="button" onClick={() => setCreateProviderOpen(true)}>
                   <Plus className="size-3.5" aria-hidden />

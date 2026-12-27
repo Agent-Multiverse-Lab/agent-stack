@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from backend.agents.schemas import AgentContext as AgentContext
 from backend.agents.schemas import AgentResponse as AgentResponse
+from backend.agents.services.agent_lifecycle import AgentCopy as AgentCopy
+from backend.agents.services.agent_lifecycle import AgentCreate as AgentCreate
 from backend.service.mention_file_service import MentionFile as MentionFile
 
 

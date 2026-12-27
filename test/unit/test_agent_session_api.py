@@ -15,7 +15,7 @@ class AgentSessionApiTest(unittest.TestCase):
         base = "/api/v1/agents/sessions"
         session = base + "/{session_id}"
         for path, methods in {
-            "/api/agent": {"get"},
+            "/api/agent": {"get", "post"},
             "/api/agent/settings/cooperation": {"get", "put", "delete"},
             "/api/agent/{agent_id}": {"get", "put"},
             "/api/v1/agents/": {"get"},
@@ -37,6 +37,7 @@ class AgentSessionApiTest(unittest.TestCase):
         }.items():
             with self.subTest(path=path):
                 self.assertEqual(set(paths[path]), methods)
+        self.assertIn("201", paths["/api/agent"]["post"]["responses"])
         for path, status in ((base, "201"), (session + "/events", "202")):
             operation = paths[path]["post"]
             self.assertIn(status, operation["responses"])
