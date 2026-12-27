@@ -84,7 +84,7 @@ export async function updateSkill(
   return response.json()
 }
 
-export const removeSkill = (item: SkillDetail) =>
+export const removeSkill = (item: Pick<SkillSummary, "slug" | "revision">) =>
   apiClient.apiDelete(`${resource(item.slug)}?expected_revision=${encodeURIComponent(item.revision)}`, auth)
 
 export async function exportSkill(slug: string) {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { BlocksIcon, RefreshCwIcon, SearchIcon, UploadIcon } from "lucide-react"
 
 import { listAgents } from "@/api/agent"
-import { getSkill, listSkills, prepareSkill, updateSkill, type SkillDetail, type SkillDraft, type SkillSummary } from "@/api/skill"
+import { getSkill, listSkills, prepareSkill, updateSkill, type SkillDetail, type SkillSummary } from "@/api/skill"
 import type { Agent } from "@/types/agent"
 import { Badge } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/switch"
@@ -14,6 +14,11 @@ import { useTranslation } from "@/i18n"
 import { SettingsExtensions } from "../SettingsExtensions"
 import { SkillBatch } from "./SkillBatch"
 import { SkillEditor } from "./SkillEditor"
+import type { SkillUpload } from "./SkillInstallPreview"
+
+function validPackage(file: File) {
+  return /\.(md|zip)$/i.test(file.name) && file.size > 0 && file.size <= 8 * 1024 * 1024
+}
 
 function canManage(skill: SkillSummary) {
   return skill.can_manage && skill.source_type !== "builtin"
@@ -24,7 +29,7 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
   const input = useRef<HTMLInputElement>(null)
   const [skills, setSkills] = useState<SkillSummary[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
-  const [selection, setSelection] = useState<SkillDraft | SkillDetail | null>(null)
+  const [selection, setSelection] = useState<SkillUpload[] | SkillDetail | null>(null)
   const [search, setSearch] = useState(initialSearch)
   const [isToggling, setIsToggling] = useState(false)
   const [isBatchOpen, setIsBatchOpen] = useState(false)
@@ -51,8 +56,19 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
     return () => controller.abort()
   }, [generation, t])
 
-  async function open(source: File | string) {
-    if (typeof source !== "string" && (!/\.(md|zip)$/i.test(source.name) || !source.size || source.size > 8 * 1024 * 1024)) {
+  async function prepare(file: File): Promise<SkillUpload> {
+    if (!validPackage(file)) {
+      return { file, error: t("Choose a non-empty Markdown or ZIP file up to 8 MiB.") }
+    }
+    try {
+      return { file, draft: await prepareSkill(file) }
+    } catch (cause) {
+      return { file, error: cause instanceof Error ? cause.message : t("Request failed") }
+    }
+  }
+
+  async function open(source: File[] | string) {
+    if (Array.isArray(source) && source.length === 1 && !validPackage(source[0])) {
       setError({
         message: t("Choose a non-empty Markdown or ZIP file up to 8 MiB."),
         retry: () => input.current?.click(),
@@ -62,7 +78,18 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
     setError(null)
     setIsOpening(true)
     try {
-      setSelection(await (typeof source === "string" ? getSkill(source) : prepareSkill(source)))
+      if (typeof source === "string") {
+        setSelection(await getSkill(source))
+      } else {
+        const uploads: SkillUpload[] = []
+        for (const file of source) {
+          if (!input.current) return
+          uploads.push(await prepare(file))
+        }
+        if (uploads.length === 1 && uploads[0].error) {
+          setError({ message: uploads[0].error, retry: () => void open(source) })
+        } else setSelection(uploads)
+      }
     } catch (cause) {
       setError({
         message: cause instanceof Error ? cause.message : t("Request failed"),
@@ -107,11 +134,11 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
           <InputGroupInput aria-label={t("Search skills")} placeholder={t("Search skills")}
             value={search} onChange={(event) => setSearch(event.target.value)} />
         </InputGroup>
-        <Input ref={input} className="hidden" type="file" hidden accept=".md,.zip" aria-label={t("Skill package")}
+        <Input ref={input} className="hidden" type="file" hidden multiple accept=".md,.zip" aria-label={t("Skill package")}
           onChange={(event) => {
-            const file = event.target.files?.[0]
+            const files = Array.from(event.target.files ?? [])
             event.target.value = ""
-            if (file) void open(file)
+            if (files.length) void open(files)
           }} />
         <div className="flex items-center gap-2">
           <Button disabled={isOpening || isLoading || isToggling} variant="outline" size="icon"
@@ -182,9 +209,11 @@ export function Skill({ isAdmin = false, initialSearch = "" }: { isAdmin?: boole
           </Empty>
         )}
       {isBatchOpen && <SkillBatch skills={manageable} agents={agents} onClose={() => setIsBatchOpen(false)}
-        onUpdate={(updated) => setSkills((old) => old.map((item) => updated.get(item.slug) ?? item))}
+        onUpdate={(updated, deleted) => setSkills((old) => old.filter((item) => !deleted.has(item.slug))
+          .map((item) => updated.get(item.slug) ?? item))}
         onRefresh={setSkills} />}
-      {selection && <SkillEditor key={"id" in selection ? selection.id : selection.revision}
+      {selection && <SkillEditor key={Array.isArray(selection) ? "uploads" : selection.revision}
+        existingSlugs={skills.map((item) => item.slug)} onPrepare={prepare}
         item={selection} agents={agents} isAdmin={isAdmin} onReload={setSelection}
         defaultAgentId={search === initialSearch ? initialSearch : undefined}
         onClose={() => setSelection(null)} onSaved={() => {

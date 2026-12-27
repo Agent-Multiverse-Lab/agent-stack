@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 
-import { listSkills, updateSkill, type SkillSummary } from "@/api/skill"
+import { listSkills, removeSkill, updateSkill, type SkillSummary } from "@/api/skill"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -12,12 +12,12 @@ import type { Agent } from "@/types/agent"
 interface Props {
   skills: SkillSummary[]
   agents: Agent[]
-  onUpdate: (updated: Map<string, SkillSummary>) => void
+  onUpdate: (updated: Map<string, SkillSummary>, deleted: Set<string>) => void
   onRefresh: (skills: SkillSummary[]) => void
   onClose: () => void
 }
 
-type Action = "Enable skills" | "Disable skills" | "Assign to agents"
+type Action = "Enable skills" | "Disable skills" | "Assign to agents" | "Delete shared skills"
 type Result = { updated: number; failures: Map<string, string> }
 
 function toggle(values: string[], id: string) {
@@ -31,6 +31,7 @@ export function SkillBatch({ skills, agents, onUpdate, onRefresh, onClose }: Pro
   const [action, setAction] = useState<Action | null>(null)
   const [isBusy, setIsBusy] = useState(false)
   const [result, setResult] = useState<Result | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<SkillSummary[] | null>(null)
   const [notice, setNotice] = useState("")
   const active = useRef(false)
   useEffect(() => {
@@ -40,21 +41,31 @@ export function SkillBatch({ skills, agents, onUpdate, onRefresh, onClose }: Pro
 
   const assigned = roles.filter((role) => agents.some((agent) => agent.id === role))
   const checked = skills.filter((skill) => selected.includes(skill.slug))
+  const deleting = action === "Delete shared skills"
   const targets = checked.filter((skill) => {
+    if (deleting) return skill.visibility === "shared"
     if (action === "Assign to agents") return assigned.some((role) => !skill.agent_slugs.includes(role))
     return action && skill.enabled !== (action === "Enable skills")
   })
   const shared = targets.filter((skill) => skill.visibility === "shared").length
 
   async function apply() {
-    if (isBusy || !action || !targets.length) return
+    const pending = deleting ? pendingDelete : targets
+    if (isBusy || !action || !pending?.length) return
+    setPendingDelete(null)
     setIsBusy(true)
     setNotice("")
     const updated = new Map<string, SkillSummary>()
     const failures = new Map<string, string>()
-    for (const skill of targets) {
+    const deleted = new Set<string>()
+    for (const skill of pending) {
       if (!active.current) return
       try {
+        if (deleting) {
+          await removeSkill(skill)
+          deleted.add(skill.slug)
+          continue
+        }
         const patch = action === "Assign to agents"
           ? { agent_slugs: [...new Set([...skill.agent_slugs, ...assigned])] }
           : { enabled: action === "Enable skills" }
@@ -64,8 +75,8 @@ export function SkillBatch({ skills, agents, onUpdate, onRefresh, onClose }: Pro
       }
     }
     if (!active.current) return
-    onUpdate(updated)
-    setResult({ updated: updated.size, failures })
+    onUpdate(updated, deleted)
+    setResult({ updated: updated.size + deleted.size, failures })
     setIsBusy(false)
   }
 
@@ -105,7 +116,7 @@ export function SkillBatch({ skills, agents, onUpdate, onRefresh, onClose }: Pro
           {notice && <p role={result ? "alert" : "status"} className="text-sm text-muted-foreground">{notice}</p>}
           {result ? (
             <>
-              <p role="status">{t("Updated {{updated}} · Failed {{failed}}", {
+              <p role="status">{t(deleting ? "Deleted {{updated}} · Failed {{failed}}" : "Updated {{updated}} · Failed {{failed}}", {
                 updated: result.updated, failed: result.failures.size,
               })}</p>
               {result.failures.size > 0 && (
@@ -151,7 +162,11 @@ export function SkillBatch({ skills, agents, onUpdate, onRefresh, onClose }: Pro
                     disabled={isBusy || (value === "Assign to agents" && !agents.length)}
                     onClick={() => setAction(value)}>{t(value)}</Button>
                 ))}
+                {skills.some((skill) => skill.visibility === "shared") &&
+                  <Button variant="destructive" aria-pressed={deleting} disabled={isBusy}
+                    onClick={() => setAction("Delete shared skills")}>{t("Delete shared skills")}</Button>}
               </div>
+              {deleting && <p className="text-sm text-destructive">{t("Only selected shared skills will be deleted. Personal skills are kept.")}</p>}
               {action === "Assign to agents" && (
                 <div className="space-y-2">
                   <p className="text-xs text-muted-foreground">{t("Existing agent assignments and access restrictions are kept.")}</p>
@@ -179,12 +194,33 @@ export function SkillBatch({ skills, agents, onUpdate, onRefresh, onClose }: Pro
           <Button variant="outline" disabled={isBusy} onClick={onClose}>{t(result ? "Close" : "Cancel")}</Button>
           {result ? result.failures.size > 0 && (
             <Button disabled={isBusy} onClick={() => void reviewFailed()}>{t("Review failed skills")}</Button>
+          ) : deleting ? (
+            <Button variant="destructive" disabled={isBusy || !targets.length} onClick={() => setPendingDelete(targets)}>
+              {t("Review deletion ({{count}})", { count: targets.length })}
+            </Button>
           ) : (
             <Button disabled={isBusy || !targets.length} onClick={() => void apply()}>
               {isBusy ? t("Saving...") : t("Apply changes ({{count}})", { count: targets.length })}
             </Button>
           )}
         </DialogFooter>
+        {pendingDelete && (
+          <Dialog open onOpenChange={(open) => { if (!open) setPendingDelete(null) }}>
+            <DialogContent overlayClassName="z-[120]" className="z-[121] max-w-md" forceRenderOverlay>
+              <DialogTitle>{t("Permanently delete shared skills ({{count}})?", { count: pendingDelete.length })}</DialogTitle>
+              <DialogDescription>
+                {t("All users will lose access and these skills will be removed from every assigned agent. This cannot be undone.")}
+              </DialogDescription>
+              <ul className="max-h-56 space-y-1 overflow-y-auto break-words font-mono text-xs">
+                {pendingDelete.map((skill) => <li key={skill.slug}>{skill.slug}</li>)}
+              </ul>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setPendingDelete(null)}>{t("Cancel")}</Button>
+                <Button variant="destructive" onClick={() => void apply()}>{t("Delete")}</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
       </DialogContent>
     </Dialog>
   )

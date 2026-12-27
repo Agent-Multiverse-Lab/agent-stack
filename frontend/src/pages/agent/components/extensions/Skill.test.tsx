@@ -52,6 +52,79 @@ it("imports a private draft only after confirmation, with the selected agent bin
   expect(JSON.parse(request.mock.calls[3][1].body).agent_slugs).toEqual(["LeaderAgent", "Child"])
 })
 
+function draft(slug: string) {
+  return { id: "draft-" + slug, slug, description: "Check data", version: "2", expires_at: "2030-01-01T01:00:00Z",
+    files: ["scripts/run.py"], content_hash: "b".repeat(64),
+    content: [
+      "---", "name: " + slug, "description: Check data", "tool_dependencies: [search_web, python]",
+      "mcp_dependencies:", "  - calendar", "skill_dependencies: [notes]", "---", "Instructions",
+    ].join("\n") }
+}
+
+it("previews declared dependencies, digest and all package paths without installing an existing slug", async () => {
+  const pkg = draft(item.slug)
+  reply([item])
+  reply(agents)
+  reply(pkg, 201)
+  render(<Skill />)
+  await screen.findByRole("button", { name: item.name })
+  fireEvent.change(screen.getByLabelText("Skill package"), { target: { files: [new File(["content"], "data-check.zip")] } })
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByText("Package files (2)")).toBeTruthy()
+  expect(dialog.getByText("scripts/run.py")).toBeTruthy()
+  expect(dialog.getByText("SKILL.md")).toBeTruthy()
+  expect(dialog.getByText("SHA-256 · " + pkg.content_hash)).toBeTruthy()
+  const dependencies = within(dialog.getByRole("region", { name: "Declared dependencies" }))
+  expect(dependencies.getByText(/search_web, python/)).toBeTruthy()
+  expect(dependencies.getByText(/calendar/)).toBeTruthy()
+  expect(dependencies.getByText(/notes/)).toBeTruthy()
+  expect(dialog.getByText(/Installation does not add tools/)).toBeTruthy()
+  expect(dialog.getByText(/Already installed/)).toBeTruthy()
+  expect(dialog.getByRole("button", { name: "Confirm installation" }).hasAttribute("disabled")).toBe(true)
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it("reviews multiple local drafts together, removes duplicates and retries only failed installations", async () => {
+  reply([])
+  reply(agents)
+  reply(draft("first"), 201)
+  reply({ ...draft("first"), id: "duplicate" }, 201)
+  reply({ detail: "Invalid package" }, 422)
+  reply(draft("second"), 201)
+  reply(item, 201)
+  reply({ detail: "Install failed" }, 503)
+  reply(item, 201)
+  reply([item])
+  reply(agents)
+  render(<Skill isAdmin />)
+  await screen.findByText("No installed skills")
+  const files = ["first.zip", "duplicate.zip", "second.zip"].map((name) => new File(["test"], name))
+  fireEvent.change(screen.getByLabelText("Skill package"), { target: { files } })
+  const dialog = within(await screen.findByRole("dialog", { name: "Review skill packages" }))
+  const click = (name: string) => fireEvent.click(dialog.getByRole("button", { name }))
+  expect(dialog.getAllByText(/Duplicate skill name/)).toHaveLength(2)
+  expect(dialog.getByText(/Invalid package/)).toBeTruthy()
+  expect(dialog.getByRole("button", { name: "Confirm installation" }).hasAttribute("disabled")).toBe(true)
+  click("Remove duplicate.zip")
+  click("Prepare again")
+  await dialog.findByText(/Ready to install 2 of 2/)
+  fireEvent.click(dialog.getByRole("checkbox", { name: "Install as shared skill" }))
+  fireEvent.click(dialog.getByRole("checkbox", { name: "Limit access to selected users" }))
+  fireEvent.change(dialog.getByRole("textbox", { name: "Allowed user IDs" }), { target: { value: "u1,u2" } })
+  expect(request).toHaveBeenCalledTimes(6)
+  click("Confirm installation")
+  await dialog.findByText("Install failed")
+  expect(dialog.getByText("Installed")).toBeTruthy()
+  click("Confirm installation")
+  await screen.findByRole("list", { name: "Installed skills" })
+  const calls = request.mock.calls.slice(6, 9)
+  expect(calls.map(([url]) => url)).toEqual(["first", "second", "second"].map((slug) =>
+    "/api/skills/install-drafts/draft-" + slug + "/confirm"))
+  for (const [, options] of calls) {
+    expect(JSON.parse(options.body)).toEqual({ enabled: true, agent_slugs: ["LeaderAgent"], allowed_uids: ["u1", "u2"] })
+  }
+})
+
 it("defaults new installations to the agent whose skill list was opened", async () => {
   reply([])
   reply(agents)
@@ -288,6 +361,42 @@ it("adds agents without changing sharing and retries only reviewed failures agai
   expect(request).toHaveBeenCalledTimes(8)
   expect(request.mock.calls[7][0]).toBe("/api/skills/shared")
   expect(JSON.parse(request.mock.calls[7][1].body)).toEqual({ expected_revision: "s2", agent_slugs: ["Original", "AddedElsewhere", "Child"] })
+})
+
+it("confirms only selected shared deletions and reconfirms failures with their latest revisions", async () => {
+  const first = { ...item, slug: "shared-1", visibility: "shared" }
+  const second = { ...first, slug: "shared-2" }
+  reply([item, first, second, { ...first, slug: "readonly", can_manage: false }])
+  reply(agents)
+  request.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  reply({ detail: "Stale revision" }, 409)
+  reply([item, { ...second, revision: "rev-2" }])
+  request.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const { dialog, click } = await openBatch()
+  click("Select all skills")
+  click("Delete shared skills")
+  click("Review deletion (2)")
+  const confirmation = within(await screen.findByRole("dialog", { name: /Permanently delete shared skills/ }))
+  expect(confirmation.getByText("shared-1")).toBeTruthy()
+  expect(confirmation.getByText("shared-2")).toBeTruthy()
+  expect(confirmation.queryByText(item.slug)).toBeNull()
+  expect(confirmation.queryByText("readonly")).toBeNull()
+  fireEvent.click(confirmation.getByRole("button", { name: "Cancel" }))
+  expect(request).toHaveBeenCalledTimes(2)
+  click("Review deletion (2)")
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
+  await dialog.findByText("Deleted 1 · Failed 1")
+  expect(dialog.getByRole("alert").textContent).toContain("Stale revision")
+  click("Review failed skills")
+  await dialog.findByText(/Review the latest assignments/)
+  click("Review deletion (1)")
+  expect(request).toHaveBeenCalledTimes(5)
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
+  await dialog.findByText("Deleted 1 · Failed 0")
+  expect(request.mock.calls.filter(([, opts]) => opts.method === "DELETE").map(([url]) => url)).toEqual([
+    "/api/skills/shared-1?expected_revision=rev-1", "/api/skills/shared-2?expected_revision=rev-1",
+    "/api/skills/shared-2?expected_revision=rev-2",
+  ])
 })
 
 it("prevents duplicate bulk requests and stops dispatch after leaving the page", async () => {
