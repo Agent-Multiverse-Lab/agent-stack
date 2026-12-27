@@ -44,7 +44,7 @@ export async function stageCatalogImport(kbId: string, source: ImportSource, sig
 }
 
 export async function registerCatalogImport(
-  kbId: string, stages: Stage[], mode: "add" | "parse" | "index", signal: AbortSignal
+  kbId: string, stages: Stage[], mode: "add" | "parse" | "index", signal: AbortSignal, ocrEngine?: string
 ) {
   const items = stages.map(stage => stage.stage_id)
   const names = new Map(stages.map(stage => [stage.stage_id, stage.filename]))
@@ -53,7 +53,10 @@ export async function registerCatalogImport(
     throw new Error(i18n.t("Import receipt does not match this knowledge base"))
   }
   // 服务端根据暂存 ID 生成稳定的导入标识，重试沿用原清单。
-  const body = { items, params: { auto_index: mode === "index" } }
+  const ocr = ocrEngine && mode !== "add"
+    ? { ocr_engine: ocrEngine, parser_method: ocrEngine === "disable" ? "plain" : "ocr" }
+    : {}
+  const body = { items, params: { auto_index: mode === "index", ...ocr } }
   const receipt = await apiClient.apiPost<Receipt, typeof body>(
     `${catalogPath(kbId)}/documents${mode === "add" ? "/add" : ""}`,
     body, { requiresAuth: true, signal }

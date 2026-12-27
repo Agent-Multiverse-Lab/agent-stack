@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { BookOpen, Copy, Files, FolderInput, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react"
+import { BookOpen, Copy, Files, FolderInput, Pencil, Plus, RefreshCw, ScanText, Search, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import type { KnowledgeBase } from "@/api/knowledge"
@@ -16,10 +16,12 @@ import { useTranslation } from "@/i18n"
 import { formatDateTime, formatFileSize } from "@/pages/knowledge/lib/format"
 import { CatalogDocumentsDialog } from "./CatalogDocumentsDialog"
 import { CatalogImportDialog } from "./CatalogImportDialog"
+import { CatalogOcrDialog } from "./CatalogOcrDialog"
 import { CatalogSearchDialog } from "./CatalogSearchDialog"
 import { ManagedBaseDialog } from "./ManagedBaseDialog"
 
 type Action =
+  | { kind: "ocr" }
   | { kind: "edit"; base?: CatalogBase }
   | { kind: "delete" | "import" | "documents"; base: CatalogBase }
   | { kind: "search"; bases: CatalogBase[] }
@@ -144,6 +146,7 @@ export function KnowledgeCatalog({ personal }: { personal: KnowledgeBase[] }) {
           <Button variant="ghost" size="icon" aria-label={t("Refresh")} onClick={refresh}><RefreshCw /></Button>
         </div>
         {catalog.admin && <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" aria-haspopup="dialog" onClick={() => setAction({ kind: "ocr" })}><ScanText />{t("OCR engines")}</Button>
           <Button variant="outline" disabled={!bases.length} onClick={() => setAction({ kind: "search", bases })}><Search />{t("Search across collections")}</Button>
           <Button disabled={!Object.keys(types).length} onClick={() => setAction({ kind: "edit" })}><Plus />{t("Create managed knowledge base")}</Button>
         </div>}
@@ -197,7 +200,8 @@ export function KnowledgeCatalog({ personal }: { personal: KnowledgeBase[] }) {
       </div>
       {action?.kind === "edit" && <ManagedBaseDialog base={action.base} types={types} onClose={close} onSaved={refresh} />}
       {action?.kind === "delete" && <DeleteCatalogBase base={action.base} onClose={close} onDeleted={refresh} />}
-      {action?.kind === "import" && <CatalogImportDialog base={action.base} onClose={close} onImported={refresh} />}
+      {catalog.admin && action?.kind === "ocr" && <CatalogOcrDialog onClose={close} />}
+      {catalog.admin && action?.kind === "import" && <CatalogImportDialog base={action.base} onClose={close} onImported={refresh} />}
       {action?.kind === "documents" && <CatalogDocumentsDialog base={action.base} onClose={refresh} />}
       {action?.kind === "search" && <CatalogSearchDialog bases={action.bases} onClose={close} />}
     </>
