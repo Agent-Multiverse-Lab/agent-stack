@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react"
-import { Link, useNavigate, useParams } from "react-router"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { BookOpen, ClipboardList, Copy, Files, MessagesSquare, Network, Rows3, Search, Settings, ChartNoAxesCombined } from "lucide-react"
 
+import { getEvaluationAccess, type EvaluationAccess } from "@/api/knowledge-evaluation"
+import { EvaluationWorkspace } from "./components/evaluation/EvaluationWorkspace"
 import { getKnowledgeBase } from "@/api/knowledge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -20,6 +22,9 @@ import { SearchPanel } from "@/pages/knowledge/components/SearchPanel"
 
 export default function KnowledgeBaseDetailPage() {
   const { kbId } = useParams<{ kbId: string }>()
+  const [params] = useSearchParams()
+  const evaluationOnly = params.get("tab") === "evaluation"
+  const [evaluation, setEvaluation] = useState<EvaluationAccess | null>(null)
   const navigate = useNavigate()
   const { t } = useTranslation()
   const [base, setBase] = useState<KnowledgeBase | null>(null)
@@ -35,15 +40,19 @@ export default function KnowledgeBaseDetailPage() {
     if (!kbId) return
     setLoading(true)
     setError("")
-    getKnowledgeBase(kbId)
-      .then((result) => { if (active) setBase(result) })
+    // Shared administrators can open evaluation links without loading the owner's personal workspace.
+    const request = evaluationOnly
+      ? getEvaluationAccess(kbId).then(result => { if (active) setEvaluation(result) })
+      : getKnowledgeBase(kbId).then(result => { if (active) setBase(result) })
+    request
       .catch((caught: unknown) => { if (active) setError(caught instanceof Error ? caught.message : t("Request failed")) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [kbId, t, reload])
+  }, [kbId, t, reload, evaluationOnly])
 
-  if (kbId && (loading || (base && base.kb_id !== kbId && !error))) return <div className="grid h-full place-items-center text-muted-foreground" role="status" aria-label={t("Loading knowledge bases")}><Spinner className="size-6" /></div>
-  if (!kbId || error || !base) return (
+  const current = evaluationOnly ? evaluation : base
+  if (kbId && (loading || (current && current.kb_id !== kbId && !error))) return <div className="grid h-full place-items-center text-muted-foreground" role="status" aria-label={t("Loading knowledge bases")}><Spinner className="size-6" /></div>
+  if (!kbId || error || !current) return (
     <div className="grid h-full place-content-center justify-items-center gap-4 text-sm text-muted-foreground">
       <BookOpen className="size-8" strokeWidth={1.5} />
       <p role="alert">{error || t("Knowledge base not found")}</p>
@@ -51,6 +60,20 @@ export default function KnowledgeBaseDetailPage() {
       <Link to="/knowledge" className="text-primary underline underline-offset-4">{t("Back to knowledge bases")}</Link>
     </div>
   )
+
+  if (evaluationOnly && evaluation) return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-card px-4 text-sm">
+        <Link to="/knowledge" className="shrink-0 text-muted-foreground hover:text-foreground">{t("Knowledge Bases")}</Link>
+        <span aria-hidden="true">/</span>
+        <h1 className="truncate font-medium">{evaluation.name} · {t("Evaluation")}</h1>
+      </header>
+      <div className="min-h-0 flex-1">
+        <EvaluationWorkspace key={kbId} kbId={kbId} active canManage={evaluation.permission === "manage"} supportsDocuments={evaluation.supports_documents} />
+      </div>
+    </div>
+  )
+  if (!base) return null
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground">
@@ -91,7 +114,7 @@ export default function KnowledgeBaseDetailPage() {
         <TabsContent value="search" keepMounted className="min-h-0 flex-1"><SearchPanel kbId={kbId} settingsVersion={settingsVersion} /></TabsContent>
         <TabsContent value="graph" className="min-h-0 flex-1"><GraphPanel kbId={kbId} /></TabsContent>
         <TabsContent value="chat" keepMounted className="min-h-0 flex-1"><ChatPanel kbId={kbId} /></TabsContent>
-        <TabsContent value="evaluation" keepMounted className="min-h-0 flex-1"><KnowledgeEvaluationPanel kbId={kbId} /></TabsContent>
+        <TabsContent value="evaluation" keepMounted className="min-h-0 flex-1"><KnowledgeEvaluationPanel kbId={kbId} active={activeTab === "evaluation"} /></TabsContent>
         <TabsContent value="tasks" className="min-h-0 flex-1"><KnowledgeTasksPanel kbId={kbId} /></TabsContent>
       </Tabs>
       <KnowledgeSettingsDialog

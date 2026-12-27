@@ -198,10 +198,14 @@ class WorkbenchTests(TaskCase):
         endpoint = path + "/datasets/upload"
         assert (await self.client.post(endpoint, files={"file": ("bad.jsonl", b"bad")}, data={"name": "bad"})).status_code == 422
         assert (await self.client.post(endpoint, files={"file": ("bad.jsonl", b'{"query":"q","gold_chunk_ids":["other:1"]}')}, data={"name": "bad"})).status_code == 404
+        unknown_chunk = '{"query":"question","gold_chunk_ids":["' + key + ':99"]}'
+        assert (await self.client.post(endpoint, files={"file": ("bad.jsonl", unknown_chunk.encode())}, data={"name": "bad"})).status_code == 404
         content = '{"query":"question","gold_chunk_ids":["' + key + ':0"],"gold_answer":"yes"}'
         dataset = await self.client.post(endpoint, files={"file": ("valid.jsonl", content.encode())}, data={"name": "test"})
         assert dataset.status_code == 200, dataset.text
         dataset_id = dataset.json()["dataset_id"]
+        assert dataset.json()["target_count"] == 1
+        assert dataset.json()["generation_job_id"] is None and not dataset.json()["can_resume"]
         data = "/evaluation/datasets/" + dataset_id
         self.uid = "outsider"
         assert (await self.client.get(data + "/download")).status_code == 403
@@ -220,26 +224,117 @@ class WorkbenchTests(TaskCase):
         await task_worker.work_once()
         result = await self.client.get(run)
         assert result.json()["status"] == "completed", result.text
+        assert result.json()["model_config"] == {"answer_llm": "test:model", "judge_llm": "test:model"}
+        assert (await self.client.get(run + "?result_filter=errors_or_low_recall")).json()["filtered"] == 0
         metrics = result.json()["report"]["metrics"]
         assert metrics["recall@1"] == metrics["answer_correctness"] == 1
         assert (await self.client.delete(run)).status_code == 200
         assert (await self.client.delete(data)).status_code == 200
 
+    async def test_evaluation_read_scope_and_inputs(self):
+        path = "/evaluation/knowledge-bases/kb"
+        upload = path + "/datasets/upload"
+        bad = await self.client.post(upload, files={"file": ("bad.jsonl", b'{"query":"ok"}\n{"query":"   "}')}, data={"name": "bad"})
+        assert bad.status_code == 422 and "第 2 行" in bad.text
+        data = {"file": ("queries.jsonl", b'{"query":"first"}\n{"query":"second"}')}
+        assert (await self.client.post(upload, files=data, data={"name": "  "})).status_code == 422
+        response = await self.client.post(upload, files=data, data={"name": " queries "})
+        assert response.status_code == 200, response.text
+        dataset_id = response.json()["dataset_id"]
+        detail = path + "/datasets/" + dataset_id
+        page = (await self.client.get(detail + "?page_size=1&page=2")).json()
+        assert page["name"] == "queries" and page["items"][0]["query"] == "second"
+        assert not page["has_gold_chunks"] and not page["has_gold_answers"]
+        assert (await self.client.post(detail + "/resume")).status_code == 422
+        for config in [{"judge_llm": "test:model"}, {"answer_llm": ["test:model"]}, {"answer_llm": "  "}]:
+            response = await self.client.post(path + "/runs", json={"dataset_id": dataset_id, "model_config": config})
+            assert response.status_code == 422, response.text
+        job = await self.client.post(path + "/runs", json={"dataset_id": dataset_id, "model_config": {"file_name": "private-filter"}})
+        assert job.status_code == 202, job.text
+        run_url = path + "/runs/" + job.json()["run_id"]
+        cancel_url = KB + "/jobs/" + job.json()["job_id"] + "/cancel"
+        share = {"version": 2, "read_scope": {"access_level": "user", "user_uids": ["manager"]}}
+        assert (await self.client.put(KB, json={"name": "Shared", "share_config": share})).status_code == 200
+        self.uid = "manager"
+        assert (await self.client.get(detail)).status_code == 200
+        summary = await self.client.get(path + "/runs")
+        assert summary.json()[0]["model_config"] == {} and "private-filter" not in summary.text
+        assert (await self.client.get(run_url)).status_code == 200
+        assert (await self.client.post(path + "/runs", json={"dataset_id": dataset_id})).status_code == 403
+        assert (await self.client.post(cancel_url)).status_code == 403
+        assert (await self.client.delete(run_url)).status_code == 403
+        assert (await self.client.delete("/evaluation/datasets/" + dataset_id)).status_code == 403
+        self.uid = "owner"
+        assert (await self.client.delete(run_url)).status_code == 409
+        assert (await self.client.post(cancel_url)).json()["status"] == "cancelled"
+        assert (await self.client.delete(run_url)).status_code == 200
+
+    async def test_evaluation_filters_before_pagination(self):
+        key = await self.indexed()
+        path = "/evaluation/knowledge-bases/kb"
+        lines = [
+            '{"query":"unlabelled"}',
+            '{"query":"wrong","gold_answer":"expected"}',
+            '{"query":"missed","gold_chunk_ids":["' + key + ':0"]}',
+            '{"query":"failed"}',
+        ]
+        upload = await self.client.post(path + "/datasets/upload", files={"file": ("queries.jsonl", "\n".join(lines).encode())}, data={"name": "queries"})
+        assert upload.status_code == 200, upload.text
+        model = AsyncMock()
+        self.enterContext(patch("backend.knowledge.evaluation.jobs.model", AsyncMock(return_value=model)))
+        search = AsyncMock(side_effect=[{"hits": []}, {"hits": []}, {"hits": []}, ValueError("failed")])
+        self.enterContext(patch.object(service, "search_chunks", search))
+        job = await self.client.post(path + "/runs", json={"dataset_id": upload.json()["dataset_id"], "model_config": {"answer_llm": "test:model"}})
+        assert job.status_code == 202, job.text
+        await task_worker.work_once()
+        url = path + "/runs/" + job.json()["run_id"]
+        answer = (await self.client.get(url + "?result_filter=answer_errors")).json()
+        assert answer["filtered"] == 1 and answer["results"][0]["detail"]["query_text"] == "wrong"
+        missed = (await self.client.get(url + "?result_filter=errors_or_low_recall&page_size=1&page=2")).json()
+        assert missed["filtered"] == 2 and missed["results"][0]["detail"]["query_text"] == "missed"
+        failed = (await self.client.get(url + "?result_filter=failed")).json()
+        assert failed["filtered"] == 1 and failed["results"][0]["query"] == "failed"
+        assert (await self.client.get(url + "?result_filter=success")).json()["filtered"] == 3
+        model.ainvoke.assert_not_awaited()
+
     async def test_generated_dataset_resume(self):
         key = await self.indexed()
         path = "/evaluation/knowledge-bases/kb/datasets"
         model = AsyncMock()
-        model.ainvoke.return_value = SimpleNamespace(content="{}")
+        model.ainvoke.return_value = SimpleNamespace(content='{"query":"first","gold_chunk_ids":["' + key + ':0"],"gold_answer":"a"}')
         self.enterContext(patch("backend.knowledge.evaluation.jobs.model", AsyncMock(return_value=model)))
-        result = await self.client.post(path + "/generate", json={"count": 1, "llm_model_spec": "test:model", "neighbors_count": 0})
+        params = {"count": 2, "llm_model_spec": "test:model", "neighbors_count": 0}
+        assert (await self.client.post(path + "/generate", json={**params, "generation_mode": "graph_enhanced"})).status_code == 409
+        assert (await self.client.post(path + "/generate", json={**params, "llm_model_spec": "test:missing"})).status_code == 404
+        assert (await self.client.get(path)).json() == []
+        result = await self.client.post(path + "/generate", json=params)
         assert result.status_code == 202, result.text
         url = path + "/" + result.json()["dataset_id"]
+        pending = (await self.client.get(path)).json()[0]
+        assert pending["generation_mode"] == "vector" and pending["generation_status"] == "pending"
+        assert pending["generation_job_id"] == result.json()["job_id"] and not pending["can_resume"]
+        assert (await self.client.post(url + "/resume")).status_code == 409
         await task_worker.work_once()
-        assert (await self.client.get(url)).json()["count"] == 0
-        model.ainvoke.return_value = SimpleNamespace(content='{"query":"q","gold_chunk_ids":["' + key + ':0"],"gold_answer":"a"}')
-        assert (await self.client.post(url + "/resume")).status_code == 202
+        partial = (await self.client.get(url)).json()
+        assert partial["count"] == 1 and partial["target_count"] == 2
+        assert partial["generation_status"] == "failed" and partial["generation_error"] and partial["can_resume"]
+        assert (await self.client.post("/evaluation/knowledge-bases/kb/runs", json={"dataset_id": partial["dataset_id"]})).status_code == 409
+        resumed = await self.client.post(url + "/resume")
+        assert resumed.status_code == 202
+        job_id = resumed.json()["job_id"]
+        assert (await self.client.post(KB + "/jobs/" + job_id + "/cancel")).status_code == 200
+        cancelled = (await self.client.get(url)).json()
+        assert cancelled["generation_job_id"] == job_id and cancelled["generation_status"] == "cancelled" and cancelled["can_resume"]
+        model.ainvoke.return_value = SimpleNamespace(content='{"query":"second","gold_chunk_ids":["' + key + ':1"],"gold_answer":"b"}')
+        last = await self.client.post(url + "/resume")
+        assert last.status_code == 202
         await task_worker.work_once()
-        assert (await self.client.get(url)).json()["count"] == 1
+        complete = (await self.client.get(url)).json()
+        assert [i["query"] for i in complete["items"]] == ["first", "second"]
+        assert complete["generation_status"] == "completed" and not complete["generation_error"] and not complete["can_resume"]
+        assert complete["generation_job_id"] == last.json()["job_id"]
+        assert (await self.client.get(path)).json() == [{k: v for k, v in complete.items() if k != "items"}]
+        assert (await self.client.post(url + "/resume")).status_code == 409
 
     async def test_available_knowledge_types_and_creation(self):
         from cryptography.fernet import Fernet

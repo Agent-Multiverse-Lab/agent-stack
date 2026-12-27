@@ -1,22 +1,24 @@
 """评估集 JSONL、生成/恢复和运行报告。"""
 
 import json
+from itertools import batched
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import load_only
 
 from backend.api.dependencies.auth import AuthenticatedUser
 from backend.api.dependencies.knowledge import Database, Manage, Read, require_admin
 from backend.api.responses.knowledge import KnowledgeRoute
 from backend.api.router.knowledge.schemas import Generate, Question, Run
-from backend.database.models import KnowledgeDataset, KnowledgeTask
-from backend.database.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository
+from backend.database.models import KnowledgeChunk, KnowledgeDataset, KnowledgeFile, KnowledgeTask
 from backend.exception.knowledge_exception import KnowledgeConflict
 from backend.knowledge.access import authorize
 from backend.knowledge.evaluation.jobs import require_dataset
 from backend.knowledge.imports import require_documents
+from backend.model.service import get_enabled_model
 from backend.service.task_service import stage_task, task_data
 
 router = APIRouter(dependencies=[Depends(require_admin)], prefix="/evaluation", tags=["knowledge"], route_class=KnowledgeRoute)
@@ -25,20 +27,47 @@ DATA = KB + "/datasets"
 RUNS = KB + "/runs"
 
 
-def summary(row):
+def summary(row, task=None):
+    params = row.generation_params or {}
+    target = params.get("count", len(row.items))
+    status = task.status if task else None
     return {
         "dataset_id": row.dataset_id,
         "name": row.name,
         "kb_id": row.kb_id,
+        "created_at": row.created_at,
         "count": len(row.items),
+        "target_count": target,
+        "generation_mode": params.get("generation_mode"),
+        "generation_status": status,
+        "generation_job_id": task.task_id if task else None,
+        "generation_error": task.error if task else None,
+        "cancel_requested": task.cancel_requested if task else False,
+        "can_resume": bool(params.get("llm_model_spec")) and len(row.items) < target and status not in {"pending", "running"},
         "has_gold_chunks": any(i.get("gold_chunk_ids") for i in row.items),
         "has_gold_answers": any(i.get("gold_answer") for i in row.items),
-        "description": (row.generation_params or {}).get("description", ""),
+        "description": params.get("description", ""),
     }
+
+
+def published_chunks(kb_id):
+    return (
+        select(KnowledgeChunk.chunk_id)
+        .join(KnowledgeFile, KnowledgeChunk.file_id == KnowledgeFile.file_id)
+        .where(
+            KnowledgeChunk.kb_id == kb_id,
+            KnowledgeFile.kb_id == kb_id,
+            KnowledgeChunk.generation == KnowledgeFile.index_generation,
+            KnowledgeFile.status.in_(["indexed", "extracting", "extracted"]),
+        )
+    )
 
 
 @router.post(DATA + "/upload")
 async def upload(scope: Manage, db: Database, file: UploadFile, name: str = Form(min_length=1, max_length=255), description: str = Form("")):
+    name = name.strip()
+    if not name:
+        raise ValueError("评估集名称不能为空")
     content = await file.read(10 * 1024 * 1024 + 1)
     if len(content) > 10 * 1024 * 1024:
         raise ValueError("评估集超过 10 MiB")
@@ -51,24 +80,49 @@ async def upload(scope: Manage, db: Database, file: UploadFile, name: str = Form
                 raise ValueError(f"第 {n} 行格式错误") from exc
     if not items:
         raise ValueError("评估集不能为空")
-    ids = {cid.rsplit(":", 1)[0] for item in items for cid in item["gold_chunk_ids"]}
+    ids = {cid for item in items for cid in item["gold_chunk_ids"]}
     if ids and scope[0].settings.get("kb_type", "milvus") == "milvus":
-        await KnowledgeWorkspaceRepository(db).files(scope[0].kb_id, list(ids))
+        for batch in batched(ids, 1000):
+            found = await db.scalars(published_chunks(scope[0].kb_id).where(KnowledgeChunk.chunk_id.in_(batch)))
+            if len(found.all()) != len(batch):
+                raise LookupError("标注片段不存在或不属于当前知识库的已发布版本")
     row = KnowledgeDataset(dataset_id=uuid4().hex, kb_id=scope[0].kb_id, name=name, items=items, generation_params={"description": description})
     db.add(row)
     await db.commit()
     return summary(row)
 
 
+def dataset_rows(kb_id):
+    """同一次查询取题目和最新生成任务，恢复生成后不混用上一次的进度或错误。"""
+    return (
+        select(KnowledgeDataset, KnowledgeTask)
+        .outerjoin(
+            KnowledgeTask,
+            and_(
+                KnowledgeTask.kb_id == KnowledgeDataset.kb_id,
+                KnowledgeTask.operation == "benchmark",
+                KnowledgeTask.payload["dataset_id"].as_string() == KnowledgeDataset.dataset_id,
+            ),
+        )
+        .options(load_only(KnowledgeTask.status, KnowledgeTask.cancel_requested, KnowledgeTask.error))
+        .where(KnowledgeDataset.kb_id == kb_id)
+        .distinct(KnowledgeDataset.created_at, KnowledgeDataset.dataset_id)
+        .order_by(KnowledgeDataset.created_at.desc(), KnowledgeDataset.dataset_id, KnowledgeTask.created_at.desc(), KnowledgeTask.task_id)
+    )
+
+
 @router.get(DATA)
 async def datasets(scope: Read, db: Database):
-    return [summary(row) for row in await db.scalars(select(KnowledgeDataset).where(KnowledgeDataset.kb_id == scope[0].kb_id).order_by(KnowledgeDataset.created_at.desc()))]
+    return [summary(row, task) for row, task in await db.execute(dataset_rows(scope[0].kb_id))]
 
 
 @router.get(DATA + "/{dataset_id}")
 async def dataset(scope: Read, db: Database, dataset_id: str, page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=500)):
-    row = await require_dataset(db, scope[0].kb_id, dataset_id)
-    return {**summary(row), "items": row.items[(page - 1) * page_size : page * page_size]}
+    result = (await db.execute(dataset_rows(scope[0].kb_id).where(KnowledgeDataset.dataset_id == dataset_id))).one_or_none()
+    if result is None:
+        raise LookupError("评估集不存在")
+    row, task = result
+    return {**summary(row, task), "items": row.items[(page - 1) * page_size : page * page_size]}
 
 
 async def scoped_dataset(db, uid, dataset_id, manage=False):
@@ -92,29 +146,62 @@ def jobs(kb_id, operation=None):
     return q.order_by(KnowledgeTask.created_at.desc())
 
 
+def dataset_jobs(row):
+    return select(KnowledgeTask.task_id).where(
+        KnowledgeTask.kb_id == row.kb_id,
+        KnowledgeTask.operation.in_(["benchmark", "evaluation_run"]),
+        KnowledgeTask.payload["dataset_id"].as_string() == row.dataset_id,
+    )
+
+
 @router.delete("/datasets/{dataset_id}")
 async def remove(user: AuthenticatedUser, db: Database, dataset_id: str):
     row = await scoped_dataset(db, user.uid, dataset_id, True)
-    for task in await db.scalars(jobs(row.kb_id)):
-        if task.payload["dataset_id"] == dataset_id and (task.status in {"running", "pending"} or task.operation == "evaluation_run"):
-            raise KnowledgeConflict("评估集仍有任务或评估记录")
+    conflict = dataset_jobs(row).where(or_(KnowledgeTask.status.in_(["pending", "running"]), KnowledgeTask.operation == "evaluation_run"))
+    if await db.scalar(conflict.limit(1)):
+        raise KnowledgeConflict("评估集仍有任务或评估记录")
     await db.delete(row)
     await db.commit()
     return {"dataset_id": dataset_id}
 
 
+async def validate_models(db, config):
+    if config.get("judge_llm") and not config.get("answer_llm"):
+        raise ValueError("指定评判模型时必须指定答案生成模型")
+    for key in ("answer_llm", "judge_llm"):
+        ref = config.get(key)
+        if ref is None or ref == "":
+            continue
+        if not isinstance(ref, str) or not ref.strip():
+            raise ValueError("无效的模型标识")
+        await get_enabled_model(db, ref, category="chat")
+
+
 async def enqueue(db, base, row, run=None):
-    if not run and not (row.generation_params or {}).get("llm_model_spec"):
+    params = row.generation_params or {}
+    if not run and not params.get("llm_model_spec"):
         raise ValueError("上传的数据集不能继续生成")
-    for task in await db.scalars(jobs(base.kb_id).where(KnowledgeTask.status.in_(["pending", "running"]))):
-        if task.payload["dataset_id"] == row.dataset_id and (task.operation == "benchmark" or not run):
-            raise KnowledgeConflict("评估集正在使用")
-    total = len(row.items) if run else row.generation_params["count"] - len(row.items)
+    active = dataset_jobs(row).where(KnowledgeTask.status.in_(["pending", "running"]))
+    if run:
+        active = active.where(KnowledgeTask.operation == "benchmark")
+    if await db.scalar(active.limit(1)):
+        raise KnowledgeConflict("评估集正在使用")
+    if run and len(row.items) < params.get("count", 0):
+        raise KnowledgeConflict("请先完成评估集生成")
+    total = len(row.items) if run else params["count"] - len(row.items)
     if total <= 0:
         raise KnowledgeConflict("没有待处理题目")
-    payload = {"dataset_id": row.dataset_id, "total": total, "name": run.name if run else row.name}
+    payload = {"dataset_id": row.dataset_id, "total": total, "name": run.name if run and run.name else row.name}
     if run:
+        await validate_models(db, run.retrieval_config)
         payload["config"] = run.retrieval_config
+    else:
+        require_documents(base)
+        graph = params.get("generation_mode") == "graph_enhanced"
+        available = published_chunks(base.kb_id).where(KnowledgeFile.status.in_(["extracted"] if graph else ["indexed", "extracted"]))
+        if not await db.scalar(available.limit(1)):
+            raise KnowledgeConflict("请先完成图谱索引" if graph else "请先索引文件")
+        await get_enabled_model(db, params["llm_model_spec"], category="chat")
     task = stage_task(db, base.uid, base.kb_id, "evaluation_run" if run else "benchmark", payload)
     await db.commit()
     return {"job_id": task.task_id, "run_id": task.task_id if run else None, "dataset_id": row.dataset_id}
@@ -123,7 +210,6 @@ async def enqueue(db, base, row, run=None):
 @router.post(DATA + "/generate", status_code=202)
 async def generate(scope: Manage, db: Database, payload: Generate):
     base = scope[0]
-    require_documents(base)
     row = KnowledgeDataset(kb_id=base.kb_id, dataset_id=uuid4().hex, name=payload.name, items=[], generation_params=payload.model_dump())
     db.add(row)
     return await enqueue(db, base, row)
@@ -142,7 +228,12 @@ async def run(scope: Manage, db: Database, payload: Run):
 def overview(row):
     data = task_data(row)
     data.pop("results")
-    return {**data, "run_id": row.task_id, "dataset_id": row.payload["dataset_id"], "name": row.payload["name"]}
+    # 检索配置也可能包含连接器的扩展参数。仅读取可展示的模型引用。
+    config = row.payload.get("config", {})
+    models = {key: config[key] for key in ("answer_llm", "judge_llm") if isinstance(config.get(key), str) and config[key]}
+    if "answer_llm" in models:
+        models.setdefault("judge_llm", models["answer_llm"])
+    return {**data, "run_id": row.task_id, "dataset_id": row.payload["dataset_id"], "name": row.payload["name"], "model_config": models}
 
 
 @router.get(RUNS)
@@ -157,10 +248,29 @@ async def get_run(db, base, run_id):
     return row
 
 
+ResultFilter = Literal["all", "success", "failed", "answer_errors", "errors_or_low_recall"]
+
+
+def matches_result(item, result_filter):
+    if result_filter in {None, "all"}:
+        return True
+    if result_filter in {"success", "failed"}:
+        return item["success"] == (result_filter == "success")
+    if not item["success"]:
+        return False
+    detail = item["detail"]
+    metrics = detail["metrics"]
+    answer_error = metrics.get("score", 1) <= 0.5
+    if result_filter == "answer_errors":
+        return answer_error
+    missed = bool(detail.get("gold_chunk_ids")) and not detail["retrieved_chunks"]
+    return answer_error or missed or metrics.get("recall@10", 1) < 1
+
+
 @router.get(RUNS + "/{run_id}")
-async def report(scope: Read, db: Database, run_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=500), result_filter: Literal["success", "failed"] | None = None):
+async def report(scope: Read, db: Database, run_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=500), result_filter: ResultFilter | None = None):
     row = await get_run(db, scope[0], run_id)
-    items = [i for i in row.results if not result_filter or i["success"] == (result_filter == "success")]
+    items = [i for i in row.results if matches_result(i, result_filter)]
     return {**overview(row), "results": items[(page - 1) * page_size : page * page_size], "filtered": len(items)}
 
 
