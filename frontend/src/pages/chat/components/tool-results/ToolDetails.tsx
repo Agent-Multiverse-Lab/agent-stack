@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { useTranslation } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { renderFileResult } from "./FileResult"
+import { renderKnowledgeDocumentResult } from "./KnowledgeDocumentResult"
 import { renderSearchResult } from "./SearchResult"
 import { textBlock, toolSummary } from "./tool-output"
 
@@ -32,6 +33,11 @@ export function ToolDetails({ name, args, output, completed, sections }: Props) 
       case "web_fetch":
       case "knowledge_search":
         return renderSearchResult(name, value, t)
+      case "list_kbs":
+      case "search_file":
+      case "find_kb_document":
+      case "open_kb_document":
+        return renderKnowledgeDocumentResult(name, value, t)
       case "calculator": {
         const number = typeof value === "number" ? String(value) : value
         if (typeof number !== "string" || !/^-?\d+$/.test(number)) return null

@@ -174,7 +174,7 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(context["tools"]), {
             "create_session", "list_sessions", "submit_input", "get_result", "wait_inputs", "send_message", "wait_sessions",
             "list_agents", "spawn_agent", "send_task", "get_turn", "wait_for_turns", "cancel_turn",
-            "knowledge_search", "web_search",
+            "list_kbs", "knowledge_search", "search_file", "find_kb_document", "open_kb_document", "web_search",
         })
         self.assertNotIn("tools", row.agent_config)
         self.assertEqual(context["skill_root"], "/skill")

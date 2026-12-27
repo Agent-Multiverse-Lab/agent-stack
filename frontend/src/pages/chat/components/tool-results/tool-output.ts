@@ -49,6 +49,12 @@ export function toolSummary(name: string, args: Fields) {
         ? `${path} · −${lineCount(args.old_string)} +${lineCount(args.new_string)}` : path
     case "write_file":
       return typeof args.content === "string" ? `${path} · +${lineCount(args.content)}` : path
+    case "search_file": return [text(args.query), text(args.kb_id)].filter(Boolean).join(" · ")
+    case "find_kb_document":
+    case "open_kb_document": {
+      const line = typeof args.start_line === "number" && Number.isSafeInteger(args.start_line) ? `L${args.start_line}` : ""
+      return [text(args.query), text(args.file_id), line].filter(Boolean).join(" · ")
+    }
     case "glob":
     case "grep": return [text(args.pattern), text(args.path), text(args.output_mode)].filter(Boolean).join(" · ")
     case "execute": return text(args.command)

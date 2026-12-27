@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -112,7 +112,7 @@ class KnowledgeBaseRepository:
             return {}
         rows = await self.session.execute(
             select(KnowledgeBase.kb_id, KnowledgeBase.name).where(
-                KnowledgeBase.uid == uid,
+                personal_access(uid),
                 KnowledgeBase.status == "active",
                 KnowledgeBase.kb_id.in_(selected),
             )
@@ -206,6 +206,38 @@ class KnowledgeFileRepository:
             .order_by(KnowledgeFile.created_at.desc())
         )
         return list(result.scalars().all())
+
+    def _published_documents(self, uid: str, kb_id: str):
+        """文件名查询和原文读取共用同一发布边界，避免复用缓存中的旧状态。"""
+        return (
+            select(KnowledgeFile.file_id, KnowledgeFile.original_file_name)
+            .join(KnowledgeBase, KnowledgeBase.kb_id == KnowledgeFile.kb_id)
+            .where(
+                personal_access(uid),
+                KnowledgeBase.status == "active",
+                func.coalesce(KnowledgeBase.settings["kb_type"].as_string(), "milvus") == "milvus",
+                KnowledgeFile.kb_id == kb_id,
+                KnowledgeFile.status.in_(["indexed", "extracting", "extracted"]),
+                KnowledgeFile.markdown_object_name != "",
+                KnowledgeFile.processing_params["_chunks"].as_string().is_(None)
+                | (KnowledgeFile.processing_params["_chunks"].as_string() == KnowledgeFile.index_generation),
+            )
+        )
+
+    async def published_document(self, uid: str, kb_id: str, file_id: str):
+        query = self._published_documents(uid, kb_id).add_columns(
+            KnowledgeFile.markdown_object_name, KnowledgeFile.markdown_revision, KnowledgeFile.index_generation,
+        ).where(KnowledgeFile.file_id == file_id)
+        return (await self.session.execute(query)).one_or_none()
+
+    async def search_published_files(self, uid: str, kb_id: str, query: str, offset: int, limit: int):
+        statement = (
+            self._published_documents(uid, kb_id)
+            .where(KnowledgeFile.original_file_name.icontains(query, autoescape=True))
+            .order_by(KnowledgeFile.original_file_name, KnowledgeFile.file_id)
+            .offset(offset).limit(limit)
+        )
+        return (await self.session.execute(statement)).all()
 
     async def published(self, uid, kb_id, file_ids, *, graph=False):
         """按命中文件读取最新发布信息，不使用会话缓存中的 ORM 对象。"""

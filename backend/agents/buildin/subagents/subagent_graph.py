@@ -17,7 +17,14 @@ from backend.agents.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.agents.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.extensions.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
 from backend.extensions.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
-from backend.extensions.tools.builtin.knowledge import knowledge_search, web_search
+from backend.extensions.tools.builtin.knowledge import (
+    find_kb_document,
+    knowledge_search,
+    list_kbs,
+    open_kb_document,
+    search_file,
+    web_search,
+)
 from backend.model import load_chat_model
 
 
@@ -52,7 +59,9 @@ class SubAgentGraph(BaseAgent):
     name: str = "专项任务"
     description: str = "按配置构建专项任务执行图"
     agent_context = SubAgentContext
-    builtin_tools = (knowledge_search, *COLLABORATION_TOOLS, web_search)
+    builtin_tools = (
+        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, *COLLABORATION_TOOLS, web_search,
+    )
 
     async def get_agent(self, context: SubAgentContext):
         """使用当前会话的执行配置，专项 Agent 也可独立发起协作。"""
