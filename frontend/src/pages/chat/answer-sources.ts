@@ -2,7 +2,7 @@ import type { KnowledgeSource } from "@/api/knowledge"
 import type { ChatMessage } from "./types"
 
 export type AnswerSource = { title: string; excerpt: string } & (
-  | { kind: "web"; url: string }
+  | { kind: "web"; url: string; score?: number }
   | { kind: "knowledge"; kbId: string; fileId: string; chunkId: string; source?: KnowledgeSource }
 )
 
@@ -73,9 +73,10 @@ function extractResults(name: string, output: unknown): AnswerSource[] {
   return results.flatMap((result) => {
     const row = record(result)
     const url = webUrl(row.url)
-    const excerpt = text(row.content) || text(row.raw_content) || text(row.content_preview)
+    const excerpt = text(row.content) || text(row.snippet) || text(row.relevant_content) || text(row.raw_content) || text(row.content_preview)
     if (!url || !excerpt) return []
-    return [{ kind: "web" as const, url, title: text(row.title) || new URL(url).hostname, excerpt }]
+    const score = typeof row.score === "number" && Number.isFinite(row.score) ? row.score : undefined
+    return [{ kind: "web" as const, url, title: text(row.title) || new URL(url).hostname, excerpt, score }]
   })
 }
 
