@@ -259,5 +259,7 @@ it.each([false, true])("keeps agent configuration out of personal settings with 
   render(<Settings open close={() => {}} user={user} />);
 
   const sidebar = within(screen.getByLabelText("Settings sections"));
-  expect(sidebar.getAllByRole("button").map((item) => item.textContent)).toEqual(["General", "Account"]);
+  expect(sidebar.getAllByRole("button").map((item) => item.textContent)).toEqual(
+    isAdmin ? ["General", "Account", "User management"] : ["General", "Account"],
+  );
 });

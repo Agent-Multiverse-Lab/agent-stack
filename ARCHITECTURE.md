@@ -24,3 +24,4 @@
 - **知识任务与定时计划** 表结构和事务边界见[决策记录](docs/develop-guides/decisions/implemented/2026-12-12-task-service-schedules.md)。知识任务由独立进程领取和续租。Agent Worker 将到期时刻和触发记录一起持久化，再按稳定的请求 ID 提交到会话队列。
 - **Knowledge** 按知识库锁定嵌入模型，首次建立集合时确定维度。向量、关键词与混合检索共用[检索配置与引用规则](docs/develop-guides/decisions/implemented/2026-12-21-knowledge-retrieval.md)。检索测试的临时选项只影响当前请求。PostgreSQL 记录导入回执、文档修订、分块和抽取证据、发布代次与评估数据。[工作台](docs/develop-guides/decisions/implemented/2026-12-21-knowledge-workbench.md)以服务端身份和显式共享范围授权。检索工具逐次核对会话选择与库归属。聊天附件与知识库文件分属独立边界。详见[知识文档的任务、发布与读取边界](docs/develop-guides/decisions/implemented/2026-12-14-knowledge-publication.md)。
 - **Auth**：邮箱密码登录与 JWT 身份识别；路由鉴权、资源归属与 `ADMIN_EMAILS` 管理权限在后端路由依赖和仓储查询处独立校验，前端守卫只负责界面体验。
+  [用户管理](docs/develop-guides/decisions/implemented/2026-12-27-user-admin.md)仅向管理员开放。管理员只能启停普通成员，登录与后续请求鉴权读取数据库中的启用状态。

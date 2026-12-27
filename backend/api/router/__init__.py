@@ -6,6 +6,7 @@ from .agents.mention_sessions import router as mention_resources_router
 from .extensions.skills import router as skill_router
 from .extensions.tools import router as tool_router
 from .identity.auth import router as auth_router
+from .identity.user_admin import router as user_admin_router
 from .knowledge import knowledge_router
 from .models.providers import router as model_provider_router
 from .public_v1 import public_agents_router
@@ -22,6 +23,7 @@ api_router.include_router(mention_files_router)
 api_router.include_router(mention_resources_router)
 api_router.include_router(schedule_router)
 api_router.include_router(auth_router)
+api_router.include_router(user_admin_router)
 api_router.include_router(knowledge_router)
 api_router.include_router(model_provider_router)
 api_router.include_router(project_router)
