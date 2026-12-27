@@ -23,6 +23,7 @@ from .schemas import (
     AgentModelUpdate,
     AgentPromptUpdate,
     AgentResponse,
+    AgentSummaryUpdate,
     AgentUpdateRequest,
     CooperationSettingsResponse,
     CooperationSettingsUpdate,
@@ -107,6 +108,21 @@ async def update_agent_model(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@agent_router.put("/{agent_id}/summary", status_code=status.HTTP_204_NO_CONTENT)
+async def update_agent_summary(
+    agent_id: str, payload: AgentSummaryUpdate, current_user: AdminUser, db: AsyncSession = Depends(get_db),
+) -> None:
+    """管理员修改新会话的摘要参数与模板。"""
+    try:
+        await agent_service.set_agent_summary(
+            db, agent_id, expected=payload.expected.model_dump(), summary=payload.summary.model_dump(),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_service.AgentConfigConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @agent_router.put("/{agent_id}/prompt", status_code=status.HTTP_204_NO_CONTENT)

@@ -14,6 +14,7 @@ import { useTranslation } from "@/i18n"
 import type { AgentContext } from "@/types/agent"
 import { AgentModelEditor } from "./AgentModelEditor"
 import { AgentPromptEditor } from "./AgentPromptEditor"
+import { AgentSummaryEditor } from "./AgentSummaryEditor"
 
 type AgentConfigurationProps = {
   agentId: string
@@ -139,7 +140,16 @@ export function AgentConfiguration({ agentId, section }: AgentConfigurationProps
           ))}
         </dl>
         <Field>
-          <FieldLabel htmlFor={`${id}-summary`}>{t("Summary prompt")}</FieldLabel>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${id}-summary`}>{t("Summary prompt")}</FieldLabel>
+            {user?.is_admin && (
+              <AgentSummaryEditor
+                agentId={agentId}
+                value={configuration}
+                onChange={(summary) => setConfiguration({ ...configuration, ...summary })}
+              />
+            )}
+          </div>
           <Textarea
             id={`${id}-summary`}
             value={configuration.summary_prompt}

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 
 import { createMemoryRouter, RouterProvider } from "react-router"
 
-import { getAgentContext, getMcpSettings, listAgents, saveAgentModel, saveAgentPrompt, saveMcpBinding, updateAgent } from "@/api/agent"
+import { getAgentContext, getMcpSettings, listAgents, saveAgentModel, saveAgentPrompt, saveAgentSummary, saveMcpBinding, updateAgent } from "@/api/agent"
 import { ApiError } from "@/api/client"
 import { createModelProvider, deleteModelProvider, discoverProviderModels, getModelProvider, listModelProviders, listModels, saveModelProvider, testProviderConnection } from "@/api/model"
 import chatgptLogo from "@/assets/models/chatgpt-color.svg"
@@ -27,6 +27,7 @@ vi.mock("@/api/agent", () => ({
   getMcpSettings: vi.fn(),
   saveAgentModel: vi.fn(),
   saveAgentPrompt: vi.fn(),
+  saveAgentSummary: vi.fn(),
   saveMcpBinding: vi.fn(),
 }))
 vi.mock("@/api/model", () => ({
@@ -245,6 +246,68 @@ it("can clear a retired collaboration model even if the catalog fails to load", 
   fireEvent.click(editor.getByRole("button", { name: "Save model" }))
   await waitFor(() => expect(details.getByRole("textbox", { name: "Agent model" })).toHaveProperty("value", ""))
   expect(saveAgentModel).toHaveBeenCalledWith("LeaderAgent", "provider:model", null)
+})
+
+it("validates summary settings and compares a conflict without losing admin edits", async () => {
+  testUser.is_admin = true
+  vi.mocked(saveAgentSummary).mockRejectedValueOnce(new ApiError("stale", 409)).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Summary settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit summary settings" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit summary settings" }))
+  const prompt = editor.getByRole("textbox", { name: "Summary prompt" })
+  const save = editor.getByRole("button", { name: "Save summary settings" })
+  const threshold = editor.getByRole("spinbutton", { name: "Summary threshold (K tokens)" })
+  const keep = editor.getByRole("spinbutton", { name: "Recent messages retained" })
+  const limit = editor.getByRole("spinbutton", { name: "Tool result token limit" })
+  fireEvent.change(threshold, { target: { value: "48" } })
+  fireEvent.change(limit, { target: { value: "0" } })
+  for (const value of ["{{messages}}", "{messages!r}", "{messages} {messages}", "{messages.__class__}"]) {
+    fireEvent.change(prompt, { target: { value } })
+    expect(save).toHaveProperty("disabled", true)
+  }
+  const template = "Summarize {{facts}} from {messages}"
+  fireEvent.change(prompt, { target: { value: template } })
+  for (const value of ["", "0", "-1", "1.5", "2147483648"]) {
+    fireEvent.change(keep, { target: { value } })
+    expect(save).toHaveProperty("disabled", true)
+  }
+  fireEvent.change(keep, { target: { value: "6" } })
+  fireEvent.keyDown(prompt, { key: "Escape" })
+  fireEvent.click(save)
+  expect(await editor.findByRole("alert")).toBeTruthy()
+  const expected = {
+    summary_threshold: 64, summary_keep_messages: 8, summary_tool_result_token_limit: 250, summary_prompt: "Summarize findings",
+  }
+  const next = { summary_threshold: 48, summary_keep_messages: 6, summary_tool_result_token_limit: 0, summary_prompt: template }
+  expect(saveAgentSummary).toHaveBeenCalledWith("LeaderAgent", expected, next)
+  const latest = { ...expected, summary_threshold: 96, summary_prompt: "Updated {messages}" }
+  const initial = await vi.mocked(getAgentContext).mock.results[0].value
+  vi.mocked(getAgentContext).mockResolvedValueOnce({ ...initial, ...latest })
+  fireEvent.click(editor.getByRole("button", { name: "Compare latest" }))
+  expect(await editor.findByText("Updated {messages}")).toBeTruthy()
+  expect(editor.getByText("Latest value 96")).toBeTruthy()
+  expect(prompt).toHaveProperty("value", template)
+  expect(saveAgentSummary).toHaveBeenCalledTimes(1)
+  fireEvent.click(editor.getByRole("button", { name: "Save summary settings" }))
+  await waitFor(() => expect(details.getByText("48 K tokens")).toBeTruthy())
+  expect(saveAgentSummary).toHaveBeenLastCalledWith("LeaderAgent", latest, next)
+  expect(updateAgent).not.toHaveBeenCalled()
+})
+
+it("allows administrators to clear an existing custom summary prompt", async () => {
+  testUser.is_admin = true
+  vi.mocked(saveAgentSummary).mockResolvedValueOnce(undefined)
+  renderAgentPage("/agent?agent=LeaderAgent")
+  const details = within(await screen.findByRole("dialog", { name: "DB coordinator" }))
+  fireEvent.click(details.getByRole("button", { name: "Summary settings" }))
+  fireEvent.click(await details.findByRole("button", { name: "Edit summary settings" }))
+  const editor = within(await screen.findByRole("dialog", { name: "Edit summary settings" }))
+  fireEvent.change(editor.getByRole("textbox", { name: "Summary prompt" }), { target: { value: "" } })
+  fireEvent.click(editor.getByRole("button", { name: "Save summary settings" }))
+  await waitFor(() => expect(details.getByRole("textbox", { name: "Summary prompt" })).toHaveProperty("value", ""))
+  expect(saveAgentSummary).toHaveBeenCalledWith("LeaderAgent", expect.anything(), expect.objectContaining({ summary_prompt: "" }))
 })
 
 it("compares prompt changes while retaining the administrator's draft until an explicit save", async () => {
@@ -468,6 +531,7 @@ it("opens the main agent details, closes with Escape, and opens a different agen
   expect(listModels).not.toHaveBeenCalled()
   fireEvent.click(menu.getByRole("button", { name: "Summary settings" }))
   expect(mainDetails.getByText("64 K tokens")).toBeTruthy()
+  expect(mainDetails.queryByRole("button", { name: "Edit summary settings" })).toBeNull()
   fireEvent.click(menu.getByRole("button", { name: "Tool settings" }))
   expect(mainDetails.getByText("documents")).toBeTruthy()
   fireEvent.click(menu.getByRole("button", { name: "Assigned skills" }))

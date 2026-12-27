@@ -158,6 +158,55 @@ class AgentListTest(unittest.IsolatedAsyncioTestCase):
             detail = (await client.get("/api/agent/LeaderAgent")).json()
             self.assertEqual((detail["provider_id"], detail["model"]), ("", ""))
 
+    async def test_admin_can_edit_summary_with_snapshot_and_template_validation(self):
+        self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
+        path = "/api/agent/LeaderAgent/summary"
+        expected = {
+            "summary_threshold": 100, "summary_keep_messages": 10, "summary_tool_result_token_limit": 300,
+            "summary_prompt": "",
+        }
+        summary = {
+            "summary_threshold": 64, "summary_keep_messages": 8, "summary_tool_result_token_limit": 0,
+            "summary_prompt": "摘要 {{标签}}\n{messages}",
+        }
+        payload = {"expected": expected, "summary": summary}
+        record = await self.repository.get_by_slug("LeaderAgent")
+        record.agent_config = {**record.agent_config, "mcps": ["docs"], "model_spec": "deepseek:deepseek-v4-flash"}
+        self.db.session.flush()
+        snapshot = record.agent_config
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.create_app()), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 401)
+        app = self.create_app(authenticated=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            self.assertEqual((await client.put(path, json=payload)).status_code, 403)
+            config.admin_emails = "viewer@example.test"
+            for invalid in ({"summary": summary}, {"expected": expected}, {**payload, "system_prompt": "replace"}):
+                self.assertEqual((await client.put(path, json=invalid)).status_code, 422)
+            for invalid in (
+                {"summary_threshold": 0}, {"summary_threshold": 2**31}, {"summary_keep_messages": 0},
+                {"summary_keep_messages": True}, {"summary_keep_messages": 2.5}, {"summary_keep_messages": "5"},
+                {"summary_tool_result_token_limit": -1}, {"model_spec": "override"}, {"mcps": []},
+                *({"summary_prompt": value} for value in (
+                    "missing", "{{messages}}", "{messages}{messages}", "{messages!r}", "{messages[0]}",
+                    "{messages:5000}", "{messages.__class__}", "{messages}\0", "{messages}{", "x" * 65536 + "{messages}",
+                )),
+            ):
+                bad = {**payload, "summary": {**summary, **invalid}}
+                self.assertEqual((await client.put(path, json=bad)).status_code, 422)
+            self.assertEqual((await client.put("/api/agent/missing/summary", json=payload)).status_code, 404)
+            self.assertEqual((await client.put(path, json=payload)).status_code, 204)
+            self.assertNotIn("summary_prompt", snapshot)
+            self.assertEqual(record.agent_config, {**snapshot, **summary})
+            context = (await client.get("/api/agent/LeaderAgent")).json()
+            self.assertEqual({key: context[key] for key in summary}, summary)
+            self.assertEqual(context["summary_prompt"].format(messages="历史"), "摘要 {标签}\n历史")
+            stale = await client.put(path, json={"expected": expected, "summary": expected})
+            self.assertEqual(stale.status_code, 409)
+            self.assertNotIn("标签", stale.text)
+            reset = await client.put(path, json={"expected": summary, "summary": expected})
+            self.assertEqual(reset.status_code, 204)
+            self.assertEqual(record.agent_config, {**snapshot, **expected})
+
     async def test_only_admin_can_change_prompt_without_overwriting_other_edits(self):
         self.enterContext(patch.object(config, "admin_emails", "admin@example.test"))
         path = "/api/agent/LeaderAgent/prompt"

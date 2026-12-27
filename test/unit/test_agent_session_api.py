@@ -20,6 +20,7 @@ class AgentSessionApiTest(unittest.TestCase):
             "/api/agent/{agent_id}": {"get", "put"},
             "/api/agent/{agent_id}/model": {"put"},
             "/api/agent/{agent_id}/prompt": {"put"},
+            "/api/agent/{agent_id}/summary": {"put"},
             "/api/v1/agents/": {"get"},
             "/api/v1/agents/files": {"get", "post"},
             base: {"get", "post"},
@@ -50,6 +51,7 @@ class AgentSessionApiTest(unittest.TestCase):
                 "/api/agent/{agent_id}", "/api/agent/settings/cooperation",
                 "/api/agent/settings/mcp", "/api/agent/{agent_id}/mcp",
                 "/api/agent/{agent_id}/model", "/api/agent/{agent_id}/prompt",
+                "/api/agent/{agent_id}/summary",
             },
         )
         self.assertFalse(any(path.startswith(("/api/chat/", "/api/library")) for path in paths))

@@ -45,6 +45,35 @@ class AgentModelUpdate(BaseModel):
     model_spec: str | None = Field(pattern=r"^[^:\s\x00]+:[^\x00]+$")
 
 
+class AgentSummarySnapshot(BaseModel):
+    """允许对比旧配置，包括尚未使用标准占位符的历史模板。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    summary_threshold: int
+    summary_keep_messages: int
+    summary_tool_result_token_limit: int
+    summary_prompt: str
+
+
+class AgentSummarySettings(AgentSummarySnapshot):
+    summary_threshold: int = Field(ge=1, le=2_147_483_647)
+    summary_keep_messages: int = Field(ge=1, le=2_147_483_647)
+    summary_tool_result_token_limit: int = Field(ge=0, le=2_147_483_647)
+    # 运行时使用 str.format。只允许一个 {messages}，字面花括号必须成对转义。
+    summary_prompt: str = Field(
+        max_length=65536,
+        pattern=r"^(?:(?:[^{}\x00]|\{\{|\}\})*\{messages\}(?:[^{}\x00]|\{\{|\}\})*)?$",
+    )
+
+
+class AgentSummaryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected: AgentSummarySnapshot
+    summary: AgentSummarySettings
+
+
 class AgentPromptUpdate(BaseModel):
     """只接受编辑前后的提示词正文，保留空格和换行。"""
 

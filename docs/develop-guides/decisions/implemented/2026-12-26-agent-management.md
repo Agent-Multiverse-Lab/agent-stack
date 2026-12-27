@@ -34,7 +34,21 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 新值必须通过 `get_enabled_model` 的聊天模型校验。原供应商已经停用时仍允许清除。
 成功时只替换或移除 `agent_config.model_spec`，返回 204。
 
+### 上下文摘要
+
+管理员通过 `PUT /api/agent/{agent_id}/summary` 提交原值 `expected` 与新值 `summary`。
+两组各包含触发阈值（K tokens）、保留最近消息数、历史工具结果预览上限和摘要模板。
+前两项为正整数，预览上限为非负整数，0 表示不保留工具结果正文预览。
+[摘要中间件](../../../../backend/agents/middlewares/summary_middleware.py)会把对话填入模板。
+空串使用默认模板，自定义模板只允许一个 `{messages}` 占位符。字面花括号需双写。
+
+服务端锁定角色，对缺失项使用详情接口相同的默认值。四项中任一被改动时返回 409，
+编辑器展示最新值并保留草稿供核对。成功保存只写入这四项，返回 204，现有会话保持原快照。
+
 ## 替代方案
+
+将模板与阈值分次保存可能使新会话暂时采用未核对的组合，因此将摘要四项作为一组提交。
+不接受任意格式化表达式，避免模板展开时因未知字段或格式指令造成摘要失败。
 
 用角色模型覆盖聊天页选择会改变用户发起请求时的模型优先级。
 沿用[协作服务的模型选择顺序](../../../../backend/agents/services/collaboration_service.py)，
@@ -58,8 +72,8 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 
 ## 验证
 
-- [协作模型、提示词比较、管理员编辑与只读视图](../../../../frontend/src/pages/agent/AgentPage.test.tsx)
+- [摘要配置、协作模型、提示词比较、管理员编辑与只读视图](../../../../frontend/src/pages/agent/AgentPage.test.tsx)
 
-- [模型类别、服务名、并发更新与管理员权限](../../../../test/integration/test_agent_catalog.py)
+- [摘要模板、模型类别、服务名、并发更新与管理员权限](../../../../test/integration/test_agent_catalog.py)
 - [管理路由](../../../../test/unit/test_agent_session_api.py)
 - [个人设置](../../../../frontend/src/layouts/MainLayout/components/Settings.test.tsx)

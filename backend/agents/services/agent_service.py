@@ -71,6 +71,23 @@ async def set_agent_model(
     await db.commit()
 
 
+async def set_agent_summary(
+    db: AsyncSession, agent_id: str, *, expected: dict[str, int | str], summary: dict[str, int | str],
+) -> None:
+    """仅替换角色的摘要配置。未配置的字段按详情页展示的默认值进行比较。"""
+    agent = await AgentRepository(db).get_by_slug(agent_id, for_update=True)
+    if agent is None:
+        raise LookupError("Agent 不存在")
+    stored = agent.agent_config or {}
+    defaults = BaseContext()
+    fields = ("summary_threshold", "summary_keep_messages", "summary_tool_result_token_limit", "summary_prompt")
+    current = {key: stored.get(key, getattr(defaults, key)) for key in fields}
+    if current != expected:
+        raise AgentConfigConflict("摘要配置已更新，请重新加载后再保存")
+    agent.agent_config = {**stored, **{key: summary[key] for key in fields}}
+    await db.commit()
+
+
 async def set_agent_prompt(db: AsyncSession, agent_id: str, *, expected: str, prompt: str) -> None:
     """只覆盖指定角色的自定义提示词，已有会话的配置快照保持不变。"""
     agent = await AgentRepository(db).get_by_slug(agent_id, for_update=True)

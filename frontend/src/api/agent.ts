@@ -1,5 +1,5 @@
 import { apiClient } from "@/api/client"
-import type { Agent, AgentContext } from "@/types/agent"
+import type { Agent, AgentContext, AgentSummary } from "@/types/agent"
 
 export interface McpBinding {
   id: string
@@ -31,6 +31,15 @@ export async function saveAgentModel(agentId: string, expected: string | null, m
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ expected_model_spec: expected, model_spec: modelSpec }),
+  })
+}
+
+export async function saveAgentSummary(agentId: string, expected: AgentSummary, summary: AgentSummary) {
+  await apiClient.apiFetch(`/api/agent/${encodeURIComponent(agentId)}/summary`, {
+    requiresAuth: true,
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected, summary }),
   })
 }
 
