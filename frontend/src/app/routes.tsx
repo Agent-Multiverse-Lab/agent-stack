@@ -8,6 +8,7 @@ import AuthenticationPage, {
 } from "@/pages/auth/AuthenticationPage";
 import MainLayout from "@/layouts/MainLayout/MainLayout";
 import ChatPage from "@/pages/chat/ChatPage";
+import DashboardPage from "@/pages/dashboard/DashboardPage";
 import KnowledgePage from "@/pages/knowledge/KnowledgePage";
 import KnowledgeBaseDetailPage from "@/pages/knowledge/KnowledgeBaseDetailPage";
 import AgentPage from "@/pages/agent/AgentPage";
@@ -71,6 +72,7 @@ export default function AppRoutes() {
         <Route element={<MainLayout />}>
           <Route index element={<ChatPage />} />
           <Route path="c/:threadId" element={<ChatPage />} />
+          <Route path="dashboard" element={<DashboardPage />} />
           <Route path="knowledge" element={<KnowledgePage />} />
           <Route path="knowledge/:kbId" element={<KnowledgeBaseDetailPage />} />
           <Route path="agent" element={<AgentPage />} />

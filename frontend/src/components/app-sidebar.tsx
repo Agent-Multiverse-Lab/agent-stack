@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   BoxIcon,
+  ChartColumnIcon,
   HardDriveIcon,
   LibraryBigIcon,
   MessageCircleIcon,
@@ -68,6 +69,7 @@ export function AppSidebar({
     { title: "Agent", url: "/agent", icon: <BoxIcon />, isActive: location.pathname.startsWith("/agent") },
     { title: "Sandbox", url: "/sandbox", icon: <HardDriveIcon />, isActive: location.pathname.startsWith("/sandbox") },
     { title: "Knowledge", url: "/knowledge", icon: <LibraryBigIcon />, isActive: location.pathname.startsWith("/knowledge") },
+    ...(user?.is_admin ? [{ title: "Dashboard", url: "/dashboard", icon: <ChartColumnIcon />, isActive: location.pathname === "/dashboard" }] : []),
   ];
 
   return (
