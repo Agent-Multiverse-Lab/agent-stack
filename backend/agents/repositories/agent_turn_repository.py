@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -113,23 +113,42 @@ class AgentTurnRepository:
         )
         return list(rows.scalars())
 
-    async def list_model_usage_audits(self, turn: AgentTurn) -> list[Message]:
-        """包含已转为正文的模型操作，每次调用只保留最后一条记录。"""
-        rows = await self.session.execute(
-            select(Message)
+    @staticmethod
+    def _latest_model_ids(agent_session_id: int):
+        """按执行段和模型操作去重。缺少操作标识的审计行各自计为缺失。"""
+        return (
+            select(func.max(Message.id))
             .join(AgentRun, AgentRun.id == Message.agent_run_id)
             .where(
-                AgentRun.turn_id == turn.id, AgentRun.agent_session_id == turn.agent_session_id,
-                Message.agent_session_id == turn.agent_session_id, Message.role.in_(("ai", "assistant")),
-                or_(Message.message_type == MODEL_AUDIT_MESSAGE_TYPE,
-                    and_(Message.operation_id.is_not(None), AgentRun.output_message_id == Message.id)),
+                AgentRun.agent_session_id == agent_session_id,
+                Message.agent_session_id == agent_session_id, Message.role.in_(("ai", "assistant")),
+                # checkpoint 会将中间调用也转为 text，只有最后一个是结果指针。
+                or_(
+                    Message.message_type == MODEL_AUDIT_MESSAGE_TYPE,
+                    and_(
+                        Message.operation_id.is_not(None),
+                        or_(Message.message_type == "text", AgentRun.output_message_id == Message.id),
+                    ),
+                ),
             )
-            .order_by(Message.id.desc())
+            .group_by(
+                Message.agent_run_id, Message.operation_id,
+                case((or_(Message.operation_id.is_(None), Message.operation_id == ""), Message.id)),
+            )
         )
-        latest = {}
-        for item in rows.scalars():
-            latest.setdefault((item.agent_run_id, item.operation_id or item.id), item)
-        return list(latest.values())
+
+    async def list_model_operation_ids(self, *, agent_session_id: int, run_ids: list[str]) -> set[int]:
+        """整段取最新操作，避免分页时把旧记录再次计入。"""
+        if not run_ids:
+            return set()
+        query = self._latest_model_ids(agent_session_id).where(AgentRun.id.in_(run_ids))
+        return set((await self.session.execute(query)).scalars())
+
+    async def list_model_usage_audits(self, turn: AgentTurn) -> list[Message]:
+        """轮次汇总和逐条消息使用相同的模型操作集合。"""
+        ids = self._latest_model_ids(turn.agent_session_id).where(AgentRun.turn_id == turn.id)
+        rows = await self.session.execute(select(Message).where(Message.id.in_(ids)).order_by(Message.id.desc()))
+        return list(rows.scalars())
 
     async def lock_turn(self, turn_id: str) -> AgentTurn | None:
         result = await self.session.execute(

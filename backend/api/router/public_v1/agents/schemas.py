@@ -234,6 +234,16 @@ class ThreadToolCallResponse(BaseModel):
     error: str | None = None
 
 
+class ModelUsageResponse(BaseModel):
+    """单次模型调用的用量，明细已包含在对应的输入或输出中。"""
+
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    cache_read_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
 class ThreadMessageResponse(BaseModel):
     """指定对话中的持久化消息。"""
 
@@ -252,6 +262,8 @@ class ThreadMessageResponse(BaseModel):
     finished_at: datetime | None = None
     duration_ms: int | None = None
     execution_status: str | None = None
+    is_model_operation: bool = False
+    usage: ModelUsageResponse | None = None
     run: ThreadRunMetadataResponse | None
     attachments: list[ThreadMessageAttachmentResponse] = Field(
         default_factory=list

@@ -2,6 +2,7 @@ import type { AgentContentBlock, ChatRenderItem } from "@/pages/chat/types"
 import { Thinking } from "@/pages/chat/components/Thinking"
 import { ArtifactList } from "@/pages/chat/components/ArtifactCard"
 import { ToolCall } from "@/pages/chat/components/ToolCall"
+import { MessageInspector } from "./MessageInspector"
 import { AgentMarkdownSection } from "./AgentMarkdownSection"
 import { AgentReasoningSection } from "./AgentReasoningSection"
 import { AgentTasksSection } from "./AgentTasksSection"
@@ -126,6 +127,7 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
       {item.artifacts.length > 0 && (
         <ArtifactList artifacts={item.artifacts} threadId={item.threadId} />
       )}
+      {!item.active && <MessageInspector inspection={item.inspection} status={item.status} />}
     </section>
   )
 }

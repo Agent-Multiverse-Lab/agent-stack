@@ -39,7 +39,17 @@ export interface ThreadResponse extends ThreadMetadataResponse {
   uid: string;
 }
 
+export interface ModelUsage {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_read_tokens?: number | null;
+  reasoning_tokens?: number | null;
+}
+
 export interface ThreadMessageResponse {
+  is_model_operation?: boolean;
+  usage?: ModelUsage | null;
   message_id: number;
   role: string;
   content: string;

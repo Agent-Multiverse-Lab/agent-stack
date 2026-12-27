@@ -100,14 +100,46 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         data = response.json()
         self.assertEqual(["earlier", "last"], [item["run_id"] for item in data["runs"]])
         self.assertEqual(data["output"]["content"], "last")
+        self.assertFalse(data["output"]["is_model_operation"])
+        self.assertIsNone(data["output"]["usage"])
         self.assertNotIn("private", response.text)
         self.assertEqual(data["usage"], {
             "available": True, "complete": False, "operations": 1, "missing_operations": 1,
             "input_tokens": 3, "output_tokens": 4, "total_tokens": 7,
         })
+        page = (await self.client.get(self.path + "/b/items?message_limit=1")).json()
+        latest, = page["messages"]
+        self.assertEqual(latest["message_id"], 4)
+        self.assertTrue(latest["is_model_operation"])
+        self.assertEqual(latest["usage"]["total_tokens"], 7)
+        tail = (await self.client.get(self.path + "/b/items?before_message_id=4")).json()
+        older = {item["message_id"]: item for item in tail["messages"]}
+        self.assertFalse(older[2]["is_model_operation"])
+        self.assertIsNone(older[2]["usage"])
+        self.assertTrue(older[5]["is_model_operation"])
+        self.assertIsNone(older[5]["usage"])
+        self.assertFalse(older[3]["is_model_operation"])
         self.second.result_run_id = None
         self.db.commit()
         self.assertIsNone((await self.client.get(self.path + "/b")).json()["output"])
+
+    async def test_reconciled_intermediate_model_operations_keep_usage_without_owning_output(self):
+        self.db.add(Message(
+            id=6, agent_session_id=1, agent_run_id="last", message_type="text", role="assistant",
+            operation_id="intermediate", execution_status="completed", duration_ms=0,
+            usage={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
+                   "input_token_details": {"cache_read": 2}, "private": "hidden"},
+        ))
+        self.db.commit()
+        turn = (await self.client.get(self.path + "/b")).json()
+        self.assertEqual(turn["output"]["message_id"], 2)
+        self.assertEqual(turn["usage"]["total_tokens"], 15)
+        detail = await self.client.get("/v1/agents/sessions/thread")
+        operation = next(m for m in detail.json()["messages"] if m["message_id"] == 6)
+        self.assertTrue(operation["is_model_operation"])
+        self.assertEqual(operation["duration_ms"], 0)
+        self.assertEqual(operation["usage"]["cache_read_tokens"], 2)
+        self.assertNotIn("hidden", detail.text)
 
     async def test_result_message_cannot_be_borrowed_from_other_run(self):
         self.db.get(AgentRun, "last").output_message_id = 1

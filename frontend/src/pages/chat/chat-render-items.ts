@@ -9,6 +9,7 @@ import type {
   ToolCallBlock,
   ToolExecutionStatus,
 } from "@/pages/chat/types"
+import { inspectMessages } from "./message-inspection"
 import { collectAnswerSources, type AnswerSource } from "./answer-sources"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
@@ -151,6 +152,7 @@ export function buildChatRenderItems(
   messages: Message[],
   options: BuildOptions = {},
 ): ChatRenderItem[] {
+  const inspections = inspectMessages(messages, options.threadId)
   const items: ChatRenderItem[] = []
   const runGroups = new Map<string, RunGroup>()
   const runOrder: string[] = []
@@ -179,7 +181,8 @@ export function buildChatRenderItems(
         content,
         attachments,
       })
-      continue
+      // 失败可能发生在第一条模型消息之前，此时只有输入携带执行段。
+      if (!isRecord(event.run) || event.run.status !== "failed" || !extractRunId(message)) continue
     }
 
     const runId = extractRunId(message) ?? (options.currentRunId || `fallback-run-${messageCounter}`)
@@ -196,7 +199,7 @@ export function buildChatRenderItems(
   // Ensure active/waiting current run exists even before any message chunks arrive
   if (
     options.currentRunId &&
-    (options.active || options.waiting) &&
+    (options.active || options.waiting || options.status === "failed") &&
     !runGroups.has(options.currentRunId)
   ) {
     runGroups.set(options.currentRunId, { runId: options.currentRunId, messages: [] })
@@ -219,7 +222,8 @@ export function buildChatRenderItems(
     const waiting = Boolean(isCurrent && options.waiting)
 
     // Check if the last message is a main-thread answer text
-    const last = group.messages.at(-1)
+    const visible = group.messages.filter((m) => m.type === "ai" && m.payload.type !== "audit")
+    const last = visible.at(-1)
     const lastEvent = isRecord(last?.payload.event) ? last.payload.event : {}
     const hasAnswer =
       last?.payload.type === "text" &&
@@ -227,7 +231,7 @@ export function buildChatRenderItems(
       Boolean(lastEvent.content.trim()) &&
       (!lastEvent.thread_id || lastEvent.thread_id === options.threadId)
 
-    const processMessages = hasAnswer ? group.messages.slice(0, -1) : group.messages
+    const processMessages = hasAnswer ? visible.slice(0, -1) : visible
     const processBlocks = processMessages.map((m, idx) => toContentBlock(m, idx))
 
     // A waiting turn may resume in another run. Only explicit turn IDs join runs.
@@ -262,6 +266,7 @@ export function buildChatRenderItems(
 
     items.push({
       kind: "agent_run",
+      inspection: inspections.get(rId),
       stopReason: isRecord(metadata.metadata) && typeof metadata.metadata.stop_reason === "string" ? metadata.metadata.stop_reason : undefined,
       key: rId,
       runId: rId,

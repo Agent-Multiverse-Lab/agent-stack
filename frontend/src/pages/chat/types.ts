@@ -1,3 +1,4 @@
+import type { RunInspection } from "./message-inspection"
 import type {
   ThreadMessageAttachmentResponse,
   UploadedAttachmentResponse,
@@ -27,7 +28,7 @@ export type ToolExecutionStatus =
   | "stopped"
 
 export interface ChatMessagePayload extends Record<string, unknown> {
-  type: "text" | "tool"
+  type: "text" | "tool" | "audit"
   event: unknown
 }
 
@@ -108,6 +109,7 @@ export type ChatRenderItem =
     }
   | {
       kind: "agent_run"
+      inspection?: RunInspection
       stopReason?: string
       key: string
       runId: string
