@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { cn } from "cn";
-import { CircleUserIcon, MessageSquareTextIcon, SettingsIcon, UsersIcon, XIcon } from "lucide-react";
+import { Building2Icon, CircleUserIcon, MessageSquareTextIcon, SettingsIcon, UsersIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 
 import type { UserResponse } from "@/api/auth";
@@ -22,6 +22,7 @@ import {
 import { useTranslation } from "@/i18n";
 import { SettingsAccount } from "./SettingsAccount";
 import { SettingsCooperation } from "./SettingsCooperation";
+import { SettingsDepartments } from "./SettingsDepartments";
 import { SettingsFeedback } from "./SettingsFeedback";
 import { SettingsFields, SettingsRow } from "./SettingsFields";
 import { SettingsUsers } from "./SettingsUsers";
@@ -30,6 +31,7 @@ const sections = [
   { id: "general", name: "General", icon: SettingsIcon },
   { id: "account", name: "Account", icon: CircleUserIcon },
   { id: "users", name: "User management", icon: UsersIcon },
+  { id: "departments", name: "Department management", icon: Building2Icon },
   { id: "feedback", name: "Answer feedback", icon: MessageSquareTextIcon },
 ] as const;
 type Section = (typeof sections)[number]["id"];
@@ -46,7 +48,7 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
   const [selectedSection, setSection] = useState<Section | null>(null);
   const selected = selectedSection ?? initialSection;
   const canManageUsers = user?.is_admin && user.is_active;
-  const visibleSections = sections.filter(({ id }) => (id !== "users" && id !== "feedback") || canManageUsers);
+  const visibleSections = sections.filter(({ id }) => (id !== "users" && id !== "departments" && id !== "feedback") || canManageUsers);
   const section = visibleSections.find(({ id }) => id === selected) ?? sections[0];
 
   useEffect(() => {
@@ -134,6 +136,7 @@ export function Settings({ open, close, user, initialSection = "general" }: Sett
           )}
           {open && section.id === "account" && <SettingsAccount key={user?.uid} user={user} />}
           {open && section.id === "users" && user && <SettingsUsers key={user.uid} currentUserId={user.id} />}
+          {open && section.id === "departments" && user?.is_admin && <SettingsDepartments key={user.uid} />}
           {open && section.id === "feedback" && user?.is_admin && <SettingsFeedback key={user.uid} />}
         </section>
       </DialogContent>

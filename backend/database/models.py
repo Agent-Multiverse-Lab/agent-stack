@@ -16,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -347,15 +348,33 @@ class KnowledgeFile(Base):
     __table_args__ = (Index("uq_knowledge_file_sibling", kb_id, func.coalesce(folder_id, ""), original_file_name, unique=True),)
 
 
+class Department(Base):
+    """部门的启停状态决定成员能否使用部门授权。"""
+
+    __tablename__ = "department"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(50), unique=True, nullable=False)
+    description = Column(String(255), nullable=False, server_default="")
+    is_active = Column(Boolean, nullable=False, server_default=true())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class KnowledgeIdentity(Base):
-    """运维配置知识库角色和部门，缺省账号无跨库管理权限。"""
+    """独立知识角色与可撤销的部门授权分开保存。"""
 
     __tablename__ = "knowledge_identity"
 
     uid = Column(String(128), ForeignKey("user.uid", ondelete="CASCADE"), primary_key=True)
     role = Column(String(16), nullable=False, server_default="user")
-    department_id = Column(Integer)
-    __table_args__ = (CheckConstraint("role IN ('user', 'admin', 'superadmin')", name="ck_knowledge_role"),)
+    department_id = Column(
+        Integer, ForeignKey("department.id", name="fk_knowledge_identity_department", ondelete="RESTRICT"), index=True
+    )
+    is_department_admin = Column(Boolean, nullable=False, server_default=false())
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'admin', 'superadmin')", name="ck_knowledge_role"),
+        CheckConstraint("NOT is_department_admin OR department_id IS NOT NULL", name="ck_department_admin"),
+    )
 
 
 class KnowledgeStage(Base):

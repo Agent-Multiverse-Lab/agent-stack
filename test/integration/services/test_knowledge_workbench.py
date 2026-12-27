@@ -11,7 +11,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import func, select, text
 
-from backend.database.models import KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, User
+from backend.database.models import Department, KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, User
 from backend.service import knowledge_service as service
 from backend.worker import task_worker
 from test.integration.services.task_case import TaskCase
@@ -32,6 +32,7 @@ class WorkbenchTests(TaskCase):
         self.storage.aupload_file.side_effect = put
         self.storage.adownload_file.side_effect = lambda bucket, name: self.objects[name]
         async with self.sessions.begin() as db:
+            db.add_all([Department(name="一部"), Department(name="二部")])
             db.add_all([User(uid=u, email=u + "@test", password_hash="test") for u in ["reader", "manager", "outsider"]])
             await db.flush()
             db.add_all([KnowledgeIdentity(uid="manager", role="admin", department_id=1), KnowledgeIdentity(uid="reader", role="user", department_id=1), KnowledgeIdentity(uid="owner", role="admin", department_id=2)])

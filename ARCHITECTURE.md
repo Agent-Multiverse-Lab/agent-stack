@@ -26,3 +26,4 @@
 - **Knowledge** 按知识库锁定嵌入模型，首次建立集合时确定维度。向量、关键词与混合检索共用[检索配置与引用规则](docs/develop-guides/decisions/implemented/2026-12-21-knowledge-retrieval.md)。检索测试的临时选项只影响当前请求。PostgreSQL 记录导入回执、文档修订、分块和抽取证据、发布代次与评估数据。[工作台](docs/develop-guides/decisions/implemented/2026-12-21-knowledge-workbench.md)以服务端身份和显式共享范围授权。检索工具逐次核对会话选择与库归属。聊天附件与知识库文件分属独立边界。详见[知识文档的任务、发布与读取边界](docs/develop-guides/decisions/implemented/2026-12-14-knowledge-publication.md)。
 - **Auth**：邮箱密码登录与 JWT 身份识别。令牌绑定用户 UID 和密码版本，[本人改密](docs/develop-guides/decisions/implemented/2026-12-27-account-security.md)后旧令牌在下次鉴权时失效。路由鉴权、资源归属与 `ADMIN_EMAILS` 管理权限在后端路由依赖和仓储查询处独立校验，前端守卫只负责界面体验。
   [用户管理](docs/develop-guides/decisions/implemented/2026-12-27-user-admin.md)仅向管理员开放。管理员只能启停普通成员，登录与后续请求鉴权读取数据库中的启用状态。
+  [部门管理](docs/develop-guides/decisions/implemented/2026-12-27-departments.md)由站点管理员维护。知识域按启用部门计算成员归属和部门授予的管理权，独立知识角色单独保留。

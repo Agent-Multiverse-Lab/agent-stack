@@ -1,8 +1,9 @@
 """认证接口的请求与响应。"""
 
 from datetime import date, datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints
 
 
 class RegisterRequest(BaseModel):
@@ -81,3 +82,56 @@ class UserStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     is_active: bool = Field(strict=True)
+
+
+class DepartmentDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=50, pattern=r"^[^\x00]+$")]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255, pattern=r"^[^\x00]*$")] = ""
+
+
+class DepartmentCreate(DepartmentDetails):
+    admin_email: EmailStr = Field(max_length=255)
+    admin_password: SecretStr | None = Field(default=None, min_length=8, max_length=128)
+
+
+class DepartmentOption(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+class DepartmentSummary(DepartmentOption):
+    description: str
+    is_active: bool
+    created_at: datetime
+    user_count: int
+    knowledge_count: int
+
+
+class DepartmentStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_active: bool = Field(strict=True)
+
+
+class DepartmentGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_department_admin: bool = Field(strict=True)
+
+
+class DepartmentMember(BaseModel):
+    id: int
+    uid: str
+    email: str
+    is_active: bool
+    is_department_admin: bool
+    knowledge_role: str
+
+
+class DepartmentMembers(BaseModel):
+    items: list[DepartmentMember]
+    total: int

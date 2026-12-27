@@ -40,6 +40,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 账号查询范围、管理员保护与停用后的访问行为见[管理员查看与启停用户](implemented/2026-12-27-user-admin.md)。
 
+成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。
+
 技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
 
 首页路由与一次性输入交接见 [AM 首页与新对话草稿](implemented/2026-12-27-home.md)。

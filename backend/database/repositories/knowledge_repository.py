@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -6,6 +6,7 @@ from backend.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
+    Department,
     Knowledge,
     KnowledgeBase,
     KnowledgeEmbeddingBinding,
@@ -15,8 +16,24 @@ from backend.database.models import (
 )
 
 
+def effective_identity(uid):
+    """工作台、个人库和工具都只采用当前启用的部门授权。"""
+    role = case(
+        (KnowledgeIdentity.role.in_(["admin", "superadmin"]), KnowledgeIdentity.role),
+        (KnowledgeIdentity.is_department_admin.is_(True) & Department.id.is_not(None), "admin"),
+        else_="user",
+    )
+    return (
+        select(User.uid, role.label("role"), Department.id.label("department_id"))
+        .outerjoin(KnowledgeIdentity, User.uid == KnowledgeIdentity.uid)
+        .outerjoin(Department, (Department.id == KnowledgeIdentity.department_id) & Department.is_active.is_(True))
+        .where(User.uid == uid, User.is_active.is_(True))
+    )
+
+
 def personal_access(uid):
-    role = select(KnowledgeIdentity.uid).where(KnowledgeIdentity.uid == uid, KnowledgeIdentity.role.in_(["admin", "superadmin"])).exists()
+    identity = effective_identity(uid)
+    role = identity.where(identity.selected_columns.role.in_(["admin", "superadmin"])).correlate(None).exists()
     return (KnowledgeBase.uid == uid) & (KnowledgeBase.settings["_managed"].as_boolean().is_not(True) | role)
 
 
