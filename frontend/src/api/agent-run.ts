@@ -18,15 +18,17 @@ export interface ThreadRunMetadataResponse {
 export interface HumanQuestionResponse {
   question_id: string
   question: string
+  tool_name?: string
   options: { label: string; value: string }[]
 }
 
 export interface InteractionRequiredResponse {
-  name: "ask_user"
+  name: "ask_user" | "tool_approval"
   created_by_run_id: string
   questions: HumanQuestionResponse[]
 }
 
+export type ToolApprovalMode = "default" | "always_trust"
 export type DispatchPolicy = "enqueue" | "reject" | "steer"
 export type QueueStateStatus = "idle" | "running" | "interrupted" | "paused" | "ready"
 
@@ -180,7 +182,7 @@ export const createAgentRun = (
   modelSpec?: string,
   dispatchPolicy: DispatchPolicy = "enqueue",
   idempotencyKey?: string,
-  selection?: { skills?: string[]; preload_skills?: string[] },
+  selection?: { skills?: string[]; preload_skills?: string[]; tool_approval_mode?: ToolApprovalMode },
 ) =>
   sendSessionEvent<AgentRunCreateResponse | QueuedAgentRunResponse | RejectedAgentRunResponse>(
     threadId,

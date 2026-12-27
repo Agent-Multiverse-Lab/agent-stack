@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { ArrowDown, Gauge, PanelRight, Square, X } from "lucide-react";
 import type { Agent } from "@/types/agent";
@@ -30,6 +30,11 @@ import {
   ChatWorkspaceSidebar,
   type ChatSidebarTab,
 } from "@/pages/chat/components/ChatWorkspaceSidebar";
+import { contextUsage } from "@/pages/chat/context-usage";
+import { useSummaryThreshold } from "@/pages/chat/hooks/useSummaryThreshold";
+import { ContextUsagePanel } from "./ContextUsagePanel";
+import { ContextUsageRing } from "./ContextUsageRing";
+import { inspectMessages } from "@/pages/chat/message-inspection";
 import { AgentSessionMessages } from "@/pages/chat/components/AgentSessionMessages";
 import { Thinking } from "@/pages/chat/components/Thinking";
 import { useSessionStream, waitWithAbort } from "@/pages/chat/hooks/useSessionStream";
@@ -37,6 +42,7 @@ import { useAttachments } from "@/pages/chat/hooks/useAttachments";
 import { useModel } from "@/context/ModelContext";
 import { ProjectContext } from "@/context/projects";
 import { NewChatProject } from "@/components/new-chat-project";
+import { NewChatKnowledge } from "./NewChatKnowledge";
 import { useTranslation } from "@/i18n";
 
 /** 识别切换会话或卸载页面时主动中断请求产生的异常。 */
@@ -77,6 +83,8 @@ type WorkspaceProps = { tree: Cooperation } & (
       embedded?: false;
       threadId?: string;
       projectId?: string;
+      requestedAgentId?: string;
+      onSelectAgent: (id: string) => void;
       onCreated: (id: string) => void;
       onStatus: (current: { id: string; active: boolean }) => void;
     }
@@ -99,6 +107,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const modelCatalog = useModel();
   const { models, loading: modelsLoading, selectModel: selectPageModel } = modelCatalog;
   const [localModel, setLocalModel] = useState<string>();
+  const [trustedThread, setTrustedThread] = useState<string | null>(null);
+  const toolApprovalMode = trustedThread === (threadId ?? "") ? "always_trust" : "default";
   const follow = useRef(true);
   const attachments = useAttachments(errorText);
   const { clearAttachmentError } = attachments;
@@ -110,6 +120,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const submissionInFlight = useRef(false);
   const steeringInFlight = useRef<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [knowledgeBaseIds, setKnowledgeBaseIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [steeringRequestId, setSteeringRequestId] = useState<string | null>(null);
@@ -135,30 +146,39 @@ export function SessionWorkspace(props: WorkspaceProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<ChatSidebarTab>("state");
 
-  const [entryAgents, setEntryAgents] = useState<Agent[]>([]);
-  const [chosenAgentId, setChosenAgentId] = useState<string>();
-  const entryAgentId = entryAgents.find((agent) => agent.id === chosenAgentId)?.id ?? entryAgents[0]?.id;
+  const [entryAgents, setEntryAgents] = useState<Agent[]>();
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const requestedAgentId = props.embedded ? undefined : props.requestedAgentId;
+  const entryAgent = requestedAgentId
+    ? entryAgents?.find((agent) => agent.id === requestedAgentId)
+    : entryAgents?.[0];
+  const entryAgentId = entryAgent?.id;
+  const catalogError = catalogFailed
+    ? t("Could not load agents")
+    : entryAgents && !entryAgent
+      ? requestedAgentId && entryAgents.length
+        ? t("This agent is unavailable. Select another agent.")
+        : t("No agent is available for chat")
+      : "";
 
   // 仅新对话可选择公开智能体，技能候选和首次提交共用这一选择。
   useEffect(() => {
-    if (threadId) {
-      setEntryAgents([]);
-      setChosenAgentId(undefined);
-      return;
-    }
+    setEntryAgents(undefined);
+    setCatalogFailed(false);
+    if (threadId) return;
     let current = true;
     async function loadEntryAgent() {
       try {
         const agents = await listChatAgents();
         if (current) setEntryAgents(agents);
       } catch {
-        // 预加载失败时在提交阶段重试，由发送流程展示错误。
-        if (current) setEntryAgents([]);
+        if (current) setCatalogFailed(true);
       }
     }
     void loadEntryAgent();
     return () => { current = false; };
-  }, [threadId]);
+  }, [threadId, catalogRevision]);
 
   /** 关闭不再需要或全部的 Request SSE 订阅。 */
   const abortRequestStreams = (keepIds?: Set<string>) => {
@@ -431,6 +451,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
 
   /** 根据路由进入新会话空白页，或加载被打开的已有会话。 */
   const onRouteChange = useEffectEvent((id?: string) => {
+    setKnowledgeBaseIds([]);
+    if (!id || id !== thread.getState().thread?.thread_id) setTrustedThread(null);
     if (!id) {
       invalidate();
       run.clearRun();
@@ -642,6 +664,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         attachmentFileIds: packet.attachments.map((item) => item.file_id),
         modelSpec: selectedModelId || undefined,
         dispatchPolicy: packet.dispatchPolicy,
+        toolApprovalMode,
       });
       if (threadVersion.current !== submittedThreadVersion) return false;
       cooperation.refresh();
@@ -689,6 +712,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
    * 运行中无论是 enqueue 还是 steer 均立即发送 会话事件接口 持久化到数据库等待区。
    */
   async function submit(dispatchPolicy: "enqueue" | "steer" = "enqueue") {
+    if (!threadId && !entryAgentId) return;
     if (run.getState().pendingInteraction || (threadId && thread.getState().thread?.thread_id !== threadId)) return;
     if (run.isActive() || run.getState().queuedRequests.length > 0) {
       const currentThread = thread.getState().thread;
@@ -720,12 +744,14 @@ export function SessionWorkspace(props: WorkspaceProps) {
       let currentThread = thread.getState().thread;
       if (!currentThread) {
         if (props.embedded) throw new Error(t("Session is unavailable"));
-        const agentId = entryAgentId ?? (await listChatAgents())[0]?.id;
-        if (operation.current !== expected) return;
-        if (!agentId) throw new Error(t("No agent is available for chat"));
-        const created = await createThread(agentId, selectedModelId || undefined, projectId);
+        if (!entryAgentId) throw new Error(t("No agent is available for chat"));
+        const sessionArgs = [entryAgentId, selectedModelId || undefined, projectId] as const;
+        const created = knowledgeBaseIds.length
+          ? await createThread(...sessionArgs, undefined, knowledgeBaseIds)
+          : await createThread(...sessionArgs);
         if (operation.current !== expected) return;
         currentThread = created;
+        if (toolApprovalMode === "always_trust") setTrustedThread(created.thread_id);
         thread.setThread(currentThread);
         window.dispatchEvent(new Event("thread-title-updated"));
         if (threadId !== created.thread_id) props.onCreated(created.thread_id);
@@ -736,6 +762,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
         agentId: currentThread.agent_id,
         threadId: currentThread.thread_id,
         attachmentFileIds: submission.attachments.map((item) => item.file_id),
+        toolApprovalMode,
         modelSpec: selectedModelId || undefined,
       });
       if (operation.current !== expected) return;
@@ -951,10 +978,17 @@ export function SessionWorkspace(props: WorkspaceProps) {
   }
 
   const threadState = thread.state;
+  const history = useMemo(
+    () => inspectMessages(threadState.messages, threadState.thread?.thread_id),
+    [threadState.messages, threadState.thread?.thread_id],
+  );
   const attachmentState = attachments.state;
   const runState = run.state;
   const active = run.isActive();
   const loadedId = !loading && threadState.thread?.thread_id === threadId ? threadId ?? "" : "";
+  const showUsage = !embedded && Boolean(loadedId);
+  const threshold = useSummaryThreshold(showUsage && history.latest ? threadState.thread?.agent_id : undefined);
+  const usage = contextUsage(history.latest, threshold);
   const setThreadProject = useContext(ProjectContext)?.setThreadProject;
   const boundProjectId = threadState.thread?.project_id ?? null;
   useEffect(() => {
@@ -1039,7 +1073,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
             )}
           </header>
         ) : threadId ? (
-          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b bg-card pr-2 pl-4">
+          <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b bg-card pr-2 pl-4">
             <div className="flex min-w-0 items-center gap-2">
               {editingTitle ? (
                 <Input
@@ -1081,18 +1115,19 @@ export function SessionWorkspace(props: WorkspaceProps) {
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-8 gap-1.5 rounded-lg text-[13px] text-muted-foreground aria-expanded:bg-selection aria-expanded:text-selection-foreground"
+                className="h-7 gap-1.5 rounded-md px-[7px] text-[13px] text-muted-foreground aria-expanded:bg-selection aria-expanded:text-selection-foreground"
                 aria-expanded={sidebarOpen && sidebarTab === "state"}
                 aria-controls={sidebarOpen ? "chat-workspace-panel" : undefined}
                 onClick={() => togglePanel("state")}
               >
                 <Gauge className="size-4" />
-                {t("Status")}
+                <span className="@max-[420px]/workspace:sr-only">{t("Status")}</span>
               </Button>
               <Button
                 variant="ghost"
                 size="icon"
                 type="button"
+                className="size-7 text-muted-foreground"
                 aria-label={t("Open workspace")}
                 title={t("Open workspace")}
                 aria-expanded={sidebarOpen && sidebarTab === "files"}
@@ -1132,6 +1167,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   </div>
                 )}
                 <AgentSessionMessages
+                  inspections={history.runs}
                   messages={threadState.messages}
                   threadId={threadState.thread?.thread_id}
                   currentRunId={runState.runId}
@@ -1186,6 +1222,14 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   </h1>
                 </div>
               )}
+              {!threadId && catalogError && (
+                <div role="alert" className="flex items-center justify-between gap-2 rounded-md bg-destructive-muted px-3 py-1 text-sm text-destructive">
+                  {catalogError}
+                  <Button variant="link" size="sm" onClick={() => setCatalogRevision((value) => value + 1)}>
+                    {t("Retry")}
+                  </Button>
+                </div>
+              )}
               {displayedError && (
                 <div
                   role="alert"
@@ -1220,6 +1264,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 <AskUser
                   key={pending.created_by_run_id}
                   interaction={pending}
+                  actor={session?.path ?? threadState.thread?.agent_id}
+                  initiallyOpen={focused && (embedded || !cooperation.visible)}
                   disabled={runState.resuming}
                   submit={(answers) => void submitResume(answers)}
                 />
@@ -1240,10 +1286,19 @@ export function SessionWorkspace(props: WorkspaceProps) {
                 />
               )}
               <div className="min-w-0">
-                {!embedded && !threadId && <NewChatProject projectId={projectId} disabled={submitting} />}
+                {!embedded && !threadId && (
+                  <div className="mx-3 -mb-0.5 flex min-h-9 items-start gap-1 rounded-t-2xl bg-muted px-3.5 pt-1 pb-0.5">
+                    <NewChatProject projectId={projectId} disabled={submitting} />
+                    <NewChatKnowledge disabled={submitting} selected={knowledgeBaseIds} setSelected={setKnowledgeBaseIds} />
+                  </div>
+                )}
                 <AgentMessageComposer
+                  contextUsage={showUsage && (
+                    <ContextUsageRing usage={usage} open={sidebarOpen && sidebarTab === "state"} onToggle={() => togglePanel("state")} />
+                  )}
                   agents={threadId ? undefined : entryAgents}
-                  selectAgent={setChosenAgentId}
+                  selectAgent={props.embedded ? undefined : props.onSelectAgent}
+                  sendDisabled={!threadId && !entryAgentId}
                   messageLabel={session ? t("Message {{name}}", { name: session.name }) : undefined}
                   draft={draft}
                   setDraft={setDraft}
@@ -1260,6 +1315,8 @@ export function SessionWorkspace(props: WorkspaceProps) {
                   threadId={threadState.thread?.thread_id}
                   agentId={threadState.thread?.agent_id ?? entryAgentId}
                   selectModel={selectModel}
+                  toolApprovalMode={toolApprovalMode}
+                  selectToolApproval={(value) => setTrustedThread(value === "always_trust" ? threadId ?? "" : null)}
                   upload={(files) => {
                     setErrorState("");
                     void attachments.uploadFiles(files);
@@ -1276,6 +1333,9 @@ export function SessionWorkspace(props: WorkspaceProps) {
 
       {!embedded && <ChatWorkspaceSidebar
         open={sidebarOpen && Boolean(threadId)}
+        contextUsage={showUsage && (
+          <ContextUsagePanel key={loadedId} usage={usage} history={history} hasEarlier={threadState.nextBeforeMessageId !== null} />
+        )}
         cooperation={cooperation}
         tab={sidebarTab}
         onTabChange={setSidebarTab}

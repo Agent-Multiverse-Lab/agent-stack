@@ -45,7 +45,7 @@ export function NavUser({
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <SidebarMenuButton size="lg" className="aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground" />
+              <SidebarMenuButton size="lg" className="h-10 px-1 aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground" />
             }
             aria-label={t("Open AM User account menu")}
           >
@@ -54,7 +54,7 @@ export function NavUser({
               <AvatarFallback>{fallback}</AvatarFallback>
             </Avatar>
             <div className="grid min-w-0 flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
-              <span className="truncate font-medium">{user.name}</span>
+              <span className="truncate text-[13px] font-medium">{user.name}</span>
               <span className="truncate text-xs text-muted-foreground">{user.email}</span>
             </div>
             <ChevronsUpDownIcon className="ml-auto size-4 group-data-[collapsible=icon]:hidden" />

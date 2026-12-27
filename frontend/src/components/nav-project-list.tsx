@@ -11,6 +11,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  SquarePenIcon,
   Trash2Icon,
 } from "lucide-react"
 
@@ -46,7 +47,7 @@ export function ProjectActionMenu(props: ProjectActionMenuProps) {
         render={
           <SidebarMenuAction
             showOnHover
-            className="aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
+            className="top-0 right-0 size-7 focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground pointer-coarse:opacity-100 peer-data-[size=default]/menu-button:top-px pointer-coarse:peer-data-[size=default]/menu-button:top-0 pointer-coarse:peer-data-[size=default]/menu-button:size-10"
           />
         }
         aria-label={
@@ -90,7 +91,7 @@ export function ProjectActionMenu(props: ProjectActionMenuProps) {
 }
 
 export function NavProjectList() {
-  const { projects, revision, refresh, expanded: opened, expand, open: create, loading, error } = useProjects()
+  const { projects, revision, refresh, expanded: opened, expand, choose, open: create, loading, error } = useProjects()
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(true)
   const listId = useId()
@@ -147,7 +148,7 @@ export function NavProjectList() {
   const hasList = loading || Boolean(error) || (!dialog && Boolean(actionError)) || projects.length > 0
 
   return <>
-    <SidebarGroup className="min-h-0 shrink-0 pt-1 group-data-[collapsible=icon]:hidden" aria-label={t("Projects")}>
+    <SidebarGroup className="min-h-0 shrink-0 py-0 group-data-[collapsible=icon]:hidden" aria-label={t("Projects")}>
       <SidebarGroupLabel className="group/menu-item relative h-7 px-0">
         <Button
           type="button"
@@ -174,11 +175,21 @@ export function NavProjectList() {
               aria-controls={`project-threads-${project.project_id}`}
               onClick={() => expand(project.project_id, !opened.has(project.project_id))}
               title={project.workdir_path ? `${project.name}\n${project.workdir_path}` : project.name}
-              className="px-2 text-[13px]"
+              className="h-[30px] gap-[7px] px-[7px] text-[13px] font-normal group-has-data-[sidebar=menu-action]/menu-item:pr-14 pointer-coarse:h-10 pointer-coarse:group-has-data-[sidebar=menu-action]/menu-item:pr-20 [&_svg]:size-[17px]"
             >
               {opened.has(project.project_id) ? <FolderOpenIcon /> : <FolderIcon />}
               <span>{project.name}</span>
             </SidebarMenuButton>
+            <SidebarMenuAction
+              showOnHover
+              aria-label={t("Start chat in {{name}}", { name: project.name })}
+              title={t("Start chat in {{name}}", { name: project.name })}
+              disabled={saving}
+              onClick={() => choose(project.project_id)}
+              className="right-7 size-7 focus-visible:ring-2 focus-visible:ring-ring/50 peer-data-[size=default]/menu-button:top-px pointer-coarse:right-10 pointer-coarse:size-10 pointer-coarse:opacity-100 pointer-coarse:peer-data-[size=default]/menu-button:top-0"
+            >
+              <SquarePenIcon />
+            </SidebarMenuAction>
             <ProjectActionMenu
               project={project}
               saving={saving}
@@ -186,7 +197,7 @@ export function NavProjectList() {
               onTogglePin={() => void pin(project)}
               onDelete={() => open("delete", project)}
             />
-            {opened.has(project.project_id) && <div id={`project-threads-${project.project_id}`} className="ml-3">
+            {opened.has(project.project_id) && <div id={`project-threads-${project.project_id}`}>
               <NavProjects projectId={project.project_id} revision={revision} onChanged={refresh} />
             </div>}
           </SidebarMenuItem>)}

@@ -1,10 +1,11 @@
-import { type ReactNode, Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, PanelLeft, RefreshCw, Search, Upload, X } from "lucide-react";
+import { type ReactNode, Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { FolderUp, ListFilter, ListChecks, PanelLeft, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
+import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 
-import { listThreads } from "@/api/thread";
-import { downloadSandboxFile, listSandboxWorkspace, uploadSandboxFile } from "@/api/sandbox";
+import { NewFolder } from "@/components/common/new-folder";
+import { downloadSandboxFile, listSandboxWorkspace } from "@/api/sandbox";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -22,13 +23,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Spinner } from "@/components/ui/spinner";
@@ -38,13 +32,26 @@ import DockerRuntime from "@/pages/sandbox/components/DockerRuntime";
 import WorkspaceFileList from "@/pages/sandbox/components/WorkspaceFileList";
 import WorkspaceFileDialog from "@/pages/sandbox/components/WorkspaceFileDialog";
 import WorkspacePreview, { triggerBlobDownload } from "@/pages/sandbox/components/WorkspacePreview";
+import { WorkspaceSearch } from "@/pages/sandbox/components/WorkspaceSearch";
+import { useWorkspaceUpload } from "@/pages/sandbox/useWorkspaceUpload";
 import WorkspaceTree from "@/pages/sandbox/components/WorkspaceTree";
 import type { WorkspaceEntry, WorkspaceTreeNode } from "@/pages/sandbox/types";
 
-function buildTree(entriesByPath: Record<string, WorkspaceEntry[]>): WorkspaceTreeNode[] {
+function buildTree(entriesByPath: Record<string, WorkspaceEntry[]>, currentPath: string): WorkspaceTreeNode[] {
+  // A search or deep link can skip several levels of the lazy folder tree.
+  const known = { ...entriesByPath };
+  let child = currentPath;
+  while (child.startsWith("/workspace/")) {
+    const parent = child.slice(0, child.lastIndexOf("/"));
+    const siblings = known[parent] ?? [];
+    if (!siblings.some((entry) => entry.path === child)) {
+      known[parent] = [...siblings, { name: child.slice(parent.length + 1), path: child, kind: "directory", size: null, modifiedAt: "" }];
+    }
+    child = parent;
+  }
   const buildNode = (name: string, path: string): WorkspaceTreeNode => ({
     name, path,
-    children: (entriesByPath[path] ?? [])
+    children: (known[path] ?? [])
       .filter((entry) => entry.kind === "directory")
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
       .map((entry) => buildNode(entry.name, entry.path)),
@@ -77,62 +84,10 @@ function useWidthBelow(threshold: number) {
 }
 
 export default function SandboxPage() {
-  const { t } = useTranslation();
-  const [threadId, setThreadId] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError("");
-    void listThreads({ limit: 1 }).then((response) => {
-      if (!active) return;
-      setThreadId(response.items[0]?.thread_id ?? "");
-    }).catch((caught: unknown) => {
-      if (active) setError(caught instanceof Error ? caught.message : i18n.t("Request failed"));
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [revision]);
-
-  if (!loading && !error && threadId) return <SandboxWorkspace key={threadId} threadId={threadId} />;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-      <WorkspaceHeader>
-        {!loading && (
-          <Button variant="outline" size="icon-sm" aria-label={t("Refresh workspace")} onClick={() => setRevision((value) => value + 1)}>
-            <RefreshCw />
-          </Button>
-        )}
-      </WorkspaceHeader>
-      {loading ? (
-        <div className="grid min-h-0 flex-1 place-items-center" role="status" aria-label={t("Loading...")}><Spinner /></div>
-      ) : error ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center" role="alert">
-          <p className="text-sm font-medium">{t("Load failed")}</p>
-          <p className="max-w-lg text-sm text-muted-foreground">{error}</p>
-          <Button type="button" variant="outline" size="sm" onClick={() => setRevision((value) => value + 1)}>
-            {t("Retry")}
-          </Button>
-        </div>
-      ) : (
-        <Empty className="min-h-0 flex-1">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <FolderOpen aria-hidden="true" />
-            </EmptyMedia>
-            <EmptyTitle role="status">{t("No sessions")}</EmptyTitle>
-            <EmptyDescription>{t("Start a session to view workspace files")}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      )}
-    </div>
-  );
-}
-
-function SandboxWorkspace({ threadId }: { threadId: string }) {
+  const threadId = "@personal";
+  const [params, setParams] = useSearchParams();
+  const requestedFile = useRef<string | null>(null);
+  const [checked, setChecked] = useState<Set<string> | null>(null);
   const { t } = useTranslation();
   const [currentPath, setCurrentPath] = useState("/workspace");
   const [entriesByPath, setEntriesByPath] = useState<Record<string, WorkspaceEntry[]>>({});
@@ -140,10 +95,8 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   const [editing, setEditing] = useState(false);
   const editorDirtyRef = useRef(false);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
-  const [fileAction, setFileAction] = useState<{ entry: WorkspaceEntry; action: "rename" | "delete" } | null>(null);
+  const [fileAction, setFileAction] = useState<{ entries: WorkspaceEntry[]; action: "rename" | "delete" } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState("");
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState("");
@@ -159,7 +112,8 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navOpen = narrow ? mobileNavOpen : !collapsed;
   const previewOpen = selectedEntry !== null && !modalPreview;
-  const fileInput = useRef<HTMLInputElement>(null);
+  const refresh = () => setRevision((value) => value + 1);
+  const { fileInput, folderInput, onFiles, dropProps, dragging, uploading, uploadError, progress } = useWorkspaceUpload(currentPath, refresh);
   const searchButton = useRef<HTMLButtonElement>(null);
   const navButtonLabel = t(navOpen ? "Collapse sidebar" : "Expand sidebar");
 
@@ -170,14 +124,19 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     void listSandboxWorkspace(threadId, currentPath, controller.signal).then((response) => {
       if (controller.signal.aborted) return;
       setDockerEnabled(response.docker_runtime_enabled === true);
-      const filteredEntries = response.entries.filter(
-        (entry) => !(currentPath === "/workspace" && entry.name === "outputs")
-      );
-      const entries: WorkspaceEntry[] = filteredEntries.map((entry) => ({
+      const entries: WorkspaceEntry[] = response.entries.map((entry) => ({
         name: entry.name, path: entry.path, kind: entry.kind,
         size: entry.size, modifiedAt: entry.modified_at, fileType: entry.file_type ?? undefined,
       }));
       setEntriesByPath((previous) => ({ ...previous, [currentPath]: entries }));
+      setChecked((previous) => previous && new Set(entries.filter((item) => previous.has(item.path)).map((item) => item.path)));
+      const requested = requestedFile.current;
+      if (requested && requested.slice(0, requested.lastIndexOf("/")) === currentPath) {
+        const match = entries.find((entry) => entry.kind === "file" && entry.path === requested);
+        requestedFile.current = null;
+        if (match) setSelectedEntry(match);
+        else toast.error(i18n.t("File not found"));
+      }
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
       setError(caught instanceof Error ? caught.message : i18n.t("Request failed"));
@@ -196,7 +155,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     return () => cancelAnimationFrame(frame);
   }, [previewOpen, expanded]);
 
-  const nodes = useMemo(() => buildTree(entriesByPath), [entriesByPath]);
+  const nodes = useMemo(() => buildTree(entriesByPath, currentPath), [entriesByPath, currentPath]);
   const filter = query.trim().toLocaleLowerCase();
   const entries = useMemo(() => (entriesByPath[currentPath] ?? [])
     .filter((entry) => entry.name.toLocaleLowerCase().includes(filter))
@@ -220,11 +179,13 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     action();
   }
 
-  function openFolderImmediate(path: string) {
+  function openFolderImmediate(path: string, file: string | null = null) {
+    requestedFile.current = file;
+    setChecked(null);
     closePreviewImmediate();
     setMobileNavOpen(false);
     setQuery("");
-    setUploadError("");
+    setSearchOpen(false);
     if (path === currentPath) setRevision((value) => value + 1);
     else { setLoading(true); setCurrentPath(path); }
   }
@@ -242,31 +203,45 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
     }
   }
 
-  async function handleUpload(files: File[]) {
-    if (!files.length) return;
-    setUploading(true);
-    setUploadError("");
-    let uploadedCount = 0;
-    try {
-      for (const file of files) {
-        await uploadSandboxFile(threadId, currentPath, file);
-        uploadedCount += 1;
-      }
-      toast.success(t("Successfully uploaded {{files}} file(s)", { files: uploadedCount }));
-    } catch (caught: unknown) {
-      setUploadError(caught instanceof Error ? caught.message : t("Upload failed"));
-    } finally {
-      if (uploadedCount > 0) {
-        setRevision((value) => value + 1);
-      }
-      setUploading(false);
+  function openResult(path: string, isDirectory: boolean) {
+    if (!path.startsWith("/workspace/") || path.length > 4096 || path.includes("\\") ||
+        path.slice(1).split("/").some((part) => !part || part === "." || part === ".." || /\p{Cc}/u.test(part))) {
+      toast.error(t("Invalid workspace path"));
+      return;
     }
+    guardUnsavedEdits(() => {
+      returnFocus.current = null;
+      if (isDirectory) openFolderImmediate(path);
+      else openFolderImmediate(path.slice(0, path.lastIndexOf("/")), path);
+    });
   }
 
+  const openFromLink = useEffectEvent((path: string) => openResult(path, false));
+  useEffect(() => {
+    const path = params.get("open");
+    if (path === null) return;
+    const next = new URLSearchParams(params);
+    next.delete("open");
+    setParams(next, { replace: true });
+    openFromLink(path);
+  }, [params, setParams]);
+
+  function requestAction(targets: WorkspaceEntry[], action: "rename" | "delete") {
+    const show = () => setFileAction({ entries: targets, action });
+    if (targets.some((item) => selectedEntry?.path === item.path)) {
+      guardUnsavedEdits(() => { setEditing(false); show(); });
+    } else show();
+  }
+
+  const selection = checked ? entries.filter((item) => checked.has(item.path)) : [];
   const segments = currentPath.split("/").filter(Boolean);
   const files = (
-    <section inert={previewOpen && expanded} aria-label={t("Workspace files")} className="flex h-full min-w-0 flex-col overflow-hidden bg-card">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+    <section {...dropProps} inert={previewOpen && expanded} aria-label={t("Workspace files")}
+      className="@container/files relative flex h-full min-w-0 flex-col overflow-hidden bg-card">
+      {dragging && <div role="status" className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-lg border-2 border-dashed border-primary bg-card/95 text-sm font-medium">
+        {t("Drop files or folders here")}
+      </div>}
+      <div className="flex h-12 shrink-0 items-center gap-1.5 border-b px-3">
         <Breadcrumb aria-label={t("Workspace path")} className="min-w-0 flex-1 overflow-x-auto">
           <BreadcrumbList className="w-max flex-nowrap gap-1">
             {segments.map((segment, index) => {
@@ -293,10 +268,19 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           </BreadcrumbList>
         </Breadcrumb>
         {!loading && !error && (
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <span className="mr-1 hidden shrink-0 text-xs text-muted-foreground tabular-nums @min-[430px]/files:inline">
             {t("{{count}} items", { count: entries.length, defaultValue_one: "{{count}} item" })}
           </span>
         )}
+        <Button variant={checked ? "secondary" : "outline"} size="icon-xs" aria-pressed={Boolean(checked)}
+          aria-label={t("Select items")} title={t("Select items")} disabled={loading || !!error}
+          onClick={() => setChecked(checked ? null : new Set())}>
+          <ListChecks className="size-3.5" />
+        </Button>
+        <Button variant="outline" size="icon-xs" title={t("Upload folder")} aria-label={t("Upload folder")}
+          disabled={uploading} onClick={() => folderInput.current?.click()}>
+          <FolderUp className="size-3.5" />
+        </Button>
         <Button variant="outline" size="icon-xs" title={t("Upload files")} aria-label={t("Upload files")}
           disabled={uploading} onClick={() => fileInput.current?.click()}>
           {uploading ? <Spinner /> : <Upload className="size-3.5" />}
@@ -306,6 +290,16 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           <RefreshCw className={cn("size-3.5", loading && "animate-spin motion-reduce:animate-none")} />
         </Button>
       </div>
+      {checked && (
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/50 px-3">
+          <span className="mr-auto text-xs tabular-nums">
+            {t("{{selected}} of {{total}} row(s) selected", { selected: selection.length, total: entries.length })}
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => setChecked(null)}>{t("Cancel")}</Button>
+          <Button variant="destructive" size="sm" disabled={!selection.length || loading || !!error}
+            onClick={() => requestAction(selection, "delete")}><Trash2 />{t("Delete")}</Button>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-auto" aria-busy={loading}>
         {loading ? <div role="status" aria-label={t("Loading...")} className="grid h-40 place-items-center"><Spinner /></div>
           : error ? (
@@ -319,6 +313,8 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           )
           : <WorkspaceFileList
               entries={entries}
+              checked={checked}
+              onCheck={setChecked}
               selectedPath={selectedEntry?.path ?? null}
               isFiltered={Boolean(filter)}
               onOpenFolder={openFolder}
@@ -341,7 +337,7 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
                     setSelectedEntry(entry);
                     setEditing(true);
                   });
-                } else setFileAction({ entry, action });
+                } else requestAction([entry], action);
               }}
             />}
       </div>
@@ -351,7 +347,9 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
   return (
     <div ref={workspace} className="@container flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <WorkspaceHeader>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <NewFolder parent={currentPath} parentName={segments.length === 1 ? t("All files") : segments.at(-1)!}
+            disabled={loading || !!error} onCreated={() => { setQuery(""); refresh(); }} />
           {dockerEnabled && <DockerRuntime />}
           <Button
             variant="outline"
@@ -368,21 +366,21 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           <Button
             ref={searchButton}
             variant="outline"
-            className="rounded-md px-2 @min-[560px]:px-3"
+            size="icon"
             aria-label={t(searchOpen ? "Close search" : "Filter this folder")}
             title={t(searchOpen ? "Close search" : "Filter this folder")}
             aria-expanded={searchOpen}
             onClick={() => { setSearchOpen(!searchOpen); setMobileNavOpen(false); setQuery(""); }}
           >
-            {searchOpen ? <X /> : <Search />}
-            <span className="hidden @min-[560px]:inline">{t(searchOpen ? "Close search" : "Search")}</span>
+            {searchOpen ? <X /> : <ListFilter />}
           </Button>
+          <WorkspaceSearch onOpen={openResult} />
         </div>
         {searchOpen && (
           <Input
             autoFocus
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => { setQuery(event.target.value); setChecked(null); }}
             aria-label={t("Filter this folder")}
             placeholder={t("Filter this folder")}
             onKeyDown={(event) => {
@@ -403,11 +401,20 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
         className="hidden"
         aria-label={t("Add document")}
         onChange={(event) => {
-          void handleUpload(Array.from(event.target.files ?? []));
+          onFiles(event.target.files, false);
           event.target.value = "";
           setMobileNavOpen(false);
         }}
       />
+      <Input ref={folderInput} type="file" multiple {...{ webkitdirectory: "" }} className="hidden"
+        aria-label={t("Choose folder to upload")} onChange={(event) => {
+          onFiles(event.target.files, true);
+          event.target.value = "";
+          setMobileNavOpen(false);
+        }} />
+      {progress && <div role="status" className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
+        <Spinner />{progress}
+      </div>}
       {uploadError && (
         <p role="alert" className="m-3 rounded-md bg-destructive-muted px-3 py-2 text-sm wrap-anywhere text-destructive">
           {uploadError}
@@ -469,18 +476,23 @@ function SandboxWorkspace({ threadId }: { threadId: string }) {
           onClose={() => guardUnsavedEdits(closePreviewImmediate)}
           returnFocus={returnFocus}
         />
-        {fileAction && <WorkspaceFileDialog key={`${fileAction.action}:${fileAction.entry.path}`}
-          threadId={threadId} entry={fileAction.entry} action={fileAction.action}
-          onClose={() => setFileAction(null)} onComplete={(path) => {
-            if (selectedEntry?.path === fileAction.entry.path) {
+        {fileAction && <WorkspaceFileDialog
+          threadId={threadId} entries={fileAction.entries} action={fileAction.action}
+          onClose={() => setFileAction(null)} onComplete={(completed, path, partial) => {
+            if (selectedEntry && completed.some((item) => item.path === selectedEntry.path)) {
               if (path) {
-                setSelectedEntry({ ...selectedEntry, path, name: path.split("/").at(-1)! });
+                setSelectedEntry({ ...selectedEntry, path, name: path.split("/").at(-1)!, fileType: undefined });
                 setEditing(false);
                 editorDirtyRef.current = false;
               } else closePreviewImmediate();
             }
-            setFileAction(null);
-            setRevision((value) => value + 1);
+            if (!partial) setFileAction(null);
+            setChecked(null);
+            if (completed.some((item) => item.kind === "directory")) {
+              setEntriesByPath((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) =>
+                !completed.some((item) => key === item.path || key.startsWith(item.path + "/")))));
+            }
+            refresh();
           }} />}
         <Dialog open={pendingAction !== null} onOpenChange={(open) => { if (!open) setPendingAction(null); }}>
           <DialogContent>

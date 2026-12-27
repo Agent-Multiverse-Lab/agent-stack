@@ -14,6 +14,8 @@ import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { KnowledgeCatalog } from "@/pages/knowledge/components/KnowledgeCatalog"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
 import type { KnowledgeBase } from "@/api/knowledge"
@@ -62,7 +64,7 @@ export default function KnowledgePage() {
     setLoading(true)
     setError("")
     listKnowledgeBases()
-      .then((items) => { if (active) setBases(items) })
+      .then((items) => { if (active) setBases(items.filter(item => !item.is_managed)) })
       .catch((caught: unknown) => {
         if (active) setError(caught instanceof Error ? caught.message : t("Request failed"))
       })
@@ -93,8 +95,8 @@ export default function KnowledgePage() {
   const visibleBases = bases.filter((base) => `${base.name} ${base.description}`.toLocaleLowerCase().includes(search))
   if (sortByName) visibleBases.sort((a, b) => a.name.localeCompare(b.name))
 
-  return (
-    <div role="region" aria-label={t("Knowledge Bases")} className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
+  const personalView = (
+    <TabsContent value="personal" className="flex min-h-0 flex-col">
       <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-4 border-b border-border bg-card px-(--page-padding) py-1.5">
         <div className="flex items-center gap-2.5">
           <h1 className="text-sm font-medium">{t("All collections")}</h1>
@@ -160,7 +162,23 @@ export default function KnowledgePage() {
         )}
         {!loading && !error && <footer className="mt-auto flex items-center justify-between gap-4 pt-12 text-[11px] text-muted-foreground"><span>{t("{{count}} collections", { count: bases.length })}</span><span className="flex items-center gap-1.5"><BookOpen className="size-3" />{t("Your knowledge, connected")}</span></footer>}
       </div>
+    </TabsContent>
+  )
 
+  return (
+    <div role="region" aria-label={t("Knowledge Bases")} className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      <Tabs defaultValue="personal" className="min-h-0 flex-1">
+        <TabsList className="min-h-11 w-full shrink-0 justify-start gap-6 border-b border-border bg-card px-(--page-padding)" aria-label={t("Knowledge base navigation")}>
+          <TabsTrigger className="h-11 border-b-2 border-transparent data-active:border-primary" value="personal">{t("Personal collections")}</TabsTrigger>
+          <TabsTrigger className="h-11 border-b-2 border-transparent data-active:border-primary" value="shared">{t("Shared and managed")}</TabsTrigger>
+        </TabsList>
+        {personalView}
+        <TabsContent value="shared" className="min-h-0 overflow-auto">
+          {loading ? <Spinner className="m-6" /> : error ? (
+            <Empty><EmptyDescription role="alert">{error}</EmptyDescription><Button variant="outline" onClick={() => setReload(n => n + 1)}>{t("Retry")}</Button></Empty>
+          ) : <KnowledgeCatalog personal={bases} />}
+        </TabsContent>
+      </Tabs>
       <Dialog open={createOpen} onOpenChange={(open) => { if (!creating) setCreateOpen(open) }}>
         <DialogContent>
           <form onSubmit={handleCreate}>

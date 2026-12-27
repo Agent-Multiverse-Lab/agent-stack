@@ -13,11 +13,24 @@ import { useTranslation } from "@/i18n"
 
 export const ALL_KNOWLEDGE_FILES = "__all"
 
+export function folderPath(folders: KnowledgeFolder[], id: string | null | undefined, root: string) {
+  const names: string[] = []
+  const seen = new Set<string>()
+  while (id && !seen.has(id)) {
+    seen.add(id)
+    const current = folders.find(item => item.folder_id === id)
+    if (!current) return ["…", ...names].join(" / ")
+    names.unshift(current.name)
+    id = current.parent_id
+  }
+  return [root, ...names].join(" / ")
+}
+
 export function FolderSelect({ folders, value, onChange, label }: { folders: KnowledgeFolder[]; value: string | null; onChange: (value: string | null) => void; label?: string }) {
   const { t } = useTranslation()
   return <Select value={value ?? "__root"} onValueChange={v => onChange(v === "__root" ? null : String(v))}>
-    <SelectTrigger aria-label={label ?? t("Target folder")} className="w-full"><SelectValue>{value ? folders.find(item => item.folder_id === value)?.name ?? t("Folder") : t("Root folder")}</SelectValue></SelectTrigger>
-    <SelectContent><SelectItem value="__root">{t("Root folder")}</SelectItem>{folders.map(folder => <SelectItem key={folder.folder_id} value={folder.folder_id}>{folder.name}</SelectItem>)}</SelectContent>
+    <SelectTrigger aria-label={label ?? t("Target folder")} className="w-full"><SelectValue>{folderPath(folders, value, t("Root folder"))}</SelectValue></SelectTrigger>
+    <SelectContent><SelectItem value="__root">{t("Root folder")}</SelectItem>{folders.map(folder => <SelectItem key={folder.folder_id} value={folder.folder_id}>{folderPath(folders, folder.folder_id, t("Root folder"))}</SelectItem>)}</SelectContent>
   </Select>
 }
 

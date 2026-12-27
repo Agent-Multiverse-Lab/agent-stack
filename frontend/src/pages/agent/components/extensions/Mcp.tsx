@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useLayoutEffect, useState } from "react"
 import { Plug, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 
@@ -13,7 +13,15 @@ import { Spinner } from "@/components/ui/spinner"
 import { useTranslation } from "@/i18n"
 import { SettingsExtensions } from "../SettingsExtensions"
 
-export function Mcp({ isAdmin = false }: { isAdmin?: boolean }) {
+type McpProps = {
+  isAdmin?: boolean
+  agentId?: string
+  disabled?: boolean
+  onSavingChange?: (saving: boolean) => void
+  onDirtyChange?: (dirty: boolean) => void
+}
+
+export function Mcp({ isAdmin = false, agentId, disabled, onSavingChange, onDirtyChange }: McpProps) {
   const { t } = useTranslation()
   const [settings, setSettings] = useState<McpSettings | null>(null)
   const [error, setError] = useState("")
@@ -36,10 +44,30 @@ export function Mcp({ isAdmin = false }: { isAdmin?: boolean }) {
   if (error) return (
     <div role="alert" className="flex flex-wrap items-center justify-center gap-3 text-sm">
       <p>{error}</p>
-      <Button variant="outline" onClick={() => setReload((value) => value + 1)}>{t("Retry")}</Button>
+      <Button type="button" variant="outline" onClick={() => setReload((value) => value + 1)}>{t("Retry")}</Button>
     </div>
   )
   if (!settings) return <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm"><Spinner />{t("Loading...")}</div>
+
+  if (agentId) {
+    const agent = settings.agents.find((item) => item.id === agentId)
+    if (!agent) return <p role="alert" className="text-sm text-destructive">{t("This agent is unavailable.")}</p>
+    if (!settings.servers.length) {
+      return <p className="text-sm text-muted-foreground">{t("No MCP servers enabled")}</p>
+    }
+    return (
+      <BindingCard
+        key={agent.id}
+        agent={agent}
+        servers={settings.servers}
+        isAdmin={isAdmin}
+        inline
+        disabled={disabled}
+        onSavingChange={onSavingChange}
+        onDirtyChange={onDirtyChange}
+      />
+    )
+  }
 
   if (!settings.servers.length) return (
     <Empty className="min-h-72 border-0">
@@ -76,7 +104,17 @@ export function Mcp({ isAdmin = false }: { isAdmin?: boolean }) {
   )
 }
 
-function BindingCard({ agent, servers, isAdmin }: { agent: McpBinding; servers: string[]; isAdmin: boolean }) {
+function BindingCard({
+  agent, servers, isAdmin, inline, disabled, onSavingChange, onDirtyChange,
+}: {
+  agent: McpBinding
+  servers: string[]
+  isAdmin: boolean
+  inline?: boolean
+  disabled?: boolean
+  onSavingChange?: (saving: boolean) => void
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   const { t } = useTranslation()
   const [saved, setSaved] = useState(agent.mcps)
   const [all, setAll] = useState(saved.length === 0)
@@ -85,12 +123,26 @@ function BindingCard({ agent, servers, isAdmin }: { agent: McpBinding; servers: 
   const [error, setError] = useState("")
   const missing = selected.filter((name) => !servers.includes(name))
   const valid = all || (selected.length > 0 && missing.length === 0)
-  const changed = all ? saved.length > 0 : saved.length !== selected.length || selected.some((item) => !saved.includes(item))
+  const changed = all !== (saved.length === 0) || (!all && (
+    saved.length !== selected.length || selected.some((item) => !saved.includes(item))
+  ))
+
+  // 在下一次键盘事件前同步父对话框，避免勾选后立刻按 Esc 时丢失草稿。
+  useLayoutEffect(() => {
+    onDirtyChange?.(changed)
+  }, [changed, onDirtyChange])
+
+  function reset() {
+    setSelected(saved)
+    setAll(!saved.length)
+    setError("")
+  }
 
   async function save() {
-    if (!isAdmin || !valid || !changed || saving) return
+    if (!isAdmin || !valid || !changed || saving || disabled) return
     setError("")
     setSaving(true)
+    onSavingChange?.(true)
     try {
       const updated = await saveMcpBinding(agent.id, all ? null : selected)
       setSaved(updated)
@@ -101,23 +153,25 @@ function BindingCard({ agent, servers, isAdmin }: { agent: McpBinding; servers: 
       setError(cause instanceof Error ? cause.message : t("Request failed"))
     } finally {
       setSaving(false)
+      onSavingChange?.(false)
     }
   }
 
   return (
     <Card className="min-w-0 gap-3 p-4">
-      <h3 className="truncate text-sm font-medium">{agent.name}</h3>
+      <h3 className="truncate text-sm font-medium">{inline ? t("MCP servers") : agent.name}</h3>
+      {inline && <p className="text-xs text-muted-foreground">{t("Choose which servers each agent can use in new sessions.")}</p>}
       {isAdmin ? (
         <>
           <Label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={all} onCheckedChange={setAll} disabled={saving} />
+            <Checkbox checked={all} onCheckedChange={setAll} disabled={saving || disabled} />
             {t("All configured servers")}
           </Label>
           {!all && (
             <div className="grid gap-2 border-t pt-3 sm:grid-cols-2">
               {[...servers, ...missing].map((name) => (
                 <Label key={name} className="flex items-center gap-2 text-xs">
-                  <Checkbox disabled={saving} checked={selected.includes(name)}
+                  <Checkbox disabled={saving || disabled} checked={selected.includes(name)}
                     onCheckedChange={(checked) => setSelected((items) =>
                       checked ? [...items, name] : items.filter((item) => item !== name)
                     )} />
@@ -129,9 +183,16 @@ function BindingCard({ agent, servers, isAdmin }: { agent: McpBinding; servers: 
           )}
           {!valid && <p className="text-xs text-muted-foreground">{t("Choose at least one enabled server and remove unavailable ones.")}</p>}
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-          <Button size="sm" className="mt-auto self-end" disabled={!changed || !valid || saving} onClick={() => void save()}>
-            {saving && <Spinner />}{t("Save changes")}
-          </Button>
+          <div className="mt-auto flex flex-wrap justify-end gap-2">
+            {inline && changed && (
+              <Button type="button" size="sm" variant="outline" disabled={saving || disabled} onClick={reset}>
+                {t("Revert MCP changes")}
+              </Button>
+            )}
+            <Button type="button" size="sm" disabled={!changed || !valid || saving || disabled} onClick={() => void save()}>
+              {saving && <Spinner />}{t(inline ? "Save MCP settings" : "Save changes")}
+            </Button>
+          </div>
         </>
       ) : (
         <p className="break-words text-sm text-muted-foreground">{all ? t("All configured servers") : saved.join(" · ")}</p>

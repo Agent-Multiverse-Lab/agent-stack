@@ -9,7 +9,7 @@ import { useSessionNavigation } from "./hooks/useSessionNavigation";
 export default function ChatPage() {
   const { threadId } = useParams();
   const navigate = useNavigate();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const projectId = threadId ? undefined : search.get("project") || undefined;
   const [current, setCurrent] = useState({ id: "", active: false });
   const cooperation = useSessionNavigation(current.id === threadId ? current.id : "", current.active);
@@ -19,6 +19,12 @@ export default function ChatPage() {
       <section className="@container/workspace relative flex h-full min-h-0 min-w-0 flex-row bg-card text-foreground">
         <SessionWorkspace
           projectId={projectId}
+          requestedAgentId={threadId ? undefined : search.get("agent_id") || undefined}
+          onSelectAgent={(id) => {
+            const next = new URLSearchParams(search);
+            next.set("agent_id", id);
+            void setSearch(next, { replace: true });
+          }}
           threadId={threadId}
           tree={cooperation}
           onStatus={setCurrent}

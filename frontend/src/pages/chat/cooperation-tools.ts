@@ -49,7 +49,7 @@ function resultOf(call: Call) {
   return { rows: rows.map(record), timedOut: result.wait_timed_out === true, count: Array.isArray(raw) ? raw.length : null }
 }
 
-function threadId(row: Row) {
+export function threadId(row: Row) {
   const id = text(row.thread_id ?? row.sender_thread_id)
   return id.length <= 128 && /^[\w:-][\w.:-]*$/.test(id) ? id : ""
 }

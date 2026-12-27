@@ -16,6 +16,16 @@ export interface UserResponse {
   email: string
   is_active: boolean
   is_admin: boolean
+  created_at?: string
+}
+
+export interface ChangePasswordRequest {
+  current_password: string
+  new_password: string
+}
+
+export interface AccountActivityResponse {
+  daily_message_counts: { date: string; message_count: number }[]
 }
 
 export interface TokenResponse {
@@ -55,4 +65,16 @@ export const loginUser = (payload: LoginRequest) =>
 export const getCurrentUser = () =>
   apiClient.apiGet<UserResponse>("/api/auth/me", {
     requiresAuth: true
+  })
+
+export const getAccountActivity = (signal: AbortSignal) =>
+  apiClient.apiGet<AccountActivityResponse>("/api/auth/me/message-activity", {
+    requiresAuth: true,
+    signal
+  })
+
+export const changePassword = (payload: ChangePasswordRequest, expectedAccessToken: string) =>
+  apiClient.apiPost<void, ChangePasswordRequest>("/api/auth/me/password", payload, {
+    requiresAuth: true,
+    expectedAccessToken
   })

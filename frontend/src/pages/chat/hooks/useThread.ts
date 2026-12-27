@@ -68,6 +68,10 @@ export const toChatMessages = (message: ThreadMessageResponse): ChatMessage[] =>
     if (tool.name === "ask_user") continue;
     process({ ...tool, type: "tool_call", activity_id: tool.tool_call_id });
   }
+  // 仅产生工具调用的模型记录也可能有独立用量和耗时。
+  if (!messages.length && message.run && (message.is_model_operation || message.message_type === "tool_audit")) {
+    messages.push({ type: "ai", payload: { type: "audit", event: message } });
+  }
   return messages;
 };
 

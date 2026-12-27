@@ -1,8 +1,9 @@
 import { Label } from "@/components/ui/label"
 import { useEffect, useMemo, useState } from "react"
-import { ChevronDown, Search, Sparkles, X } from "lucide-react"
+import { Braces, ChevronDown, Eye, Search, Sparkles, X } from "lucide-react"
 
 import { getKnowledgeSettings, listKnowledgeFiles, searchKnowledgeChunks } from "@/api/knowledge"
+import { DocumentReader } from "@/components/common/DocumentReader"
 import { FileTypeIcon } from "@/components/common/FileTypeIcon"
 import { RetrievalControls } from "./RetrievalControls"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -14,7 +15,7 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslation } from "@/i18n"
-import type { KnowledgeChunkSearchResponse, KnowledgeConfiguration, KnowledgeFile, KnowledgeSearchOptions } from "@/api/knowledge"
+import type { KnowledgeChunkHit, KnowledgeChunkSearchResponse, KnowledgeConfiguration, KnowledgeFile, KnowledgeSearchOptions } from "@/api/knowledge"
 import { ChunkCard } from "@/pages/knowledge/components/ChunkCard"
 import { FileChunksDialog } from "@/pages/knowledge/components/FileChunksDialog"
 import { groupChunksByFile } from "@/pages/knowledge/lib/chunks"
@@ -30,6 +31,9 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
   const [overrides, setOverrides] = useState<KnowledgeSearchOptions>({})
   const [files, setFiles] = useState<KnowledgeFile[]>([])
   const [fileIds, setFileIds] = useState<string[]>([])
+  const [scopeQuery, setScopeQuery] = useState("")
+  const [resultQuery, setResultQuery] = useState("")
+  const [collapsed, setCollapsed] = useState<string[]>([])
   const [reload, setReload] = useState(0)
   const options = { ...config?.settings, ...overrides }
   const isVector = !options.search_mode || options.search_mode === "vector"
@@ -38,6 +42,8 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
   const [topK, setTopK] = useState("8")
   const [minScore, setMinScore] = useState("")
   const [response, setResponse] = useState<KnowledgeChunkSearchResponse | null>(null)
+  const [showRaw, setShowRaw] = useState(false)
+  const [preview, setPreview] = useState<KnowledgeChunkHit | null>(null)
   const [searchedLimit, setSearchedLimit] = useState(8)
   const [searchedQuery, setSearchedQuery] = useState("")
   const [loading, setLoading] = useState(false)
@@ -71,8 +77,22 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
     return () => { active = false }
   }, [kbId, settingsVersion])
 
-  const groups = useMemo(() => groupChunksByFile(response?.hits ?? []), [response])
-  const fileCount = groups.length
+  const scopeTerm = scopeQuery.trim().toLocaleLowerCase()
+  const scopeFiles = files.filter(file => file.original_file_name.toLocaleLowerCase().includes(scopeTerm))
+  const groups = useMemo(() => {
+    const term = resultQuery.trim().toLocaleLowerCase()
+    const hits = response?.hits ?? []
+    return groupChunksByFile(term ? hits.filter(hit =>
+      [hit.file_name, hit.file_id, hit.chunk_id, hit.content].some(value => value?.toLocaleLowerCase().includes(term))
+    ) : hits)
+  }, [response, resultQuery])
+  const expanded = groups.some(group => !collapsed.includes(group.key))
+
+  function filterResults(value: string) {
+    setResultQuery(value)
+    setCollapsed([])
+    setPreview(null)
+  }
 
   async function runSearch(event?: React.FormEvent) {
     event?.preventDefault()
@@ -81,6 +101,7 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
     const limit = clampTopK(topK)
     setTopK(String(limit))
     setLoading(true)
+    filterResults("")
     setResponse(null)
     setError("")
     try {
@@ -102,6 +123,8 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
   }
 
   function clearSearch() {
+    filterResults("")
+    setShowRaw(false)
     setResponse(null)
     setSearchedQuery("")
     setError("")
@@ -119,12 +142,18 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
           )}
         </div>
         {response && (
-          <Button variant="ghost" size="sm" onClick={clearSearch}>
-            <X />{t("Clear results")}
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button variant={showRaw ? "secondary" : "ghost"} size="sm" aria-pressed={showRaw}
+              onClick={() => { setShowRaw(!showRaw); setPreview(null) }}>
+              <Braces />{t("Raw JSON")}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={clearSearch}>
+              <X />{t("Clear results")}
+            </Button>
+          </div>
         )}
       </div>
-      <div className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-[320px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-rows-[32%_minmax(0,1fr)] overflow-hidden lg:grid-cols-[minmax(260px,24%)_minmax(0,1fr)] lg:grid-rows-1">
         <form
           onSubmit={runSearch}
           className="flex min-h-0 flex-col gap-4 overflow-y-auto border-b border-border p-(--page-padding) lg:border-r lg:border-b-0"
@@ -159,8 +188,16 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
           {files.length > 0 && <Collapsible className="text-xs">
             <CollapsibleTrigger className="flex w-full items-center justify-between font-medium">{t("Search scope")} · {fileIds.length ? t("{{count}} selected", { count: fileIds.length }) : t("All indexed documents")}<ChevronDown className="size-4" /></CollapsibleTrigger>
             <CollapsibleContent>
+            <div className="mt-2 flex items-center gap-1">
+              <Input className="h-8 min-w-0 text-xs" aria-label={t("Filter indexed documents")} placeholder={t("Filter indexed documents")}
+                value={scopeQuery} onChange={event => setScopeQuery(event.target.value)}
+                onKeyDown={event => { if (event.key === "Enter") event.preventDefault() }} />
+              {fileIds.length > 0 && <Button type="button" size="icon-xs" variant="ghost" aria-label={t("Clear selection")}
+                title={t("Clear selection")} onClick={() => setFileIds([])}><X /></Button>}
+            </div>
             <div className="mt-3 grid max-h-40 gap-2 overflow-auto">
-              {files.map(file => <Label key={file.file_id} className="flex min-w-0 items-center gap-2 text-xs">
+              {!scopeFiles.length && <p className="text-muted-foreground">{t("No matching documents")}</p>}
+              {scopeFiles.map(file => <Label key={file.file_id} className="flex min-w-0 items-center gap-2 text-xs">
                 <Checkbox checked={fileIds.includes(file.file_id)} onCheckedChange={checked =>
                   setFileIds(ids => checked ? [...ids, file.file_id] : ids.filter(id => id !== file.file_id))} />
                 <span className="truncate" title={file.original_file_name}>{file.original_file_name}</span>
@@ -234,80 +271,126 @@ export function SearchPanel({ kbId, settingsVersion = 0 }: { kbId: string; setti
           )}
         </form>
 
-        <section className="min-h-0 overflow-y-auto p-(--page-padding)" aria-label={t("Search results")}>
-          {loading ? (
-            <div className="grid min-h-60 place-items-center text-muted-foreground" role="status" aria-label={t("Searching…")}>
-              <Spinner className="size-6" />
-            </div>
-          ) : error ? (
-            <Empty className="min-h-60">
-              <EmptyMedia><Search /></EmptyMedia>
-              <EmptyTitle>{t("Search failed")}</EmptyTitle>
-              <EmptyDescription role="alert">{error}</EmptyDescription>
-              <Button variant="outline" onClick={() => config ? runSearch() : setReload(v => v + 1)}>{t("Retry")}</Button>
-            </Empty>
-          ) : !response ? (
-            <Empty className="min-h-60">
-              <EmptyMedia><Sparkles /></EmptyMedia>
-              <EmptyTitle>{t("Search your collection")}</EmptyTitle>
-              <EmptyDescription>
-                {t("Enter a query to retrieve the most relevant indexed chunks.")}
-              </EmptyDescription>
-            </Empty>
-          ) : !response.hits.length ? (
-            <Empty className="min-h-60">
-              <EmptyMedia><Search /></EmptyMedia>
-              <EmptyTitle>{t("No matching chunks")}</EmptyTitle>
-              <EmptyDescription>
-                {t("Try a different query or lower the minimum similarity.")}
-              </EmptyDescription>
-            </Empty>
-          ) : (
-            <div className="grid gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>
-                  {t("{{chunks}} chunks from {{files}} files", {
-                    chunks: response.hits.length,
-                    files: fileCount
-                  })}
-                  {searchedQuery ? ` · “${searchedQuery}”` : ""}
-                </span>
-                <span className="tabular-nums">
-                  {t("Top K")}: {searchedLimit}
-                </span>
-              </div>
-              {groups.map((group) => (
-                <section key={group.key} className="overflow-hidden rounded-xl border border-border bg-card/50">
-                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2.5">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <FileTypeIcon name={group.fileName} className="size-4" />
-                      <span className="truncate text-xs font-medium" title={group.fileName}>
-                        {group.fileName}
-                      </span>
-                      <Badge variant="outline" className="rounded-md text-[10px] font-normal">
-                        {t("{{count}} chunks", { count: group.chunks.length })}
-                      </Badge>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setDialogFile({ id: group.fileId, name: group.fileName })}
-                      >
-                        {t("View all chunks")}
-                      </Button>
-                    </div>
-                  </header>
-                  <div className="grid gap-2.5 p-3">
-                    {group.chunks.map((chunk, index) => (
-                      <ChunkCard kbId={kbId} fileId={group.fileId} key={chunk.chunk_id || `${group.key}-${index}`} chunk={chunk} position={response.hits.indexOf(chunk) + 1} showSource={false} />
-                    ))}
+        <div className="@container min-h-0 min-w-0">
+          <div className={preview ? "grid h-full grid-rows-2 @2xl:grid-cols-2 @2xl:grid-rows-1" : "h-full"}>
+            <section className="h-full min-h-0 min-w-0 overflow-y-auto p-(--page-padding)" aria-label={t("Search results")}>
+              {loading ? (
+                <div className="grid min-h-60 place-items-center text-muted-foreground" role="status" aria-label={t("Searching…")}>
+                  <Spinner className="size-6" />
+                </div>
+              ) : error ? (
+                <Empty className="min-h-60">
+                  <EmptyMedia><Search /></EmptyMedia>
+                  <EmptyTitle>{t("Search failed")}</EmptyTitle>
+                  <EmptyDescription role="alert">{error}</EmptyDescription>
+                  <Button variant="outline" onClick={() => config ? runSearch() : setReload(v => v + 1)}>{t("Retry")}</Button>
+                </Empty>
+              ) : !response ? (
+                <Empty className="min-h-60">
+                  <EmptyMedia><Sparkles /></EmptyMedia>
+                  <EmptyTitle>{t("Search your collection")}</EmptyTitle>
+                  <EmptyDescription>
+                    {t("Enter a query to retrieve the most relevant indexed chunks.")}
+                  </EmptyDescription>
+                </Empty>
+              ) : showRaw ? (
+                <pre className="font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {JSON.stringify(response, null, 2)}
+                </pre>
+              ) : !response.hits.length ? (
+                <Empty className="min-h-60">
+                  <EmptyMedia><Search /></EmptyMedia>
+                  <EmptyTitle>{t("No matching chunks")}</EmptyTitle>
+                  <EmptyDescription>
+                    {t("Try a different query or lower the minimum similarity.")}
+                  </EmptyDescription>
+                </Empty>
+              ) : (
+                <div className="grid gap-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      {t("{{chunks}} chunks from {{files}} files", {
+                        chunks: groups.reduce((sum, group) => sum + group.chunks.length, 0),
+                        files: groups.length
+                      })}
+                      {searchedQuery ? ` · “${searchedQuery}”` : ""}
+                    </span>
+                    <span className="tabular-nums">
+                      {t("Top K")}: {searchedLimit}
+                    </span>
                   </div>
-                </section>
-              ))}
-            </div>
-          )}
-        </section>
+                  <div className="flex items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <Input className="h-8 pr-8 text-xs" aria-label={t("Filter results by file or text")}
+                        placeholder={t("Filter results by file or text")} value={resultQuery}
+                        onChange={event => filterResults(event.target.value)} />
+                      {resultQuery && <Button size="icon-xs" variant="ghost" className="absolute top-1 right-1"
+                        aria-label={t("Clear filters")} onClick={() => filterResults("")}><X /></Button>}
+                    </div>
+                    {!!groups.length && (
+                      <Button variant="ghost" size="sm" onClick={() => setCollapsed(expanded ? groups.map(group => group.key) : [])}>
+                        {expanded ? t("Collapse all") : t("Expand all")}
+                      </Button>
+                    )}
+                  </div>
+                  {!groups.length && <p role="status" className="py-8 text-center text-xs text-muted-foreground">{t("No matching chunks")}</p>}
+                  {groups.map((group) => (
+                    <Collapsible key={group.key} className="overflow-hidden rounded-xl border border-border bg-card/50"
+                      open={!collapsed.includes(group.key)}
+                      onOpenChange={open => setCollapsed(current => open
+                        ? current.filter(key => key !== group.key) : [...current, group.key])}>
+                      <header className="flex flex-wrap items-center justify-between gap-2 bg-muted/35 px-3 py-2.5">
+                        <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          aria-label={t("Matches in {{file}}", { file: group.fileName })}>
+                          <ChevronDown className={collapsed.includes(group.key) ? "size-3.5 shrink-0 -rotate-90" : "size-3.5 shrink-0"} />
+                          <FileTypeIcon name={group.fileName} className="size-4" />
+                          <span className="truncate text-xs font-medium" title={group.fileName}>
+                            {group.fileName}
+                          </span>
+                          <Badge variant="outline" className="rounded-md text-[10px] font-normal">
+                            {t("{{count}} chunks", { count: group.chunks.length })}
+                          </Badge>
+                        </CollapsibleTrigger>
+                        <div className="flex items-center gap-1">
+                          <Button variant="ghost" size="icon-xs"
+                            aria-label={t("Open source for {{file}}", { file: group.fileName })}
+                            title={t("Open source for {{file}}", { file: group.fileName })}
+                            onClick={() => setPreview(group.chunks[0] ?? null)}>
+                            <Eye />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDialogFile({ id: group.fileId, name: group.fileName })}
+                          >
+                            {t("View all chunks")}
+                          </Button>
+                        </div>
+                      </header>
+                      <CollapsibleContent className="grid gap-2.5 border-t border-border p-3">
+                        {group.chunks.map((chunk, index) => (
+                          <ChunkCard key={chunk.chunk_id || `${group.key}-${index}`}
+                            chunk={chunk} position={response.hits.indexOf(chunk) + 1} selected={preview === chunk}
+                            onPreview={() => setPreview(preview === chunk ? null : chunk)} />
+                        ))}
+                      </CollapsibleContent>
+                    </Collapsible>
+                  ))}
+                </div>
+              )}
+            </section>
+            {preview && (
+              <aside aria-label={t("Matched document")} className="flex min-h-0 min-w-0 flex-col border-t @2xl:border-t-0 @2xl:border-l">
+                <header className="flex items-center justify-between border-b px-4 py-2">
+                  <span className="text-xs font-medium">{t("Matched document")} · {t("Chunk")} {preview.chunk_index + 1}</span>
+                  <Button variant="ghost" size="icon-xs" aria-label={t("Close preview")} onClick={() => setPreview(null)}><X /></Button>
+                </header>
+                <DocumentReader key={JSON.stringify([preview.file_id, preview.chunk_id])}
+                  kbId={kbId} fileId={preview.file_id} source={preview.source} />
+              </aside>
+            )}
+          </div>
+        </div>
       </div>
       <FileChunksDialog
         kbId={kbId}

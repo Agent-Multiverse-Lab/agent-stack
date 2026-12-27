@@ -1,6 +1,6 @@
 export type ModelProviderId = string
 export type ModelProtocol = "openai_compatible" | "anthropic" | "gemini"
-export type ModelCategory = "chat" | "embedding" | "rerank"
+export type ModelCategory = "chat" | "embedding" | "rerank" | "image"
 export type ChatCapability = "chat" | "vision" | "reasoning" | "tools" | "code" | "audio" | "video"
 
 export interface ModelCatalogItem {
@@ -48,5 +48,6 @@ export interface ModelProvider {
   is_enabled: boolean
   has_api_key: boolean
   api_key_env: string
+  image_model_option?: string
   models: SettingsModel[]
 }

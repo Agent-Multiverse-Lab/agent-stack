@@ -12,6 +12,7 @@ import { resolveAuthRedirect } from "@/pages/auth/AuthenticationPage"
 import { installBrowserStubs } from "@/test/browserStubs"
 
 vi.mock("@/api/auth", () => ({
+  getAccountActivity: vi.fn().mockResolvedValue({ daily_message_counts: [] }),
   getCurrentUser: vi.fn(),
   loginUser: vi.fn(),
   registerUser: vi.fn()
@@ -211,6 +212,16 @@ describe("authentication routes", () => {
     renderRoute("/knowledge")
     expect(await screen.findByRole("region", { name: "Knowledge Bases" })).toBeTruthy()
     expect(screen.getAllByRole("navigation", { name: "Primary navigation" })).toHaveLength(1)
+  })
+
+  it("opens the account settings directly from Profile", async () => {
+    localStorage.setItem("au.access_token", "test-token")
+    renderRoute("/agent")
+    fireEvent.click(await screen.findByRole("button", { name: "Open AM User account menu" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Profile" }))
+    const account = await screen.findByRole("region", { name: "Account" })
+    expect(within(account).getByText(user.uid)).toBeTruthy()
+    expect(within(account).getByRole("button", { name: "Change password" })).toBeTruthy()
   })
 
   it("restores the deep-link target including search and hash after login", async () => {

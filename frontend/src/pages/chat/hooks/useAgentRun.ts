@@ -100,12 +100,12 @@ const isHumanQuestion = (value: unknown): value is HumanQuestion =>
       typeof option.value === "string",
   );
 
-/** 识别携带父 Run ID 和有效问题列表的 ask_user 打断事件。 */
+/** 识别携带父 Run ID 和有效问题列表的提问与审批等待事件。 */
 const isInteractionRequiredEvent = (
   event: AgentRunStreamEvent,
 ): event is AgentRunStreamEvent & InteractionRequired & { type: "agent.session.turn.interaction.required" } =>
   event.type === "agent.session.turn.interaction.required" &&
-  event.name === "ask_user" &&
+  (event.name === "ask_user" || event.name === "tool_approval") &&
   typeof event.created_by_run_id === "string" &&
   Array.isArray(event.questions) &&
   event.questions.length > 0 &&
@@ -122,6 +122,8 @@ async function loadSkillSelection(request: AgentRunCreateInput) {
   );
   return {
     ...(skills !== undefined ? { skills } : {}),
+    ...(request.toolApprovalMode === "always_trust" && request.dispatchPolicy !== "steer"
+      ? { tool_approval_mode: request.toolApprovalMode } : {}),
     ...(mentions.length ? { preload_skills: [...new Set(mentions)] } : {}),
   };
 }

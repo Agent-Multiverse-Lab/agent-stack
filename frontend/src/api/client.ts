@@ -3,6 +3,7 @@ import i18n from "@/i18n"
 
 export type ApiFetchOptions = RequestInit & {
   requiresAuth: boolean
+  expectedAccessToken?: string
 }
 
 export class ApiError extends Error {
@@ -145,7 +146,7 @@ export class FetchApiClient implements ApiClient {
     path: string,
     options: ApiFetchOptions
   ): Promise<Response> {
-    const { requiresAuth, ...init } = options
+    const { requiresAuth, expectedAccessToken, ...init } = options
     const headers = new Headers(init.headers)
 
     if (requiresAuth) {
@@ -153,13 +154,16 @@ export class FetchApiClient implements ApiClient {
       if (!accessToken) {
         throw new ApiError(i18n.t("Please log in to continue"), 401)
       }
+      if (expectedAccessToken !== undefined && accessToken !== expectedAccessToken) {
+        throw new ApiError(i18n.t("Your session changed. Reload before trying again."), 409)
+      }
       headers.set("Authorization", `Bearer ${accessToken}`)
     }
 
     const response = await fetch(path, { ...init, headers })
     if (!response.ok) {
       const error = await this.readApiError(response)
-      if (requiresAuth && response.status === 401) {
+      if (requiresAuth && response.status === 401 && headers.get("Authorization") === `Bearer ${getAccessToken()}`) {
         notifyUnauthorized()
       }
       throw error

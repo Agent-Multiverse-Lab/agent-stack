@@ -11,6 +11,7 @@ export type KnowledgeFileStatus =
   | "failed"
 
 export interface KnowledgeBase {
+  is_managed?: boolean
   kb_id: string
   name: string
   description: string
@@ -166,17 +167,25 @@ export const listKnowledgeFiles = (kbId: string) =>
     { requiresAuth: true }
   )
 
+export interface KnowledgeUploadOptions {
+  auto_parse: boolean
+  auto_index?: boolean
+}
+
 /**
  * 上传文件到指定知识库（可选放入指定文件夹）。
  * @param kbId 知识库 ID。
  * @param file 待上传的本地文件。
  * @param folderId 可选的目标文件夹 ID。
+ * @param options 可选的本次上传处理方式，省略时继承原有行为。
  * @returns 新上传的知识库文件记录。
  */
-export const uploadKnowledgeFile = (kbId: string, file: File, folderId?: string | null) => {
+export const uploadKnowledgeFile = (kbId: string, file: File, folderId?: string | null, options?: KnowledgeUploadOptions) => {
   const form = new FormData()
   form.append("file", file)
   if (folderId) form.append("folder_id", folderId)
+  if (options) form.append("auto_parse", String(options.auto_parse))
+  if (options?.auto_index !== undefined) form.append("auto_index", String(options.auto_index))
   return apiClient.apiPost<KnowledgeFile & { task_id: string | null }, FormData>(
     `/api/knowledge/bases/${encode(kbId)}/files`,
     form,
@@ -508,7 +517,24 @@ export const listKnowledgeTasks = (kbId: string) => apiClient.apiGet<KnowledgeTa
  * @param fileIds 目标文件 ID 列表。
  * @returns 新创建的任务状态信息。
  */
-export const startKnowledgeTask = (kbId: string, operation: KnowledgeOperation, fileIds: string[]) => apiClient.apiPost<KnowledgeTask, { operation: KnowledgeOperation; file_ids: string[] }>(`${workspacePath(kbId)}/tasks`, {operation, file_ids: fileIds}, auth)
+export type KnowledgeChunkPreset = "general" | "qa" | "book" | "laws" | "semantic" | "separator"
+
+export interface KnowledgeProcessingOptions {
+  auto_index?: boolean
+  ocr_engine?: "rapid_ocr"
+  html_text_only?: boolean
+  chunk_preset_id?: KnowledgeChunkPreset
+  chunk_parser_config?: {
+    chunk_token_num: number
+    overlapped_percent?: number
+    delimiter?: string
+  }
+}
+
+export const startKnowledgeTask = (kbId: string, operation: KnowledgeOperation, fileIds: string[], params?: KnowledgeProcessingOptions) => {
+  const body = { operation, file_ids: fileIds, ...(params && { params }) }
+  return apiClient.apiPost<KnowledgeTask, typeof body>(`${workspacePath(kbId)}/tasks`, body, auth)
+}
 
 /**
  * 取消指定知识库任务。

@@ -30,7 +30,7 @@ export function AgentMarkdownSection({
         </div>
       )}
       {attachments.length > 0 && (
-        <ul className="mt-3 flex list-none flex-wrap gap-2 p-0">
+        <ul className="mt-3 flex list-none flex-wrap gap-2 p-0 [&>li]:max-w-full">
           {attachments.map((item) => (
             <Attachment key={item.file_id} attachment={item} />
           ))}
