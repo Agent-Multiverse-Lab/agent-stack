@@ -27,6 +27,7 @@ from backend.configs import config
 from backend.database import postgres_manager
 from backend.database.models import (
     Agent,
+    AgentEnvironment,
     AgentRun,
     AgentRunExecution,
     AgentRunRequest,
@@ -61,6 +62,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             await conn.run_sync(
                 create_test_tables,
                 User,
+                AgentEnvironment,
                 Project,
                 AgentSession,
                 AgentSessionRelation,
