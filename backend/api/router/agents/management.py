@@ -1,9 +1,10 @@
 """管理入口，公开会话使用单独的 Agent 目录。"""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentRepository
+from backend.agents.repositories.answer_feedback import list_feedback
 from backend.agents.repositories.cooperation_settings import (
     CooperationLimits,
     get_cooperation_limits,
@@ -22,8 +23,10 @@ from .schemas import (
     AgentMcpUpdate,
     AgentResponse,
     AgentUpdateRequest,
+    AnswerFeedbackPage,
     CooperationSettingsResponse,
     CooperationSettingsUpdate,
+    FeedbackRating,
 )
 
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
@@ -47,6 +50,16 @@ async def list_agents(
         )
         for agent in agents
     ]
+
+
+@agent_router.get("/settings/answer-feedback", response_model=AnswerFeedbackPage)
+async def read_answer_feedback(
+    current_user: AdminUser, response: Response, db: AsyncSession = Depends(get_db),
+    rating: FeedbackRating | None = None, before: int | None = Query(None, gt=0, le=2_147_483_647),
+    limit: int = Query(20, ge=1, le=100),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await list_feedback(db, rating=rating, before=before, limit=limit)
 
 
 @agent_router.get("/settings/cooperation", response_model=CooperationSettingsResponse)

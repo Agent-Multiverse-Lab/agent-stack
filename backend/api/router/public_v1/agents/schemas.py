@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from backend.agents.schemas import AgentResponse as AgentResponse
 from backend.agents.schemas import AgentRunRequestViewResponse as AgentRunRequestViewResponse
+from backend.agents.schemas import AnswerFeedbackValue as AnswerFeedbackValue
 from backend.agents.schemas import QueuedAgentRunResponse as QueuedAgentRunResponse
 from backend.agents.schemas import QueueStateResponse
 from backend.agents.schemas import RejectedAgentRunResponse as RejectedAgentRunResponse
@@ -238,6 +239,8 @@ class ThreadMessageResponse(BaseModel):
     """指定对话中的持久化消息。"""
 
     message_id: int
+    can_rate: bool = False
+    feedback: AnswerFeedbackValue | None = None
     role: str
     content: str
     reasoning_content: str = ""

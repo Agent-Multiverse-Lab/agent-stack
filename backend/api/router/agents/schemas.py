@@ -7,7 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from backend.agents.schemas import AgentContext as AgentContext
 from backend.agents.schemas import AgentResponse as AgentResponse
+from backend.agents.schemas import AnswerFeedbackValue
+from backend.agents.schemas import FeedbackRating as FeedbackRating
 from backend.service.mention_file_service import MentionFile as MentionFile
+
+
+class AnswerFeedbackPage(BaseModel):
+    items: list[AnswerFeedbackValue]
+    next_before: int | None
 
 
 class CooperationSettingsUpdate(BaseModel):

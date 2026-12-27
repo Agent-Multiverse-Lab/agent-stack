@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.agents.repositories import AgentMessageRepository, AgentRunRepository
+from backend.agents.repositories.answer_feedback import page_feedback
 from backend.agents.services.public_resources import public_run, run_response
 from backend.database import AgentRun, AgentSession, Attachment, Message, MessageAttachment
 from backend.database.repositories import MessageAttachmentRepository
@@ -50,6 +51,10 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
         run_ids=run_ids,
         agent_session_id=int(agent_session.id),
     )
+    feedback = await page_feedback(db, agent_session, [
+        message.id for message in messages
+        if (run := runs.get(str(message.agent_run_id))) and getattr(run, "output_message_id", None) == message.id
+    ])
     attachment_rows = await MessageAttachmentRepository(
         db
     ).list_attachments_by_message_ids([int(message.id) for message in messages])
@@ -61,6 +66,8 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
     return [
         {
             "message_id": int(message.id),
+            "can_rate": message.id in feedback,
+            "feedback": feedback.get(message.id),
             "role": str(message.role),
             "content": str(message.content),
             **_message_process_response(message, audited_tool_ids, runs.get(str(message.agent_run_id))),

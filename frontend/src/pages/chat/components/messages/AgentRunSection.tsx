@@ -2,6 +2,7 @@ import type { AgentContentBlock, ChatRenderItem } from "@/pages/chat/types"
 import { Thinking } from "@/pages/chat/components/Thinking"
 import { ArtifactList } from "@/pages/chat/components/ArtifactCard"
 import { ToolCall } from "@/pages/chat/components/ToolCall"
+import { AnswerFeedbackControl } from "./AnswerFeedbackControl"
 import { AgentMarkdownSection } from "./AgentMarkdownSection"
 import { AgentReasoningSection } from "./AgentReasoningSection"
 import { AgentTasksSection } from "./AgentTasksSection"
@@ -120,6 +121,15 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
           sources={item.answerBlock.sources}
           content={item.answerBlock.content}
           attachments={item.answerBlock.attachments}
+        />
+      )}
+
+      {item.threadId && item.answerBlock?.feedback !== undefined && typeof item.answerBlock.messageId === "number" && (
+        <AnswerFeedbackControl
+          key={`${item.threadId}:${item.answerBlock.messageId}`}
+          threadId={item.threadId}
+          messageId={item.answerBlock.messageId}
+          initial={item.answerBlock.feedback}
         />
       )}
 

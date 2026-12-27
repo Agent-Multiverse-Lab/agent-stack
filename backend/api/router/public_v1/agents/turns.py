@@ -2,14 +2,15 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Path, Query
 
+from backend.agents.repositories.answer_feedback import set_feedback
 from backend.agents.services.public_items import list_session_items
 from backend.agents.services.public_resources import public_run
 from backend.api.errors import agent_response as respond
 
 from .controllers import Context
-from .schemas import AgentRunRequestViewResponse, TurnItemsResponse, TurnListResponse, TurnResponse
+from .schemas import AgentRunRequestViewResponse, AnswerFeedbackValue, TurnItemsResponse, TurnListResponse, TurnResponse
 
 router = APIRouter(prefix="/sessions/{session_id}")
 
@@ -47,6 +48,22 @@ async def list_items(
         ),
         invalid=400,
     )
+
+
+@router.put("/items/{message_id}/feedback", response_model=AnswerFeedbackValue)
+async def submit_feedback(
+    session_id: str, payload: AnswerFeedbackValue, context: Context, message_id: int = Path(gt=0, le=2_147_483_647),
+):
+    session = await context.require_session(session_id)
+    payload.reason = payload.reason.strip()
+    await respond(set_feedback(context.db, session, message_id, payload))
+    return payload
+
+
+@router.delete("/items/{message_id}/feedback", status_code=204)
+async def withdraw_feedback(session_id: str, context: Context, message_id: int = Path(gt=0, le=2_147_483_647)):
+    session = await context.require_session(session_id)
+    await respond(set_feedback(context.db, session, message_id, None))
 
 
 @router.get("/turns", response_model=TurnListResponse)

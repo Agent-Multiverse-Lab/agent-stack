@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { cn } from "cn";
-import { CircleUserIcon, SettingsIcon, XIcon } from "lucide-react";
+import { CircleUserIcon, MessageSquareTextIcon, SettingsIcon, XIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 
 import type { UserResponse } from "@/api/auth";
@@ -22,11 +22,13 @@ import {
 } from "@/components/ui/select";
 import { useTranslation } from "@/i18n";
 import { SettingsCooperation } from "./SettingsCooperation";
+import { SettingsFeedback } from "./SettingsFeedback";
 import { SettingsFields, SettingsRow } from "./SettingsFields";
 
 const sections = [
   { id: "general", name: "General", icon: SettingsIcon },
   { id: "account", name: "Account", icon: CircleUserIcon },
+  { id: "feedback", name: "Answer feedback", icon: MessageSquareTextIcon },
 ] as const;
 type Section = (typeof sections)[number]["id"];
 
@@ -38,10 +40,12 @@ type SettingsProps = {
 
 export function Settings({ open, close, user }: SettingsProps) {
   const { t } = useTranslation();
-  const [section, setSection] = useState<Section>("general");
+  const [selected, setSection] = useState<Section>("general");
+  const visibleSections = sections.filter(({ id }) => id !== "feedback" || user?.is_admin);
+  const section = visibleSections.find(({ id }) => id === selected) ?? sections[0];
 
   useEffect(() => {
-    if (open) setSection("general");
+    if (!open) setSection("general");
   }, [open]);
 
   return (
@@ -76,19 +80,20 @@ export function Settings({ open, close, user }: SettingsProps) {
         <nav
           aria-label={t("Settings sections")}
           className={cn(
-            "w-44 shrink-0 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2.5 pt-13 pb-3 text-sidebar-foreground",
+            user?.is_admin ? "w-52" : "w-44",
+            "shrink-0 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2.5 pt-13 pb-3 text-sidebar-foreground",
             "max-[901px]:w-full max-[901px]:overflow-x-auto max-[901px]:border-r-0 max-[901px]:border-b",
             "max-[901px]:bg-background max-[901px]:py-0 max-[901px]:pl-13",
           )}
         >
           <ul className="flex flex-col gap-2 max-[901px]:flex-row max-[901px]:gap-0">
-            {sections.map(({ id, name, icon: Icon }) => (
+            {visibleSections.map(({ id, name, icon: Icon }) => (
               <li key={id}>
                 <Button
                   type="button"
                   variant="ghost"
-                  data-active={section === id ? "" : undefined}
-                  aria-current={section === id ? "page" : undefined}
+                  data-active={section.id === id ? "" : undefined}
+                  aria-current={section.id === id ? "page" : undefined}
                   onClick={() => setSection(id)}
                   className={cn(
                     "h-9 w-full justify-start gap-2.5 px-3 text-base text-sidebar-foreground",
@@ -109,21 +114,21 @@ export function Settings({ open, close, user }: SettingsProps) {
         </nav>
 
         <section
-          key={section}
+          key={section.id}
           aria-labelledby="settings-section-title"
           className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-[50px] pb-4 max-[901px]:p-5"
         >
           <h2 id="settings-section-title" className="mb-3 text-[16px] leading-snug font-semibold">
-            {section === "general" ? t("General") : t("Account")}
+            {t(section.name)}
           </h2>
-          {section === "general" ? (
+          {section.id === "general" && (
             <>
               <Preferences />
               {open && user?.is_admin && <SettingsCooperation key={user.uid} />}
             </>
-          ) : (
-            <AccountSummary user={user} />
           )}
+          {section.id === "account" && <AccountSummary user={user} />}
+          {open && section.id === "feedback" && user?.is_admin && <SettingsFeedback key={user.uid} />}
         </section>
       </DialogContent>
     </Dialog>

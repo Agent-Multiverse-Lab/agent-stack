@@ -6,6 +6,7 @@ import type {
   HumanQuestionResponse,
   InteractionRequiredResponse,
 } from "@/api/agent-run"
+import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { AnswerSource } from "./answer-sources"
 import type { PresentedArtifact } from "@/pages/chat/artifacts"
 
@@ -66,6 +67,7 @@ export interface BaseContentBlock {
 export interface MarkdownBlock extends BaseContentBlock {
   kind: "markdown"
   sources?: AnswerSource[]
+  feedback?: AnswerFeedback | null
   content: string
   attachments: ThreadMessageAttachmentResponse[]
 }

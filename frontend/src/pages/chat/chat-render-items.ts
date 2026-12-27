@@ -11,10 +11,20 @@ import type {
 } from "@/pages/chat/types"
 import { collectAnswerSources, type AnswerSource } from "./answer-sources"
 import { extractArtifactsFromMessages } from "@/pages/chat/artifacts"
+import type { AnswerFeedback } from "@/api/answer-feedback"
 import type { ThreadMessageAttachmentResponse } from "@/api/attachment"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
+
+function answerFeedback(event: Record<string, unknown>): AnswerFeedback | null | undefined {
+  if (event.can_rate !== true) return undefined
+  const value = event.feedback
+  if (value === null) return null
+  if (isRecord(value) && (value.rating === "like" || value.rating === "dislike") && typeof value.reason === "string") {
+    return { rating: value.rating, reason: value.reason }
+  }
+}
 
 const statusLabels: Record<string, ToolExecutionStatus> = {
   pending: "pending",
@@ -241,6 +251,7 @@ export function buildChatRenderItems(
       ? {
           kind: "markdown",
           messageId: extractMessageId(lastEvent, `ans-${rId}`),
+          feedback: status === "completed" && !active && !waiting ? answerFeedback(lastEvent) : undefined,
           sources: status === "completed" && !active && !waiting && extractRunId(last) ? sources : undefined,
           content: typeof lastEvent.content === "string" ? lastEvent.content : "",
           attachments: Array.isArray(lastEvent.attachments)

@@ -2,11 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { ThemeProvider } from "next-themes";
 
+import { listAnswerFeedback } from "@/api/answer-feedback";
 import { getCooperationSettings, resetCooperationSettings, saveCooperationSettings } from "@/api/cooperation";
 import i18n from "@/i18n";
 import { Settings } from "@/layouts/MainLayout/components/Settings";
 import { installBrowserStubs } from "@/test/browserStubs";
 
+vi.mock("@/api/answer-feedback", () => ({ listAnswerFeedback: vi.fn() }));
 vi.mock("@/api/cooperation", () => ({
   getCooperationSettings: vi.fn(),
   resetCooperationSettings: vi.fn(),
@@ -246,7 +248,7 @@ it("retries failed settings reads and keeps unsaved input when a write fails", a
   expect(screen.getByRole("button", { name: "Save changes" }).hasAttribute("disabled")).toBe(false);
 });
 
-it.each([false, true])("keeps agent configuration out of personal settings with is_admin=%s", (isAdmin) => {
+it.each([false, true])("only opens answer feedback for admins with is_admin=%s", async (isAdmin) => {
   installBrowserStubs();
   vi.mocked(getCooperationSettings).mockResolvedValue(defaults);
   const user = {
@@ -259,5 +261,12 @@ it.each([false, true])("keeps agent configuration out of personal settings with 
   render(<Settings open close={() => {}} user={user} />);
 
   const sidebar = within(screen.getByLabelText("Settings sections"));
-  expect(sidebar.getAllByRole("button").map((item) => item.textContent)).toEqual(["General", "Account"]);
+  expect(sidebar.getAllByRole("button").map((item) => item.textContent))
+    .toEqual(isAdmin ? ["General", "Account", "Answer feedback"] : ["General", "Account"]);
+  expect(listAnswerFeedback).not.toHaveBeenCalled();
+  if (isAdmin) {
+    vi.mocked(listAnswerFeedback).mockResolvedValue({ items: [], next_before: null });
+    fireEvent.click(sidebar.getByRole("button", { name: "Answer feedback" }));
+    expect(await screen.findByText("No feedback yet.")).toBeTruthy();
+  }
 });

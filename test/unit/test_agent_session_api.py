@@ -16,6 +16,7 @@ class AgentSessionApiTest(unittest.TestCase):
         session = base + "/{session_id}"
         for path, methods in {
             "/api/agent": {"get"},
+            "/api/agent/settings/answer-feedback": {"get"},
             "/api/agent/settings/cooperation": {"get", "put", "delete"},
             "/api/agent/{agent_id}": {"get", "put"},
             "/api/v1/agents/": {"get"},
@@ -31,6 +32,7 @@ class AgentSessionApiTest(unittest.TestCase):
             session + "/inputs/{input_id}": {"get"},
             session + "/runs/{run_id}": {"get"},
             session + "/items": {"get"},
+            session + "/items/{message_id}/feedback": {"put", "delete"},
             session + "/turns": {"get"},
             session + "/turns/{turn_id}": {"get"},
             session + "/turns/{turn_id}/items": {"get"},
@@ -45,7 +47,7 @@ class AgentSessionApiTest(unittest.TestCase):
         self.assertEqual(
             {path for path in paths if path.startswith("/api/agent/")},
             {
-                "/api/agent/{agent_id}", "/api/agent/settings/cooperation",
+                "/api/agent/{agent_id}", "/api/agent/settings/cooperation", "/api/agent/settings/answer-feedback",
                 "/api/agent/settings/mcp", "/api/agent/{agent_id}/mcp",
             },
         )

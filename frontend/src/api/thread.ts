@@ -6,6 +6,7 @@ import type {
   QueueStateResponse,
   ThreadRunMetadataResponse,
 } from "@/api/agent-run";
+import type { AnswerFeedback } from "@/api/answer-feedback";
 import type { Agent } from "@/types/agent";
 
 export interface TurnSummaryResponse {
@@ -41,6 +42,8 @@ export interface ThreadResponse extends ThreadMetadataResponse {
 
 export interface ThreadMessageResponse {
   message_id: number;
+  can_rate?: boolean;
+  feedback?: AnswerFeedback | null;
   role: string;
   content: string;
   reasoning_content?: string;
