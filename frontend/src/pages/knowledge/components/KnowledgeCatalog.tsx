@@ -172,6 +172,10 @@ export function KnowledgeCatalog({ personal }: { personal: KnowledgeBase[] }) {
                     <BookOpen className="size-4 shrink-0 text-muted-foreground" />
                     <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={base.name}>{base.name}</h3>
                     <Button variant="ghost" size="icon-sm" aria-label={t("Copy ID")} title={base.kb_id} onClick={() => copyId(base.kb_id)}><Copy /></Button>
+                    {manage && <>
+                      <Button variant="ghost" size="icon-sm" aria-label={t("Edit knowledge base")} title={t("Edit knowledge base")} onClick={() => setAction({ kind: "edit", base })}><Pencil /></Button>
+                      <Button variant="ghost" size="icon-sm" className="text-destructive" aria-label={t("Delete knowledge base")} title={t("Delete knowledge base")} onClick={() => setAction({ kind: "delete", base })}><Trash2 /></Button>
+                    </>}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     <Badge variant="outline">{typeName(base.kb_type)}</Badge>
@@ -191,11 +195,7 @@ export function KnowledgeCatalog({ personal }: { personal: KnowledgeBase[] }) {
                       to={`/knowledge/${encodeURIComponent(base.kb_id)}?tab=evaluation`}>
                       <ChartNoAxesCombined />{t("Evaluation")}
                     </Link>
-                    {manage && <>
-                      {base.supports_documents && base.kb_type === "milvus" && <Button variant="ghost" size="sm" onClick={() => setAction({ kind: "import", base })}><FolderInput />{t("Import")}</Button>}
-                      <Button className="ml-auto" variant="ghost" size="icon-sm" aria-label={t("Edit knowledge base")} title={t("Edit knowledge base")} onClick={() => setAction({ kind: "edit", base })}><Pencil /></Button>
-                      <Button variant="ghost" size="icon-sm" className="text-destructive" aria-label={t("Delete knowledge base")} title={t("Delete knowledge base")} onClick={() => setAction({ kind: "delete", base })}><Trash2 /></Button>
-                    </>}
+                    {manage && base.supports_documents && base.kb_type === "milvus" && <Button variant="ghost" size="sm" onClick={() => setAction({ kind: "import", base })}><FolderInput />{t("Import")}</Button>}
                   </div>}
                 </li>
               )
