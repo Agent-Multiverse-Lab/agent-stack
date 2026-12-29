@@ -1,0 +1,49 @@
+"""通过公开接口准备账号和会话，保留原始响应供调用方检查。"""
+
+import secrets
+from uuid import uuid4
+
+from test.support.agent_stream import DEFAULT_AGENT_ID
+
+SESSIONS = "/api/v1/agents/sessions"
+
+
+def login(client, email=None):
+    credentials = {"email": email or f"{uuid4().hex}@example.com", "password": secrets.token_urlsafe(24)}
+    registered = client.post("/api/auth/register", json=credentials).raise_for_status().json()
+    auth = client.post("/api/auth/login", json=credentials).raise_for_status().json()
+    assert auth["user"]["uid"] == registered["uid"]
+    client.headers["Authorization"] = f"Bearer {auth['access_token']}"
+    return registered
+
+
+def configure_chat(admin, *, enabled):
+    path = "/api/models/providers/deepseek"
+    preset = admin.get(path).raise_for_status().json()["data"]
+    admin.put(path, json={
+        "base_url": preset["base_url"], "models": preset["models"], "is_enabled": enabled,
+    }).raise_for_status()
+    model = next(item for item in preset["models"] if item["category"] == "chat")
+    return f"{preset['provider_id']}:{model['model_id']}"
+
+
+def create_session(client, *, agent_id=DEFAULT_AGENT_ID, **fields):
+    response = client.post(
+        SESSIONS, headers={"Idempotency-Key": str(uuid4())}, json={"agent_id": agent_id, **fields},
+    )
+    return response.raise_for_status().json()["thread_id"]
+
+
+def event(client, session, data, *, key=None):
+    return client.post(
+        f"{SESSIONS}/{session}/events",
+        headers={"Idempotency-Key": key or str(uuid4())}, json={"events": [data]},
+    )
+
+
+def message(text, **options):
+    return {
+        "type": "agent.session.input.message",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": text}]}],
+        "options": options,
+    }

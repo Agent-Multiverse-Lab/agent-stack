@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 按目录选择测试。CI 运行 offline 和 services，本机知识库存储按需启用。
+# 按目录选择测试。CI 运行 offline、services 和 e2e-api，本机知识库存储按需启用。
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 suite=${1:-}
 args=(-q -rs --tb=short)
-if [[ "$suite" != e2e ]]; then
+if [[ "$suite" != e2e && "$suite" != e2e-api ]]; then
   export TAVILY_API_KEY=offline-test HF_HUB_OFFLINE=1
 fi
 
@@ -52,13 +52,20 @@ case "$suite" in
       fi
     fi
     ;;
+  e2e-api)
+    : "${SANDBOX_TEST_POSTGRES_URL:?Set an isolated PostgreSQL URL with CREATEDB permission}"
+    : "${SANDBOX_TEST_REDIS_URL:?Set an isolated Redis URL}"
+    export HF_HUB_OFFLINE=1
+    target=test/e2e/api
+    ;;
   e2e)
     : "${AGENT_STACK_SMOKE_TOKEN:?Set a test account token}"
     : "${AGENT_STACK_SMOKE_MODEL_SPEC:?Set the provider_id:model_id of an enabled test model}"
     target=test/e2e
+    args+=(--ignore=test/e2e/api)
     ;;
   *)
-    echo "Usage: bash $0 unit|integration|e2e|offline|services" >&2
+    echo "Usage: bash $0 unit|integration|e2e-api|e2e|offline|services" >&2
     exit 2
     ;;
 esac
