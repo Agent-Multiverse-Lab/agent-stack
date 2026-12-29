@@ -33,3 +33,30 @@ VISION_TEST_IMAGE=./bus.jpg \
 VISION_TEST_URLS='{"detect":"https://detect.example.org/mcp","semantic":"https://semantic.example.org/mcp","classify":"https://classify.example.org/mcp","earth":"https://earth.example.org/mcp"}' \
 uv run --no-sync python -m pytest -q test/integration/extension/test_vision_mcp.py
 ```
+
+## 长程 E2E
+
+[测试入口](../../test/e2e/earth_bench.py)使用 [Earth-Bench V2](https://huggingface.co/datasets/LvZTTTT/Earth-Bench-V2/tree/main/data/question125) 第 125 题的原始波段。该子集来自 [Earth-Agent](https://arxiv.org/abs/2509.23141) 和 [Earth-Agent-Pro](https://arxiv.org/abs/2609.12533)。[原始标注与发布文档许可](https://huggingface.co/datasets/LvZTTTT/Earth-Bench-V2/blob/main/LICENSE)为 CC BY-NC 4.0。本用例增加了分批、事件重连和跨轮回忆，单独评估工程稳定性与数值正确性。
+
+| 需要准备 | 如何提供 |
+| --- | --- |
+| 测试环境 | 独立的 API、Agent Worker、PostgreSQL 和 Redis。API 与 Worker 均开启 `ENABLE_RUN_QUEUE=true`。默认 API 为 `http://127.0.0.1:5050`，可用 `--base-url` 替换 |
+| 登录身份 | 使用专用普通用户，传 `--email` 后交互输入密码，或通过 `AGENT_STACK_SMOKE_TOKEN` 提供登录令牌 |
+| 真实模型 | 服务端启用支持工具调用的模型并配置供应商密钥。客户端通过 `--model-spec` 或 `AGENT_STACK_SMOKE_MODEL_SPEC` 选择 `provider_id:model_id` |
+| MCP 工具 | 为 LeaderAgent 选择有 `ndvi` 和 `statistics` 的公共服务。使用 `--mcp` 指定实际服务前缀，例中为 `earth`。NDVI 需支持 `profile=earth_bench_v2` |
+| 样本 | 用 `--data` 指向第 125 题目录，内含 8 月 1 至 30 日的 60 个 TIFF 文件。只将原始波段上传到会话，参考数值由测试客户端单独计算 |
+
+此测试以 `--isolated` 确认使用隔离环境。每轮显式开启 `always_trust`，仅给测试用户开放必要的工具，避免挂载业务文件、生产服务或个人凭据。调用外部聊天模型会产生用量。先用单日检查连接。
+
+```bash
+uv run --no-sync python -m test.e2e.earth_bench --isolated \
+  --email bench@example.org --model-spec deepseek:deepseek-flash \
+  --data /path/to/question125 --mcp earth --days 1 \
+  --report save/bench/earth-one.json
+```
+
+将 `--days 1` 改为 `--days 30`，改用独立报告路径。默认 `--batch 5`，共六批，每天先计算 NDVI，再对输出文件统计大于 0.3 的有效像元比例。第七轮仅依靠历史消息回答峰值日期、均值、早期覆盖率与首轮随机验收码。也可使用 `--batch 30` 测试单轮连续调用。
+
+脚本在第一轮重放同一幂等请求，使用 `Last-Event-ID` 恢复一次中断的 SSE，检查持久化消息与工具参数，下载每份报告及 TIFF 做逐像元比较。报告按轮给出接收到首事件、首工具、首文本、最终完成的耗时，以及服务端返回的用量。检查 `usage.available` 与 `usage.complete` 判断用量是否完整。失败时检查报告中的轮次和运行 ID。报告保留在客户端，消息与产物保留在测试账号。
+
+[本地回放替身](../../test/support/earth_replay.py)只用于验证工具链，按已有会话历史返回固定的下一步调用，不代表真实模型的自主执行能力。真实测试直接通过应用已启用的供应商运行。
