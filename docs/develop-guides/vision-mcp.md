@@ -34,6 +34,36 @@ VISION_TEST_URLS='{"detect":"https://detect.example.org/mcp","semantic":"https:/
 uv run --no-sync python -m pytest -q test/integration/extension/test_vision_mcp.py
 ```
 
+## Agent 执行评测
+
+[Agent Eval](../../test/e2e/agent_eval.py) 用 RGB 题目检查会话、文件上传、输入幂等、工具调用、SSE 断线恢复和历史记录。原题逐图核对 `call_image_mcp` 使用的工作区路径。改编题从空附件开始，按每个位置核对查询、取图和指定模型的调用关系。即使 Agent 最终给出答案，发生过的工具错误仍会计入失败。识别结果、答案内容和格式均不参与判定。
+
+将 `BENCH_ROOT` 指向独立的 vision-mcp 数据目录，按该项目的 `bench/retrieval/README.md` 生成题单。下列命令在 Agent Stack 根目录执行。先用 `--plan` 离线核对题单、原图和检索样图的摘要，无需令牌和运行中的服务。`image_tool_limit_cases` 列出超过图片工具限制的题目，原图保持不变。
+
+```bash
+uv run --no-sync python -m test.e2e.agent_eval --data-root "$BENCH_ROOT" --suite all --plan
+```
+
+真实评测使用隔离的 API、Worker、测试用户和支持工具调用的聊天模型。设置 `AGENT_STACK_SMOKE_BASE_URL`、`AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（`provider_id:model_id`）。默认角色为 `LeaderAgent`，可用 `--agent` 指定。原题需挂载图片工具和公共视觉 MCP。检索题还需独立的影像检索 MCP，与评测客户端共享报告目录。通过 `--mcp` 或 `AGENT_EVAL_MCP` 指定其注册名。
+
+`--isolated` 会创建真实会话并显式设置 `always_trust`。仅为测试用户开放本轮所需工具，避免挂载个人数据或生产凭据。模型与影像服务会接收相应输入并产生用量。用 `--limit` 限制题目数，`--repeat` 重复选中的题目，每次创建独立会话。
+
+```bash
+uv run --no-sync python -m test.e2e.agent_eval --data-root "$BENCH_ROOT" --isolated --suite original --limit 1
+uv run --no-sync python -m test.e2e.agent_eval --data-root "$BENCH_ROOT" --isolated --case bj-green --mcp bench-imagery
+uv run --no-sync python -m test.e2e.agent_eval --data-root "$BENCH_ROOT" --isolated --retry "$BATCH_ID" --mcp bench-imagery
+```
+
+在 `$BENCH_ROOT/reports/retrieval` 中排查失败。任一条目失败或阻塞时，批次命令返回非零退出码。`--retry` 只选取原批次中未通过或未完成的记录，核对题目和输入摘要后新建批次，保留原始证据。
+
+| 入口 | 用途 |
+| --- | --- |
+| `batches/<batch_id>/summary.json` | 查看完成数、首个错误分布、调用次数、P50 和 P95 耗时，按 `attempt` 定位单题 |
+| `attempts/<attempt>/report.json` | 从 `first_failure` 和 `issues` 找到出错步骤，对照 `calls` 检查工具、输入和耗时。环境或数据源问题单独标记为 `blocked` |
+| `attempts/<attempt>/agent.jsonl` | 按 `run_id`、`turn_id`、`tool_call_id` 对照 SSE 和历史。检索题用本地 `trace_id` 关联同目录的 `calls.jsonl` |
+
+创建 Run 后，报告中的 `langfuse_lookup.session_id` 对应会话 ID，`langfuse_lookup.metadata.s2c_run_id` 对应业务 Run ID。这些字段供查询使用，无法证明上报成功。实际追踪取决于 Worker 的 [Langfuse 回调配置](../../backend/infrastructure/observability/langfuse.py)。启用前确认追踪端点允许接收模型输入与工具数据。详见[评测决策](decisions/implemented/2026-12-29-agent-execution-eval.md)。
+
 ## 长程 E2E
 
 [测试入口](../../test/e2e/earth_bench.py)使用 [Earth-Bench V2](https://huggingface.co/datasets/LvZTTTT/Earth-Bench-V2/tree/main/data/question125) 第 125 题的原始波段。该子集来自 [Earth-Agent](https://arxiv.org/abs/2509.23141) 和 [Earth-Agent-Pro](https://arxiv.org/abs/2609.12533)。[原始标注与发布文档许可](https://huggingface.co/datasets/LvZTTTT/Earth-Bench-V2/blob/main/LICENSE)为 CC BY-NC 4.0。本用例增加了分批、事件重连和跨轮回忆，单独评估工程稳定性与数值正确性。

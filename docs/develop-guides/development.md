@@ -350,6 +350,8 @@ git diff --check
 
 `e2e` 需要已部署的 API、Worker、支持工具调用的模型、网络搜索和协作工具。使用独立测试账号，设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。测试会保留会话并产生真实模型用量。审批用例会请求创建随机命名的工作区文件，拒绝执行后检查文件仍不存在。两个 E2E 入口缺少必要配置或有用例跳过时都会报错。
 
+用 [Agent 执行评测](vision-mcp.md#agent-执行评测)核对 RGB 题单、追踪工具调用并重跑失败用例。需要连续处理遥感时间序列时，单独运行 [Earth-Bench 长程 E2E](vision-mcp.md#长程-e2e)。该场景会上传影像，并在同一会话累计多轮模型用量。
+
 ## CI 等价检查
 
 [CI 工作流](../../.github/workflows/ci.yml) 在所有 Pull Request、向 `main` 推送、手动触发和每周一北京时间 04:17 运行。四个任务并行执行。
