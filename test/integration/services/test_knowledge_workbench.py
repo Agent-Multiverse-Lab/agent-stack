@@ -1,4 +1,4 @@
-"""隔离 PostgreSQL 测试。对象、模型与向量服务替身保留读写顺序和数据。"""
+"""知识库工作台的 HTTP、PostgreSQL 与 MinIO 集成测试。"""
 
 import asyncio
 import importlib
@@ -11,7 +11,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import func, select, text
 
-from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, User
+from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, KnowledgeStage, User
 from backend.services.knowledge_service import operations as service
 from backend.services.knowledge_service import task_execution
 from test.integration.services.task_case import TaskCase
@@ -24,20 +24,18 @@ UPLOAD = "/knowledge/files/upload?kb_id=kb"
 class WorkbenchTests(TaskCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.objects = {}
-
-        async def put(bucket, name, data, mime):
-            self.objects[name] = data
-
-        self.storage.aupload_file.side_effect = put
-        self.storage.adownload_file.side_effect = lambda bucket, name: self.objects[name]
         async with self.sessions.begin() as db:
             db.add_all([Department(name="一部"), Department(name="二部")])
             db.add_all([User(uid=u, email=u + "@test", password_hash="test") for u in ["reader", "manager", "outsider"]])
             await db.flush()
             db.add_all([KnowledgeIdentity(uid="manager", role="admin", department_id=1), KnowledgeIdentity(uid="reader", role="user", department_id=1), KnowledgeIdentity(uid="owner", role="admin", department_id=2)])
+
+    def use_embedding(self):
         self.embedding = SimpleNamespace(dimension=2, embed_texts=AsyncMock(side_effect=lambda lines: [[1.0, 0.0] for line in lines]), embed_query=AsyncMock(return_value=[1.0, 0.0]))
         self.enterContext(patch.object(service, "_create_embedding_service", AsyncMock(return_value=(self.embedding, "test:embed", 8))))
+
+    def use_index(self):
+        self.use_embedding()
         self.store = AsyncMock()
         self.store.search.return_value = []
         self.store.search_entities.return_value = []
@@ -51,6 +49,7 @@ class WorkbenchTests(TaskCase):
         return resp.json()["stage_id"]
 
     async def indexed(self):
+        self.use_index()
         file_id = await self.staged()
         result = await self.client.post(DOC, json={"items": [file_id], "params": {"auto_index": True, "chunk_preset_id": "separator"}})
         assert result.status_code == 200, result.text
@@ -72,7 +71,9 @@ class WorkbenchTests(TaskCase):
             assert (await db.get(KnowledgeFile, key)).folder_id
         second = await self.staged()
         assert (await self.client.post(DOC, json={"items": [second], "params": {"source_path": "../bad.md"}})).status_code == 422
-        self.objects[next(k for k in self.objects if second in k)] = b"changed"
+        async with self.sessions() as db:
+            stage = await db.get(KnowledgeStage, second)
+            await self.storage.aupload_file(self.bucket, stage.object_name, b"changed", stage.content_type)
         assert (await self.client.post(DOC, json={"items": [second]})).status_code == 409
 
     async def test_department_and_revocation(self):
@@ -114,8 +115,18 @@ class WorkbenchTests(TaskCase):
         rows = resp.json()["chunks"]
         assert [r["source"]["start_line"] for r in rows] == [1, 2]
         assert rows[1]["source"]["start_char_pos"] == 6
-        self.store.list_chunks.assert_not_called()
         gen = rows[0]["source"]["generation"]
+        async with self.sessions() as db:
+            document = await db.get(KnowledgeFile, key)
+            self.assertEqual((document.status, document.index_generation), ("indexed", gen))
+            chunks = (await db.scalars(select(KnowledgeChunk).where(
+                KnowledgeChunk.file_id == key,
+            ).order_by(KnowledgeChunk.chunk_index))).all()
+            self.assertEqual([(c.chunk_id, c.generation, c.location["file_id"]) for c in chunks],
+                             [(f"{key}:{i}", gen, key) for i in range(2)])
+            binding = await db.get(KnowledgeEmbeddingBinding, ("owner", "kb"))
+            self.assertEqual((binding.embedding_model_spec, binding.embedding_dimension, binding.embedding_batch_size),
+                             ("test:embed", 2, 8))
         assert (await self.client.get(url + "/open?offset=1&limit=1")).json()["content"].endswith("beta")
         assert (await self.client.post(url + "/find", json={"patterns": ["BeTa"]})).json()["total_matches"] == 1
         assert (await self.client.post(url + "/markdown", json={"expected_revision": 1, "markdown": "changed"})).status_code == 200
@@ -124,6 +135,7 @@ class WorkbenchTests(TaskCase):
             assert not await db.scalar(select(KnowledgeChunk))
 
     async def test_index_failed_and_retry(self):
+        self.use_index()
         self.store.build_file_index.side_effect = RuntimeError("storage unavailable")
         key = await self.staged()
         await self.client.post(DOC, json={"items": [key], "params": {"auto_index": True}})
@@ -141,7 +153,6 @@ class WorkbenchTests(TaskCase):
     async def test_graph_resume_and_fusion(self):
         key = await self.indexed()
         root = KB + "/graph-build"
-        self.enterContext(patch.object(service, "_require_chat_model_ref", AsyncMock(return_value="test:model")))
         model = AsyncMock()
         answer = SimpleNamespace(content='{"relations":[{"source":{"text":"A"},"target":{"text":"B"},"label":"uses","text":"uses"}]}')
         model.ainvoke.side_effect = [answer, *([ValueError("bad chunk")] * 3), answer]
@@ -217,7 +228,12 @@ class WorkbenchTests(TaskCase):
         model = AsyncMock()
         model.ainvoke.side_effect = [SimpleNamespace(content="yes"), SimpleNamespace(content='{"score":1,"reasoning":"correct"}')]
         self.enterContext(patch("backend.services.knowledge_service.evaluation.jobs.model", AsyncMock(return_value=model)))
-        self.enterContext(patch.object(service, "search_chunks", AsyncMock(return_value={"hits": [{"content": "alpha", "chunk_id": key + ":0"}]})))
+        async with self.sessions() as db:
+            record = await db.get(KnowledgeChunk, key + ":0")
+        self.store.search.return_value = [{
+            "id": f"{record.generation}:0", "distance": 0.9,
+            "entity": {"file_id": key, "chunk_index": 0, "chunk_id": record.chunk_id},
+        }]
         job = await self.client.post(path + "/runs", json={"dataset_id": dataset_id, "model_config": {"answer_llm": "test:model"}})
         assert job.status_code == 202, job.text
         run = path + "/runs/" + job.json()["run_id"]
@@ -283,8 +299,7 @@ class WorkbenchTests(TaskCase):
         assert upload.status_code == 200, upload.text
         model = AsyncMock()
         self.enterContext(patch("backend.services.knowledge_service.evaluation.jobs.model", AsyncMock(return_value=model)))
-        search = AsyncMock(side_effect=[{"hits": []}, {"hits": []}, {"hits": []}, ValueError("failed")])
-        self.enterContext(patch.object(service, "search_chunks", search))
+        self.store.search.side_effect = [[], [], [], ValueError("failed")]
         job = await self.client.post(path + "/runs", json={"dataset_id": upload.json()["dataset_id"], "model_config": {"answer_llm": "test:model"}})
         assert job.status_code == 202, job.text
         await task_execution.work_once()
@@ -343,7 +358,8 @@ class WorkbenchTests(TaskCase):
 
         from backend.configs import config
 
-        self.enterContext(patch.object(config, "model_credential_key", SecretStr(Fernet.generate_key().decode())))
+        self.addCleanup(setattr, config, "model_credential_key", config.model_credential_key)
+        config.model_credential_key = SecretStr(Fernet.generate_key().decode())
         types = (await self.client.get("/knowledge/types")).json()["kb_types"]
         assert set(types) == {"milvus", "feishu"}
         assert types["feishu"]["supports_document_read"]
@@ -365,7 +381,8 @@ class WorkbenchTests(TaskCase):
         from backend.services.knowledge_service import catalog
         from backend.services.knowledge_service.connectors import DifyKB
 
-        self.enterContext(patch.object(config, "model_credential_key", SecretStr(Fernet.generate_key().decode())))
+        self.addCleanup(setattr, config, "model_credential_key", config.model_credential_key)
+        config.model_credential_key = SecretStr(Fernet.generate_key().decode())
         # 用存量 Dify 库验证权限、脱敏和查询，不经过已关闭的新建入口。
         payload = catalog.BaseInput(
             name="remote",
@@ -451,6 +468,7 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.get(url)).status_code == 404
 
     async def test_auto_index_retry_without_parsing_again(self):
+        self.use_index()
         key = await self.staged()
         self.embedding.embed_texts.side_effect = RuntimeError("temporary")
         job = await self.client.post(DOC, json={"items": [key], "params": {"auto_index": True}})
@@ -490,13 +508,14 @@ class WorkbenchTests(TaskCase):
         await self.client.post(DOC, json={"items": [key]})
         await task_execution.work_once()
         assert "test document" in (await self.client.get(DOC + "/" + key + "/markdown")).json()["markdown"]
-        self.storage.check_file_exist = lambda bucket, name: name in self.objects
         url = DOC + "/" + key + "/preview"
         pdf = await self.client.get(url)
         assert pdf.content.startswith(b"%PDF-"), pdf.content[:300]
-        count = self.storage.aupload_file.await_count
+        # 删除原件后，下一次读取仍能返回已缓存的 PDF。
+        async with self.sessions() as db:
+            original = (await db.get(KnowledgeFile, key)).original_object_name
+        await self.storage.adelete_file(self.bucket, original)
         assert (await self.client.get(url)).content == pdf.content
-        assert self.storage.aupload_file.await_count == count
 
     async def test_unbound_stage_and_demotion(self):
         upload = await self.client.post("/knowledge/files/upload", files={"file": ("example.md", b"hello")})
@@ -504,8 +523,7 @@ class WorkbenchTests(TaskCase):
         request = {"items": [key]}
         self.uid = "manager"
         assert (await self.client.post("/knowledge/knowledge-bases", json={"name": "New KB"})).status_code == 422
-        with patch.object(service, "get_enabled_model", AsyncMock(return_value=SimpleNamespace(model_ref="test:embed"))):
-            base = await self.client.post("/knowledge/knowledge-bases", json={"name": "New KB", "embedding_model_spec": "test:embed"})
+        base = await self.client.post("/knowledge/knowledge-bases", json={"name": "New KB", "embedding_model_spec": "test:embed"})
         assert base.status_code == 200, base.text
         kb = base.json()["kb_id"]
         path = "/knowledge/knowledge-bases/" + kb
@@ -534,11 +552,11 @@ class WorkbenchTests(TaskCase):
                 await conn.run_sync(downgrade)
 
     async def test_persisted_query_options_and_pending(self):
+        self.use_index()
         path = KB + "/query-params"
         params = {"final_top_k": 100, "recall_top_k": 200, "graph_top_k": 200, "include_distances": False, "use_reranker": False}
         assert (await self.client.put(path, json=params)).status_code == 200
-        with patch.object(service, "list_models", AsyncMock(return_value={})):
-            response = await self.client.get(path)
+        response = await self.client.get(path)
         options = {o["key"]: o["default"] for o in response.json()["params"]["options"]}
         assert {k: options[k] for k in params} == params
         assert (await self.client.put(path, json={"use_reranker": True})).status_code == 422
@@ -554,11 +572,13 @@ class WorkbenchTests(TaskCase):
         data = (await self.client.get(DOC + "/" + key + "/content")).json()
         assert data["line_location"]["available"]
         assert data["lines"][0]["start_line"] == 1
-        record = self.store.build_file_index.await_args.kwargs["records"][0]
-        self.store.search.return_value = [{"id": record.id, "distance": 0.9, "entity": {"file_id": key, "chunk_index": 0, "chunk_id": key + ":0", "chunk": "external"}}]
+        async with self.sessions() as db:
+            record = await db.scalar(select(KnowledgeChunk).where(KnowledgeChunk.file_id == key, KnowledgeChunk.chunk_index == 0))
+        self.store.search.return_value = [{"id": f"{record.generation}:{record.chunk_index}", "distance": 0.9, "entity": {"file_id": key, "chunk_index": 0, "chunk_id": key + ":0", "chunk": "external"}}]
         result = await self.client.post(KB + "/query-test", json={"query": "alpha", "meta": {"final_top_k": 1}})
         hit = result.json()[0]
         assert hit["content"] == record.content
+        assert hit["metadata"]["chunk_id"] == record.chunk_id
         assert "distance" not in hit and hit["score"] == 0.9
         assert hit["metadata"]["start_line"] == 1
 
@@ -618,18 +638,17 @@ class WorkbenchTests(TaskCase):
         self.addAsyncCleanup(storage.adelete_objects_by_prefix, bucket, "knowledge-files/")
         self.enterContext(patch.object(service, "_KNOWLEDGE_BUCKET", bucket))
         self.enterContext(patch.object(service, "get_storage", return_value=storage))
+        self.use_embedding()
         store = MilvusKnowledge()
         graph = Neo4jGraphStore()
         self.addAsyncCleanup(graph._get_driver().close)
         self.addAsyncCleanup(store.milvus_client.close)
         self.enterContext(patch.object(service, "get_graph_store", return_value=graph))
         self.enterContext(patch.object(service, "_get_knowledge", return_value=store))
-        self.enterContext(patch.object(service, "_require_chat_model_ref", AsyncMock(return_value="test:model")))
         model = AsyncMock()
         model.ainvoke.return_value = SimpleNamespace(content='{"relations":[{"source":{"text":"A"},"target":{"text":"B"},"label":"采购","text":"采购"}]}')
         self.enterContext(patch.object(service, "load_chat_model", AsyncMock(return_value=model)))
-        with patch.object(service, "get_enabled_model", AsyncMock(return_value=SimpleNamespace(model_ref="test:embed"))):
-            response = await self.client.post("/knowledge/knowledge-bases", json={"name": "live", "embedding_model_spec": "test:embed"})
+        response = await self.client.post("/knowledge/knowledge-bases", json={"name": "live", "embedding_model_spec": "test:embed"})
         kb = response.json()["kb_id"]
         self.assertEqual((await graph.get_graph(kb_id=kb))["nodes"], [])
         self.addAsyncCleanup(graph.delete_by_kb, kb_id=kb)

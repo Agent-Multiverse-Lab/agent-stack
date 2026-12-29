@@ -29,6 +29,6 @@ Owner：工作区 API、沙箱服务与个人设置
 
 ## 验证
 
-[离线接口和执行测试](../../../../test/integration/test_user_sandbox_settings.py) 覆盖迁移、账号切换、限制收紧、命令参数、旧代次拒绝和一次性领取。[设置页测试](../../../../frontend/src/layouts/MainLayout/components/UserSandboxSettingsCard.test.tsx) 覆盖输入、刷新、权限变化和危险操作确认。
+[个人设置和控制操作测试](../../../../test/integration/services/test_user_sandbox_settings.py) 覆盖迁移、账号切换、限制收紧、命令参数、旧代次拒绝和一次性领取。[设置页测试](../../../../frontend/src/layouts/MainLayout/components/UserSandboxSettingsCard.test.tsx) 覆盖输入、刷新、权限变化和危险操作确认。
 
 SQLite 与受控客户端无法证明 PostgreSQL 多进程锁竞争和真实 VM 生命周期。部署验证需观察实际命令终止、空闲休眠、唤醒和重建后的文件保留范围。

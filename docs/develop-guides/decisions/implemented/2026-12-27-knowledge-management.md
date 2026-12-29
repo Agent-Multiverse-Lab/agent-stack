@@ -35,7 +35,7 @@ Owner：Knowledge、Web
 
 ## 验证
 
-后端见[目录契约测试](../../../../test/unit/knowledge_contracts/test_catalog.py)。
+后端见[目录契约测试](../../../../test/integration/identity/test_departments.py)。
 前端见[目录权限](../../../../frontend/src/pages/knowledge/components/KnowledgeCatalog.test.tsx)、
 [跨库检索](../../../../frontend/src/pages/knowledge/components/CatalogSearchDialog.test.tsx)和
 [导入回执](../../../../frontend/src/api/knowledge-import.test.ts)。

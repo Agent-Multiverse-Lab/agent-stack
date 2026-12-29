@@ -33,5 +33,5 @@ Owner：任务 API 与应用侧栏
 
 ## 验证
 
-[离线接口测试](../../../../test/integration/test_task_center.py)覆盖检索、分页、统计与访问边界。
+[离线接口测试](../../../../test/integration/task/test_task_center.py)覆盖检索、分页、统计与访问边界。
 [抽屉交互测试](../../../../frontend/src/components/common/job-center/BackgroundJobsDrawer.test.tsx)覆盖旧请求、错误恢复、重试和取消。

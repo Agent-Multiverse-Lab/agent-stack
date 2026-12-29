@@ -24,7 +24,7 @@
 
 ## 验证
 
-- `test/integration/test_chat_projects.py` 覆盖旧数据、跨用户拒绝、目录失效、附件重试、归档和降级保护。
+- `test/integration/workspace/test_chat_projects.py` 覆盖旧数据、跨用户拒绝、目录失效、附件重试、归档和降级保护。
 - `test/integration/services/test_sandbox_docker.py` 验证独立容器共享同一项目，另一项目不可见，回收后文件仍在。
 - `test/integration/services/test_cooperation_runtime.py` 验证审计先取会话 KEY SHARE 再锁 Run，和协作派发顺序一致，避免写入消息时等待外键锁形成死锁。
 - 联调时让主会话写文件，子会话读取并在下一轮写回，主会话恢复后展示产物。检查各个等待点的后继 Run、容器清理以及宿主文件和双方下载内容一致。

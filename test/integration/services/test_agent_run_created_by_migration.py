@@ -1,9 +1,7 @@
 """在独立 PostgreSQL schema 中验证 Run 来源字段迁移，事务结束后回滚。"""
 
-import importlib.util
 import os
 import unittest
-from unittest.mock import patch
 from uuid import uuid4
 
 from alembic.migration import MigrationContext
@@ -12,7 +10,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from backend.configs import config
-from test import PROJECT_ROOT
+from test.support.migrations import migration
 
 
 @unittest.skipUnless(os.environ.get("RUN_MIGRATION_TEST") == "1", "设置 RUN_MIGRATION_TEST=1 执行 PostgreSQL 迁移回归")
@@ -27,10 +25,7 @@ class RunCreatedByMigrationTest(unittest.IsolatedAsyncioTestCase):
         schema = f"test_run_created_by_{uuid4().hex}"
         await self.connection.execute(text(f'CREATE SCHEMA "{schema}"'))
         await self.connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-        path = PROJECT_ROOT / "migrate/versions/0024_run_created_by.py"
-        spec = importlib.util.spec_from_file_location("run_created_by_migration", path)
-        self.migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.migration)
+        self.migration = migration("0024_run_created_by.py")
 
     def run_case(self, connection, bootstrap):
         column = "created_by_run_id" if bootstrap else "parent_run_id"
@@ -41,8 +36,7 @@ class RunCreatedByMigrationTest(unittest.IsolatedAsyncioTestCase):
             VALUES ('main', NULL, 'chat'), ('child', 'main', 'subagent'), ('resume', 'main', 'resume')
         """))
         before = connection.execute(text(f"SELECT id, {column}, run_type FROM agent_run ORDER BY id")).all()
-        operations = Operations(MigrationContext.configure(connection))
-        with patch.object(self.migration, "op", operations):
+        with Operations.context(MigrationContext.configure(connection)):
             self.migration.upgrade()
 
         inspector = inspect(connection)
@@ -50,7 +44,7 @@ class RunCreatedByMigrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"ix_agent_run_created_by_run_id"}, {item["name"] for item in inspector.get_indexes("agent_run")})
         self.assertEqual(before, connection.execute(text("SELECT id, created_by_run_id, run_type FROM agent_run ORDER BY id")).all())
 
-        with patch.object(self.migration, "op", operations):
+        with Operations.context(MigrationContext.configure(connection)):
             self.migration.downgrade()
         inspector = inspect(connection)
         self.assertEqual({"id", "parent_run_id", "run_type"}, {item["name"] for item in inspector.get_columns("agent_run")})

@@ -35,7 +35,7 @@ Owner：Agent、会话 API、Worker 与聊天页
 
 ## 验证
 
-- [轮次 HTTP 测试](../../../../test/integration/test_turn_resources.py)覆盖隔离、分页、等待点、重放、结果归属和用量。
-- [轮次事务测试](../../../../test/integration/test_turn_service.py)覆盖让位、同轮恢复、取消竞争与失败回滚。
-- [回执迁移](../../../../test/integration/test_input_receipt_migration.py)、[请求服务](../../../../test/integration/test_agent_run_request_service.py)和[队列操作](../../../../test/integration/test_agent_run_request_queue.py)验证升级、回退与重复命令。
+- [轮次 HTTP 测试](../../../../test/integration/agent/test_turn_resources.py)覆盖隔离、分页、等待点、重放、结果归属和用量。
+- [轮次事务测试](../../../../test/integration/agent/test_turn_service.py)覆盖让位、同轮恢复、取消竞争与失败回滚。
+- [回执迁移](../../../../test/integration/agent/test_input_receipt_migration.py)、[请求服务](../../../../test/integration/agent/test_agent_run_request_service.py)和[队列操作](../../../../test/integration/agent/test_agent_run_request_queue.py)验证升级、回退与重复命令。
 - [前端状态测试](../../../../frontend/src/pages/chat/hooks/useAgentRun.test.tsx)验证分页恢复、同轮计时和过期响应处理。

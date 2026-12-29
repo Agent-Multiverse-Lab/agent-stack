@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 from uuid import uuid4
 
 from alembic.migration import MigrationContext
@@ -25,7 +24,8 @@ from test.support.schema import create_test_tables
 @unittest.skipUnless(os.environ.get("RUN_MIGRATION_TEST") == "1", "需要独立的 PostgreSQL 测试实例")
 class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.enterContext(patch.object(config, "save_dir", self.enterContext(tempfile.TemporaryDirectory())))
+        self.addCleanup(setattr, config, "save_dir", config.save_dir)
+        config.save_dir = self.enterContext(tempfile.TemporaryDirectory())
         schema = "test_skill_" + uuid4().hex
         engine = create_async_engine(config.database_url, connect_args={"server_settings": {"search_path": schema}})
         self.addAsyncCleanup(engine.dispose)
@@ -48,7 +48,7 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
             create_test_tables(conn, User, Agent)
             conn.execute(text("CREATE TABLE skill (id int PRIMARY KEY, instruction text)"))
             conn.execute(text("INSERT INTO skill VALUES (1, 'keep'),(2, 'also keep')"))
-            with patch.object(migration, "op", Operations(MigrationContext.configure(conn))):
+            with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
                 migration.upgrade()
                 self.assertEqual(conn.scalar(text("SELECT COUNT(DISTINCT revision) FROM skill")), 2)
@@ -64,7 +64,7 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
 
         def migrate(conn):
             create_test_tables(conn, User, Agent)
-            with patch.object(migration, "op", Operations(MigrationContext.configure(conn))):
+            with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
             for table in (Skill, SkillAgent, SkillInstallDraft):
                 columns = inspect(conn).get_columns(table.__tablename__)

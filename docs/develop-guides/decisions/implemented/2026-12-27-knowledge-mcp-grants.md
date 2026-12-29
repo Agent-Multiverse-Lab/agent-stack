@@ -18,4 +18,4 @@
 
 ## 验证
 
-[单库 MCP 测试](../../../../test/unit/knowledge_contracts/test_knowledge_mcp.py)覆盖所有者部门停用、跨库与未发布文件拒绝、原文修订变化、签发者降权和后续访问拒绝。[会话知识工具测试](../../../../test/integration/services/test_agent_knowledge_tools.py)覆盖原有的运行选库与个人文档限制。
+[单库 MCP 测试](../../../../test/integration/knowledge/test_knowledge_mcp.py)覆盖所有者部门停用、跨库与未发布文件拒绝、原文修订变化、签发者降权和后续访问拒绝。[会话知识工具测试](../../../../test/integration/services/test_agent_knowledge_tools.py)覆盖原有的运行选库与个人文档限制。

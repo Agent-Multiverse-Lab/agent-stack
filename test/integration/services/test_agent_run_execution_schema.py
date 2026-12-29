@@ -1,13 +1,11 @@
 """执行记录的结构、外键及迁移验证。"""
 
-import importlib.util
 import io
 import os
 import unittest
 import uuid
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
-from unittest.mock import patch
 
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
@@ -17,16 +15,11 @@ from sqlalchemy.orm import configure_mappers
 
 from backend.infrastructure.database import AgentRunExecution, AgentTurn
 from backend.infrastructure.database.models import AgentRun, AgentSession, Message, Project, User
-from test import PROJECT_ROOT
+from test.support.migrations import migration as load_migration
 from test.support.schema import create_test_tables
 
 POSTGRES_URL = os.environ.get("AGENT_STACK_SCHEMA_TEST_POSTGRES_URL")
-MIGRATION_PATH = (
-    PROJECT_ROOT / "migrate/versions/0017_agent_run_attempt.py"
-)
-spec = importlib.util.spec_from_file_location("agent_run_attempt_migration", MIGRATION_PATH)
-migration = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(migration)
+migration = load_migration("0017_agent_run_attempt.py")
 
 
 class DatabaseTestCase(unittest.TestCase):
@@ -225,7 +218,7 @@ class AgentSessionMigrationTest(DatabaseTestCase):
         sql("INSERT INTO subagent_conversation_relation VALUES (1, 2, 'archived'), (1, 2, NULL)")
 
         revision = import_module("migrate.versions.0039_agent_session")
-        with patch.object(revision, "op", Operations(MigrationContext.configure(self.db))):
+        with Operations.context(MigrationContext.configure(self.db)):
             revision.upgrade()
             self.assertEqual(
                 sql("SELECT thread_id, agent_session_metadata FROM agent_session WHERE id=2").one(),
@@ -271,7 +264,7 @@ class AgentTurnMigrationTest(DatabaseTestCase):
             "('c', 't3', 'chat', NULL, 1, 3, 'completed', NULL)")
         sql("INSERT INTO message VALUES (1, 'a', 1, 'assistant')")
         revision = import_module("migrate.versions.0046_turn_lifecycle")
-        with patch.object(revision, "op", Operations(MigrationContext.configure(self.db))):
+        with Operations.context(MigrationContext.configure(self.db)):
             revision.upgrade()
             self.assertEqual(
                 sql("SELECT id, current_run_id, result_run_id FROM agent_turn ORDER BY id").all(),
@@ -291,9 +284,8 @@ class AgentTurnMigrationTest(DatabaseTestCase):
         sql("CREATE TABLE agent_run (id VARCHAR(64) PRIMARY KEY, agent_status VARCHAR(32) NOT NULL, "
             "agent_session_id INTEGER NOT NULL REFERENCES agent_session(id), created_by_run_id VARCHAR(64))")
         sql("INSERT INTO agent_session VALUES (1), (2)")
-        ops = Operations(MigrationContext.configure(self.db))
         previous = import_module("migrate.versions.0040_agent_turn")
-        with patch.object(previous, "op", ops):
+        with Operations.context(MigrationContext.configure(self.db)):
             previous.upgrade()
         sql("CREATE TABLE subagent_session_relation (parent_agent_session_id INTEGER REFERENCES agent_session(id), "
             "child_agent_session_id INTEGER REFERENCES agent_session(id), created_by_run_id VARCHAR(64) REFERENCES agent_run(id))")
@@ -312,7 +304,7 @@ class AgentTurnMigrationTest(DatabaseTestCase):
 
         before = snapshot()
         revision = import_module("migrate.versions.0041_drop_turn_parent")
-        with patch.object(revision, "op", ops):
+        with Operations.context(MigrationContext.configure(self.db)):
             revision.upgrade()
             self.assertEqual({c["name"] for c in sa.inspect(self.db).get_columns("agent_turn")},
                              {"id", "agent_session_id", "status", "created_at", "finished_at"})
@@ -336,7 +328,7 @@ class AgentTurnMigrationTest(DatabaseTestCase):
         sql("INSERT INTO agent_run_execution VALUES ('old')")
         sql("INSERT INTO message VALUES ('old')")
         revision = import_module("migrate.versions.0040_agent_turn")
-        with patch.object(revision, "op", Operations(MigrationContext.configure(self.db))):
+        with Operations.context(MigrationContext.configure(self.db)):
             revision.upgrade()
             self.assertIsNone(sql("SELECT turn_id FROM agent_run WHERE id='old'").scalar_one())
             sql("INSERT INTO agent_turn (id, agent_session_id, status) VALUES ('t1', 1, 'waiting')")
@@ -387,10 +379,9 @@ class RunAttemptMigrationTest(DatabaseTestCase):
             ))
         ]
         self.db.execute(self.legacy.insert(), self.rows)
-        self.operations = Operations(MigrationContext.configure(self.db))
 
     def migrate(self, direction="upgrade"):
-        with patch.object(migration, "op", self.operations):
+        with Operations.context(MigrationContext.configure(self.db)):
             getattr(migration, direction)()
 
     def assert_legacy_unchanged(self):
@@ -476,10 +467,9 @@ class PostgresRunAttemptMigrationTest(RunAttemptMigrationTest):
 class RunAttemptPostgresDDLTest(unittest.TestCase):
     def test_offline_upgrade_and_downgrade_break_fk_cycle_in_order(self):
         buffer = io.StringIO()
-        operations = Operations(MigrationContext.configure(
+        with Operations.context(MigrationContext.configure(
             dialect_name="postgresql", opts={"as_sql": True, "output_buffer": buffer},
-        ))
-        with patch.object(migration, "op", operations):
+        )):
             migration.upgrade()
             migration.downgrade()
         sql = buffer.getvalue()
@@ -491,20 +481,15 @@ class RunAttemptPostgresDDLTest(unittest.TestCase):
         self.assertEqual(migration.down_revision, "0016_qwen_provider_id")
 
 
-number_spec = importlib.util.spec_from_file_location(
-    "agent_run_attempt_no_migration", MIGRATION_PATH.with_name("0018_agent_run_attempt_no.py"),
-)
-number_migration = importlib.util.module_from_spec(number_spec)
-number_spec.loader.exec_module(number_migration)
+number_migration = load_migration("0018_agent_run_attempt_no.py")
 
 
 class RunAttemptNumberPostgresDDLTest(unittest.TestCase):
     def test_upgrade_and_downgrade_order(self):
         buffer = io.StringIO()
-        operations = Operations(MigrationContext.configure(
+        with Operations.context(MigrationContext.configure(
             dialect_name="postgresql", opts={"as_sql": True, "output_buffer": buffer},
-        ))
-        with patch.object(number_migration, "op", operations):
+        )):
             number_migration.upgrade()
             number_migration.downgrade()
         sql = buffer.getvalue()
@@ -519,7 +504,7 @@ class RunAttemptNumberPostgresDDLTest(unittest.TestCase):
 
 class RunAttemptNumberMigrationTest(RunAttemptMigrationTest):
     def migrate_number(self, direction="upgrade"):
-        with patch.object(number_migration, "op", self.operations):
+        with Operations.context(MigrationContext.configure(self.db)):
             getattr(number_migration, direction)()
 
     def test_number_backfill_and_roundtrip_preserve_history(self):
@@ -569,25 +554,16 @@ class PostgresRunAttemptNumberMigrationTest(RunAttemptNumberMigrationTest):
     database_url = POSTGRES_URL
 
 
-lease_spec = importlib.util.spec_from_file_location(
-    "agent_run_attempt_lease_migration", MIGRATION_PATH.with_name("0022_agent_run_attempt_lease.py"),
-)
-lease_migration = importlib.util.module_from_spec(lease_spec)
-lease_spec.loader.exec_module(lease_migration)
-execution_spec = importlib.util.spec_from_file_location(
-    "agent_run_execution_migration", MIGRATION_PATH.with_name("0029_agent_run_execution.py"),
-)
-execution_migration = importlib.util.module_from_spec(execution_spec)
-execution_spec.loader.exec_module(execution_migration)
+lease_migration = load_migration("0022_agent_run_attempt_lease.py")
+execution_migration = load_migration("0029_agent_run_execution.py")
 
 
 class RunExecutionRenameMigrationTest(DatabaseTestCase):
     def setUp(self):
         super().setUp()
         sa.Table("agent_run", sa.MetaData(), sa.Column("id", sa.String(64), primary_key=True)).create(self.db)
-        self.operations = Operations(MigrationContext.configure(self.db))
         for version in (migration, number_migration, lease_migration):
-            with patch.object(version, "op", self.operations):
+            with Operations.context(MigrationContext.configure(self.db)):
                 version.upgrade()
         self.db.execute(sa.text("INSERT INTO agent_run (id) VALUES ('run-1'), ('run-2')"))
         legacy = sa.Table("agent_run_attempt", sa.MetaData(), autoload_with=self.db)
@@ -606,7 +582,7 @@ class RunExecutionRenameMigrationTest(DatabaseTestCase):
         self.original = [dict(row) for row in self.db.execute(sa.select(legacy).order_by(legacy.c.id)).mappings()]
 
     def rename(self, direction="upgrade"):
-        with patch.object(execution_migration, "op", self.operations):
+        with Operations.context(MigrationContext.configure(self.db)):
             getattr(execution_migration, direction)()
 
     def test_roundtrip_preserves_execution_history_and_lease_fields(self):
@@ -649,10 +625,9 @@ class PostgresRunExecutionRenameMigrationTest(RunExecutionRenameMigrationTest):
 class RunExecutionRenamePostgresDDLTest(unittest.TestCase):
     def test_postgres_renames_without_rebuilding_or_rewriting_rows(self):
         buffer = io.StringIO()
-        operations = Operations(MigrationContext.configure(
+        with Operations.context(MigrationContext.configure(
             dialect_name="postgresql", opts={"as_sql": True, "output_buffer": buffer},
-        ))
-        with patch.object(execution_migration, "op", operations):
+        )):
             execution_migration.upgrade()
             execution_migration.downgrade()
         sql = buffer.getvalue()

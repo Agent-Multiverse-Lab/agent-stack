@@ -34,5 +34,5 @@ Owner：会话 API 与聊天页
 
 ## 验证
 
-- [消息投影与失败事件](../../../../test/unit/test_message_inspector.py)
+- [消息投影与失败事件](../../../../test/unit/agent/test_message_inspector.py)
 - [消息详情与用量展示](../../../../frontend/src/pages/chat/components/messages/MessageInspector.test.tsx)

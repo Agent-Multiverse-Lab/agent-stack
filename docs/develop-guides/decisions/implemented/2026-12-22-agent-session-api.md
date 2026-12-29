@@ -26,4 +26,4 @@ Owner：Agent、会话 API 与聊天页
 
 ## 验证
 
-[路由契约](../../../../test/unit/test_agent_session_api.py)校验方法、状态码与必填头。[并发派发测试](../../../../test/integration/services/test_agent_run_request_dispatch.py)使用独立 PostgreSQL schema 验证重复建会话、重复输入和跨会话访问。[聊天页接口测试](../../../../frontend/src/api/agent-run.test.ts)验证客户端发出的事件。
+[路由契约](../../../../test/integration/agent/test_agent_session_api.py)校验方法、状态码与必填头。[并发派发测试](../../../../test/integration/services/test_agent_run_request_dispatch.py)使用独立 PostgreSQL schema 验证重复建会话、重复输入和跨会话访问。[聊天页接口测试](../../../../frontend/src/api/agent-run.test.ts)验证客户端发出的事件。

@@ -2,24 +2,31 @@
 
 import asyncio
 import importlib
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import func, select, text
+from langgraph.runtime import Runtime
+from sqlalchemy import select, text
 
 from backend.infrastructure.database.models import (
     AgentRun,
     AgentSession,
     AgentSessionRelation,
     KnowledgeBase,
+    KnowledgeChunk,
     KnowledgeCleanup,
+    KnowledgeEmbeddingBinding,
     KnowledgeFile,
+    KnowledgeFolder,
     KnowledgeTask,
+    ModelProvider,
     User,
 )
+from backend.services.agent_service.base_context import BaseContext
 from backend.services.extension_service.tools.builtin import knowledge as tools
 from backend.services.knowledge_service import cleanup, task_execution
 from backend.services.knowledge_service import operations as knowledge
@@ -33,6 +40,15 @@ TASKS = BASE + "/tasks"
 
 
 class PublicationTests(TaskCase):
+    @contextmanager
+    def missing_bucket(self):
+        # 对象服务仍可访问，但清理请求的目标桶不存在。
+        knowledge._KNOWLEDGE_BUCKET = self.bucket + "-missing"
+        try:
+            yield
+        finally:
+            knowledge._KNOWLEDGE_BUCKET = self.bucket
+
     async def test_settings_patch_preserves_new_fields_and_rejects_stale_writes(self):
         path = BASE + "/settings"
         current = (await self.client.get(path)).json()
@@ -51,14 +67,21 @@ class PublicationTests(TaskCase):
         self.assertEqual((await self.client.post(BASE + "/search", json={"query": "test", "options": {"file_ids": ["foreign"]}})).status_code, 404)
 
     async def test_model_selected_at_creation_is_locked_before_first_index(self):
-        with patch.object(knowledge, "get_enabled_model", AsyncMock(return_value=SimpleNamespace(model_ref="test:embed"))) as enabled:
-            response = await self.client.post("/knowledge/bases", json={"name": "Bound", "embedding_model_spec": "test:embed"})
-            self.assertEqual(response.status_code, 200, response.text)
-            enabled.assert_awaited_once()
-        path = f"/knowledge/bases/{response.json()['kb_id']}/settings"
+        response = await self.client.post("/knowledge/bases", json={"name": "Bound", "embedding_model_spec": "test:embed"})
+        self.assertEqual(response.status_code, 200, response.text)
+        key = response.json()["kb_id"]
+        async with self.sessions() as db:
+            self.assertCountEqual([row.kb_id for row in await knowledge.list_knowledge_bases(db, uid="owner")], ["kb", key])
+            with self.assertRaisesRegex(LookupError, "知识库不存在"):
+                await knowledge.get_knowledge_base(db, uid="unrelated", kb_id=key)
+        path = f"/knowledge/bases/{key}/settings"
         settings = (await self.client.get(path)).json()
         self.assertEqual(settings["embedding_model_spec"], "test:embed")
-        self.assertIs(settings["embedding_available"], False)
+        self.assertTrue(settings["embedding_available"])
+        async with self.sessions.begin() as db:
+            provider = await db.scalar(select(ModelProvider).where(ModelProvider.provider_id == "test"))
+            provider.enabled_models = [{"model_id": "model"}]
+        self.assertFalse((await self.client.get(path)).json()["embedding_available"])
         changed = await self.client.post(path, json={"name": "Bound", "settings": {"embedding_model_spec": "test:wrong"}})
         self.assertEqual(changed.status_code, 422)
         self.uid = "unrelated"
@@ -72,18 +95,29 @@ class PublicationTests(TaskCase):
         folder_url = BASE + "/folders"
         folder = (await self.client.post(folder_url, json={"name": "d"})).json()["folder_id"]
 
-        async def remove_folder(*args):
-            self.assertEqual((await self.client.delete(f"{folder_url}/{folder}")).status_code, 200)
-
-        self.storage.aupload_file.side_effect = remove_folder
-        self.storage.adelete_file.side_effect = OSError("storage unavailable")
-        response = await self.client.post(FILES, files={"file": ("new.txt", b"ok")}, data={"folder_id": folder})
-        self.assertEqual(response.status_code, 404)
+        # 发布需要锁定知识库。在事务持锁期间等待原件落入 MinIO，然后移除目录。
+        async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+            with ExitStack() as recovery:
+                async with self.sessions.begin() as db:
+                    await db.get(KnowledgeBase, "kb", with_for_update=True)
+                    upload = group.create_task(self.client.post(
+                        FILES, files={"file": ("new.txt", b"ok")}, data={"folder_id": folder},
+                    ))
+                    fs = self.storage.get_client()
+                    while not (objects := await asyncio.to_thread(lambda: list(fs.list_objects(self.bucket, recursive=True)))):
+                        if upload.done():
+                            self.fail(upload.result().text)
+                        await asyncio.sleep(0.01)
+                    await db.delete(await db.get(KnowledgeFolder, folder))
+                    self.assertEqual(len(objects), 1)
+                    # 在释放库锁之前让桶失效，验证删除失败后的补偿记录。
+                    recovery.enter_context(self.missing_bucket())
+                self.assertEqual((await upload).status_code, 404)
         async with self.sessions() as db:
             row = (await db.scalars(select(KnowledgeCleanup))).one()
-            self.assertEqual(
-                (row.kind, row.payload["name"]), ("object", self.storage.aupload_file.await_args.args[1])
-            )
+            self.assertEqual((row.kind, row.payload["name"]), ("object", objects[0].object_name))
+            self.assertTrue(await cleanup.cleanup_once(db))
+        self.assertEqual(list(fs.list_objects(self.bucket)), [], "上传失败后应清理原件")
         self.assertEqual((await self.client.get(FILES)).json(), [])
         self.assertEqual((await self.client.get(TASKS)).json(), [])
 
@@ -140,6 +174,14 @@ class PublicationTests(TaskCase):
         path = FILES + "/" + file["file_id"]
         await task_execution.work_once()
         self.assertEqual((await self.client.get(path + "/markdown")).json()["revision"], 1)
+        async with self.sessions() as db:
+            self.assertIsNone(await db.scalar(select(KnowledgeChunk)))
+            saved = await db.get(KnowledgeFile, file["file_id"])
+            self.assertEqual(saved.status, "parsed")
+            self.assertTrue(saved.markdown_object_name.endswith(".md"))
+            self.assertEqual((await db.get(KnowledgeTask, file["task_id"])).results, [
+                {"file_id": file["file_id"], "revision": 1, "success": True},
+            ])
         edits = await asyncio.gather(
             *[
                 self.client.put(path + "/markdown", json={"expected_revision": 1, "markdown": body})
@@ -176,12 +218,14 @@ class PublicationTests(TaskCase):
         await task_execution.work_once()
         result = (await self.client.get("/tasks/" + file["task_id"])).json()
         self.assertEqual((result["status"], result["completed"], result["failed"]), ("completed", 1, 0))
-        self.storage.adownload_file.assert_awaited_once()
+        async with self.sessions() as db:
+            saved = await db.get(KnowledgeFile, file["file_id"])
+            self.assertEqual(saved.markdown_revision, 1)
+            self.assertEqual((await self.storage.adownload_file(self.bucket, saved.markdown_object_name)).strip(), b"hello")
 
     async def test_index_takeover_fences_late_vectors_and_deleted_hits(self):
         # 正文取自当前 PG 分块，不能直接使用向量候选返回的文本。
-        self.storage.adownload_file.return_value = b"current"
-        file = await self.upload()
+        file = await self.upload(content=b"current")
         path = FILES + "/" + file["file_id"]
         await task_execution.work_once()
         response = await self.client.post(path + "/index")
@@ -214,7 +258,8 @@ class PublicationTests(TaskCase):
             )
         )
         self.enterContext(patch.object(knowledge, "_get_knowledge", return_value=store))
-        self.enterContext(patch.object(knowledge.sys_config, "rerank_model", ""))
+        self.addCleanup(setattr, knowledge.sys_config, "rerank_model", knowledge.sys_config.rerank_model)
+        knowledge.sys_config.rerank_model = ""
         stale = asyncio.create_task(task_execution.process_task(first))
         try:
             await asyncio.wait_for(waiting.wait(), 10)
@@ -268,51 +313,69 @@ class PublicationTests(TaskCase):
         self.assertEqual((await self.client.delete(path)).status_code, 200)
         self.assertEqual(await search(), [])
 
-    async def test_delete_during_parse_and_retry_failed_cleanup(self):
+    async def test_delete_during_parse_cleans_up_unpublished_objects(self):
         data = await self.upload()
         path = FILES + "/" + data["file_id"]
 
-        async def delete_while_saving(*args):
+        async with self.pause_at_stage("saving"):
             self.assertEqual((await self.client.delete(path)).status_code, 200)
             self.assertEqual((await self.client.get(FILES)).json(), [])
-
-        self.storage.aupload_file.side_effect = delete_while_saving
-        await task_execution.work_once()
         self.assertEqual((await self.client.get("/tasks/" + data["task_id"])).json()["failed"], 1)
-        self.storage.adelete_objects_by_prefix = AsyncMock(side_effect=[OSError("store offline"), 1])
-        graph = SimpleNamespace(delete_by_file=AsyncMock())
-        self.enterContext(patch.object(cleanup, "get_storage", return_value=self.storage))
-        self.enterContext(patch.object(cleanup, "get_graph_store", return_value=graph))
+        async with self.sessions.begin() as db:
+            rows = (await db.scalars(select(KnowledgeCleanup))).all()
+            self.assertIn("graph", [row.kind for row in rows])
+            # 逐项隔离失败，观察退避期内其他任务仍能回收原件。
+            for row in rows:
+                if row.kind == "graph":
+                    row.available_at = datetime.now(UTC) + timedelta(hours=1)
+                if row.kind == "prefix":
+                    row.available_at = datetime.now(UTC) - timedelta(hours=1)
         async with self.sessions() as db:
-            for _ in range(3):
+            with self.missing_bucket():
                 self.assertTrue(await cleanup.cleanup_once(db))
-            row = (await db.scalars(select(KnowledgeCleanup))).one()
-            self.assertEqual((row.kind, row.attempts), ("prefix", 1))
-            self.assertFalse(await cleanup.cleanup_once(db))
-            row.available_at = datetime.now(UTC) - timedelta(seconds=1)
+            retry = await db.scalar(select(KnowledgeCleanup).where(KnowledgeCleanup.kind == "prefix"))
+            self.assertEqual(retry.attempts, 1)
+            self.assertTrue(retry.last_error)
+            while await cleanup.cleanup_once(db):
+                pass
+            self.assertCountEqual((await db.scalars(select(KnowledgeCleanup.kind))).all(), ["prefix", "graph"])
+            retry.available_at = datetime.now(UTC) - timedelta(seconds=1)
             await db.commit()
             self.assertTrue(await cleanup.cleanup_once(db))
-            self.assertEqual(await db.scalar(select(func.count()).select_from(KnowledgeCleanup)), 0)
-        graph.delete_by_file.assert_awaited_once()
+            self.assertEqual((await db.scalars(select(KnowledgeCleanup.kind))).all(), ["graph"])
+        self.assertEqual(list(self.storage.get_client().list_objects(self.bucket)), [], "已删除的文档不能遗留原件或解析结果")
 
     async def test_delete_base_revokes_running_task_and_preserves_external_cleanup(self):
         file = await self.upload()
 
-        async def delete_during_read(*args):
+        second = await self.upload(auto_parse=False, name="guide.txt", content=b"content")
+        async with self.sessions.begin() as db:
+            files = await knowledge.list_files(db, uid="owner", kb_id="kb")
+            self.assertCountEqual([item.file_id for item in files], [file["file_id"], second["file_id"]])
+            with self.assertRaisesRegex(LookupError, "知识库不存在"):
+                await knowledge.list_files(db, uid="owner", kb_id="missing")
+            guide = await db.get(KnowledgeFile, second["file_id"])
+            self.assertEqual((guide.status, guide.markdown_object_name), ("uploaded", None))
+            self.assertTrue(guide.original_object_name.endswith("/original/guide.txt"))
+            self.assertEqual(await self.storage.adownload_file(self.bucket, guide.original_object_name), b"content")
+            db.add(KnowledgeEmbeddingBinding(
+                uid="owner", kb_id="kb", collection_name="kb_collection", embedding_model_spec="test:embed",
+                embedding_dimension=2, embedding_batch_size=8,
+            ))
+        async with self.pause_at_stage("downloading"):
             response = await self.client.delete(BASE)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["deleted_file_count"], 1)
-            return b"deleted"
-
-        self.storage.adownload_file.side_effect = delete_during_read
-        self.assertTrue(await task_execution.work_once())
+            self.assertEqual(response.json()["deleted_file_count"], 2)
         self.assertEqual((await self.client.get("/tasks/" + file["task_id"])).status_code, 404)
         self.assertEqual((await self.client.get(BASE)).status_code, 404)
         async with self.sessions() as db:
             self.assertIsNone(await db.get(KnowledgeFile, file["file_id"]))
-            self.assertCountEqual(
-                list(await db.scalars(select(KnowledgeCleanup.kind))), ["object", "graph", "prefix"]
-            )
+            pending = (await db.scalars(select(KnowledgeCleanup))).all()
+            self.assertCountEqual([row.kind for row in pending], ["object", "graph", "prefix", "collection", "collection"])
+            self.assertCountEqual([row.payload["collection_name"] for row in pending if row.kind == "collection"],
+                                  ["kb_collection", knowledge._entity_collection_name("owner", "kb")])
+            self.assertIn({"prefix": "knowledge-files/owner/kb/"}, [row.payload for row in pending])
+            self.assertIn({"kb_id": "kb"}, [row.payload for row in pending])
 
     async def test_agent_rechecks_parent_selection_owner_and_disabled_user(self):
         async with self.sessions.begin() as db:
@@ -353,17 +416,20 @@ class PublicationTests(TaskCase):
                     created_by_run_id="lead",
                 )
             )
-        runtime = SimpleNamespace(context=SimpleNamespace(uid="owner", thread_id="child", run_id="run"))
-        self.enterContext(patch.object(tools, "get_session_maker", return_value=self.sessions))
-        search = self.enterContext(
-            patch.object(knowledge, "search_chunks", AsyncMock(return_value={"hits": ["ok"]}))
-        )
+        runtime = Runtime(context=BaseContext(uid="owner", thread_id="child", run_id="run"))
+        async with self.sessions.begin() as db:
+            (await db.get(KnowledgeBase, "kb")).settings = {"file_name": "absent"}
+            db.add(KnowledgeEmbeddingBinding(
+                uid="owner", kb_id="kb", collection_name="only_selected", embedding_model_spec="test:embed",
+                embedding_dimension=2, embedding_batch_size=8,
+            ))
 
         async def call(kb_id=None):
             return await tools.knowledge_search.coroutine(query="hello", runtime=runtime, kb_id=kb_id)
 
-        self.assertEqual(await call(), {"hits": ["ok"]})
-        self.assertIsNone(search.await_args.kwargs["limit"])
+        selected = await call()
+        self.assertEqual((selected["kb_id"], selected["hits"]), ("kb", []))
+        self.assertEqual((selected["embedding_model_spec"], selected["embedding_dimension"]), ("test:embed", 2))
         self.assertIn("error", await call("foreign"))
         async with self.sessions.begin() as db:
             (await db.get(AgentSession, parent.id)).agent_session_metadata = {"knowledge_base_ids": []}
@@ -372,7 +438,6 @@ class PublicationTests(TaskCase):
             (await db.get(AgentSession, parent.id)).agent_session_metadata = {"knowledge_base_ids": ["kb"]}
             (await db.scalar(select(User).where(User.uid == "owner"))).is_active = False
         self.assertIn("error", await call("kb"))
-        search.assert_awaited_once()
 
     async def test_resuming_a_session_does_not_grant_access_through_a_revoked_relation(self):
         async with self.sessions.begin() as db:

@@ -43,8 +43,8 @@ API 与 Worker 需要共享可写的 `skill-views`，只读的内置源 `skills`
 
 ## 验证
 
-- [包解析与摘要](../../../../test/unit/test_skill_package.py)
-- [导入、权限、文件、投影与子 Agent 多轮调用](../../../../test/integration/test_skills.py)
+- [包解析与摘要](../../../../test/unit/extension/test_skill_package.py)
+- [导入、权限、文件、投影与子 Agent 多轮调用](../../../../test/integration/extension/test_skills.py)
 - [PostgreSQL 迁移与并发写入](../../../../test/integration/services/test_skill_postgres.py)
-- [Cube 复用与挂载](../../../../test/integration/test_sandbox_provider_service.py)
+- [Cube 复用与挂载](../../../../test/integration/sandbox/test_sandbox_provider_service.py)
 - [安装与编辑交互](../../../../frontend/src/pages/agent/components/extensions/Skill.test.tsx)

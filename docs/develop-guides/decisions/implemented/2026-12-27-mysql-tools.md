@@ -50,6 +50,6 @@ Owner：内置工具、Agent 执行图和聊天工具卡片
 
 ## 验证
 
-- [工具节点和离线驱动替身](../../../../test/unit/test_mysql_tools.py)覆盖身份注入、拒绝访问、受限语法、事务、超时及回执上限。
+- [工具节点和离线驱动替身](../../../../test/integration/extension/test_mysql_tools.py)覆盖身份注入、拒绝访问、受限语法、事务、超时及回执上限。
 - [聊天交互测试](../../../../frontend/src/pages/chat/components/tool-results/MysqlResult.test.tsx)覆盖流式和历史回执、翻页、空状态及失败展示。
 - 离线测试无法确认真实 MySQL 的 TLS 配置、授权输出、执行计划或服务端超时行为。

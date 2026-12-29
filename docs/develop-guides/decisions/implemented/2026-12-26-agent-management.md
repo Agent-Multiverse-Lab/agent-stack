@@ -76,6 +76,6 @@ GET /api/agent/settings/mcp 只返回服务名称和角色分配，不加载工�
 
 - [摘要配置、协作模型、提示词比较、管理员编辑与只读视图](../../../../frontend/src/pages/agent/AgentPage.test.tsx)
 
-- [摘要模板、模型类别、服务名、并发更新与管理员权限](../../../../test/integration/test_agent_catalog.py)
-- [管理路由](../../../../test/unit/test_agent_session_api.py)
+- [摘要模板、模型类别、服务名、并发更新与管理员权限](../../../../test/integration/agent/test_agent_catalog.py)
+- [管理路由](../../../../test/integration/agent/test_agent_session_api.py)
 - [个人设置](../../../../frontend/src/layouts/MainLayout/components/Settings.test.tsx)

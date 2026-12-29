@@ -26,4 +26,4 @@ Owner：会话输入、执行图与人工等待点
 
 ## 验证
 
-[离线执行图](../../../../test/unit/test_tool_approval.py)验证真实文件写入、批次审批、拒绝和无效参数。[恢复测试](../../../../test/integration/test_agent_run_interrupt_resume.py)覆盖权限和策略快照。[弹窗测试](../../../../frontend/src/pages/chat/components/HumanApprovalModal.test.tsx)覆盖逐项确认、后台会话和关闭重开。
+[离线执行图](../../../../test/integration/agent/test_tool_approval.py)验证真实文件写入、批次审批、拒绝和无效参数。[恢复请求](../../../../test/integration/agent/test_agent_run_interrupt_resume.py)验证审批权限，[Worker 恢复测试](../../../../test/integration/services/test_worker_recovery.py)验证审批策略继承。[弹窗测试](../../../../frontend/src/pages/chat/components/HumanApprovalModal.test.tsx)覆盖逐项确认、后台会话和关闭重开。

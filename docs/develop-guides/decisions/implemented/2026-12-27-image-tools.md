@@ -49,6 +49,6 @@ Demo 的技能由沙箱脚本调用供应商。把密钥放入通用命令环境
 
 ## 验证
 
-- [工具调用、模拟供应商、租约、SQLite 归属查询及 HTTP 下载](../../../../test/integration/test_image_tool.py)
+- [工具调用、模拟供应商、租约、SQLite 归属查询及 HTTP 下载](../../../../test/integration/extension/test_image_tool.py)
 - [设置页独立勾选与发现](../../../../frontend/src/pages/agent/components/ImageModelOption.test.tsx)
 - [卡片预览、下载、历史消息与异常结果](../../../../frontend/src/pages/chat/components/tool-results/ImageTool.test.tsx)

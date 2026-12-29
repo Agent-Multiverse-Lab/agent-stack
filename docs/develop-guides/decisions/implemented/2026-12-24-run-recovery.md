@@ -48,6 +48,6 @@ PostgreSQL 保存任务状态，Redis 通知可以重复或丢失。[Worker](../
 
 ## 验证
 
-- [租约与进程中止](../../../../test/integration/services/test_worker_recovery.py) 和 [Worker 重试](../../../../test/unit/test_worker_retry.py) 覆盖强制退出、取消竞争和副作用保护。
+- [租约、重试与进程中止](../../../../test/integration/services/test_worker_recovery.py) 和 [ARQ 任务认领与重投](../../../../test/integration/services/test_arq_worker.py) 覆盖强制退出、取消竞争和副作用保护。
 - [派发](../../../../test/integration/services/test_agent_run_request_dispatch.py)、[协作停止](../../../../test/integration/services/test_cooperation_runtime.py) 和[定时计划](../../../../test/integration/services/test_task_service.py)覆盖并发恢复、消息丢失和计划去重。
-- [等待点](../../../../test/integration/test_cancel_checkpoint.py) 和 [Docker 回收](../../../../test/integration/services/test_sandbox_docker.py) 覆盖并行工具结果、分步清理和重复通知。
+- [等待点](../../../../test/integration/agent/test_cancel_checkpoint.py) 和 [Docker 回收](../../../../test/integration/services/test_sandbox_docker.py) 覆盖并行工具结果、分步清理和重复通知。

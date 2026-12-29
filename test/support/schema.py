@@ -1,5 +1,7 @@
 """为每次测试建表复制模型定义，隔离不同数据库的 DDL 状态。"""
 
+from contextlib import contextmanager
+
 from sqlalchemy import MetaData, Table
 from sqlalchemy.engine import Connection
 
@@ -25,3 +27,16 @@ def create_test_tables(connection: Connection, *models: type[Base]) -> None:
             raise TypeError(f"{table} is not a table")
         table.to_metadata(metadata)
     metadata.create_all(connection)
+
+
+@contextmanager
+def use_postgres_sessions(sessions):
+    """让业务自行创建的短会话也连接当前测试的独立 schema。"""
+    from backend.infrastructure.database import postgres_manager
+
+    previous = postgres_manager.session_maker, postgres_manager.initialized
+    postgres_manager.session_maker, postgres_manager.initialized = sessions, True
+    try:
+        yield
+    finally:
+        postgres_manager.session_maker, postgres_manager.initialized = previous

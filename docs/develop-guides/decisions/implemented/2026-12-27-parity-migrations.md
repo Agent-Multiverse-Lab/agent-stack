@@ -8,4 +8,4 @@
 
 回退汇合点本身不删除业务数据。继续回退各功能会删除反馈记录、定时任务的管理字段和触发来源，且存在技能历史时降级会被拒绝。先备份并验证恢复流程。
 
-验证时检查 `alembic heads` 只有一个结果，并在隔离 PostgreSQL 上从旧版本和各个单独版本依次验证升级、汇合与回退。离线单头断言位于 [迁移测试](../../../../test/integration/test_model_provider_api_key_env_migration.py)。
+验证时检查 `alembic heads` 只有一个结果，并在隔离 PostgreSQL 上从旧版本和各个单独版本依次验证升级、汇合与回退。离线单头断言位于 [迁移测试](../../../../test/integration/model/test_model_provider_api_key_env_migration.py)。

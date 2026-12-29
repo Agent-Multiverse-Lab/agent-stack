@@ -26,6 +26,6 @@ Owner：Agent 服务、Worker 与聊天页
 
 ## 验证
 
-- [会话与模型测试](../../../../test/integration/test_collaboration_model_binding.py)覆盖项目继承、排队、重放、超时和取消。[迁移测试](../../../../test/integration/test_cooperation_session_migration.py)检查嵌套分支和回退。
+- [会话与模型测试](../../../../test/integration/agent/test_collaboration_model_binding.py)覆盖项目继承、排队、重放、超时和取消。[迁移测试](../../../../test/integration/agent/test_cooperation_session_migration.py)检查嵌套分支和回退。
 - [真实队列测试](../../../../test/integration/services/test_agent_collaboration.py)在隔离的 PostgreSQL 和 Redis 上检查行锁、并发唤醒、工具检查点和单槽 Worker。
-- [轮次 HTTP 测试](../../../../test/integration/test_turn_resources.py)验证会话授权和过期等待点。[聊天页测试](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)检查回答其他会话提问期间的当前会话订阅。
+- [轮次 HTTP 测试](../../../../test/integration/agent/test_turn_resources.py)验证会话授权和过期等待点。[聊天页测试](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)检查回答其他会话提问期间的当前会话订阅。

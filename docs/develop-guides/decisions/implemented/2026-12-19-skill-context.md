@@ -36,6 +36,6 @@ Owner：聊天输入、Agent Worker、Skill Service
 
 ## 验证
 
-- [选择、权限、预加载、文件工具及子 Agent 多轮调用](../../../../test/integration/test_skills.py)
-- [请求落库和派发](../../../../test/integration/test_agent_run_request_service.py)、[中断恢复](../../../../test/integration/test_agent_run_interrupt_resume.py)
+- [选择、权限、预加载、文件工具及子 Agent 多轮调用](../../../../test/integration/extension/test_skills.py)
+- [请求落库和派发](../../../../test/integration/agent/test_agent_run_request_service.py)、[恢复时的技能继承](../../../../test/integration/services/test_worker_recovery.py)
 - [前端请求与引用](../../../../frontend/src/pages/chat/hooks/useAgentRun.test.tsx)

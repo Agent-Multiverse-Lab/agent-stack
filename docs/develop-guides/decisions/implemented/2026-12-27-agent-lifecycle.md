@@ -40,6 +40,6 @@ Owner：Agent 管理接口、角色目录与智能体页面
 
 ## 验证
 
-- [权限、配置投影、执行图和历史绑定](../../../../test/integration/test_agent_lifecycle.py)
-- [管理路由契约](../../../../test/unit/test_agent_session_api.py)
+- [权限、配置投影、执行图和历史绑定](../../../../test/integration/agent/test_agent_lifecycle.py)
+- [管理路由契约](../../../../test/integration/agent/test_agent_session_api.py)
 - [新建、复制、冲突与结果核对](../../../../frontend/src/pages/agent/components/CreateAgentDialog.test.tsx)

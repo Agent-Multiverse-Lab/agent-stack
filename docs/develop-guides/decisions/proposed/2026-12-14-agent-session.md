@@ -34,4 +34,4 @@
 ## 验证入口
 
 - [升级与回滚脚本](../../../../migrate/versions/0039_agent_session.py)和[数据库约束测试](../../../../test/integration/services/test_agent_run_execution_schema.py)
-- [旧分页游标和项目隔离](../../../../test/integration/test_chat_projects.py)、[消息与历史查询](../../../../test/integration/test_thread_agent_session_service.py)和[请求派发](../../../../test/integration/services/test_agent_run_request_dispatch.py)
+- [旧分页游标和项目隔离](../../../../test/integration/workspace/test_chat_projects.py)、[消息与历史查询](../../../../test/integration/agent/test_thread_agent_session_service.py)和[请求派发](../../../../test/integration/services/test_agent_run_request_dispatch.py)

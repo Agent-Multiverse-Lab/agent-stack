@@ -31,6 +31,6 @@ Owner：扩展模块、管理员设置、内置网页工具
 
 ## 验证
 
-[离线接口和工具测试](../../../../test/integration/test_web_search_settings.py)通过模拟上游和独立数据库事务核对管理员权限、密文、配置切换、试用隔离、错误与迁移保护。
+[离线接口和工具测试](../../../../test/integration/extension/test_web_search_settings.py)通过模拟上游和独立数据库事务核对管理员权限、密文、配置切换、试用隔离、错误与迁移保护。
 [界面测试](../../../../frontend/src/layouts/MainLayout/components/WebSearchSettingsSection.test.tsx)从设置对话框验证选项、请求体、密码草稿、分项结果和清除确认。
 离线验证不证明供应商当前可用性。数据库升级还需在 PostgreSQL 验证迁移和全新建表。

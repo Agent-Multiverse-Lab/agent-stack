@@ -31,6 +31,6 @@ Owner：Agent 调度服务与 Web 定时任务页
 
 ## 验证
 
-[单元测试](../../../../test/unit/test_agent_schedule.py)覆盖时间和更新边界。
+[单元测试](../../../../test/unit/task/test_agent_schedule.py)覆盖时间计算和请求校验。
 [PostgreSQL 测试](../../../../test/integration/services/test_task_service.py)覆盖迁移、并发、权限、幂等与恢复。
 在 frontend 目录运行 `npm test -- src/pages/schedules` 检查编辑、筛选、历史翻页和操作反馈。

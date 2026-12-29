@@ -1,0 +1,45 @@
+name: agent-stack-milvus-test
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    command:
+      - /usr/local/bin/etcd
+      - --data-dir=/etcd
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd:2379
+    tmpfs:
+      - /etcd:size=256m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/etcdctl", "endpoint", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  milvus:
+    image: ${KNOWLEDGE_TEST_MILVUS_IMAGE:-milvusdb/milvus:v2.6.4}
+    command: ["milvus", "run", "standalone"]
+    # Compose 按依赖逆序停止，关闭客户端时 etcd 仍可用。
+    depends_on:
+      etcd:
+        condition: service_healthy
+    stop_grace_period: 60s
+    environment:
+      DEPLOY_MODE: STANDALONE
+      ETCD_USE_EMBED: "false"
+      ETCD_ENDPOINTS: etcd:2379
+      COMMON_STORAGETYPE: local
+      GOMAXPROCS: "4"
+    ulimits:
+      core: 0
+    tmpfs:
+      - /var/lib/milvus:size=2g
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9091/healthz"]
+      interval: 2s
+      timeout: 5s
+      retries: 45
+
+networks:
+  default:
+    internal: true

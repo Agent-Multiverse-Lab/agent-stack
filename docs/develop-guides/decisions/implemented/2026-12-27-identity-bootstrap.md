@@ -36,4 +36,4 @@ Owner：Database、Worker
 
 [启动测试](../../../../test/integration/test_postgres_startup_run_type.py)在 SQLite 中使用身份相关 ORM 定义，
 覆盖空库、重复启动、缺失目录、缺失授权列及已有账号缺应用标记时的处理。
-[部门迁移测试](../../../../test/unit/test_departments.py)验证成员与共享范围的历史编号保留。
+[部门迁移测试](../../../../test/integration/identity/test_departments.py)验证成员与共享范围的历史编号保留。

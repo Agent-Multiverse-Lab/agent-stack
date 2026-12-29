@@ -33,5 +33,5 @@ Owner：后端业务服务、HTTP 接入与执行进程
 ## 验证
 
 - [仓库边界检查](../../../../.github/workflows/scripts/check_repository.py)检查服务对 HTTP 层和其他服务仓储的依赖。[反例测试](../../../../test/unit/test_repository_guards.py)覆盖相对导入与动态导入。
-- [账号测试](../../../../test/integration/test_identity_service.py)验证注册、登录与账号停用。[项目测试](../../../../test/integration/test_chat_projects.py)和[文件测试](../../../../test/integration/test_chat_files.py)验证用户归属和附件副本。
+- [账号测试](../../../../test/integration/identity/test_accounts.py)验证注册、登录与账号停用。[项目测试](../../../../test/integration/workspace/test_chat_projects.py)和[文件测试](../../../../test/integration/workspace/test_chat_files.py)验证用户归属和附件副本。
 - 按[开发指南](../../development.md#后端测试分层)运行离线测试和按需启用的服务集成测试。

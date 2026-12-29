@@ -40,6 +40,6 @@ Worker 根据提交回执发布事件。转向投递暂时失败时保留原后�
 
 ## 验证
 
-- [轮次事务测试](../../../../test/integration/test_turn_service.py) 覆盖首轮转向、后继失败回滚、无效输出、恢复重放与取消竞争。
-- [迁移测试](../../../../test/integration/services/test_agent_run_execution_schema.py) 覆盖恢复链和历史输出归属，[租约测试](../../../../test/integration/test_agent_run_lease.py) 覆盖锁等待跨过有效期。
-- [Worker 事件测试](../../../../test/unit/test_worker_interaction_events.py) 与[前端事件测试](../../../../frontend/src/pages/chat/hooks/useThread.test.tsx) 覆盖已提交回执和正文重放。
+- [轮次事务测试](../../../../test/integration/agent/test_turn_service.py) 覆盖首轮转向、后继失败回滚、无效输出、恢复重放与取消竞争。
+- [迁移测试](../../../../test/integration/services/test_agent_run_execution_schema.py) 覆盖恢复链和历史输出归属，[租约测试](../../../../test/integration/agent/test_agent_run_lease.py) 覆盖锁等待跨过有效期。
+- [Worker 事件测试](../../../../test/integration/services/test_worker_recovery.py) 与[前端事件测试](../../../../frontend/src/pages/chat/hooks/useThread.test.tsx) 覆盖已提交回执和正文重放。

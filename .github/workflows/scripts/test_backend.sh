@@ -35,13 +35,21 @@ case "$suite" in
     if [[ "$suite" == services ]]; then
       target=test/integration/services
     fi
-    # 仅在配置了本机 Milvus、Neo4j 和 RustFS 后选入真实存储测试。
+    # 本机存储、向量模型和聊天模型按各自的配置选入。
+    storage_suite=test/integration/services/test_knowledge_storage.py::LocalKnowledgeStorageTests
     # 其余用例（包括 Office 预览）仍必须实际执行，跳过即失败。
     if [[ "${RUN_KNOWLEDGE_STORAGE_TEST:-}" != 1 ]]; then
       args+=(
-        --deselect=test/integration/services/test_knowledge_storage.py::LocalKnowledgeStorageTests::
+        "--deselect=$storage_suite::"
         --deselect=test/integration/services/test_knowledge_workbench.py::WorkbenchTests::test_local_storage_roundtrip
       )
+    else
+      if [[ -z "${KNOWLEDGE_TEST_EMBEDDING_URL:-}" ]]; then
+        args+=("--deselect=$storage_suite::test_embedding_")
+      fi
+      if [[ -z "${KNOWLEDGE_TEST_CHAT_URL:-}" ]]; then
+        args+=("--deselect=$storage_suite::test_chat_")
+      fi
     fi
     ;;
   e2e)

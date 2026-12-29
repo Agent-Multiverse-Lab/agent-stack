@@ -151,20 +151,25 @@ class FeishuKB(ReadOnlyConnectors):
         params = self.validate_additional_params(config.additional_params)
         async with httpx.AsyncClient(timeout=30.0) as client:
             data = await self._request(client, params, "GET", "/wiki/v2/spaces/get_node", params={"token": file_id})
-            node = data.get("node")
-            if not isinstance(node, dict) or str(node.get("space_id")) != params["feishu_space_id"]:
-                raise ValueError("文档不属于配置的飞书知识空间")
-            if node.get("node_type") == "shortcut":
-                raise ValueError("飞书连接器暂不支持跨节点快捷方式，请打开原始文档")
-            if node.get("obj_type") != "docx":
-                raise ValueError("飞书连接器仅支持新版普通文档（Docx）正文阅读")
-            document_id = node.get("obj_token")
-            self._validate_node_id(document_id)
+            document_id = self._document_id_in_space(data.get("node"), params["feishu_space_id"])
             data = await self._request(client, params, "GET", f"/docx/v1/documents/{document_id}/raw_content")
         content = data.get("content")
         if not isinstance(content, str):
             raise ValueError("飞书正文响应缺少文本内容")
         return documents.build_open_file_window(content, offset=offset, limit=limit)
+
+    @classmethod
+    def _document_id_in_space(cls, node: object, space_id: str) -> str:
+        """仅返回指定空间内可直接读取的普通文档 ID。"""
+        if not isinstance(node, dict) or str(node.get("space_id")) != space_id:
+            raise ValueError("文档不属于配置的飞书知识空间")
+        if node.get("node_type") == "shortcut":
+            raise ValueError("飞书连接器暂不支持跨节点快捷方式，请打开原始文档")
+        if node.get("obj_type") != "docx":
+            raise ValueError("飞书连接器仅支持新版普通文档（Docx）正文阅读")
+        document_id = node.get("obj_token")
+        cls._validate_node_id(document_id)
+        return document_id
 
     @staticmethod
     def _validate_node_id(node_id: Any) -> None:

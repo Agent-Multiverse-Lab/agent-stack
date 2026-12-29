@@ -39,5 +39,5 @@ Owner：[凭据服务](../../../../backend/services/identity_service/personal_ke
 
 ## 验证
 
-- [离线 HTTP 测试](../../../../test/integration/test_personal_api_keys.py)通过 SQLite 运行迁移、签发和鉴权，检查真实路由输出、越权拒绝、失效条件及重试。知识源换成固定响应，未覆盖真实 PostgreSQL 行锁竞争。
+- [离线 HTTP 测试](../../../../test/integration/identity/test_personal_api_keys.py)通过 SQLite 运行迁移、签发和鉴权，检查真实路由输出、越权拒绝、失效条件及重试。知识源换成固定响应，未覆盖真实 PostgreSQL 行锁竞争。
 - [设置交互测试](../../../../frontend/src/layouts/MainLayout/components/SettingsApiKeys.test.tsx)覆盖单次展示与复制、切换身份、变更权限、失败状态、刷新和撤销确认。

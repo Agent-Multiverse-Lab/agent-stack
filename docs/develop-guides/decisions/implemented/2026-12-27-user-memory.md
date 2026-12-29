@@ -31,6 +31,6 @@ Owner：[记忆服务](../../../../backend/services/agent_service/memory.py)、[
 
 ## 验证
 
-- [主图及账户测试](../../../../test/integration/test_user_memory.py)覆盖离线图调用、跨会话读取、跨账户拒绝、过期租约、关闭、版本冲突、字节上限与回执。
-- [迁移测试](../../../../test/integration/test_user_memory_migration.py)验证重复升级、账户删除级联以及含数据的降级保护。SQLite 无法验证 PostgreSQL 行锁竞争。
+- [主图及账户测试](../../../../test/integration/agent/test_user_memory.py)覆盖离线图调用、跨会话读取、跨账户拒绝、过期租约、关闭、版本冲突、字节上限与回执。
+- [迁移测试](../../../../test/integration/agent/test_user_memory_migration.py)验证重复升级、账户删除级联以及含数据的降级保护。SQLite 无法验证 PostgreSQL 行锁竞争。
 - [账户交互](../../../../frontend/src/layouts/MainLayout/components/AccountMemory.test.tsx)与[工具卡片](../../../../frontend/src/pages/chat/components/RememberMemoryTool.test.tsx)验证关闭时查看、切换账户、草稿冲突、清空确认和实时与历史展示。

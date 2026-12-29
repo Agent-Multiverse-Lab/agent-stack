@@ -1,15 +1,14 @@
 """HTTP 适配层的冲突状态码、上传边界和响应头。"""
 
 import unittest
-from io import BytesIO
-from unittest.mock import patch
+from tempfile import TemporaryFile
 
 from fastapi import HTTPException, UploadFile
 
 from backend.api.errors import agent_response, knowledge_response
 from backend.api.responses.files import download_response
 from backend.api.sse import event_stream
-from backend.api.uploads import prepare_attachment_uploads
+from backend.api.uploads import MAX_DOCUMENT_SIZE, prepare_attachment_uploads
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.knowledge_service.errors import KnowledgeConflict
 
@@ -36,15 +35,17 @@ class ApiHttpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(400, caught.exception.status_code)
 
     async def test_attachment_size_limit_reads_only_one_extra_byte(self):
-        exact = UploadFile(BytesIO(b"abc"), filename="note.TXT")
-        oversized = UploadFile(BytesIO(b"abcdef"), filename="note.txt")
-        with patch("backend.api.uploads.MAX_DOCUMENT_SIZE", 3):
-            (item,) = await prepare_attachment_uploads([exact])
-            self.assertEqual(b"abc", item.content)
+        with TemporaryFile() as file:
+            file.truncate(MAX_DOCUMENT_SIZE)
+            upload = UploadFile(file, filename="note.TXT")
+            (item,) = await prepare_attachment_uploads([upload])
+            self.assertEqual(len(item.content), MAX_DOCUMENT_SIZE)
+            file.write(b"ab")
+            file.seek(0)
             with self.assertRaises(HTTPException) as caught:
-                await prepare_attachment_uploads([oversized])
-        self.assertEqual(400, caught.exception.status_code)
-        self.assertEqual(4, oversized.file.tell())
+                await prepare_attachment_uploads([upload])
+            self.assertEqual(400, caught.exception.status_code)
+            self.assertEqual(MAX_DOCUMENT_SIZE + 1, file.tell())
 
     def test_download_keeps_content_type_and_encodes_the_filename(self):
         response = download_response(b"data", "文 档/a.pdf", media_type="application/pdf")

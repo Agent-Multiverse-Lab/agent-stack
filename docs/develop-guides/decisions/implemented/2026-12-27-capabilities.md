@@ -20,4 +20,4 @@
 
 ## 验证
 
-[跨凭据测试](../../../../test/integration/test_credential_boundaries.py)覆盖权限混用、重复认证头和修改密码后的行为。[记忆与历史](../../../../test/integration/test_user_memory.py)验证关闭后查询失效。[启动测试](../../../../test/integration/test_postgres_startup_run_type.py)覆盖旧库拒绝和空库重复启动。发布前在隔离 PostgreSQL 验证升级、回退和非空数据保护，确认单一迁移头。
+[跨凭据测试](../../../../test/integration/identity/test_credential_boundaries.py)覆盖权限混用、重复认证头和修改密码后的行为。[记忆与历史](../../../../test/integration/agent/test_user_memory.py)验证关闭后查询失效。[启动测试](../../../../test/integration/test_postgres_startup_run_type.py)覆盖旧库拒绝和空库重复启动。发布前在隔离 PostgreSQL 验证升级、回退和非空数据保护，确认单一迁移头。

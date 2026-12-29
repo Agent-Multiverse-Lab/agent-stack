@@ -35,6 +35,6 @@ Owner：Skill Service、智能体管理页
 
 ## 验证
 
-- [权限、完整性与事务回滚](../../../../test/integration/test_skill_versions.py)和[差异边界](../../../../test/unit/test_skill_versions.py)
+- [权限、完整性与事务回滚](../../../../test/integration/extension/test_skill_versions.py)和[差异边界](../../../../test/unit/extension/test_skill_versions.py)
 - [PostgreSQL 并发与迁移](../../../../test/integration/services/test_skill_postgres.py)
 - [版本面板交互](../../../../frontend/src/pages/agent/components/extensions/SkillHistory.test.tsx)

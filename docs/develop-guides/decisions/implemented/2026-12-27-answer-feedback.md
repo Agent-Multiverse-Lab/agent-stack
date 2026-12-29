@@ -26,5 +26,5 @@ Owner：会话 API、聊天消息、管理员设置
 
 ## 验证
 
-- [HTTP 与 SQLite](../../../../test/integration/test_turn_resources.py)覆盖归属冲突、身份隔离、改评撤销、分页和管理员响应字段。[迁移测试](../../../../test/integration/test_answer_feedback_migration.py)覆盖升级、级联和回退。
+- [HTTP 与 SQLite](../../../../test/integration/agent/test_turn_resources.py)覆盖归属冲突、身份隔离、改评撤销、分页和管理员响应字段。[迁移测试](../../../../test/integration/agent/test_answer_feedback_migration.py)覆盖升级、级联和回退。
 - [消息交互](../../../../frontend/src/pages/chat/components/messages/AnswerFeedbackControl.test.tsx)验证确认时机、回显和失败草稿。[管理员列表](../../../../frontend/src/layouts/MainLayout/components/SettingsFeedback.test.tsx)验证纯文本、筛选、分页和迟到响应。

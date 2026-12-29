@@ -34,4 +34,4 @@ Owner：工具执行、技能安装与聊天结果卡片
 
 ## 验证
 
-[离线工具测试](../../../../test/integration/test_skill_tools.py)覆盖真实工具参数、执行租约、跨账号拒绝、工作区边界、权限变化、幂等性与确认安装。[卡片测试](../../../../frontend/src/pages/chat/components/SkillSessionTool.test.tsx)覆盖实时与回放结果、显式确认、错误状态及记录读取。
+[离线工具测试](../../../../test/integration/extension/test_skill_tools.py)覆盖真实工具参数、执行租约、跨账号拒绝、工作区边界、权限变化、幂等性与确认安装。[卡片测试](../../../../frontend/src/pages/chat/components/SkillSessionTool.test.tsx)覆盖实时与回放结果、显式确认、错误状态及记录读取。

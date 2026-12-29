@@ -26,5 +26,5 @@ Owner：身份路由与设置面板
 
 ## 验证
 
-- [后端测试](../../../../test/unit/test_user_admin.py)用内存数据库验证权限、字段白名单、筛选分页、幂等写入、登录和已有令牌的行为。
+- [后端测试](../../../../test/integration/identity/test_user_admin.py)用内存数据库验证权限、字段白名单、筛选分页、幂等写入、登录和已有令牌的行为。
 - [面板测试](../../../../frontend/src/layouts/MainLayout/components/SettingsUsers.test.tsx)验证入口隔离、确认与取消、失败保留状态和搜索时忽略过期响应。

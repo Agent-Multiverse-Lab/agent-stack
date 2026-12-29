@@ -55,7 +55,7 @@ uv run --no-sync python -m backend.worker.task_worker
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建临时 schema 的独立测试库，使用 SQLAlchemy asyncpg 连接串。以下命令运行[任务中心与文档发布测试](../../test/integration/services)、定时计划和存储适配测试。
 
 ```bash
-uv run --no-sync python -m pytest -q test/integration/services test/unit/test_agent_schedule.py test/unit/test_knowledge* test/unit/test_chunker* test/integration/test_knowledge_workspace.py
+uv run --no-sync python -m pytest -q test/integration/services test/unit/task/test_agent_schedule.py test/unit/knowledge test/integration/knowledge
 ```
 
 ## 知识库工作台验证
@@ -86,16 +86,39 @@ Office 预览需要 LibreOffice。RapidOCR 使用锁文件中的 ONNX 模型包�
 ### 可重复验证
 
 将 `TASK_TEST_POSTGRES_URL` 指向允许创建独立 schema 的测试实例。存储验证仅接受本机地址，
-创建随机桶、图标识和集合并在测试结束时清理。接口到存储的完整链路使用固定模型响应。
+创建随机桶、图标识和集合并在测试结束时清理。工作台的接口到存储测试使用固定模型响应。
 路由测试使用本地契约清单，核对 67 个方法和路径是否出现在本项目的 OpenAPI 中。
+
+在隔离容器内运行存储测试时，可用[临时 Milvus](../../test/support/compose.milvus.yml)。
+在仓库根目录执行以下命令，独立的 etcd 会先启动。数据保存在内存中，停止容器后丢弃。
+
+```bash
+milvus_test=(docker compose -p "knowledge-test-$$" -f test/support/compose.milvus.yml)
+"${milvus_test[@]}" up -d --wait
+milvus_id=$("${milvus_test[@]}" ps -q milvus)
+```
+
+这组服务不映射宿主机端口。运行测试容器时给 `docker run` 加上
+`--network "container:$milvus_id" -e MILVUS_URI=http://127.0.0.1:19530 -e MILVUS_DB_NAME=default`。
+按需让临时 Neo4j、RustFS 和模型容器共享同一网络。测试结束后先移除这些容器，再执行
+`"${milvus_test[@]}" down`，Compose 会先停止 Milvus，再停止 etcd。
+
+[语义分块、实体检索、RAPTOR 聚类、问答和图谱抽取测试](../../test/integration/services/test_knowledge_storage.py)分别使用本机兼容 OpenAI 的向量接口和聊天接口。
+图谱抽取用同一聊天模型检查结构化输出和 JSON 文本回退，接口需支持 `json_schema` 和 `json_object`。
+使用已启动的 Ollama 时，按需下载模型并在运行存储测试前设置对应的环境变量。未配置某个接口时，其余测试仍可独立运行。
+
+| 场景 | 下载默认模型 | 设置本机接口 | 指定其他模型 |
+| --- | --- | --- | --- |
+| 语义分块、实体检索、RAPTOR 聚类 | `ollama pull all-minilm:22m` | `export KNOWLEDGE_TEST_EMBEDDING_URL=http://127.0.0.1:11434/v1/embeddings` | `KNOWLEDGE_TEST_EMBEDDING_MODEL` |
+| 问答引用、图谱抽取 | `ollama pull qwen2.5:0.5b` | `export KNOWLEDGE_TEST_CHAT_URL=http://127.0.0.1:11434/v1` | `KNOWLEDGE_TEST_CHAT_MODEL` |
 
 ```bash
 uv sync --locked
 uv run --no-sync alembic heads
-uv run --no-sync python -m pytest -q test/unit/knowledge_contracts test/unit/test_knowledge_workbench.py test/unit/test_entity_schema_boundaries.py
+uv run --no-sync python -m pytest -q test/unit/knowledge test/integration/knowledge test/unit/test_entity_schema_boundaries.py
 : "${TASK_TEST_POSTGRES_URL:?请指定独立测试数据库}"
-uv run --no-sync python -m pytest -q test/integration/test_knowledge_workspace.py test/integration/services/test_knowledge_workbench.py test/integration/services/test_knowledge_publication.py -k 'not agent and not resuming and not tool and not selected_for_run'
-RUN_KNOWLEDGE_OCR_TEST=1 uv run --no-sync python -m pytest -q test/unit/test_knowledge_workbench.py::test_rapidocr_onnx
+uv run --no-sync python -m pytest -q test/integration/knowledge/test_knowledge_workspace.py test/integration/services/test_knowledge_workbench.py test/integration/services/test_knowledge_publication.py -k 'not agent and not resuming and not tool and not selected_for_run'
+RUN_KNOWLEDGE_OCR_TEST=1 uv run --no-sync python -m pytest -q test/unit/knowledge/test_knowledge_workbench.py::test_rapidocr_onnx
 RUN_KNOWLEDGE_STORAGE_TEST=1 uv run --no-sync python -m pytest -q test/integration/services/test_knowledge_storage.py test/integration/services/test_knowledge_workbench.py::WorkbenchTests::test_local_storage_roundtrip
 ```
 
@@ -274,11 +297,11 @@ git diff --check
 
 | 分类 | 验证范围 | 命令 |
 | --- | --- | --- |
-| [单元测试](../../test/unit/) | 隔离依赖，验证单个函数、类或模块，包括模拟 HTTP 响应的 SSE 协议测试 | `bash .github/workflows/scripts/test_backend.sh unit` |
+| [单元测试](../../test/unit/) | 验证单个模块的业务规则、输入校验和协议转换 | `bash .github/workflows/scripts/test_backend.sh unit` |
 | [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_backend.sh integration` |
 | [端到端测试](../../test/e2e/) | 通过已启动的 API 创建会话、提交 Run，跟随排队和 SSE 事件直至完成 | `bash .github/workflows/scripts/test_backend.sh e2e` |
 
-新增用例放到对应目录。需要 Docker、PostgreSQL 或 Redis 的套件放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
+按业务模块查找已有用例，优先扩充已有场景。跨模块行为通过真实的 HTTP 路由、SQLite、临时工作区或执行图验证，核心用户流程放在 E2E。需要 Docker、PostgreSQL 或 Redis 的套件放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
 
 E2E 使用测试账号和已启用的模型，可能发生真实模型调用。运行前设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。显式运行 `e2e` 时缺少凭据或用例被跳过，脚本会报错。
 

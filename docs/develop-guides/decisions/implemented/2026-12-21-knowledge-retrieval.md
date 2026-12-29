@@ -44,9 +44,14 @@ Owner：Knowledge、Task Worker、Web
 
 新库无须迁移 PostgreSQL 表。已有文件需在后续入库时才获得精确行号，单独修改检索策略不回填历史记录。Milvus 2.6 的高亮为已命中正文内的字面匹配，分词命中可能没有可标记的连续文字。重排分单列。图谱逐块调用增加长文成本，抽取失败仍按文件重试。
 
+Milvus 2.6.4 关闭嵌入式 etcd 客户端时可能因 `context canceled` 触发 panic。
+[临时存储测试](../../../../test/support/compose.milvus.yml)单独启动 etcd，等 Milvus 退出后再停止它。
+测试用 Milvus 容器将 core 文件大小限制为零，避免转储占满宿主机分区。
+持久化服务沿用原有配置，保留元数据和崩溃诊断能力。
+
 ## 验证
 
-- [检索单测](../../../../test/unit/test_knowledge_retrieval.py)覆盖范围、旧集合、重复段落、权重、零分和高亮。
-- [图谱抽取单测](../../../../test/unit/test_knowledge_extract_service.py)核对跨页长文尾部证据及抽取失败后文本可用。
+- [检索单测](../../../../test/unit/knowledge/test_knowledge_retrieval.py)覆盖权重、零分、最低相似度和高亮。[分块定位](../../../../test/unit/knowledge/test_chunk_source_lines.py)覆盖空行和重复段落。[存储集成测试](../../../../test/integration/services/test_knowledge_storage.py)使用 Milvus 和 Neo4j 验证文件范围、旧集合和已发布版本，运行方式见[开发指南](../../development.md)。
+- [图谱抽取单测](../../../../test/unit/knowledge/test_knowledge_extractor.py)验证 JSON 解析和首次证据保留。[工作区测试](../../../../test/integration/knowledge/test_knowledge_workspace.py)检查执行前的文件状态。[存储集成测试](../../../../test/integration/services/test_knowledge_storage.py)验证模型结构化输出和 JSON 回退、旧索引跨页读取、失败后文本可检索、重复抽取清理和实体复用。
 - [PostgreSQL 回归](../../../../test/integration/services/test_knowledge_publication.py)覆盖绑定、配置冲突、发布、权限撤销与清理。
 - [Web 测试](../../../../frontend/src/pages/knowledge/KnowledgeBaseDetailPage.test.tsx)覆盖查询返回、过期引用、正文草稿和关系入口。

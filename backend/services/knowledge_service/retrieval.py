@@ -13,6 +13,14 @@ def validate_retrieval(settings: RetrievalSettings) -> None:
         raise ValueError("必含词和排除词合计不能超过 64 个")
 
 
+def apply_score_policy(hits: list[dict], mode: str, min_score: float | None) -> list[dict]:
+    """最低相似度只适用于向量检索，BM25 和混合分数使用各自的量纲。"""
+    if mode == "vector" and min_score is not None:
+        hits = [hit for hit in hits if hit.get("distance") is not None and hit["distance"] >= min_score]
+    score_type = {"vector": "cosine", "keyword": "bm25", "hybrid": "hybrid"}[mode]
+    return [{**hit, "score_type": score_type} for hit in hits]
+
+
 def text_filter(settings: RetrievalSettings, file_ids: list[str] | None) -> str:
     """同一表达式用于两路召回。文件标识已在业务库核对。"""
     clauses = []

@@ -26,7 +26,7 @@ Owner：Knowledge、Task Worker、PostgreSQL
 | 分块与检索 | [入库与检索](../../../../backend/services/knowledge_service/operations.py)按库、文件和请求合并六种预设。先写 PostgreSQL 分块，向量写入最多三次，再发布代次。命中回读业务库正文。向量、BM25、混合召回和重排沿用[检索规则](2026-12-21-knowledge-retrieval.md)。 |
 | 图谱 | [图谱构建](../../../../backend/services/knowledge_service/graph/build.py)锁定抽取器类型，模型及 Schema 可更新。按块存结果和失败原因。构建、向量修复、单文件清图共用队列与代次检查。查询按规范实体名和类型合并，使用个性化 PageRank 和加权 RRF。 |
 | 评估 | [评估任务](../../../../backend/services/knowledge_service/evaluation/jobs.py)复用任务租约。JSONL 上传或向量／图谱增强生成题目，按题记录结果，输出召回、F1 和可选模型判分。 |
-| 外部知识源 | [类型列表和新建接口](../../../../backend/services/knowledge_service/catalog.py)仅开放 Milvus 和飞书。[只读连接器](../../../../backend/services/knowledge_service/connectors/__init__.py)保留已有 Dify、Notion 库的访问能力，避免关闭新建入口影响存量查询。飞书可按空间读取文档。 |
+| 外部知识源 | [类型列表和新建接口](../../../../backend/services/knowledge_service/catalog.py)仅开放 Milvus 和飞书。[只读连接器](../../../../backend/services/knowledge_service/connectors/__init__.py)保留已有 Dify、Notion 库的访问能力，避免关闭新建入口影响存量查询。[飞书](../../../../backend/services/knowledge_service/connectors/feishu.py)每次读正文前重新查询节点，用独立函数校验空间归属、快捷方式、文档类型和 ID。这样可以离线验证规则，同时保留逐次复核，避免节点移动后沿用旧权限。 |
 
 ## 替代方案
 

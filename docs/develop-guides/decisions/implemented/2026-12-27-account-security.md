@@ -30,6 +30,6 @@ Owner：[认证路由](../../../../backend/api/router/identity/auth.py)、[账�
 
 ## 验证
 
-- [改密与令牌测试](../../../../test/integration/test_account_password.py)覆盖原密码、错误脱敏、版本与 UID 校验、并发写入和其他用户的令牌。
-- [活动测试](../../../../test/integration/test_account_activity.py)覆盖所属账户、软删除、角色、上海零点和空窗口。
+- [改密与令牌测试](../../../../test/integration/identity/test_accounts.py)覆盖原密码、错误脱敏、版本与 UID 校验、并发写入和其他用户的令牌。
+- [活动测试](../../../../test/integration/identity/test_account_activity.py)覆盖所属账户、软删除、角色、上海零点和空窗口。
 - [账户交互](../../../../frontend/src/layouts/MainLayout/components/SettingsAccount.test.tsx)与[活动日历](../../../../frontend/src/layouts/MainLayout/components/AccountActivity.test.tsx)覆盖刷新、资料、密码表单、迟到响应、重试及键盘导航。

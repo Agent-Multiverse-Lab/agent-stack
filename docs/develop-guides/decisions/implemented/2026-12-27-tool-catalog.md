@@ -32,5 +32,5 @@ Owner：工具扩展与智能体管理页
 
 ## 验证
 
-- [登录、分类和响应边界](../../../../test/unit/test_tool_catalog.py)
+- [登录、分类和响应边界](../../../../test/integration/extension/test_tool_catalog.py)
 - [搜索、详情与请求生命周期](../../../../frontend/src/pages/agent/components/extensions/ToolCatalog.test.tsx)

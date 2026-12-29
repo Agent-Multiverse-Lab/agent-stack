@@ -43,6 +43,6 @@ Owner：身份管理、知识库、Web 设置
 
 ## 验证
 
-[HTTP 与 SQLite 测试](../../../../test/unit/test_departments.py)覆盖角色分离、原子创建、成员调动、启停和引用冲突。
+[HTTP 与 SQLite 测试](../../../../test/integration/identity/test_departments.py)覆盖角色分离、原子创建、成员调动、启停和引用冲突。
 [管理面板测试](../../../../frontend/src/layouts/MainLayout/components/SettingsDepartments.test.tsx)和
 [范围选择测试](../../../../frontend/src/pages/knowledge/components/DepartmentChoices.test.tsx)检查确认、错误提示和提交的授权编号。

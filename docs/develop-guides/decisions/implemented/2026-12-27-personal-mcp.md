@@ -49,4 +49,4 @@ API 与 Worker 读取相同的 `MCP_PERSONAL_ENDPOINTS` JSON 对象。默认空�
 
 ## 验证
 
-[后端离线协议测试](../../../../test/integration/test_personal_mcp.py)使用 SQLite 和内存 HTTP 传输验证归属、密文、网络限制、主子智能体装配、撤权和授权轮换。[前端交互测试](../../../../frontend/src/pages/agent/components/extensions/PersonalMcpList.test.tsx)验证提交、保留与替换、授权返回、危险操作确认和安全重试。
+[后端离线协议测试](../../../../test/integration/extension/test_personal_mcp.py)使用 SQLite 和内存 HTTP 传输验证归属、密文、网络限制、主子智能体装配、撤权和授权轮换。[前端交互测试](../../../../frontend/src/pages/agent/components/extensions/PersonalMcpList.test.tsx)验证提交、保留与替换、授权返回、危险操作确认和安全重试。

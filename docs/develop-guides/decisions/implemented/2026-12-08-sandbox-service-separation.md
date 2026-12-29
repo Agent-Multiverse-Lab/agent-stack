@@ -57,7 +57,7 @@ Docker 模式下 API、Agent Worker 和沙箱服务都使用相同的后端标�
 
 ## 验证
 
-- `test/integration/test_sandbox_workspace_service.py` 和 `test/integration/test_composite_backend.py` 覆盖文件操作、路径边界与主子 Agent 路由。
-- `test/integration/test_sandbox_service.py` 覆盖命令领取、租约失效、执行回执与失败处理。
+- `test/integration/sandbox/test_sandbox_workspace_service.py` 和 `test/integration/sandbox/test_composite_backend.py` 覆盖文件操作、路径边界与主子 Agent 路由。
+- `test/integration/services/test_sandbox_service.py` 覆盖命令领取、租约失效、执行回执与失败处理。
 - `test/integration/services/test_sandbox_docker.py` 覆盖领取后取消、启动与取消排序、并发创建、同一 Run 并行命令的独立取消、同一用户并行 Run 的工作区共享和重复回收。集成测试让 Worker 子进程在 PostgreSQL 提交终态后、投递回收任务前退出，验证巡检和持久产物。
-- `test/integration/test_sandbox_deployment.py` 检查进程依赖和配置隔离。端到端验证步骤见[开发指南](../../development.md#sandbox-service)。
+- `test/integration/sandbox/test_sandbox_deployment.py` 检查进程依赖和配置隔离。端到端验证步骤见[开发指南](../../development.md#sandbox-service)。

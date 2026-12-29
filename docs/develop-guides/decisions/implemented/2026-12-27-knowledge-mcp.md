@@ -22,4 +22,4 @@
 
 ## 验证
 
-`test/unit/knowledge_contracts/test_knowledge_mcp.py` 用内存数据库与真实 ASGI、MCP 协议验证密钥隔离、跨库拒绝、撤销、降权、过期和文档窗口，模型与对象存储使用离线替身。前端 `KnowledgeMcpDialog.test.tsx` 和 `KnowledgeCatalog.test.tsx` 验证签发、复制、关闭后隐藏、撤销确认和管理权限。
+`test/integration/knowledge/test_knowledge_mcp.py` 用内存数据库与真实 ASGI、MCP 协议验证密钥隔离、跨库拒绝、撤销、降权、过期和文档窗口，模型与对象存储使用离线替身。前端 `KnowledgeMcpDialog.test.tsx` 和 `KnowledgeCatalog.test.tsx` 验证签发、复制、关闭后隐藏、撤销确认和管理权限。

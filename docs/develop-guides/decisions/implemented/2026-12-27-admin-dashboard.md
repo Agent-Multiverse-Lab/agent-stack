@@ -40,5 +40,5 @@ Owner：API、统计服务与 Web
 
 ## 验证
 
-- `python -m pytest -q test/unit/test_dashboard_*.py` 覆盖鉴权、边界、查询次数、审计去重与发布代次。
+- `python -m pytest -q test/integration/dashboard` 覆盖鉴权、边界、查询次数、审计去重与发布代次。
 - 在 `frontend/` 运行 `npm test -- src/pages/dashboard/DashboardPage.test.tsx` 覆盖入口、日期切换、迟到响应与失败重试。
