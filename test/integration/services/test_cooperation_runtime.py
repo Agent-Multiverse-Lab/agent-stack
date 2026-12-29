@@ -151,23 +151,9 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
                     raise
             await task
 
-    async def test_existing_stopped_tree_preserves_sibling_queue_across_upgrade(self):
-        from importlib import import_module
-
-        from alembic.migration import MigrationContext
-        from alembic.operations import Operations
-
-        migration = import_module("migrate.versions.0053_cooperation_queue_pause")
-
-        def upgrade(conn):
-            with Operations.context(MigrationContext.configure(conn)):
-                migration.downgrade()
-                migration.upgrade()
-
+    async def test_existing_stopped_tree_preserves_sibling_queue_on_restart(self):
         right = await self.submit("right", "held")
         await self.control("stop", True)
-        async with self.sessions.begin() as db:
-            await (await db.connection()).run_sync(upgrade)
         await self.submit("left", "restart")
         self.assertEqual(await scheduler.recover_ready_queued_requests(), [])
         async with self.sessions() as db:

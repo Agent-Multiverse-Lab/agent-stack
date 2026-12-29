@@ -1,16 +1,11 @@
-"""Project HTTP 契约、真实 Repository SQL 与迁移验证。"""
+"""Project HTTP 契约和真实 Repository SQL 验证。"""
 
 import base64
-import importlib.util
 import json
-import unittest
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
-import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from fastapi import FastAPI
 
 from backend.api.dependencies.auth import get_current_user
@@ -24,7 +19,6 @@ from backend.services.agent_service.sessions import management as thread_service
 from backend.services.workspace_service import files as sandbox_service
 from backend.services.workspace_service import mentions as mention_file_service
 from backend.services.workspace_service.bindings import WorkdirUnavailable, workspace_root_for
-from test import PROJECT_ROOT
 from test.support.sqlite import SQLiteChatTestCase
 
 
@@ -306,80 +300,3 @@ class ChatProjectsTest(SQLiteChatTestCase):
         with self.assertRaises(LookupError):
             await thread_service.create_thread(self.db, uid="user-1", agent_id="leader", title=None, metadata=None, project_id=project.project_id)
         self.assertEqual(0, self.session.query(AgentSession).count())
-
-
-class ProjectMigrationTest(unittest.TestCase):
-    def test_implicit_upgrade_groups_trees_without_moving_files(self):
-        path = PROJECT_ROOT / "migrate/versions/0058_implicit_projects.py"
-        spec = importlib.util.spec_from_file_location("implicit_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        engine = sa.create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            sql = conn.exec_driver_sql
-            sql("CREATE TABLE project (uid, project_id, name, managed, workdir_path)")
-            sql("INSERT INTO project VALUES ('u','chosen','Demo',0,'folder')")
-            sql("CREATE TABLE agent_session (id, uid, thread_id, tree_root_thread_id, workdir_path, project_id, deleted_at)")
-            sql("""INSERT INTO agent_session VALUES
-                (1,'u','parent','parent','agents/tasks/old',NULL,NULL),
-                (2,'u','child','parent','agents/tasks/old',NULL,NULL),
-                (3,'u','legacy',NULL,NULL,NULL,NULL),
-                (4,'u','explicit','explicit','folder','chosen',NULL),
-                (5,'u','archived',NULL,NULL,NULL,1)""")
-            sessions = "SELECT * FROM agent_session ORDER BY id"
-            before = sql(sessions).all()
-            migration.upgrade()
-            rows = sql(sessions).all()
-            self.assertEqual(rows[0].project_id, rows[1].project_id)
-            self.assertNotEqual(rows[0].project_id, rows[2].project_id)
-            self.assertEqual(rows[3:], before[3:])
-            self.assertEqual(sql("SELECT workdir_path FROM project WHERE selection_status='implicit' ORDER BY workdir_path").all(),
-                             [(None,), ("agents/tasks/old",)])
-            migration.downgrade()
-            self.assertEqual(sql(sessions).all(), before)
-            self.assertEqual(sql("SELECT project_id FROM project").all(), [("chosen",)])
-
-    def test_workspace_upgrade_keeps_legacy_rows_and_guards_downgrade(self):
-        path = PROJECT_ROOT / "migrate/versions/0057_workspace_binding.py"
-        spec = importlib.util.spec_from_file_location("workspace_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        engine = sa.create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            for table in ("project", "agent_session"):
-                connection.exec_driver_sql(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
-                connection.exec_driver_sql(f"INSERT INTO {table} (id) VALUES (1)")
-            migration.upgrade()
-            self.assertEqual(tuple(connection.exec_driver_sql("SELECT managed, workdir_path FROM project").one()), (False, None))
-            self.assertIsNone(connection.exec_driver_sql("SELECT workdir_path FROM agent_session").scalar_one())
-            for table in ("project", "agent_session"):
-                connection.exec_driver_sql(f"UPDATE {table} SET workdir_path = 'kept'")
-                with self.assertRaisesRegex(RuntimeError, "工作目录绑定"):
-                    migration.downgrade()
-                connection.exec_driver_sql(f"UPDATE {table} SET workdir_path = NULL")
-            migration.downgrade()
-            self.assertEqual(connection.exec_driver_sql("SELECT * FROM agent_session").one(), (1,))
-            self.assertEqual(connection.exec_driver_sql("SELECT * FROM project").one(), (1,))
-
-    def test_upgrade_downgrade_preserves_conversations(self):
-        path = PROJECT_ROOT / "migrate/versions/0030_project_and_pinned.py"
-        spec = importlib.util.spec_from_file_location("project_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        engine = sa.create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as connection:
-            connection.exec_driver_sql("CREATE TABLE conversation (id INTEGER PRIMARY KEY, uid VARCHAR(64), deleted_at DATETIME, updated_at DATETIME, title VARCHAR(255))")
-            connection.exec_driver_sql("INSERT INTO conversation (id, uid, title) VALUES (1, 'user-1', 'Keep me')")
-            with Operations.context(MigrationContext.configure(connection)):
-                migration.upgrade()
-                self.assertIn("project", sa.inspect(connection).get_table_names())
-                fk = sa.inspect(connection).get_foreign_keys("conversation")[0]
-                self.assertEqual(["project_id"], fk["referred_columns"])
-                self.assertEqual("SET NULL", fk["options"]["ondelete"])
-                self.assertEqual((None, None), tuple(connection.exec_driver_sql("SELECT project_id, pinned_at FROM conversation").one()))
-                migration.downgrade()
-                self.assertNotIn("project", sa.inspect(connection).get_table_names())
-                self.assertEqual("Keep me", connection.exec_driver_sql("SELECT title FROM conversation").scalar_one())

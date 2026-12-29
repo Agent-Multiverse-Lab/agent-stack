@@ -39,7 +39,8 @@ class SandboxDeploymentTest(unittest.TestCase):
         services = yaml.load(overlay, Loader=OverlayLoader)["services"]
         sandbox = services["sandbox-service"]
         self.assertIn("depends_on: !override", overlay)
-        self.assertEqual(set(sandbox["depends_on"]), {"postgres", "redis"})
+        self.assertEqual(set(sandbox["depends_on"]), {"postgres", "redis", "app-init"})
+        self.assertEqual(sandbox["depends_on"]["app-init"]["condition"], "service_completed_successfully")
         self.assertEqual(sandbox["environment"]["SANDBOX_PROVIDER"], "docker")
         self.assertEqual(services["agent-worker"]["environment"]["SANDBOX_PROVIDER"], "docker")
         self.assertEqual(services["api"]["environment"]["SANDBOX_PROVIDER"], "docker")

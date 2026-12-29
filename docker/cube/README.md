@@ -33,7 +33,7 @@ sudo env CUBE_NODE_IP=192.168.1.20 bash docker/cube/preflight.sh
 三个 Cube 密码/token 分别使用 `openssl rand -hex 24` 生成，沙箱服务签名密钥使用独立的 `openssl rand -hex 32`。
 `cube-prepare` 在准备节点时检查 Cube 必填项。仅启动 `api agent-worker` 和基础存储服务可留空上述配置。国内可设置
 `CUBE_REGISTRY=cube-sandbox-cn.tencentcloudcr.com/cube-sandbox`。
-既有业务数据库无需 Alembic 迁移；`cube-prepare` 在现有 PostgreSQL 中补建独立的 `cube` 库和
+Cube 组件不修改业务表。Compose 通过 `app-init` 完成[业务库初始化](../../docs/develop-guides/development.md#数据库迁移)。`cube-prepare` 在现有 PostgreSQL 中补建独立的 `cube` 库和
 角色，Cube 组件自行迁移自己的表。不要将 `cube` 数据库给其他应用共用。
 
 VM 网络固定使用 `172.16.0.0/16`；它不能与主机已有路由冲突。官方 node-init 会进一步检查

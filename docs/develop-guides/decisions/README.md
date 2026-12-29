@@ -56,9 +56,9 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 外部服务的授权、密钥轮换和会话归属见[应用密钥与终端用户的隔离](implemented/2026-12-27-api-apps.md)。
 
-成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。存量库启动条件见[身份表升级和空库初始化](implemented/2026-12-27-identity-bootstrap.md)。
+成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。
 
-技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
+空库初始化与存量库升级见[PostgreSQL 业务库基线](implemented/2026-12-29-database-baseline.md)。旧链的[身份表初始化](archived/2026-12-27-identity-bootstrap.md)和[并行迁移汇合](archived/2026-12-27-parity-migrations.md)已归档。
 
 首页路由与一次性输入交接见 [AM 首页与新对话草稿](implemented/2026-12-27-home.md)。
 

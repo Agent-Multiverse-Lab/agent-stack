@@ -1,16 +1,13 @@
 """用独立 PostgreSQL 会话交错 API、worker 和外部存储返回的时序。"""
 
 import asyncio
-import importlib
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from langgraph.runtime import Runtime
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from backend.infrastructure.database.models import (
     AgentRun,
@@ -471,30 +468,3 @@ class PublicationTests(TaskCase):
             relation.deleted_at = datetime.now(UTC)
             await db.flush()
             self.assertEqual(await repo.selected_for_run(uid="owner", thread_id="branch", run_id="branch-resume"), {})
-
-    async def test_migration_backfills_legacy_markdown_and_refuses_to_rename_duplicates(self):
-        first = await self.upload()
-        await task_execution.work_once()
-        second = await self.upload(False, "other.txt")
-        migration = importlib.import_module("migrate.versions.0040_knowledge_publication")
-
-        def apply(conn, step):
-            with Operations.context(MigrationContext.configure(conn)):
-                step()
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(apply, migration.downgrade)
-            await conn.execute(text("UPDATE knowledge_file SET original_file_name = 'demo.txt'"))
-        with self.assertRaisesRegex(RuntimeError, "knowledge_file"):
-            async with self.engine.begin() as conn:
-                await conn.run_sync(apply, migration.upgrade)
-        async with self.engine.begin() as conn:
-            await conn.execute(
-                text("UPDATE knowledge_file SET original_file_name = 'other.txt' WHERE file_id=:id"),
-                {"id": second["file_id"]},
-            )
-            await conn.run_sync(apply, migration.upgrade)
-            await conn.run_sync(apply, migration.upgrade)
-        async with self.sessions() as db:
-            self.assertEqual((await db.get(KnowledgeFile, first["file_id"])).markdown_revision, 1)
-            self.assertEqual((await db.get(KnowledgeFile, second["file_id"])).markdown_revision, 0)

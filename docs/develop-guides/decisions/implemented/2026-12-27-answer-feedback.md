@@ -22,9 +22,9 @@ Owner：会话 API、聊天消息、管理员设置
 
 ## 后果
 
-已有库先应用[迁移 0060](../../../../migrate/versions/0060_answer_feedback.py)，无需回填。会话归档后该会话的评价退出汇总，物理删除消息时级联删除评价。回退迁移会删除全部反馈并保留原消息。用户自行填入说明的内容会完整显示给管理员。
+会话归档后该会话的评价退出汇总，物理删除消息时级联删除评价。用户自行填入说明的内容会完整显示给管理员。
 
 ## 验证
 
-- [HTTP 与 SQLite](../../../../test/integration/agent/test_turn_resources.py)覆盖归属冲突、身份隔离、改评撤销、分页和管理员响应字段。[迁移测试](../../../../test/integration/agent/test_answer_feedback_migration.py)覆盖升级、级联和回退。
+- [HTTP 与 SQLite](../../../../test/integration/agent/test_turn_resources.py)覆盖归属冲突、身份隔离、改评撤销、分页和管理员响应字段。
 - [消息交互](../../../../frontend/src/pages/chat/components/messages/AnswerFeedbackControl.test.tsx)验证确认时机、回显和失败草稿。[管理员列表](../../../../frontend/src/layouts/MainLayout/components/SettingsFeedback.test.tsx)验证纯文本、筛选、分页和迟到响应。

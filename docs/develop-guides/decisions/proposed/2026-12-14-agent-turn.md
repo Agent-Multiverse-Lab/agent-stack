@@ -57,6 +57,6 @@
 
 ## 核心验收场景
 
-- [表结构与迁移测试](../../../../test/integration/services/test_agent_run_execution_schema.py)覆盖单会话并发限制、跨会话误绑、人工恢复，以及升级后保留轮次、会话关系和 Run 调用来源。
+- [表结构与迁移测试](../../../../test/integration/services/test_agent_run_execution_schema.py)覆盖单会话并发限制、跨会话误绑、人工恢复和 Run 调用来源。
 - 后续接入时验证同一输入重复提交只创建一轮，B 经人工回答恢复后仍然只向 A 交付一次结果。
 - 停止 T1 时，T2 随之停止，T3 继续运行。即使请求在 T4 启动后重复到达，也不会取消 T4。

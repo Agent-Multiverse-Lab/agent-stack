@@ -8,9 +8,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from backend.api.main import app
@@ -18,7 +16,6 @@ from backend.configs import config
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import Agent, AgentRun, AgentRunRequest, AgentSession, AgentTurn, AppEndUser, AppKey, Message, ModelProvider, User
 from backend.services.identity_service.auth import create_access_token
-from test.support.migrations import migration
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -356,19 +353,3 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         by_name = {item["name"]: item for item in (await self.http.get(MANAGE, headers=self.owner)).json()}
         self.assertEqual(by_name["客服"]["input_count"], 1)
         self.assertEqual(by_name["其他应用"]["input_count"], 0)
-
-
-class MigrationTest(unittest.TestCase):
-    def test_existing_account_and_downgrade(self):
-        engine = create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        version = migration("0066_api_apps.py")
-        self.assertEqual(version.down_revision, "0061_parity_merge")
-        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            conn.exec_driver_sql("CREATE TABLE user (uid VARCHAR UNIQUE)")
-            conn.exec_driver_sql("INSERT INTO user VALUES ('member')")
-            version.upgrade()
-            self.assertFalse(conn.exec_driver_sql("SELECT is_app_user FROM user").scalar_one())
-            self.assertIn("api_app_user", inspect(conn).get_table_names())
-            version.downgrade()
-            self.assertEqual(inspect(conn).get_table_names(), ["user"])

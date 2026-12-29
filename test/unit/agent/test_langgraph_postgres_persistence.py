@@ -19,6 +19,8 @@ class _FakeEngine:
     '''记录数据库引擎释放行为。'''
 
     def __init__(self, events: list[str]) -> None:
+        self.connect = mock.MagicMock()
+        self.connect.return_value.__aenter__.return_value.run_sync = mock.AsyncMock()
         self.dispose = mock.AsyncMock(
             side_effect=lambda: events.append('dispose:engine')
         )
@@ -81,18 +83,12 @@ class LangGraphPostgresPersistenceTest(unittest.IsolatedAsyncioTestCase):
     async def test_process_resources_are_reused_and_closed_in_reverse_order(
         self,
     ) -> None:
-        '''进程复用连接池，每次构图独立创建 Saver；建表由锁保护。'''
+        '''进程复用连接池，每次构图独立创建 Saver；运行时不执行建表。'''
 
         events: list[str] = []
         manager, engine = self._create_manager(events)
         pool = _FakePool(events)
         store = mock.Mock(setup=mock.AsyncMock())
-
-        async def execute_lock_sql(sql, params):
-            self.assertEqual(params, (manager_module._CHECKPOINT_SETUP_ADVISORY_LOCK,))
-            events.append(sql)
-
-        lock_connection = mock.Mock(execute=execute_lock_sql)
 
         with self.assertRaisesRegex(RuntimeError, 'is not initialized'):
             manager.get_langgraph_store()
@@ -115,12 +111,7 @@ class LangGraphPostgresPersistenceTest(unittest.IsolatedAsyncioTestCase):
             ) as pool_factory,
             mock.patch.object(
                 manager_module.AsyncPostgresSaver, 'setup',
-                side_effect=lambda: events.append('setup:checkpointer'),
-            ),
-            mock.patch.object(
-                manager_module.AsyncConnection, 'connect',
-                return_value=_resource_context(lock_connection, events, 'lock'),
-            ) as connect,
+            ) as setup_checkpointer,
         ):
             await manager.initialize()
             await manager.initialize()
@@ -129,16 +120,16 @@ class LangGraphPostgresPersistenceTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNot(first, second)
             self.assertIs(first.conn, pool)
             self.assertIs(second.conn, pool)
-            await manager.setup_langgraph_persistence()
 
+        engine.connect.return_value.__aenter__.return_value.run_sync.assert_awaited_once_with(manager_module.require_schema_head)
         store_factory.assert_called_once_with(
             _LANGGRAPH_DATABASE_URL,
             pool_config={'min_size': 1, 'max_size': 10},
         )
         pool_factory.assert_called_once()
         self.assertEqual(pool_factory.call_args.kwargs['conninfo'], _LANGGRAPH_DATABASE_URL)
-        store.setup.assert_awaited_once_with()
-        connect.assert_awaited_once_with(_LANGGRAPH_DATABASE_URL, autocommit=True)
+        store.setup.assert_not_awaited()
+        setup_checkpointer.assert_not_awaited()
 
         await manager.dispose()
 
@@ -147,11 +138,6 @@ class LangGraphPostgresPersistenceTest(unittest.IsolatedAsyncioTestCase):
             [
                 'enter:store',
                 'open:pool',
-                'enter:lock',
-                'SELECT pg_advisory_lock(%s)',
-                'setup:checkpointer',
-                'SELECT pg_advisory_unlock(%s)',
-                'exit:lock',
                 'close:pool',
                 'exit:store',
                 'dispose:engine',

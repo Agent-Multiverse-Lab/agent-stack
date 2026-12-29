@@ -1,22 +1,19 @@
 import asyncio
-import importlib.util
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
-from sqlalchemy import create_engine, inspect, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 import backend.services.agent_service.buildin as agent
+from backend.bootstrap.app import ensure_agents_exist
 from backend.infrastructure.database.models import Agent
 from backend.services.agent_service.base_agent import BaseAgent
 from backend.services.agent_service.base_context import BaseContext
@@ -32,8 +29,6 @@ from backend.services.agent_service.library.subagents import CITATION_AGENT, SEA
 from backend.services.agent_service.middlewares import SkillMiddleware
 from backend.services.agent_service.repositories.agent_repository import AgentRepository
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
-from backend.worker import lifespan as worker_lifespan
-from test import PROJECT_ROOT
 
 
 class SessionAdapter:
@@ -90,7 +85,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             )
         return record, instance
 
-    async def test_worker_creates_missing_agents_and_preserves_all_existing_fields(self):
+    async def test_app_init_creates_missing_agents_and_preserves_all_existing_fields(self):
         existing = {}
         for definition in (SEARCH_AGENT, LEADER_AGENT):
             row = await self.repository.get_by_slug(definition.slug)
@@ -105,34 +100,29 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             row = await self.repository.get_by_slug(definition.slug)
             existing[row.slug] = {column.name: getattr(row, column.name) for column in Agent.__table__.columns}
 
-        @asynccontextmanager
-        async def session_context():
-            yield self.db
-
         expected_slugs = {LEADER_AGENT.slug, *(definition.slug for definition in SUBAGENTS)}
-        with patch.object(worker_lifespan.postgres_manager, "get_async_session_context", session_context):
-            for _ in range(2):
-                await worker_lifespan.ensure_agents_exist()
-                self.db.session.expire_all()
-                rows = self.db.session.execute(select(Agent)).scalars().all()
-                self.assertEqual({row.slug for row in rows}, expected_slugs)
-                self.assertEqual(len(rows), len(expected_slugs))
-                for row in rows:
-                    if row.slug in existing:
-                        self.assertEqual(
-                            {column.name: getattr(row, column.name) for column in Agent.__table__.columns},
-                            existing[row.slug],
-                        )
-                for definition in SUBAGENTS:
-                    if definition.slug in existing:
-                        continue
-                    row = await self.repository.get_by_slug(definition.slug)
-                    self.assertEqual(row.backend_id, definition.backend_id)
-                    self.assertEqual(row.name, definition.name)
-                    self.assertEqual(row.description, definition.description)
-                    self.assertEqual(row.agent_config, definition.context)
-                    self.assertTrue(row.internal_only)
-                    self.assertTrue(row.enabled)
+        for _ in range(2):
+            await ensure_agents_exist(self.db)
+            self.db.session.expire_all()
+            rows = self.db.session.execute(select(Agent)).scalars().all()
+            self.assertEqual({row.slug for row in rows}, expected_slugs)
+            self.assertEqual(len(rows), len(expected_slugs))
+            for row in rows:
+                if row.slug in existing:
+                    self.assertEqual(
+                        {column.name: getattr(row, column.name) for column in Agent.__table__.columns},
+                        existing[row.slug],
+                    )
+            for definition in SUBAGENTS:
+                if definition.slug in existing:
+                    continue
+                row = await self.repository.get_by_slug(definition.slug)
+                self.assertEqual(row.backend_id, definition.backend_id)
+                self.assertEqual(row.name, definition.name)
+                self.assertEqual(row.description, definition.description)
+                self.assertEqual(row.agent_config, definition.context)
+                self.assertTrue(row.internal_only)
+                self.assertTrue(row.enabled)
 
     async def test_roles_share_class_and_create_new_instances_from_sql_configuration(self):
         first_record, first = await self.runtime(SEARCH_AGENT.slug)
@@ -366,55 +356,6 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         start = next(tool for tool in COLLABORATION_TOOLS if tool.name == "spawn_agent")
         with self.assertRaisesRegex(ToolException, "等待用户"):
             await start.coroutine(SEARCH_AGENT.slug, "调查资料", runtime)
-
-
-class AgentSubagentMigrationTest(unittest.TestCase):
-    def test_upgrade_backfills_roles_and_downgrade_preserves_existing_data(self):
-        path = PROJECT_ROOT / "migrate/versions/0014_agent_is_subagent.py"
-        spec = importlib.util.spec_from_file_location("agent_is_subagent_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        engine = create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as connection:
-            connection.execute(text(
-                "CREATE TABLE agent (id INTEGER PRIMARY KEY, slug TEXT NOT NULL, "
-                "role TEXT NOT NULL, enabled BOOLEAN NOT NULL)"
-            ))
-            connection.execute(text(
-                "INSERT INTO agent (id, slug, role, enabled) VALUES "
-                "(1, 'LeaderAgent', 'orchestrator', 1), "
-                "(2, 'search_agent', 'subagent', 1), "
-                "(3, 'disabled_subagent', 'subagent', 0), "
-                "(4, 'disabled_leader', 'orchestrator', 0)"
-            ))
-            original = connection.execute(text("SELECT id, slug, role, enabled FROM agent ORDER BY id")).all()
-            with patch.object(migration, "op", Operations(MigrationContext.configure(connection))):
-                migration.upgrade()
-                column = next(item for item in inspect(connection).get_columns("agent") if item["name"] == "is_subagent")
-                self.assertFalse(column["nullable"])
-                self.assertEqual(
-                    connection.execute(text("SELECT id, is_subagent FROM agent ORDER BY id")).all(),
-                    [(1, False), (2, True), (3, True), (4, False)],
-                )
-                connection.execute(text(
-                    "INSERT INTO agent (id, slug, role, enabled) VALUES (5, 'new_leader', 'orchestrator', 1)"
-                ))
-                self.assertEqual(connection.execute(text("SELECT is_subagent FROM agent WHERE id = 5")).scalar_one(), False)
-                with self.assertRaises(IntegrityError):
-                    connection.execute(text(
-                        "INSERT INTO agent (id, slug, role, enabled, is_subagent) "
-                        "VALUES (6, 'invalid', 'orchestrator', 1, NULL)"
-                    ))
-                migration.downgrade()
-                self.assertEqual(
-                    {item["name"] for item in inspect(connection).get_columns("agent")},
-                    {"id", "slug", "role", "enabled"},
-                )
-                self.assertEqual(
-                    connection.execute(text("SELECT id, slug, role, enabled FROM agent WHERE id <= 4 ORDER BY id")).all(),
-                    original,
-                )
 
 
 @asynccontextmanager

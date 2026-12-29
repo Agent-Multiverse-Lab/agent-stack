@@ -23,12 +23,12 @@ Owner：工作区 API、沙箱服务与个人设置
 
 ## 后果
 
-- [迁移 0072](../../../../migrate/versions/0072_sandbox_settings.py) 新增偏好和短期操作两张表，使用用户外键级联删除。降级会丢失这两类记录。部署前先升级数据库，并保持 API 和沙箱服务的后端与时限配置一致。
+- [偏好和短期操作](../../../../backend/services/agent_service/models/sandbox_settings.py)使用用户外键级联删除。部署前先升级数据库，并保持 API 和沙箱服务的后端与时限配置一致。
 - Cube 服务轮询操作记录，设置页打开时每十五秒刷新状态。服务离线时偏好仍可读写，状态显示不可用。
 - 重建会清除实例内安装的软件和主目录文件，保留宿主工作区和只读技能。API 不接收挂载路径、任意命令、环境变量或控制凭据，响应不含真实实例标识或节点路径。
 
 ## 验证
 
-[个人设置和控制操作测试](../../../../test/integration/services/test_user_sandbox_settings.py) 覆盖迁移、账号切换、限制收紧、命令参数、旧代次拒绝和一次性领取。[设置页测试](../../../../frontend/src/layouts/MainLayout/components/UserSandboxSettingsCard.test.tsx) 覆盖输入、刷新、权限变化和危险操作确认。
+[个人设置和控制操作测试](../../../../test/integration/services/test_user_sandbox_settings.py) 覆盖账号切换、限制收紧、命令参数、旧代次拒绝和一次性领取。[设置页测试](../../../../frontend/src/layouts/MainLayout/components/UserSandboxSettingsCard.test.tsx) 覆盖输入、刷新、权限变化和危险操作确认。
 
 SQLite 与受控客户端无法证明 PostgreSQL 多进程锁竞争和真实 VM 生命周期。部署验证需观察实际命令终止、空闲休眠、唤醒和重建后的文件保留范围。

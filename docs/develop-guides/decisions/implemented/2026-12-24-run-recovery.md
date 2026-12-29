@@ -26,13 +26,13 @@ PostgreSQL 保存任务状态，Redis 通知可以重复或丢失。[Worker](../
 ### 取消和资源清理
 
 - 先持久化取消，再尝试发送信号。未认领且没有待清理资源的任务可直接取消。需要清理时，Run 可先进入 `cancelled`，Turn 保持 `cancel_requested`，清理完成后才关闭轮次并通知等待方。
-- [迁移 0051](../../../../migrate/versions/0051_runtime_cleanup.py) 为 Run 增加 `runtime_cleanup_pending`、`checkpoint_cleanup_pending` 和各自的部分索引。Docker 按 Run 隔离，执行结束或让出重试时在同一事务登记清理。沙箱服务锁定 Run 并确认容器已消失后清除标记。通知丢失时由巡检补发，沙箱也按标签发现升级前的遗留容器。Cube 共享环境沿用原生命周期。
+- [Run 表](../../../../backend/services/agent_service/models/runs.py)包含 `runtime_cleanup_pending`、`checkpoint_cleanup_pending` 和各自的部分索引。Docker 按 Run 隔离，执行结束或让出重试时在同一事务登记清理。沙箱服务锁定 Run 并确认容器已消失后清除标记。通知丢失时由巡检补发，沙箱也按标签发现升级前的遗留容器。Cube 共享环境沿用原生命周期。
 - [取消等待](../../../../backend/services/agent_service/execution/cancellation_cleanup.py) 保留已完成工具的结果，清除挂起节点，只为尚无结果的工具调用补充取消消息。维护图禁止推理。已开始执行的轮次失败时也会登记检查点清理，未完成的工具标为结果未知，原失败原因保留。恢复段即使尚未认领，也可能已消费上一段的等待点，因此取消时同样登记清理。清理失败时保留标记，后续巡检继续重试。
 - 清理期间阻止同会话后继执行。整树停止会复查仍在执行的成员，继续前必须完成停止和清理。单轮取消不撤销其他会话已接受的委派。
 
 ### 定时计划
 
-[迁移 0052](../../../../migrate/versions/0052_schedule_occurrences.py) 新建 `agent_schedule_occurrence`。开启队列后，调度器空闲时每 5 秒检查到期计划。领取时按计划和原定时刻生成稳定 ID，在推进时钟的事务中写入 `dispatching`。第二个事务将 `submitted` 和普通输入一起提交。巡检重新派发停留至少 30 秒的未提交记录。
+[定时触发表](../../../../backend/infrastructure/database/models.py)记录 `agent_schedule_occurrence`。开启队列后，调度器空闲时每 5 秒检查到期计划。领取时按计划和原定时刻生成稳定 ID，在推进时钟的事务中写入 `dispatching`。第二个事务将 `submitted` 和普通输入一起提交。巡检重新派发停留至少 30 秒的未提交记录。
 
 多个错过的周期合并触发一次，下次仍按原周期计算。上次派发、排队或轮次尚未完成时记录 `skipped`。业务错误记录 `failed`，停用计划把尚未派发的记录改为 `cancelled`。删除计划级联删除触发记录，已提交的输入保留。历史接口只向计划所有者返回记录，升级前的触发不补建历史。
 

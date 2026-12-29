@@ -3,18 +3,14 @@
 import json
 import unittest
 from contextlib import asynccontextmanager
-from importlib import import_module
-from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateTable
@@ -38,9 +34,7 @@ class WebSearchSettingsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        self.migration = import_module("migrate.versions.0073_web_search_settings")
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            self.migration.upgrade()
+        WebSearchSettings.__table__.create(self.engine)
 
         self.enterContext(patch.multiple(
             config, admin_emails="admin@example.test", model_credential_key=SecretStr(Fernet.generate_key().decode()),
@@ -83,14 +77,9 @@ class WebSearchSettingsTest(unittest.IsolatedAsyncioTestCase):
         with self.engine.connect() as conn:
             return conn.execute(text("select * from web_search_settings")).mappings().one_or_none()
 
-    def test_postgres_ddl_quotes_reserved_fetch_in_both_paths(self):
-        output = StringIO()
-        context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output})
-        with Operations.context(context):
-            self.migration.upgrade()
+    def test_postgres_ddl_quotes_reserved_fetch(self):
         fresh = CreateTable(WebSearchSettings.__table__).compile(dialect=postgresql.dialect())
-        for ddl in (output.getvalue(), str(fresh)):
-            self.assertIn('CHECK ("fetch" IN', ddl)
+        self.assertIn('CHECK ("fetch" IN', str(fresh))
 
     async def test_admin_only_including_probes(self):
         self.user.email = "member@example.test"
@@ -119,11 +108,6 @@ class WebSearchSettingsTest(unittest.IsolatedAsyncioTestCase):
         stored = self.stored()["tavily_ciphertext"]
         self.assertNotIn("local-override-secret", stored)
         self.assertEqual(decrypt_credential(stored), "local-override-secret")
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            with self.assertRaisesRegex(RuntimeError, "清除已保存的 API Key"):
-                self.migration.downgrade()
-            self.migration.upgrade()
-        self.assertEqual(self.stored()["tavily_ciphertext"], stored)
         self.assertEqual((await self.client.get(PATH)).json(), saved.json())
         result = await web.web_search.ainvoke({"query": "Python"})
         self.assertEqual(result["results"][0]["relevant_content"], "Overview")
@@ -140,9 +124,6 @@ class WebSearchSettingsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(self.requests[-1].url), "https://api.tavily.com/extract")
         self.assertEqual(self.requests[-1].headers["authorization"], "Bearer tavily-deployment-key")
         self.assertEqual(json.loads(self.requests[-1].content)["urls"], [PAGE])
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            self.migration.downgrade()
-            self.assertFalse(inspect(conn).has_table("web_search_settings"))
 
     async def test_switch_independent_defaults_between_tool_calls_and_never_replace_explicit_choice(self):
         for provider in ("deepseek", "doubao"):
@@ -190,9 +171,6 @@ class WebSearchSettingsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reset.json()["search"]["effective"], "tavily")
         self.assertEqual(reset.json()["fetch"]["effective"], "deepseek")
         await self.client.put(PATH + "/keys/doubao", json={"api_key": ""})
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            with self.assertRaisesRegex(RuntimeError, "自动选择"):
-                self.migration.downgrade()
 
     async def test_draft_and_saved_probes_are_ephemeral_and_require_content(self):
         draft = {"provider": "deepseek", "operation": "search", "api_key": " draft-only-key "}

@@ -4,8 +4,11 @@
 
 ## 后端 API
 
+先启动 PostgreSQL 和 Redis。以下命令用于源码部署的空库或已切换的库，旧库先按[数据库迁移](#数据库迁移)核对。
+
 ```bash
 uv sync
+uv run --no-sync python -m backend.bootstrap.app
 uv run --no-sync python -m backend.api.main
 ```
 
@@ -20,7 +23,7 @@ uv run --no-sync python -m backend.worker.worker_main
 job 中跳过本进程仍在执行的任务，其余任务继续使用 ARQ 的 Redis 抢占与并发控制。
 VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
-已有 0050 至 `0061_parity_merge` 或已启用部分后续专题迁移的数据库先备份，停止接收新任务，等待命令结束和容器回收。停止旧 API、Agent Worker 和沙箱服务后，执行 `uv run --no-sync alembic upgrade head`，确认 `alembic current` 已到 `0079_capabilities` 后启动新版服务。个人设置、工具授权与集成的十项并行迁移及回退限制见[组合部署](decisions/implemented/2026-12-27-capabilities.md)。技能版本、定时任务及回答反馈的迁移按[并行功能的迁移汇合](decisions/implemented/2026-12-27-parity-migrations.md)升级。技能历史的降级条件见[Skill 安装与运行验证](#skill-安装与运行验证)。0057 增加项目和会话的可选相对目录，保留旧文件位置。已有目录绑定时禁止直接降级，详见[项目工作目录](decisions/implemented/2026-12-26-project-workdir.md)。0053 为已停止协作树中有待办的会话回填队列暂停状态。0054 建立协作配置表，初始沿用环境变量。0055 建立 Docker 实例登记表。0056 将活动命令拆到 `docker_command`，迁移时仍挂有旧命令的容器会被标记为待回收。回退到 0055 前需清空活动命令，回退到 0054 前还需等所有容器回收。回退到 0053 会删除管理员覆盖值，请先记录这两个数值。不要混用新旧进程。全新空库由应用启动建表。旧版迁移依赖已有业务表。未记录 Alembic 版本的库需先核对结构。回退至 0052 前先处理剩余的暂停队列，降级会删除会话级暂停标记。回退前等待 `agent_run.runtime_cleanup_pending` 和 `checkpoint_cleanup_pending` 全部清零、取消收尾结束且不再有 `dispatching` 的触发，备份触发历史，回退到 0050 会丢弃该表。
+API、Agent Worker 和独立任务进程使用同一版本，启动时核对业务库版本。部署时由 [app-init](../../backend/bootstrap/app.py) 统一准备 LangGraph 的 Store、检查点和固定 Agent。
 
 管理员可在“设置 → 通用 → 会话协作”调整最大深度和每棵树的并发上限。保存后，新建子会话和下一次任务认领会读取最新设置，无需重启。恢复部署默认值时，API 和 Worker 分别读取启动时加载的 `MAX_COOPERATION_DEPTH` 和 `MAX_COOPERATION_CONCURRENCY`，请保持两端一致。详见[协作限制和模型上下文](decisions/implemented/2026-12-23-session-cooperation.md#协作限制和模型上下文)。
 
@@ -30,9 +33,9 @@ VS Code 调试配置的 `module` 使用 `backend.worker.worker_main`。
 
 ## 知识任务和定时计划
 
-已有数据库升级时先暂停知识库写入，等在途任务结束后停止旧 Worker。检查同一用户下的库名、同目录下的文件名和文件夹名是否各自唯一。[迁移 0040](../../migrate/versions/0040_knowledge_publication.py) 遇到重名会停止并提示表和分组字段，确认要保留的名称并改名后再升级。回退前须处理已发布的新代次索引并等待外部清理完成。
+升级前先暂停知识库写入，等待在途任务结束，再停止旧 Worker。恢复备份时同步核对对象存储和索引代次。
 
-执行 `uv run --no-sync alembic upgrade head` 更新表结构，再启动新版 API、Agent Worker 和独立任务进程。Compose 内访问自带 RustFS 时，开发环境使用 `MINIO_ENDPOINT=rustfs:9000`。API 和任务进程必须指向同一个数据库和对象存储。
+完成[数据库迁移](#数据库迁移)后再启动新版 API、Agent Worker 和独立任务进程。Compose 内访问自带 RustFS 时，开发环境使用 `MINIO_ENDPOINT=rustfs:9000`。API 和任务进程必须指向同一个数据库和对象存储。
 
 ```bash
 uv run --no-sync python -m backend.worker.task_worker
@@ -47,7 +50,7 @@ uv run --no-sync python -m backend.worker.task_worker
 - 使用内置 `knowledge_search` 时，在 `POST /api/v1/agents/sessions`（创建时需提供 `Idempotency-Key` 请求头）或 `POST /api/v1/agents/sessions/{session_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。可选参数 `q` 按任务 ID、知识库 ID 或库名搜索。用 `GET /api/tasks/summary` 按相同的知识库、操作类型与搜索条件读取各状态的任务总数。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
-- 存量数据库先升级到包含[迁移 0059](../../migrate/versions/0059_schedule_management.py) 的版本，再启动 API 和 Agent Worker。在侧栏“定时任务”或 `/schedules` 管理本人计划。降级影响和重试规则见[定时任务管理](decisions/implemented/2026-12-27-schedule-management.md)。
+- 在侧栏“定时任务”或 `/schedules` 管理本人计划。触发来源和重试规则见[定时任务管理](decisions/implemented/2026-12-27-schedule-management.md)。
 - API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
 - `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、修改配置或删除。PATCH 可切换 `enabled`、修改指令、名称、模型和执行时间或间隔。向 `/api/scheduled-tasks/{schedule_id}/run-now` 发起 POST 可手动触发，需传 UUID 格式的 `Idempotency-Key` 请求头。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
 - `GET /api/scheduled-tasks/{schedule_id}/occurrences` 按原定时刻倒序查询自己的计划，可按 `limit` 和 `offset` 分页。`submitted` 表示输入已提交，可用 `request_id` 和 `turn_id` 继续查询。停机错过的周期合并触发一次，上一轮尚未结束时本次记为 `skipped`。停用会取消未提交的触发，删除计划会删除触发历史。
@@ -60,10 +63,10 @@ uv run --no-sync python -m pytest -q test/integration/services test/unit/task/te
 
 ## 知识库工作台验证
 
-先备份并排空旧写任务，按上节升级至 `0045_knowledge_workbench`，让 API 和任务进程使用相同版本。
-升级至包含 [0071 部门目录](../../migrate/versions/0071_departments.py) 的版本后，站点管理员在“设置 → 部门管理”维护成员与部门授权。
+先备份并排空旧写任务，按[数据库迁移](#数据库迁移)升级，让 API 和任务进程使用相同版本。
+站点管理员在“设置 → 部门管理”维护成员与部门授权。
 独立知识角色仍由可信数据库管理通道维护。无记录默认 `user`。工作台要求有效角色为 `admin` 或 `superadmin`，再按库校验读取或管理权限。
-迁移产生的部门名称、停用引用与回退影响见[部门授权决策](decisions/implemented/2026-12-27-departments.md)。
+默认部门、停用引用与授权范围见[部门授权决策](decisions/implemented/2026-12-27-departments.md)。
 `GET /api/knowledge/knowledge-bases/accessible` 对已登录成员返回授权库简表。
 
 1. 向 `POST /api/knowledge/knowledge-bases` 提交库名和已启用的 `embedding_model_spec`。使用显式 `share_config` 开放读取或管理范围。
@@ -157,7 +160,7 @@ uv run --no-sync python -m backend.sandbox.main
 
 源码启动时为 API、Agent Worker 和沙箱服务设置 `SANDBOX_PROVIDER=docker`。沙箱服务默认连接 `/var/run/docker.sock`，可通过 `SANDBOX_DOCKER_SOCKET` 指定本机套接字。守护进程默认使用本机 `SAVE_DIR` 绝对路径。如路径不同，设置 `SANDBOX_DOCKER_HOST_SAVE_DIR` 指向同一目录在宿主机上的绝对路径。
 
-Compose 默认使用 Cube。使用支持 `!override` 的 Compose，显式加载 [Docker 覆盖文件](../../docker-compose.sandbox-docker.yml) 切换后端。先在 `.env` 填写共享密钥，再执行以下命令。
+Compose 默认使用 Cube。使用支持 `!override` 的 Compose，显式加载 [Docker 覆盖文件](../../docker-compose.sandbox-docker.yml) 切换后端。先在 `.env` 填写共享密钥，完成[数据库迁移](#数据库迁移)，再执行以下命令。
 
 ```bash
 docker pull python:3.13-slim
@@ -191,8 +194,8 @@ RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/integration/
 
 ## Skill 安装与运行验证
 
-已有数据库升级时，先备份并执行 `uv run --no-sync alembic upgrade head`，检查迁移链包含 `0039_skill_installation` 和 [`0058_skill_versions`](../../migrate/versions/0058_skill_versions.py)。
-升级时保留现有包，历史版本从首次手动发版开始记录。降级至 `0058_implicit_projects` 前，先备份并清空技能历史版本。存在快照时迁移会拒绝降级。
+升级数据库时按[数据库迁移](#数据库迁移)备份，并保留工作区和技能包。
+历史版本从首次手动发版开始记录。
 升级 API、Agent Worker 和 Sandbox Service 时使用相同版本。API 和 Worker 需要共享可写的
 `SAVE_DIR/skill-views`。原有的 `SAVE_DIR/skills` 继续保存只读内置包。源码部署和 Compose 均需确保共享盘支持文件锁与目录重命名。
 已有 Skill 记录不自动分配给 Agent。请先核对其正文符合包格式，再设置关联。
@@ -219,7 +222,7 @@ description: 检查表格列名与缺失值
 
 管理员在「设置 → 网页检索」分别选择搜索与正文抓取服务。自动选择按 Tavily、DeepSeek、豆包 Custom 的顺序使用首个已配置且支持该操作的服务。豆包仅支持搜索。`web_search` 默认返回 5 条结果，`web_fetch` 读取公开网页正文。测试会向供应商发出请求并消耗额度，草稿不会保存。
 
-API 与 Agent Worker 使用相同的 `MODEL_CREDENTIAL_KEY` 和部署配置。设置页保存的密钥优先，清除后读取对应的 `TAVILY_API_KEY`、`DEEPSEEK_API_KEY` 或 `DOUBAO_SEARCH_API_KEY`。部署变量变化需重启相应进程。已有数据库先执行迁移，降级 0073 前先备份、清除已保存的网页服务密钥，并将两项服务恢复为自动选择。详见[网页搜索与正文抓取](decisions/implemented/2026-12-27-web-search.md)。
+API 与 Agent Worker 使用相同的 `MODEL_CREDENTIAL_KEY` 和部署配置。设置页保存的密钥优先，清除后读取对应的 `TAVILY_API_KEY`、`DEEPSEEK_API_KEY` 或 `DOUBAO_SEARCH_API_KEY`。部署变量变化需重启相应进程。详见[网页搜索与正文抓取](decisions/implemented/2026-12-27-web-search.md)。
 
 ## 业务日志
 
@@ -233,25 +236,57 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 
 ## 数据库迁移
 
-已有数据库升级前，先停用旧版 API 和 Worker 并备份。迁移 [0042](../../migrate/versions/0042_session_skills.py) 汇合会话与 Skill 迁移。[0043](../../migrate/versions/0043_peer_agents.py) 原地将关系表重命名为 `agent_session_relation`，旧角色列仅用于降级。[0044](../../migrate/versions/0044_session_tasks.py) 汇合会话与知识任务两条迁移链，保留已部署版本号。[0045](../../migrate/versions/0045_knowledge_workbench.py) 在汇合点后增加工作台表，升级后的单一版本为 `0045_knowledge_workbench`。运行下方升级命令后再启动相同版本的服务。运行规则见 [Agent 扩展与跨会话协作](decisions/implemented/2026-12-15-agent-extensions.md)。
+[业务库基线](../../migrate/versions/0001_initial.py)从空 PostgreSQL 数据库开始。API、Agent Worker 和任务进程在启动时核对版本，发现版本缺失或不匹配就停止启动。
+已有库升级前停止接收新任务，等待运行中的任务与容器清理完成，停止旧 API、Worker 和沙箱服务，备份数据库、工作区、对象存储和加密配置。保留可恢复的旧代码和镜像。
 
-已有 0039 或 0040 数据库启动新版服务前，先备份数据库并执行下方升级命令。[0040](../../migrate/versions/0040_agent_turn.py) 新增 `agent_turn` 和可空的 `agent_run.turn_id`。[0041](../../migrate/versions/0041_drop_turn_parent.py) 移除 Turn 的父轮次列及对应约束、索引，保留会话分支和 Run 的调用来源。回退至 0040 只恢复旧列的结构，原值无法自动恢复。回退至 0039 会移除轮次和 Run 的轮次绑定。详见 [Session 分支与 Turn 的生命周期](decisions/proposed/2026-12-14-agent-turn.md)。
+### 空库和已切换的数据库
 
-已有 0038 数据库升级到 [0039](../../migrate/versions/0039_agent_session.py) 时，先停止旧版 API、Worker 和沙箱服务并备份数据库，再执行升级命令。会话表原地改名为 `agent_session`，消息、Run 和委派关系保持原有归属。迁移完成后再启动新版服务。若旧库由 ORM 自动建表且没有 Alembic 版本记录，先核对其实际结构与迁移基线。兼容范围与回滚步骤见 [Agent 会话改名说明](decisions/proposed/2026-12-14-agent-session.md)。
+**Compose 部署**时，`docker compose up` 启动 API、Agent Worker、任务进程或沙箱服务会自动带起一次性服务 `app-init`。它等待 PostgreSQL 健康，执行 Alembic 升级和 LangGraph 初始化，核对两个连接下的必需表，再补齐内置供应商和固定 Agent。成功时 `docker compose ps -a app-init` 显示退出码 0。部署时使用 `up`，单独重启容器或使用 `--no-deps` 会跳过依赖编排。
+
+**源码部署**时，在仓库根目录确认 `DATABASE_URL` 和 `LANGGRAPH_DATABASE_URL` 分别指向业务库和 LangGraph 库。两者可以指向同一个 PostgreSQL 数据库。运行以下命令后再启动同版本的各进程。
 
 ```bash
-uv run --no-sync alembic upgrade head
-uv run --no-sync alembic downgrade -1
+uv run --no-sync python -m backend.bootstrap.app
+uv run --no-sync alembic current --check-heads
 ```
+
+初始化失败会阻止依赖服务启动。通过 `docker compose logs app-init` 或源码命令的错误输出定位失败阶段。若版本一致却缺表，先核对连接地址和备份，恢复缺失的数据及表结构，再重跑部署。版本和表名检查无法覆盖列、索引或数据差异。
+首次升级会创建默认部门，重复运行保留部门名称、启停状态和成员归属。新增迁移见[迁移指南](../../migrate/README.md)。
+
+### 旧迁移链切换
+
+旧链中的版本号无法直接由新链解析。仅对需要保留的旧库执行以下一次性切换。先在备份恢复出的副本上演练，再在停写的原库上重复核对和切换。
+
+1. 用保留旧链的代码查看 `alembic current`。已登记旧版本的库用旧代码升级至 `0079_capabilities`，核实历史数据回填已完成。已有业务表却未登记版本时先核对建库来源，确认是否由旧 Worker 按完整模型建表。缺失的历史升级要用相应旧版本处理。
+2. 新建独立的空对照库，用新代码指向该库执行 `uv run --no-sync alembic upgrade 0001_initial`。在同一 PostgreSQL 主版本下，分别导出对照库和待切换库的业务结构。示例使用默认的 `public` schema。以下变量使用 libpq 连接串，不带 SQLAlchemy 驱动名。
+
+   ```bash
+   pg_dump --schema=public --schema-only --no-owner --no-privileges --exclude-table=alembic_version "$REFERENCE_DSN" > baseline.sql
+   pg_dump --schema=public --schema-only --no-owner --no-privileges --exclude-table=alembic_version "$EXISTING_DSN" > existing.sql
+   diff -u baseline.sql existing.sql
+   ```
+
+3. 核对业务表的列、类型、默认值、序列、约束、外键及索引条件。单独识别转储工具生成的随机标记和 LangGraph 自管表。检查默认部门、成员权限、会话与执行记录等数据。发现未解释的差异就停止切换，在副本上修复并复核。
+4. **仅当结构和数据都已核对，且备份可恢复时**，用新代码将 `DATABASE_URL` 指回待切换库。下列第一条命令替换 Alembic 版本记录，既不建表也不回填数据。固定登记到基线，之后再执行后续增量迁移。
+
+   ```bash
+   uv run --no-sync alembic stamp --purge 0001_initial
+   uv run --no-sync alembic upgrade head
+   uv run --no-sync alembic current --check-heads
+   uv run --no-sync alembic check
+   ```
+
+5. 复核数据和版本后，按[已切换的数据库](#空库和已切换的数据库)执行部署初始化并恢复服务。初始基线拒绝删除业务表。跨基线回退使用配套的旧代码、备份和原加密配置，保留故障现场供排查。
 
 ## 本地基础设施和服务
 
 本机使用官方 one-click/systemd Cube 节点时，安装、模板和验证步骤见[本机 Cube 部署](../../docker/cube/HOST-DEPLOYMENT.md)。该模式下 API、Worker 和沙箱服务从源码启动，只用下面的 Compose 命令启动业务依赖，不启动根 Compose 中的 Cube 服务。
 
-在 WSL 中进行源码开发时，先只启动依赖服务：
+在 WSL 中进行源码开发时，先启动依赖服务，并按[数据库迁移](#数据库迁移)选择对应流程。空库和已切换的库可直接执行以下命令。
 
 ```bash
-docker compose up -d postgres redis rustfs milvus neo4j
+docker compose up -d --wait postgres redis rustfs milvus neo4j
+uv run --no-sync python -m backend.bootstrap.app
 ```
 
 API、Worker 和沙箱服务可以从同机 Ubuntu 的 IDE/终端分别启动。完整主机预检、节点启动、模板构建与 smoke 命令见[CubeSandbox 部署指南](../../docker/cube/README.md)。先填写 Cube 主机地址、三个独立凭据和沙箱服务签名密钥，模板 READY 后填写 `CUBE_TEMPLATE_ID`。Windows 环境可做代码和单测验证，运行 VM 需要 Linux。
@@ -271,13 +306,15 @@ sudo chown 10001:10001 /var/lib/agent-stack/volume/rustfs/data
 
 Compose 文件位于仓库根目录 `docker-compose.yml`，镜像构建文件仍在 `docker/`。应用基础设施数据卷默认写入宿主机 `/var/lib/agent-stack/volume/`，Compose 日志写入项目根目录的 `logs/`。通过 `.env`（生产使用 `.env.prod`）中的 `AGENT_STACK_DATA_DIR` 配置宿主机数据路径；有专用数据盘时可设置 `AGENT_STACK_DATA_DIR=/data/agent-stack`。Cube 使用 `/data/cube-stack`、`/data/cubelet` 等宿主机目录，工作文件位于 `CUBE_HOST_SAVE_DIR`。
 
-生产环境使用 `docker-compose.prod.yml` 覆盖配置。先从 `.env.template` 准备未提交的 `.env.prod`，填写生产凭据，至少设置 `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 以及应用所需的 `JWT_SECRET`、`MODEL_CREDENTIAL_KEY`。运行沙箱服务时还需配置 `SANDBOX_SERVICE_SECRET`，并准备 Cube 节点或使用 [Docker 执行后端](#docker-执行后端)。数据库密码会写入连接 URL，请使用 URL 安全字符。随后运行：
+生产环境使用 `docker-compose.prod.yml` 覆盖配置。先从 `.env.template` 准备未提交的 `.env.prod`，填写生产凭据，至少设置 `POSTGRES_PASSWORD`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 以及应用所需的 `JWT_SECRET`、`MODEL_CREDENTIAL_KEY`。运行沙箱服务时还需配置 `SANDBOX_SERVICE_SECRET`，并准备 Cube 节点或使用 [Docker 执行后端](#docker-执行后端)。数据库密码会写入连接 URL，请使用 URL 安全字符。先按[数据库迁移](#数据库迁移)核对旧库。对空库或已切换的库执行以下命令。
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+prod=(docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml)
+"${prod[@]}" up -d --build
+"${prod[@]}" logs app-init
 ```
 
-此覆盖文件让 API/Worker 读取 `.env.prod`，沙箱服务只接收 Compose 显式传入的变量。仅将 API 的 `5050` 端口绑定到本机，Cube 控制/调试端口保留 loopback 绑定，计算节点使用 host network，其余基础设施端口关闭。同一主机上的开发和生产配置使用相同容器名与数据目录，因此应选择其中一套运行。
+此覆盖文件让 `app-init`、API 和 Worker 读取 `.env.prod`，沙箱服务只接收 Compose 显式传入的变量。仅将 API 的 `5050` 端口绑定到本机，Cube 控制/调试端口保留 loopback 绑定，计算节点使用 host network，其余基础设施端口关闭。同一主机上的开发和生产配置使用相同容器名与数据目录，因此应选择其中一套运行。
 
 ## 后端定向验证
 
@@ -303,7 +340,7 @@ git diff --check
 
 按业务模块查找已有用例，优先扩充已有场景。跨模块行为通过真实的 HTTP 路由、SQLite、临时工作区或执行图验证，核心用户流程放在 E2E。单独验证 Docker、PostgreSQL 或 Redis 组件协作的用例放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
 
-`e2e-api` 需要 Linux、Docker 和专用的测试服务。设置 `SANDBOX_TEST_POSTGRES_URL`（使用有建库权限的账号）和 `SANDBOX_TEST_REDIS_URL`（使用可丢弃的独立 Redis 库）。测试自动启动临时 MinIO，先用 ARQ 的 `--burst` 模式启动 Worker 完成建表和 Agent 注册，再启动 Uvicorn。结束时删除本次创建的 PostgreSQL 库。派发用例将消息保留在独立队列。执行失败用例在消息入队后停用模型供应商，再启动 ARQ Worker，检查 SSE、运行状态、用户可见错误和后续提交。该组不调用外部模型。
+`e2e-api` 需要 Linux、Docker 和专用的测试服务。设置 `SANDBOX_TEST_POSTGRES_URL`（使用有建库权限的账号）和 `SANDBOX_TEST_REDIS_URL`（使用可丢弃的独立 Redis 库）。测试自动启动临时 MinIO，先执行 `python -m backend.bootstrap.app` 初始化空库、LangGraph 和共享预设，再启动 Uvicorn。结束时删除本次创建的 PostgreSQL 库。派发用例将消息保留在独立队列。执行失败用例在消息入队后停用模型供应商，再启动 ARQ Worker，检查 SSE、运行状态、用户可见错误和后续提交。该组不调用外部模型。
 
 `e2e` 需要已部署的 API、Worker、支持工具调用的模型、网络搜索和协作工具。使用独立测试账号，设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。测试会保留会话并产生真实模型用量。审批用例会请求创建随机命名的工作区文件，拒绝执行后检查文件仍不存在。两个 E2E 入口缺少必要配置或有用例跳过时都会报错。
 

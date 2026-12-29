@@ -1,15 +1,10 @@
 """用真实 SQLite 事务验证仓储；异步 Session 方法桥接至同步测试 Session。"""
 
-import unittest
-
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.infrastructure.database.models import ModelProvider
-from test.support.migrations import migration
 from test.support.sqlite import SQLiteModelTestCase
 
 
@@ -99,22 +94,3 @@ class ModelProviderRepositoryTest(SQLiteModelTestCase):
         refreshed = await self.repository.get_model_provider_by_id("local")
         self.assertIs(original, refreshed)
         self.assertFalse(refreshed.is_enabled)
-
-
-class ModelMigrationTest(unittest.TestCase):
-    def test_upgrade_matches_metadata_and_downgrade_removes_only_new_table(self):
-        revisions = [migration(name) for name in (
-            "0008_model_provider.py", "0032_model_provider_category_urls.py", "0038_model_provider_api_key_env.py",
-        )]
-        engine = create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            for revision in revisions:
-                revision.upgrade()
-            actual = {c["name"]: c["nullable"] for c in inspect(connection).get_columns("model_provider")}
-            expected = {column.name: column.nullable for column in ModelProvider.__table__.columns}
-            self.assertEqual(actual, expected)
-            self.assertEqual(inspect(connection).get_pk_constraint("model_provider")["constrained_columns"], ["provider_id"])
-            for revision in reversed(revisions):
-                revision.downgrade()
-            self.assertFalse(inspect(connection).has_table("model_provider"))

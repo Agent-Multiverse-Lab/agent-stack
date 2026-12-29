@@ -10,8 +10,16 @@ from sqlalchemy.ext.asyncio import create_async_engine
 import backend.infrastructure.database.models  # noqa: F401
 from backend.configs import config as app_config
 from backend.infrastructure.database.base import Base
+from backend.infrastructure.database.schema import LANGGRAPH_TABLES
 
 target_metadata = Base.metadata
+
+# 同库部署时，检查点和 Store 的迁移由 LangGraph 的 setup 管理。
+_LANGGRAPH_TABLES = LANGGRAPH_TABLES | {"store_vectors", "vector_migrations"}
+
+
+def _include_name(name, type_, parent_names):
+    return type_ != "table" or name not in _LANGGRAPH_TABLES
 
 
 def run_migrations_offline() -> None:
@@ -32,7 +40,12 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     """通过异步数据库连接执行迁移。"""
 
-    asyncio.run(_run_async_migrations())
+    # 支持调用方在隔离的 schema 和现有事务中执行相同的迁移链。
+    connection = context.config.attributes.get("connection")
+    if connection is None:
+        asyncio.run(_run_async_migrations())
+    else:
+        _run_migrations(connection)
 
 
 async def _run_async_migrations() -> None:
@@ -54,6 +67,7 @@ def _run_migrations(connection: Connection) -> None:
 
     context.configure(
         connection=connection,
+        include_name=_include_name,
         target_metadata=target_metadata,
         compare_type=True,
     )

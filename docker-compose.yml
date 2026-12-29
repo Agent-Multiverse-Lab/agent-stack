@@ -1,8 +1,8 @@
 name: agent-stack
 
 x-api-worker-env: &api-worker-env
-  DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_s2c
-  LANGGRAPH_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/multi_agent_s2c
+  DATABASE_URL: &database-url postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+  LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
   REDIS_URL: redis://redis:6379/0
   ENABLE_RUN_QUEUE: "true"
   ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-agent-runs}
@@ -132,6 +132,24 @@ services:
       - agent-stack-network
     restart: unless-stopped
 
+  app-init:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: agent-stack:${VERSION:-0.1.0}
+    command: [uv, run, --no-sync, python, -m, backend.bootstrap.app]
+    env_file:
+      - ./.env
+    environment:
+      <<: *api-worker-env
+      SANDBOX_SERVICE_SECRET: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - agent-stack-network
+    restart: "no"
+
   api:
     build:
       context: .
@@ -147,6 +165,8 @@ services:
       SANDBOX_SERVICE_SECRET: ""
     volumes: *application-volumes
     depends_on:
+      app-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -182,6 +202,8 @@ services:
       <<: [*api-worker-env, *sandbox-queue]
     volumes: *application-volumes
     depends_on:
+      app-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -204,6 +226,8 @@ services:
       <<: *api-worker-env
       SANDBOX_SERVICE_SECRET: ""
     depends_on:
+      app-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
     extra_hosts:
@@ -220,7 +244,7 @@ services:
     command: [uv, run, --no-sync, python, -m, backend.sandbox.main]
     environment:
       <<: *sandbox-queue
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/multi_agent_s2c
+      DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379/0
       REDIS_POOL_MAX_CONNECTIONS: "${REDIS_POOL_MAX_CONNECTIONS:-20}"
       SAVE_DIR: /app/save
@@ -241,6 +265,8 @@ services:
       CUBE_REQUEST_TIMEOUT_SECONDS: "${CUBE_REQUEST_TIMEOUT_SECONDS:-330}"
     volumes: *application-volumes
     depends_on:
+      app-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:

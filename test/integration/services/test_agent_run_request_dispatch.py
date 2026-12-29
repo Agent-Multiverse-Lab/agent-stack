@@ -5,14 +5,11 @@ import json
 import os
 import unittest
 from datetime import UTC, datetime, timedelta
-from importlib import import_module
 from uuid import uuid4
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from fastapi import FastAPI
-from sqlalchemy import delete, func, inspect, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -52,26 +49,6 @@ from test.support.schema import create_test_tables, use_postgres_sessions
 from test.support.sqlite import chat_provider
 
 
-def migrate(connection, revision, action):
-    with Operations.context(MigrationContext.configure(connection)):
-        getattr(import_module(f"migrate.versions.{revision}"), action)()
-
-
-REQUEST_REVISIONS = (
-    "0028_agent_run_request", "0031_request_dispatch_queue",
-    "0036_request_model_spec", "0037_request_dispatch_lifecycle",
-)
-SESSION_REVISIONS = (
-    "0039_agent_session", "0040_agent_turn", "0041_drop_turn_parent", "0043_peer_agents",
-    "0046_turn_lifecycle", "0047_agent_input_receipt", "0048_cooperation_sessions",
-)
-
-
-async def migrate_all(connection, revisions, action):
-    for revision in reversed(revisions) if action == "downgrade" else revisions:
-        await connection.run_sync(migrate, revision, action)
-
-
 @unittest.skipUnless(
     os.environ.get("RUN_REQUEST_DISPATCH_TEST") == "1",
     "通过 services 套件使用独立的 PostgreSQL、Redis 和 MinIO",
@@ -94,12 +71,8 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         async with self.engine.begin() as connection:
             await connection.run_sync(
                 create_test_tables, User, Agent, ModelProvider, Project, AgentSession, AgentTurn, Message, AgentRun, AgentRunExecution,
-                Attachment, MessageAttachment, ToolCall, AgentSessionRelation, AgentInputReceipt,
+                Attachment, MessageAttachment, ToolCall, AgentSessionRelation, AgentInputReceipt, AgentRunRequest,
             )
-            # 历史迁移按对应版本的表名执行。
-            await migrate_all(connection, SESSION_REVISIONS, "downgrade")
-            await migrate_all(connection, REQUEST_REVISIONS, "upgrade")
-            await migrate_all(connection, SESSION_REVISIONS, "upgrade")
         self.file_id = str(uuid4())
         self.source = f"save/attachments/{self.file_id}"
         self.target = f"save/thread-1/attachments/{self.file_id}"
@@ -722,22 +695,6 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         with self.assertRaisesRegex(AgentRunConflictError, "其他请求"):
             await self.submit(thread_id="thread-2")
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
-
-    async def test_migration_roundtrip_preserves_runs_and_request_config_schema(self):
-        run = await self.submit()
-        async with self.engine.begin() as connection:
-            columns = await connection.run_sync(lambda db: inspect(db).get_columns("agent_run_request"))
-            self.assertEqual({column["name"] for column in columns}, set(AgentRunRequest.__table__.columns.keys()))
-            await migrate_all(connection, SESSION_REVISIONS, "downgrade")
-            await connection.run_sync(migrate, REQUEST_REVISIONS[-1], "downgrade")
-            await connection.run_sync(migrate, REQUEST_REVISIONS[-1], "upgrade")
-            self.assertEqual(await connection.scalar(select(AgentRunRequest.request_id)), "request-1")
-            await migrate_all(connection, REQUEST_REVISIONS, "downgrade")
-            self.assertEqual(await connection.scalar(select(AgentRun.id)), run.id)
-            await migrate_all(connection, REQUEST_REVISIONS, "upgrade")
-            await migrate_all(connection, SESSION_REVISIONS, "upgrade")
-            self.assertEqual(await connection.scalar(select(func.count()).select_from(AgentRunRequest)), 0)
-        self.assertEqual((await self.submit()).id, run.id)
 
     async def test_message_delete_cascades_to_request(self):
         await self.add_blocking_run()

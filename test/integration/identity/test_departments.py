@@ -1,6 +1,5 @@
 """在隔离的 SQLite 事务和真实 HTTP 路由中检验部门授权。"""
 
-import importlib
 import secrets
 import unittest
 
@@ -35,30 +34,6 @@ MEMBER = {"is_department_admin": False}
 def share(department):
     scope = {"access_level": "department", "department_ids": [department]}
     return {"version": 2, "read_scope": scope, "manage_scope": scope}
-
-
-class MigrationTests(unittest.TestCase):
-    def test_legacy_members_and_unassigned_references_keep_distinct_ids(self):
-        revision = importlib.import_module("migrate.versions.0071_departments")
-        self.assertEqual(revision.down_revision, "0061_parity_merge")
-        engine = create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as db:
-            db.exec_driver_sql("CREATE TABLE knowledge_identity (department_id INTEGER)")
-            KnowledgeBase.__table__.create(db)
-            db.exec_driver_sql("INSERT INTO knowledge_identity VALUES (NULL), (2), (2), (6)")
-            self.assertEqual([row["id"] for row in revision._legacy_rows(db)], [1, 2, 6])
-            config = share(2)
-            config["manage_scope"]["department_ids"] = ["4"]
-            config["read_scope"] = {"access_level": "global"}
-            db.execute(KnowledgeBase.__table__.insert().values(
-                kb_id="old", uid="owner", name="Old", settings={"_share": config},
-            ))
-            rows = revision._legacy_rows(db)
-            self.assertEqual([(r["id"], r["is_active"]) for r in rows], [(1, True), (2, True), (4, False), (6, True)])
-            db.exec_driver_sql("INSERT INTO knowledge_identity VALUES (-1)")
-            with self.assertRaises(RuntimeError):
-                revision._legacy_rows(db)
 
 
 class DepartmentTests(unittest.IsolatedAsyncioTestCase):

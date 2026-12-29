@@ -34,12 +34,12 @@ Worker 根据提交回执发布事件。转向投递暂时失败时保留原后�
 
 ## 后果
 
-部署前应用 [0046 迁移](../../../../migrate/versions/0046_turn_lifecycle.py)，协调切换 Worker、API 和前端。旧 Worker 不识别 `yielded`。旧版已完成但没有匹配回答的记录保留空结果指针。旧人工等待点只校验 Run 归属，新等待点还会核对图提供的中断 ID。
+按[数据库迁移](../../development.md#数据库迁移)升级，协调切换 Worker、API 和前端。旧 Worker 不识别 `yielded`。旧版已完成但没有匹配回答的记录保留空结果指针。旧人工等待点只校验 Run 归属，新等待点还会核对图提供的中断 ID。
 
 取消时有待清理资源或等待点的轮次保持 `cancel_requested`，确认清理后才关闭数据库等待点。整树停止与继续见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。输入等待支持截止时间，见[协作会话与检查点恢复](2026-12-22-cooperation-sessions.md)。图检查点与沙箱收尾见[取消和资源清理](2026-12-24-run-recovery.md#取消和资源清理)。
 
 ## 验证
 
 - [轮次事务测试](../../../../test/integration/agent/test_turn_service.py) 覆盖首轮转向、后继失败回滚、无效输出、恢复重放与取消竞争。
-- [迁移测试](../../../../test/integration/services/test_agent_run_execution_schema.py) 覆盖恢复链和历史输出归属，[租约测试](../../../../test/integration/agent/test_agent_run_lease.py) 覆盖锁等待跨过有效期。
+- [约束测试](../../../../test/integration/services/test_agent_run_execution_schema.py) 覆盖恢复段与会话归属，[租约测试](../../../../test/integration/agent/test_agent_run_lease.py) 覆盖锁等待跨过有效期。
 - [Worker 事件测试](../../../../test/integration/services/test_worker_recovery.py) 与[前端事件测试](../../../../frontend/src/pages/chat/hooks/useThread.test.tsx) 覆盖已提交回执和正文重放。

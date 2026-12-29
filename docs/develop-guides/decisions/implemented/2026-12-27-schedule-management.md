@@ -26,11 +26,11 @@ Owner：Agent 调度服务与 Web 定时任务页
 
 ## 后果
 
-[迁移 0059](../../../../migrate/versions/0059_schedule_management.py)给存量触发标记定时来源，旧计划未命名时页面显示指令摘要。降级会丢失名称、创建幂等信息和手动来源标记。
+未命名的计划显示指令摘要。升级时保留计划名称、创建幂等信息和触发来源。
 会话和计划的创建分开提交，第二步失败时用户可在编辑器中复用已建对话。删除计划会级联删除触发历史，已提交的输入和对话保留。
 
 ## 验证
 
 [单元测试](../../../../test/unit/task/test_agent_schedule.py)覆盖时间计算和请求校验。
-[PostgreSQL 测试](../../../../test/integration/services/test_task_service.py)覆盖迁移、并发、权限、幂等与恢复。
+[PostgreSQL 测试](../../../../test/integration/services/test_task_service.py)覆盖并发、权限、幂等与恢复。
 在 frontend 目录运行 `npm test -- src/pages/schedules` 检查编辑、筛选、历史翻页和操作反馈。

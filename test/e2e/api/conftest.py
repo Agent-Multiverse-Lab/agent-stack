@@ -48,9 +48,9 @@ def _process(module, *args, env, pass_fds=()):
 
 @contextmanager
 def _api(env):
-    # 空库由 Worker 启动时建表、初始化 LangGraph 并注册 Agent。队列为空时退出，让用例控制领取时机。
+    # 用部署入口初始化空库和共享预设，Worker 的启动时机由用例控制。
     subprocess.run(
-        [sys.executable, "-m", "arq", "backend.worker.app.WorkerSettings", "--burst"],
+        [sys.executable, "-m", "backend.bootstrap.app"],
         check=True, env=env, timeout=120,
     )
     with socket.socket() as listener:
@@ -139,7 +139,7 @@ def worker_stack(infrastructure, tmp_path):
 
 @pytest.fixture(scope="session")
 def model_spec(api_url):
-    # 通过管理接口启用 API 启动时写入的聊天模型。只派发到独立 ARQ 队列，不调用供应商。
+    # 通过管理接口启用 app-init 写入的聊天模型。只派发到独立 ARQ 队列，不调用供应商。
     with httpx.Client(base_url=api_url, trust_env=False) as admin:
         login(admin, "operator@example.com")
         return configure_chat(admin, enabled=True)

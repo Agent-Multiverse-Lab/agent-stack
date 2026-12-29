@@ -4,15 +4,12 @@ import secrets
 import unittest
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from importlib import import_module
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from fastapi import FastAPI
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.api.main import app as application
@@ -41,11 +38,8 @@ class PersonalKeyTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(config, "admin_emails", "owner@example.com"))
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        for model in (User, Agent, Department, KnowledgeIdentity, KnowledgeBase):
+        for model in (User, Agent, Department, KnowledgeIdentity, KnowledgeBase, PersonalApiKey):
             model.__table__.create(self.engine)
-        self.migration = import_module("migrate.versions.0067_personal_api_keys")
-        with self.engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            self.migration.upgrade()
 
         self.tokens = {}
         with Session(self.engine) as db, db.begin():
@@ -218,13 +212,3 @@ class PersonalKeyTest(unittest.IsolatedAsyncioTestCase):
         with Session(self.engine) as db, db.begin():
             db.get(User, 2).password_hash = secrets.token_hex()
         self.assertEqual((await self.client.get(AGENTS, headers=bearer(second))).status_code, 401)
-
-    async def test_migration_reentry_and_downgrade(self):
-        await self.issue()
-        self.assertEqual(self.migration.down_revision, "0061_parity_merge")
-        with self.engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            self.migration.upgrade()
-            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM personal_api_key").scalar(), 1)
-            self.migration.downgrade()
-            self.assertFalse(inspect(connection).has_table("personal_api_key"))
-            self.assertTrue(inspect(connection).has_table("user"))

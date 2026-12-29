@@ -1,6 +1,5 @@
 """离线 HTTP、ORM 加密、命令进程和两种沙箱适配器。"""
 
-import importlib
 import os
 import shlex
 import subprocess
@@ -13,12 +12,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
@@ -45,9 +42,7 @@ class EnvironmentApiTest(unittest.IsolatedAsyncioTestCase):
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
         User.__table__.create(self.engine)
-        self.migration = importlib.import_module("migrate.versions.0070_agent_env")
-        with self.engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            self.migration.upgrade()
+        AgentEnvironment.__table__.create(self.engine)
         with Session(self.engine) as session:
             for uid in ("alice", "bob"):
                 session.add(User(uid=uid, email=f"{uid}@example.test", password_hash="unused"))
@@ -94,9 +89,6 @@ class EnvironmentApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.get(AgentEnvironment, "bob").variables, {"TOKEN": "other"})
         self.assertEqual((await self.put(2)).json(), {"names": [], "revision": 3})
         self.assertEqual((await self.http.get(PATH)).json()["names"], [])
-        with self.engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            self.migration.downgrade()
-            self.assertFalse(inspect(connection).has_table("agent_environment"))
 
     async def test_missing_encryption_key_fails_before_database_flush(self):
         with patch.object(config, "model_credential_key", SecretStr("")):

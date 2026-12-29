@@ -77,9 +77,8 @@ Owner：Agent 服务、Worker 与聊天页
 ## 后果
 
 - 协作树响应将 `members` 改为 `sessions`，同时返回 `root_thread_id`。前端和 API 需同步升级。
-- 在启用新版 API 和 Worker 前执行 `alembic upgrade head`。[0049](../../../../migrate/versions/0049_cooperation_events.py)创建事件表，[0050](../../../../migrate/versions/0050_cooperation_runtime.py)保存根会话的停止状态。旧树默认可运行。避免新旧 Worker 混用。回退前先处理等待中的会话并备份数据，降级会移除消息记录和停止状态。
-- [迁移 0053](../../../../migrate/versions/0053_cooperation_queue_pause.py)为停止树中有积压的会话回填 `queue_paused`。降级前先处理剩余暂停队列，回退到 0052 会删除标记。部署步骤见[开发指南](../../development.md)。
-- [迁移 0054](../../../../migrate/versions/0054_cooperation_settings.py)新增空的 `cooperation_settings` 表。升级保留原有部署默认值。回退会丢失管理员覆盖值，先记录所需配置。
+- 按[数据库迁移](../../development.md#数据库迁移)升级。核对协作事件、根会话的停止状态及有积压的会话的 `queue_paused` 标记，避免混用不同版本的 Worker。
+- `cooperation_settings` 为空时沿用部署默认值。升级前备份管理员的覆盖值。
 - `MAX_COOPERATION_DEPTH` 默认 2，根为第 0 层。设为 0 禁止创建子会话。限制只在创建时检查，已有深层成员仍可访问。`MAX_COOPERATION_CONCURRENCY` 默认 4，按树计算，包含根会话。超出上限的执行等名额释放后再认领。
 - 各会话可以继续独立消耗模型和 Worker 资源。用户需要结束整组工作时使用“停止全部”。
 

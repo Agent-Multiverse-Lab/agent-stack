@@ -70,6 +70,7 @@ flowchart TB
 | 目录 | 职责 |
 | --- | --- |
 | [`backend/api/`](backend/api/) | FastAPI 入口、接口模型、路由与中间件 |
+| [`backend/bootstrap/`](backend/bootstrap/) | 部署时初始化业务表、LangGraph 和共享预设 |
 | [`backend/services/agent_service/`](backend/services/agent_service/) | Agent、会话与执行、协作、项目、聊天附件和定时计划 |
 | [`backend/services/knowledge_service/`](backend/services/knowledge_service/) | 知识库管理、文件处理、检索、图谱、评估和后台任务 |
 | [`backend/services/extension_service/`](backend/services/extension_service/) | 工具、Skill 和 MCP 的注册、授权与调用 |
@@ -92,13 +93,11 @@ flowchart TB
 ```powershell
 Copy-Item .env.template .env
 uv sync
-docker compose up -d postgres redis rustfs milvus
-# 已有 Alembic 基线的数据库
-uv run --no-sync alembic upgrade head
+docker compose up -d --wait postgres redis rustfs milvus
 docker compose up -d --build api agent-worker task-worker
 ```
 
-首次启动空数据库时，历史迁移 `0002` 依赖已有的会话表。跳过上面的升级命令，先执行 `docker compose up -d --build agent-worker`，等 Worker 完成建表，确认是全新数据库且表结构与当前代码一致后执行 `uv run --no-sync alembic stamp head`，然后启动 API 和任务进程。已有数据的数据库按实际版本升级。
+空库和已采用 [`0001_initial`](migrate/versions/0001_initial.py) 的数据库共用上述命令。Compose 自动运行 [`app-init`](backend/bootstrap/app.py)，完成升级、检查表并补齐预设后才启动业务服务。失败时查看 `docker compose logs app-init`。**已有旧版本或未登记版本的业务库，先按[旧迁移链切换](docs/develop-guides/development.md#旧迁移链切换)完成备份和结构核对。**
 
 知识文件上传后默认交给独立任务进程解析。使用 Compose 自带的 RustFS 时在开发环境配置 `MINIO_ENDPOINT=rustfs:9000`，详见[知识任务和定时计划](docs/develop-guides/development.md#知识任务和定时计划)。
 

@@ -1,13 +1,8 @@
-"""用 SQLite 验证会话元数据、历史、排队、归档和旧表迁移。"""
+"""用 SQLite 验证会话元数据、历史、排队和归档。"""
 
-import unittest
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import uuid4
-
-import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 
 from backend.configs import config
 from backend.infrastructure.database.models import (
@@ -21,7 +16,6 @@ from backend.infrastructure.database.models import (
 )
 from backend.services.agent_service.repositories import MessageAttachmentRepository
 from backend.services.agent_service.sessions import management as session_service
-from test.support.migrations import migration
 from test.support.sqlite import SQLiteChatTestCase
 
 
@@ -175,22 +169,3 @@ class ThreadFunctionTest(SQLiteChatTestCase):
         for thread, request in zip((root, child), requests, strict=True):
             self.assertIsNotNone(thread.deleted_at)
             self.assertEqual(request.status, "cancelled")
-
-
-class DropConversationSummaryMigrationTest(unittest.TestCase):
-    def test_upgrade_idempotent_and_downgrade_preserves_conversations(self):
-        revision = migration("0033_drop_conversation_summary.py")
-        engine = sa.create_engine("sqlite://")
-        self.addCleanup(engine.dispose)
-        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-            sql = connection.exec_driver_sql
-            sql("CREATE TABLE conversation (id INTEGER PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, summary TEXT)")
-            sql("INSERT INTO conversation VALUES (1, 'user-1', 'Keep me', 'Legacy summary')")
-            for _ in range(2):
-                revision.upgrade()
-                self.assertNotIn("summary", {c["name"] for c in sa.inspect(connection).get_columns("conversation")})
-                self.assertEqual(tuple(sql("SELECT uid, title FROM conversation").one()), ("user-1", "Keep me"))
-            revision.downgrade()
-            columns = {c["name"]: c for c in sa.inspect(connection).get_columns("conversation")}
-            self.assertTrue(columns["summary"]["nullable"])
-            self.assertEqual(tuple(sql("SELECT uid, title, summary FROM conversation").one()), ("user-1", "Keep me", None))

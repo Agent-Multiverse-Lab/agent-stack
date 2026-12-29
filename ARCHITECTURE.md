@@ -8,7 +8,7 @@
 
 ## 存储与执行分工
 
-- **PostgreSQL**：业务状态唯一真相（用户、会话、消息、Run 与租约、模型配置、知识元数据），状态转移与终态收敛以数据库事务为准。
+- **PostgreSQL**：业务状态唯一真相（用户、会话、消息、Run 与租约、模型配置、知识元数据），状态转移与终态收敛以数据库事务为准。部署时 [app-init](backend/bootstrap/app.py) 运行 [Alembic](migrate/) 和 LangGraph 各自的迁移，检查必需表并补齐共享预设。Compose 等待初始化成功再启动业务服务。API 和 Worker 启动时核对业务库版本。详见[数据库基线](docs/develop-guides/decisions/implemented/2026-12-29-database-baseline.md)。
 - **Redis / Redis Stream / ARQ**：仅作运行时通道与可重建缓存（ARQ 队列、取消信号、append-only 事件流、已启用脱敏模型目录缓存、[MCP 工具发现清单](docs/develop-guides/decisions/implemented/2026-12-27-mcp-catalog.md)），不承接状态真相。
 - **RustFS / Milvus / Neo4j**：RustFS 存原始上传文件与解析产物；Milvus 存知识分块与实体向量；Neo4j 存知识图谱节点与关系。
 - **Workspace** 按用户持久保存文件。[全局文件页](docs/develop-guides/decisions/implemented/2026-12-27-workspace-files.md)访问本人根目录，目录删除保护现有项目和会话绑定。会话 API 和 Agent 文件工具直接读写同一绑定目录，文件生命周期独立于 Run 和 VM。聊天提及沿用原有授权，附件另存后形成独立的工作区文件。详见[聊天资源与回答引用](docs/develop-guides/decisions/implemented/2026-12-23-chat-resources.md)。

@@ -3,11 +3,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from importlib import import_module
 from uuid import uuid4
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
@@ -297,29 +294,14 @@ class TaskIntegrationTests(TaskCase):
             self.assertFalse(row.enabled)
             self.assertIsNotNone(row.last_error)
 
-    async def round_trip(self, *revisions):
-        modules = [import_module(f"migrate.versions.{rev}") for rev in revisions]
-
-        def migrate(conn):
-            with Operations.context(MigrationContext.configure(conn)):
-                for module in reversed(modules):
-                    module.downgrade()
-                for module in modules:
-                    module.upgrade()
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
-
-    async def test_migration_round_trip_preserves_pending_task(self):
+    async def test_worker_completes_pending_task(self):
         data = await self.upload()
-        await self.round_trip("0039_task_service_schedules", "0052_schedule_occurrences", "0059_schedule_management")
         self.assertTrue(await task_execution.work_once())
         async with self.sessions() as db:
             self.assertEqual((await db.get(KnowledgeTask, data["task_id"])).status, "completed")
 
-    async def test_occurrence_migration_on_existing_due_schedule(self):
+    async def test_occurrence_on_existing_due_schedule(self):
         sid, due = await self.create_schedule()
-        await self.round_trip("0052_schedule_occurrences", "0059_schedule_management")
         self.assertTrue(await self.fire(due))
         occurrence, = (await self.client.get(f"/scheduled-tasks/{sid}/occurrences")).json()
         self.assertEqual(occurrence["status"], "submitted")

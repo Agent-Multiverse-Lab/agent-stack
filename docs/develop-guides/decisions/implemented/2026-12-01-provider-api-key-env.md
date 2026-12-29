@@ -19,7 +19,7 @@ Owner：模型配置、HTTP 接口与供应商管理页面
 - 三类模型加载器和管理服务都按供应商 ID 查找预置名称，不使用数据库中历史保存的环境变量名。
 - 保存时将历史 `api_key_env` 归一为预置名称或空字符串；读取和临时连接测试不改写数据库。内置标识由启动预置维护，自定义创建不能占用。
 - 修改服务地址时，已有有效密钥要求重新提供明文；空字符串会触发内置配置回退，因此不能用它绕过该确认。无配置回退时仍可显式清空密钥。
-- 保留双字段数据库模型与既有 `0038` 迁移，不新增破坏性迁移，不清除历史明文密钥。
+- [业务库基线](2026-12-29-database-baseline.md)保留双字段数据库模型和已有配置。
 
 ## 替代方案
 
@@ -37,4 +37,4 @@ Owner：模型配置、HTTP 接口与供应商管理页面
 - `test/integration/model/test_model_service.py`、`test/integration/model/test_model_settings.py`：明文优先、内置配置回退、历史环境变量名隔离、HTTP 请求拒绝环境变量字段、响应脱敏和地址变更凭据确认。
 - `test/integration/model/test_model_runtime.py`：配置对象加载 `.env` 与进程环境，以及 Chat、Embedding、Rerank 加载器的一致取值。
 - `frontend/src/pages/agent/AgentPage.test.tsx`：表单与保存、发现、测试请求仅提交明文密钥。
-- 原有模型迁移测试继续验证双字段迁移与降级行为。
+- [基线测试](../../../../test/integration/services/test_database_baseline.py)核对迁移后的供应商表结构与 ORM 定义。

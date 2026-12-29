@@ -47,11 +47,11 @@ Worker 启动和周期巡检共用过期检查。新进程上线时保留其他�
 
 ## 后果
 
-已有库需执行 `alembic upgrade head`。旧角色列仅为回退保留。`internal_only` 控制用户能否直接发起会话，`run_type=subagent` 记录委派来源。
+已有库按[数据库迁移](../../development.md#数据库迁移)升级。`internal_only` 控制用户能否直接发起会话，`run_type=subagent` 记录委派来源。
 调用方结束后，其他会话独立运行。忙碌的会话允许排队。正在取消或等待人工回答的会话拒绝新委派。详见[协作会话的访问、通信与停止](2026-12-23-session-cooperation.md)。
 
 ## 验证
 
 [协作集成测试](../../../../test/integration/services/test_agent_collaboration.py) 覆盖 PostgreSQL 并发、检查点、跨会话访问、单轮取消及恢复后的最终输出。单并发用例在独立 Redis 中运行一个 ARQ Worker，固定模型输出，核对父会话挂起、子任务执行和同轮恢复的顺序。
 [消息审计测试](../../../../test/integration/agent/test_message_audit.py) 验证等待调用重放、参数冲突和终态保护。
-[请求派发测试](../../../../test/integration/services/test_agent_run_request_dispatch.py) 覆盖迁移和事务边界。[租约测试](../../../../test/integration/agent/test_agent_run_lease.py) 覆盖超时与回收。
+[请求派发测试](../../../../test/integration/services/test_agent_run_request_dispatch.py) 覆盖队列派发和事务边界。[租约测试](../../../../test/integration/agent/test_agent_run_lease.py) 覆盖超时与回收。

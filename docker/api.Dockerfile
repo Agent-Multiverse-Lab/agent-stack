@@ -13,7 +13,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY backend ./backend
-COPY README.md ./
+COPY migrate ./migrate
+COPY README.md alembic.ini ./
 
 RUN mkdir -p save
 

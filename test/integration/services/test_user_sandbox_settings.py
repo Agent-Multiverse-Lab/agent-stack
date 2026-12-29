@@ -1,20 +1,17 @@
-"""个人设置的 HTTP、PostgreSQL 迁移、Redis 互斥与 Cube 操作。"""
+"""个人设置的 HTTP、PostgreSQL 持久化、Redis 互斥与 Cube 操作。"""
 
 import asyncio
 import tempfile
 import time
 from datetime import UTC, datetime, timedelta
-from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from cubesandbox import Config as CubeConfig
 from fastapi import FastAPI
-from sqlalchemy import inspect, select
+from sqlalchemy import select
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.workspace.sandbox import router
@@ -57,25 +54,11 @@ class SandboxSettingsTest(SandboxCase):
             yield db
             await db.commit()
 
-    async def migrate(self, *actions):
-        revision = import_module("migrate.versions.0072_sandbox_settings")
-
-        def apply(conn):
-            with Operations.context(MigrationContext.configure(conn)):
-                for action in actions:
-                    getattr(revision, action)()
-            return inspect(conn).get_table_names()
-
-        async with self.engine.begin() as conn:
-            return await conn.run_sync(apply)
-
     async def test_round_trip_is_private_and_applies_to_next_command(self):
-        await self.migrate("downgrade", "upgrade")
         self.assertEqual((await self.api.get(PATH)).json()["idle_seconds"], 600)
         saved = await self.api.put(PATH, json=PREFERENCES)
         self.assertEqual(saved.status_code, 200)
         self.assertEqual((await self.api.get(PATH)).json(), {**PREFERENCES, "provider": "cube", "overridden": True, "max_execute_seconds": 180, "max_idle_seconds": 600})
-        await self.migrate("upgrade")
         self.user = self.users["bob"]
         self.assertFalse((await self.api.get(PATH)).json()["overridden"])
         await self.api.delete(PATH)
@@ -91,9 +74,6 @@ class SandboxSettingsTest(SandboxCase):
         self.assertEqual((value["execute_seconds"], value["idle_seconds"]), (20, 120))
         self.assertFalse((await self.api.delete(PATH)).json()["overridden"])
         self.assertEqual((await self.api.get(PATH)).json()["execute_seconds"], 20)
-        tables = await self.migrate("downgrade")
-        self.assertNotIn("sandbox_settings", tables)
-        self.assertNotIn("sandbox_operation", tables)
 
     async def test_rejects_invalid_limits_other_owners_and_deployment_fields(self):
         await self.api.put(PATH, json=PREFERENCES)

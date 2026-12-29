@@ -1,20 +1,18 @@
 """通过实际路由和独立事务验证管理员协作设置。"""
 
 import unittest
-from importlib import import_module
 from types import SimpleNamespace
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from fastapi import FastAPI
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
 from backend.configs import config
 from backend.infrastructure.database import get_db
+from backend.infrastructure.database.models import CooperationSettings
 from test.support.sqlite import AsyncSessionAdapter, configure_test_auth
 
 PATH = "/api/agent/settings/cooperation"
@@ -25,9 +23,7 @@ class CooperationSettingsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
-        self.migration = import_module("migrate.versions.0054_cooperation_settings")
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            self.migration.upgrade()
+        CooperationSettings.__table__.create(self.engine)
         configure_test_auth(self, admin_emails="admin@example.test")
         self.addCleanup(setattr, config, "max_cooperation_depth", config.max_cooperation_depth)
         self.addCleanup(setattr, config, "max_cooperation_concurrency", config.max_cooperation_concurrency)
@@ -63,17 +59,12 @@ class CooperationSettingsTest(unittest.IsolatedAsyncioTestCase):
             result = await self.client.put(PATH, json=limits)
             self.assertEqual(result.json(), {**limits, "overridden": True})
             self.assertEqual((await self.client.get(PATH)).json(), result.json())
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            self.migration.upgrade()
         self.assertEqual((await self.client.get(PATH)).json()["max_cooperation_depth"], 1)
         config.max_cooperation_depth = 4
         reset = await self.client.delete(PATH)
         self.assertEqual(reset.json(), {**defaults, "max_cooperation_depth": 4})
         config.max_cooperation_depth = 3
         self.assertEqual((await self.client.get(PATH)).json(), defaults)
-        with self.engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-            self.migration.downgrade()
-            self.assertFalse(inspect(conn).has_table("cooperation_settings"))
 
     async def test_invalid_settings_never_replace_either_limit(self):
         await self.client.put(PATH, json=LIMITS)

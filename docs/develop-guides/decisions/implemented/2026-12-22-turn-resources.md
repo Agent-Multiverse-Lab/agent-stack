@@ -31,11 +31,11 @@ Owner：Agent、会话 API、Worker 与聊天页
 
 ## 后果
 
-部署前需执行 `alembic upgrade head`，新增[回执表](../../../../migrate/versions/0047_agent_input_receipt.py)。旧请求无需回填。回退该迁移会删除回执，已生成的输入和 Run 仍保留。当前系统沿用每次派发一个输入、每会话至多一条待转向输入的限制，暂停仍按队头和最近执行终态判定。
+[输入回执](../../../../backend/services/agent_service/models/inputs.py)与请求分别持久化。当前系统沿用每次派发一个输入、每会话至多一条待转向输入的限制，暂停仍按队头和最近执行终态判定。
 
 ## 验证
 
 - [轮次 HTTP 测试](../../../../test/integration/agent/test_turn_resources.py)覆盖隔离、分页、等待点、重放、结果归属和用量。
 - [轮次事务测试](../../../../test/integration/agent/test_turn_service.py)覆盖让位、同轮恢复、取消竞争与失败回滚。
-- [回执迁移](../../../../test/integration/agent/test_input_receipt_migration.py)、[请求服务](../../../../test/integration/agent/test_agent_run_request_service.py)和[队列操作](../../../../test/integration/agent/test_agent_run_request_queue.py)验证升级、回退与重复命令。
+- [请求服务](../../../../test/integration/agent/test_agent_run_request_service.py)和[队列操作](../../../../test/integration/agent/test_agent_run_request_queue.py)验证输入回执与重复命令。
 - [前端状态测试](../../../../frontend/src/pages/chat/hooks/useAgentRun.test.tsx)验证分页恢复、同轮计时和过期响应处理。

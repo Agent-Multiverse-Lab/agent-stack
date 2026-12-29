@@ -1,15 +1,12 @@
 """知识库工作台的 HTTP、PostgreSQL 与 MinIO 集成测试。"""
 
 import asyncio
-import importlib
 import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from backend.infrastructure.database.models import Department, KnowledgeBase, KnowledgeChunk, KnowledgeCleanup, KnowledgeEmbeddingBinding, KnowledgeFile, KnowledgeIdentity, KnowledgeImport, KnowledgeStage, User
 from backend.services.knowledge_service import operations as service
@@ -189,20 +186,6 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.post(root + "/reset", json={"clear_config": True})).status_code == 200
         assert (await self.client.post(root + "/index", json={"file_id": key})).status_code == 422
         assert (await self.client.get(root + "/status")).json()["indexed"] == 0
-
-    async def test_migration(self):
-        revision = importlib.import_module("migrate.versions.0045_knowledge_workbench")
-        async with self.engine.begin() as conn:
-            await conn.execute(text("DELETE FROM knowledge_identity"))
-            await conn.execute(text("INSERT INTO knowledge_file (file_id,kb_id,original_file_name,original_object_name,content_type,file_size,status) VALUES ('legacy','kb','a.md','obj','text/plain',2,'uploaded')"))
-
-            def migrate(sync):
-                with Operations.context(MigrationContext.configure(sync)):
-                    revision.downgrade()
-                    revision.upgrade()
-
-            await conn.run_sync(migrate)
-            assert (await conn.execute(text("SELECT processing_params FROM knowledge_file WHERE file_id='legacy'"))).scalar_one() == {}
 
     async def test_dataset_and_run_lifecycle(self):
         key = await self.indexed()
@@ -539,17 +522,6 @@ class WorkbenchTests(TaskCase):
         assert (await self.client.delete(path)).status_code == 403
         assert (await self.client.delete("/knowledge/bases/" + kb)).status_code == 403
         assert (await self.client.post("/knowledge/files/upload", files={"file": ("x.txt", b"x")})).status_code == 403
-
-    async def test_downgrade_refuses_workbench_data(self):
-        revision = importlib.import_module("migrate.versions.0045_knowledge_workbench")
-        async with self.engine.begin() as conn:
-
-            def downgrade(sync):
-                with Operations.context(MigrationContext.configure(sync)):
-                    revision.downgrade()
-
-            with self.assertRaisesRegex(RuntimeError, "已有数据"):
-                await conn.run_sync(downgrade)
 
     async def test_persisted_query_options_and_pending(self):
         self.use_index()

@@ -1,7 +1,6 @@
-"""真实 PostgreSQL 行锁、同名竞争和 Alembic 升降级，使用隔离 schema。"""
+"""真实 PostgreSQL 行锁、同名竞争和版本恢复，使用隔离 schema。"""
 
 import asyncio
-import importlib
 import os
 import tempfile
 import unittest
@@ -9,10 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.configs import config
@@ -40,67 +36,6 @@ class SkillPostgresTest(unittest.IsolatedAsyncioTestCase):
         self.engine = engine
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
         self.user = SimpleNamespace(uid="alice", email="alice@example.com")
-
-    async def test_migration_from_old_table_and_after_create_all(self):
-        migration = importlib.import_module("migrate.versions.0039_skill_installation")
-
-        def migrate(conn):
-            create_test_tables(conn, User, Agent)
-            conn.execute(text("CREATE TABLE skill (id int PRIMARY KEY, instruction text)"))
-            conn.execute(text("INSERT INTO skill VALUES (1, 'keep'),(2, 'also keep')"))
-            with Operations.context(MigrationContext.configure(conn)):
-                migration.upgrade()
-                migration.upgrade()
-                self.assertEqual(conn.scalar(text("SELECT COUNT(DISTINCT revision) FROM skill")), 2)
-                migration.downgrade()
-                self.assertFalse(inspect(conn).has_table("skill_agent"))
-                self.assertEqual(conn.scalar(text("SELECT instruction FROM skill WHERE id=1")), "keep")
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
-
-    async def test_migration_without_orm_bootstrap(self):
-        migration = importlib.import_module("migrate.versions.0039_skill_installation")
-
-        def migrate(conn):
-            create_test_tables(conn, User, Agent)
-            with Operations.context(MigrationContext.configure(conn)):
-                migration.upgrade()
-            for table in (Skill, SkillAgent, SkillInstallDraft):
-                columns = inspect(conn).get_columns(table.__tablename__)
-                self.assertEqual({c["name"] for c in columns}, set(table.__table__.columns.keys()))
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
-
-    async def test_version_migration_preserves_packages_and_guards_downgrade(self):
-        migration = importlib.import_module("migrate.versions.0058_skill_versions")
-
-        def migrate(conn):
-            conn.execute(text("CREATE TABLE skill (id int PRIMARY KEY, instruction text)"))
-            conn.execute(text("INSERT INTO skill VALUES (1, 'keep'), (2, 'other')"))
-            with Operations.context(MigrationContext.configure(conn)):
-                migration.upgrade()
-                columns = inspect(conn).get_columns("skill_version")
-                self.assertEqual({c["name"] for c in columns}, set(SkillVersion.__table__.columns.keys()))
-                self.assertEqual(conn.scalar(text("SELECT count(*) FROM skill_version")), 0)
-                insert = SkillVersion.__table__.insert().values(instruction="body", skill_assets={})
-                for skill_id in (1, 2):
-                    conn.execute(insert.values(skill_id=skill_id, version="v1", content_hash="a"))
-                for version, digest in (("v1", "b"), ("v2", "a")):
-                    with self.assertRaises(IntegrityError), conn.begin_nested():
-                        conn.execute(insert.values(skill_id=1, version=version, content_hash=digest))
-                with self.assertRaisesRegex(RuntimeError, "技能历史版本"):
-                    migration.downgrade()
-                conn.execute(text("DELETE FROM skill WHERE id=2"))
-                self.assertEqual(conn.scalars(text("SELECT skill_id FROM skill_version")).all(), [1])
-                conn.execute(text("DELETE FROM skill_version"))
-                migration.downgrade()
-                self.assertFalse(inspect(conn).has_table("skill_version"))
-                self.assertEqual(conn.scalar(text("SELECT instruction FROM skill")), "keep")
-
-        async with self.engine.begin() as conn:
-            await conn.run_sync(migrate)
 
     async def test_concurrent_installs_and_compare_and_swap(self):
         async with self.engine.begin() as conn:

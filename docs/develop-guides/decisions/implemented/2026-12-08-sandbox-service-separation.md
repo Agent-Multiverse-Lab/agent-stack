@@ -53,7 +53,7 @@ Docker 模式下 API、Agent Worker 和沙箱服务都使用相同的后端标�
 - Docker 允许同一用户不同 Run、同一 Run 的多个命令并行。用户工作区仍然共享，工具调用方应为独立任务选择不同输出路径，对同一文件的写操作依次执行。Cube 沿用用户级串行。
 - 准备期间调用方可以删除待执行请求，删除先于 `GETDEL` 生效时，命令不会启动。Docker 在领取前登记命令，领取后再次在锁内核对是否取消。调用方协程被取消或超时时尝试登记停止，进程崩溃时由期限和执行租约兜底。停止命令不回滚已写文件。
 
-[迁移 0055](../../../../migrate/versions/0055_docker_sandbox.py) 创建实例登记表。[迁移 0056](../../../../migrate/versions/0056_docker_commands.py) 将活动命令拆到独立表。尚有旧命令的容器缺少进程组监督器，迁移时标记为整容器回收。升级前需排空旧任务，降级前必须完成回收。`GET /api/sandbox/runtime` 返回当前用户可访问的实例和按期限、编号排序的 `commands`。原有 `command_id`、`deadline` 对应首条命令，空闲时为 `null`。`POST /api/sandbox/runtime/{generation}/rebuild` 对空闲实例登记回收请求并返回 202。旧代次或无权访问时返回 404，命令执行期间返回 409。下一次执行命令时再创建环境。
+[实例和命令表](../../../../backend/services/agent_service/models/docker_sandbox.py)分别保存容器和活动命令。升级前需排空旧任务并完成回收。`GET /api/sandbox/runtime` 返回当前用户可访问的实例和按期限、编号排序的 `commands`。原有 `command_id`、`deadline` 对应首条命令，空闲时为 `null`。`POST /api/sandbox/runtime/{generation}/rebuild` 对空闲实例登记回收请求并返回 202。旧代次或无权访问时返回 404，命令执行期间返回 409。下一次执行命令时再创建环境。
 
 ## 验证
 

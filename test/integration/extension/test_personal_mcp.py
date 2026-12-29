@@ -12,12 +12,10 @@ from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from pydantic import SecretStr
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
@@ -33,7 +31,6 @@ from backend.services.extension_service.mcp import service
 from backend.services.extension_service.mcp.models import PersonalMcp
 from backend.services.extension_service.mcp.personal import ConnectionFailed, read_secrets, store_secrets
 from backend.services.knowledge_service import url_fetcher
-from test.support.migrations import migration
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -432,14 +429,3 @@ class PersonalMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post(row, "control", action="disconnect")).status_code, 200)
         self.assertEqual((await self.post(row, "complete", code="disconnected", state=state)).status_code, 409)
         self.assertEqual(self.requests, [])
-
-    def test_migration_is_safe_for_new_and_orm_created_tables(self):
-        module = migration("0065_personal_mcp.py")
-        self.assertEqual(module.down_revision, "0061_parity_merge")
-        with self.engine.begin() as conn, patch.object(module, "op", Operations(MigrationContext.configure(conn))):
-            module.upgrade()
-            module.downgrade()
-            self.assertNotIn("personal_mcp", inspect(conn).get_table_names())
-            module.upgrade()
-            columns = {col["name"] for col in inspect(conn).get_columns("personal_mcp")}
-            self.assertEqual(columns, set(PersonalMcp.__table__.columns.keys()))
