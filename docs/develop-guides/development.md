@@ -298,11 +298,14 @@ git diff --check
 | --- | --- | --- |
 | [单元测试](../../test/unit/) | 验证单个模块的业务规则、输入校验和协议转换 | `bash .github/workflows/scripts/test_backend.sh unit` |
 | [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_backend.sh integration` |
-| [端到端测试](../../test/e2e/) | 通过已启动的 API 创建会话、提交 Run，跟随排队和 SSE 事件直至完成 | `bash .github/workflows/scripts/test_backend.sh e2e` |
+| [服务端 E2E](../../test/e2e/api/) | 启动 API 和独立测试库，验证会话、权限、排队、定时任务、文件、知识库和 Worker 失败处理 | `bash .github/workflows/scripts/test_backend.sh e2e-api` |
+| [模型 E2E](../../test/e2e/test_leader_agent_stream.py) | 在已部署的测试环境验证多轮对话、真实搜索、跨会话协作和工具审批 | `bash .github/workflows/scripts/test_backend.sh e2e` |
 
-按业务模块查找已有用例，优先扩充已有场景。跨模块行为通过真实的 HTTP 路由、SQLite、临时工作区或执行图验证，核心用户流程放在 E2E。需要 Docker、PostgreSQL 或 Redis 的套件放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
+按业务模块查找已有用例，优先扩充已有场景。跨模块行为通过真实的 HTTP 路由、SQLite、临时工作区或执行图验证，核心用户流程放在 E2E。单独验证 Docker、PostgreSQL 或 Redis 组件协作的用例放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
 
-E2E 使用测试账号和已启用的模型，可能发生真实模型调用。运行前设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。显式运行 `e2e` 时缺少凭据或用例被跳过，脚本会报错。
+`e2e-api` 需要 Linux、Docker 和专用的测试服务。设置 `SANDBOX_TEST_POSTGRES_URL`（使用有建库权限的账号）和 `SANDBOX_TEST_REDIS_URL`（使用可丢弃的独立 Redis 库）。测试自动启动临时 MinIO，先用 ARQ 的 `--burst` 模式启动 Worker 完成建表和 Agent 注册，再启动 Uvicorn。结束时删除本次创建的 PostgreSQL 库。派发用例将消息保留在独立队列。执行失败用例在消息入队后停用模型供应商，再启动 ARQ Worker，检查 SSE、运行状态、用户可见错误和后续提交。该组不调用外部模型。
+
+`e2e` 需要已部署的 API、Worker、支持工具调用的模型、网络搜索和协作工具。使用独立测试账号，设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。测试会保留会话并产生真实模型用量。审批用例会请求创建随机命名的工作区文件，拒绝执行后检查文件仍不存在。两个 E2E 入口缺少必要配置或有用例跳过时都会报错。
 
 ## CI 等价检查
 
@@ -311,8 +314,8 @@ E2E 使用测试账号和已启用的模型，可能发生真实模型调用。�
 | 任务 | 验证范围 |
 | --- | --- |
 | Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
-| Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。仅检查 E2E 能否被 pytest 收集，不调用真实模型。 |
-| Sandbox Integration | 使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
+| Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。检查全部 E2E 能否被 pytest 收集。模型 E2E 需在测试环境单独运行。 |
+| Sandbox Integration | 运行服务端 E2E，使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
 | Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
 
 本机运行 `integration` 或 `services` 时需安装 LibreOffice Writer。配置好本机 Milvus、Neo4j 和 RustFS 后，设置 `RUN_KNOWLEDGE_STORAGE_TEST=1` 可同时运行真实存储测试。
