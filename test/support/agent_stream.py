@@ -8,7 +8,7 @@ import httpx
 from httpx_sse import connect_sse
 
 DEFAULT_AGENT_ID = "LeaderAgent"
-DEFAULT_QUERY = "请使用网络搜索找出黑泽明剧本的特点，并列出来源。"
+DEFAULT_QUERY = "请使用网络搜索找出黑泽明剧本的特点，并原样引用至少一个搜索结果的完整 URL。"
 
 
 COLLABORATION_QUERY = """请实际调用协作工具完成测试，按顺序逐步执行，避免搜索和文件操作。
@@ -75,8 +75,9 @@ def _wait_for_event(client: httpx.Client, path: str, event_name: str) -> dict:
             if event.event in {
                 "error", "cancelled", "rejected", "failed",
                 "agent.session.turn.failed", "agent.session.turn.cancelled", "agent.session.turn.interrupted",
+                "agent.session.turn.completed", "agent.session.turn.yielded",
             }:
-                raise AssertionError(f"收到 {event.event} 事件：{event.data}")
+                raise AssertionError(f"等待 {event_name} 时收到 {event.event} 事件")
     raise AssertionError(f"事件流在 {event_name} 之前关闭")
 
 
@@ -87,7 +88,10 @@ def run_smoke(
         "/api/v1/agents/sessions", headers={"Idempotency-Key": str(uuid4())},
         json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
     ).raise_for_status().json()
-    thread_id = thread["thread_id"]
+    return send_turn(client, thread["thread_id"], query, collaboration=collaboration)
+
+
+def send_turn(client: httpx.Client, thread_id: str, query: str, *, collaboration: bool = False) -> str:
     run = client.post(
         f"/api/v1/agents/sessions/{thread_id}/events", headers={"Idempotency-Key": str(uuid4())},
         json={"events": [{"type": "agent.session.input.message", "input": [
@@ -95,6 +99,10 @@ def run_smoke(
         ]}]},
     ).raise_for_status().json()
 
+    return follow_run(client, thread_id, run, collaboration=collaboration)
+
+
+def follow_run(client: httpx.Client, thread_id: str, run: dict, *, collaboration: bool = False) -> str:
     if run.get("request_events_url"):
         run = _wait_for_event(client, run["request_events_url"], "run_created")
     if not run.get("run_id"):
