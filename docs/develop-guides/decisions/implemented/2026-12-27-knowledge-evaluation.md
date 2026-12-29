@@ -14,7 +14,7 @@ Owner：Knowledge、Task Worker、Web
 ## 决策
 
 - [评估入口](../../../../frontend/src/pages/knowledge/components/KnowledgeEvaluationPanel.tsx)保留个人检索评估。
-  管理员通过[工作台权限](2026-12-21-knowledge-workbench.md)读取基准、下载和查看记录。
+  管理员通过[工作台权限](../../../../backend/services/knowledge_service/access.py)读取基准、下载和查看记录。
   写操作需要库管理权限。详情页的评估链接只载入评估工作台，不请求所有者的文件或个人任务。
   复制链接不改变共享范围。
 - [评估接口](../../../../backend/api/router/knowledge/evaluation.py)从题集和最新生成任务计算进度与恢复资格。

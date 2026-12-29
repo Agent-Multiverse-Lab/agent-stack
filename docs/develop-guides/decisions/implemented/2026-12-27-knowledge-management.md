@@ -20,7 +20,7 @@ Owner：Knowledge、Web
 
 [目录请求](../../../../frontend/src/api/knowledge-catalog.ts)通过管理列表确认知识域身份，
 仅在收到 403 时请求成员摘要。管理列表成功后可查阅可见库，写入还要求该库的 `can_manage`。
-[工作台权限和导入规则](2026-12-21-knowledge-workbench.md)继续由服务端逐次校验。
+服务端逐次校验[工作台权限](../../../../backend/services/knowledge_service/access.py)和[导入规则](../../../../backend/services/knowledge_service/imports.py)。
 
 ## 替代方案
 

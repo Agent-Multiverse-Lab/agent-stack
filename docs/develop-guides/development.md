@@ -60,7 +60,6 @@ uv run --no-sync python -m pytest -q test/integration/services test/unit/task/te
 
 ## 知识库工作台验证
 
-[工作台决策](decisions/implemented/2026-12-21-knowledge-workbench.md)列出业务边界。
 先备份并排空旧写任务，按上节升级至 `0045_knowledge_workbench`，让 API 和任务进程使用相同版本。
 升级至包含 [0071 部门目录](../../migrate/versions/0071_departments.py) 的版本后，站点管理员在“设置 → 部门管理”维护成员与部门授权。
 独立知识角色仍由可信数据库管理通道维护。无记录默认 `user`。工作台要求有效角色为 `admin` 或 `superadmin`，再按库校验读取或管理权限。
