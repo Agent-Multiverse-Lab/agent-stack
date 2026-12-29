@@ -4,7 +4,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest, AgentSession, AgentTurn
+from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSession, AgentTurn
 from backend.services.agent_service.errors import AgentRunConflictError
 
 from .agent_session_repository import AgentSessionRepository
@@ -66,9 +66,9 @@ async def lock_tree(db: AsyncSession, uid: str, thread_id: str) -> tuple[AgentSe
 
 
 async def pending_queues(db: AsyncSession, uid: str, members: list[AgentSession]) -> set[str]:
-    rows = await db.execute(select(AgentRunRequest.thread_id).where(
-        AgentRunRequest.uid == uid, AgentRunRequest.status == "queued",
-        AgentRunRequest.thread_id.in_([session.thread_id for session in members]),
+    rows = await db.execute(select(AgentInput.thread_id).where(
+        AgentInput.uid == uid, AgentInput.status == "queued",
+        AgentInput.thread_id.in_([session.thread_id for session in members]),
     ).distinct())
     return set(rows.scalars())
 

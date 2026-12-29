@@ -6,7 +6,7 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from backend.infrastructure.database.models import MODEL_AUDIT_MESSAGE_TYPE, AgentRun, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message
+from backend.infrastructure.database.models import MODEL_AUDIT_MESSAGE_TYPE, AgentInput, AgentRun, AgentSession, AgentSessionRelation, AgentTurn, Message
 from backend.services.agent_service.repositories.cooperation_events import CooperationEventRepository
 
 TURN_TERMINAL = frozenset({"completed", "cancelled", "failed"})
@@ -266,11 +266,11 @@ class AgentTurnRepository:
             return []
         # Input 可绑定到首个 Run，最终交付则可能来自同一 Turn 的恢复 Run。
         inputs = set((await self.session.execute(
-            select(AgentRunRequest.request_id)
-            .join(AgentRun, AgentRun.id == AgentRunRequest.dispatched_run_id)
+            select(AgentInput.request_id)
+            .join(AgentRun, AgentRun.id == AgentInput.dispatched_run_id)
             .where(
                 AgentRun.turn_id == completed_turn_id, AgentRun.uid == target.uid,
-                AgentRunRequest.uid == target.uid, AgentRunRequest.thread_id == target.thread_id,
+                AgentInput.uid == target.uid, AgentInput.thread_id == target.thread_id,
             )
         )).scalars())
         return [
@@ -294,10 +294,10 @@ class AgentTurnRepository:
         inputs = {}
         if input_ids:
             rows = await self.session.execute(
-                select(AgentRunRequest.request_id, AgentRunRequest.status, AgentTurn.status)
-                .outerjoin(AgentRun, AgentRun.id == AgentRunRequest.dispatched_run_id)
+                select(AgentInput.request_id, AgentInput.status, AgentTurn.status)
+                .outerjoin(AgentRun, AgentRun.id == AgentInput.dispatched_run_id)
                 .outerjoin(AgentTurn, AgentTurn.id == AgentRun.turn_id)
-                .where(AgentRunRequest.request_id.in_(input_ids))
+                .where(AgentInput.request_id.in_(input_ids))
             )
             inputs = {key: status if status != "dispatched" else turn_status for key, status, turn_status in rows}
         responses = {}

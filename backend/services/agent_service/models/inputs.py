@@ -1,21 +1,20 @@
 """输入请求与排队状态。"""
 
 from sqlalchemy import JSON, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text
-from sqlalchemy.orm import relationship
 
 from backend.infrastructure.database.base import Base
 
 
-class AgentRunRequest(Base):
-    """输入关联与会话等待区；事务由持有会话锁的 Service 编排。"""
+class AgentInput(Base):
+    """每次提交保留一份原始输入。消费后通过执行段关联轮次和正式消息。"""
 
-    __tablename__ = "agent_run_request"
+    __tablename__ = "agent_input"
     __table_args__ = (
-        Index("ix_agent_run_request_thread_queued", "thread_id", "queue_seq",
+        Index("ix_agent_input_thread_queued", "thread_id", "queue_seq",
               postgresql_where=text("status = 'queued'"),
               sqlite_where=text("status = 'queued'")),
         Index(
-            "uq_agent_run_request_one_queued_steer_per_thread",
+            "uq_agent_input_one_queued_steer_per_thread",
             "thread_id",
             unique=True,
             postgresql_where=text("status = 'queued' AND dispatch_policy = 'steer'"),
@@ -25,11 +24,15 @@ class AgentRunRequest(Base):
 
     request_id = Column(String(128), primary_key=True)
     uid = Column(String(64), nullable=False)
-    thread_id = Column(String(64), nullable=False, index=True)
-    agent_id = Column(String(128), nullable=False)
-    trigger_message_id = Column(
-        Integer, ForeignKey("message.id", ondelete="CASCADE"), nullable=False,
+    thread_id = Column(
+        String(64), ForeignKey("agent_session.thread_id", ondelete="CASCADE", name="fk_agent_input_session"),
+        nullable=False, index=True,
     )
+    agent_id = Column(String(128), nullable=False)
+    content = Column(Text, nullable=False)
+    image_content = Column(Text, nullable=True)
+    message_type = Column(String(30), nullable=False, default="text")
+    msg_metadata = Column(JSON, nullable=False, default=dict)
     agent_request_config = Column(
         JSON, nullable=False, comment="首次提交时冻结的 Agent 请求配置",
     )
@@ -37,13 +40,13 @@ class AgentRunRequest(Base):
     status = Column(
         String(16),
         nullable=False,
-        server_default="dispatched",
+        server_default="queued",
         comment="请求状态 queued/dispatched/cancelled/rejected/failed",
     )
     queue_seq = Column(Integer, nullable=True)
     dispatched_run_id = Column(
         String(64),
-        ForeignKey("agent_run.id", ondelete="SET NULL", name="fk_agent_run_request_dispatched_run"),
+        ForeignKey("agent_run.id", ondelete="SET NULL", name="fk_agent_input_dispatched_run"),
         nullable=True,
         index=True,
         comment="已派发的 AgentRun ID",
@@ -59,7 +62,6 @@ class AgentRunRequest(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
-    trigger_message = relationship("Message")
 
 
 class AgentInputReceipt(Base):

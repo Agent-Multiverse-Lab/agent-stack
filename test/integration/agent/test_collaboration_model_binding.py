@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.infrastructure.database.models import Agent, AgentRun, AgentRunExecution, AgentRunRequest, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.infrastructure.database.models import Agent, AgentInput, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
 from backend.services.agent_service.collaboration import dispatch as collaboration_service
 from backend.services.agent_service.collaboration.dispatch import CollaborationService
 from backend.services.agent_service.collaboration.recovery import recover_wait
@@ -27,7 +27,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-            create_test_tables(conn, Agent, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, AgentRunRequest, ToolCall)
+            create_test_tables(conn, Agent, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, AgentInput, ToolCall)
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
         self.agent = Agent(slug="search", backend_id="SubAgentGraph", name="检索", agent_config={"model_spec": "deepseek:deepseek-v4-flash"})
@@ -167,7 +167,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         for scope, offset in (("all", -1), ("unknown", 0)):
             with self.assertRaises(ValueError):
                 await self.service.list_sessions(scope, offset)
-        self.assertEqual(self.db.query(AgentRunRequest).count(), 0)
+        self.assertEqual(self.db.query(AgentInput).count(), 0)
 
     async def test_sibling_and_cross_root_dispatch_are_scoped_replayable_and_independent(self):
         self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False))
@@ -367,9 +367,10 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.db.commit()
         with patch.object(scheduler, "session_context", collaboration_service.session_context):
             self.assertIsNone(await scheduler.dispatch_next_queued_request(first["thread_id"]))
-        request = self.db.get(AgentRunRequest, queued["input_id"])
+        request = self.db.get(AgentInput, queued["input_id"])
         self.assertEqual(request.status, "queued")
-        self.assertEqual(self.db.get(Message, request.trigger_message_id).status, "queued")
+        self.assertEqual(request.content, "继续")
+        self.assertIsNone(self.db.query(Message).filter_by(request_id=queued["input_id"]).first())
         self.enqueue.assert_awaited_once()
 
     async def test_enqueue_outage_preserves_the_delegation_and_its_turn(self):

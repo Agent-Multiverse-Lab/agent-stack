@@ -22,9 +22,9 @@ from backend.infrastructure.database import postgres_manager
 from backend.infrastructure.database.models import (
     Agent,
     AgentEnvironment,
+    AgentInput,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -71,7 +71,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 AgentTurn,
                 AgentRun,
                 AgentRunExecution,
-                AgentRunRequest,
+                AgentInput,
                 Message,
                 ToolCall,
                 Agent,
@@ -218,16 +218,16 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((current["tree_occupied_slots"], current["tree_available_slots"]), (2, 1))
         async with self.session() as db:
             await save_cooperation_limits(db, max_cooperation_depth=0, max_cooperation_concurrency=1)
-            original = await db.get(AgentRunRequest, task["input_id"])
+            original = await db.get(AgentInput, task["input_id"])
             for key, uid, thread, seq in (
                 ("later", "u", task["thread_id"], 3),
                 ("unrelated", "u", "root", 4),
                 ("other-user", "other", task["thread_id"], 5),
                 ("earlier", "u", task["thread_id"], 2),
             ):
-                db.add(AgentRunRequest(
+                db.add(AgentInput(
                     request_id=key, uid=uid, thread_id=thread, queue_seq=seq, agent_id=original.agent_id,
-                    trigger_message_id=original.trigger_message_id, agent_request_config={},
+                    content=original.content, status="dispatched", agent_request_config={},
                     dispatched_run_id=task["run_id"],
                 ))
         current, _ = await child.cooperation_inbox(0)
@@ -411,7 +411,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         async with self.session() as db:
             self.assertEqual(len((await db.scalars(select(CooperationEvent))).all()), 2)
             self.assertEqual(len((await db.scalars(select(AgentTurn))).all()), 2)
-            self.assertEqual(len((await db.scalars(select(AgentRunRequest))).all()), 1)
+            self.assertEqual(len((await db.scalars(select(AgentInput))).all()), 1)
 
     async def test_event_wait_timeout_preserves_target_and_replay_keeps_original_message(self):
         from datetime import UTC, datetime, timedelta

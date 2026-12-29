@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest, AgentSchedule, AgentScheduleOccurrence, AgentSession, AgentTurn
+from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSchedule, AgentScheduleOccurrence, AgentSession, AgentTurn
 
 
 def _live_session():
@@ -55,17 +55,17 @@ async def previous_work_active(db: AsyncSession, schedule: AgentSchedule) -> boo
         return False
     # last_request_id 同时覆盖迁移前的请求。首段 Run 让位或等待后，继续以 Turn 终态为准。
     live = (
-        select(AgentRunRequest.request_id)
-        .outerjoin(AgentRun, AgentRun.id == AgentRunRequest.dispatched_run_id)
+        select(AgentInput.request_id)
+        .outerjoin(AgentRun, AgentRun.id == AgentInput.dispatched_run_id)
         .outerjoin(AgentTurn, AgentTurn.id == AgentRun.turn_id)
         .where(
-            AgentRunRequest.uid == schedule.uid,
-            AgentRunRequest.thread_id == schedule.thread_id,
-            AgentRunRequest.request_id == schedule.last_request_id,
+            AgentInput.uid == schedule.uid,
+            AgentInput.thread_id == schedule.thread_id,
+            AgentInput.request_id == schedule.last_request_id,
             or_(
-                AgentRunRequest.status == "queued",
+                AgentInput.status == "queued",
                 and_(
-                    AgentRunRequest.status == "dispatched",
+                    AgentInput.status == "dispatched",
                     or_(
                         and_(AgentTurn.id.is_not(None), AgentTurn.finished_at.is_(None)),
                         and_(AgentRun.turn_id.is_(None), AgentRun.agent_status.in_(("pending", "running", "cancel_requested"))),
@@ -112,20 +112,20 @@ async def occurrence_history(db: AsyncSession, uid: str, schedule_id: str, *, li
     query = (
         select(
             item.occurrence_id, item.scheduled_for, item.created_at, item.updated_at, item.status, item.trigger,
-            func.coalesce(item.error, AgentRunRequest.error).label("error"),
-            and_(AgentSession.id.is_not(None), AgentRunRequest.request_id.is_not(None)).label("session_available"),
-            AgentRunRequest.request_id, AgentRunRequest.status.label("request_status"),
+            func.coalesce(item.error, AgentInput.error).label("error"),
+            and_(AgentSession.id.is_not(None), AgentInput.request_id.is_not(None)).label("session_available"),
+            AgentInput.request_id, AgentInput.status.label("request_status"),
             AgentTurn.id.label("turn_id"), AgentTurn.status.label("turn_status"),
             AgentTurn.current_run_id.label("run_id"),
         )
         .select_from(item)
         .join(AgentSchedule, AgentSchedule.schedule_id == item.schedule_id)
         .outerjoin(AgentSession, _live_session())
-        .outerjoin(AgentRunRequest, and_(
-            AgentRunRequest.request_id == item.occurrence_id, AgentRunRequest.uid == uid,
-            AgentRunRequest.thread_id == AgentSchedule.thread_id,
+        .outerjoin(AgentInput, and_(
+            AgentInput.request_id == item.occurrence_id, AgentInput.uid == uid,
+            AgentInput.thread_id == AgentSchedule.thread_id,
         ))
-        .outerjoin(AgentRun, AgentRun.id == AgentRunRequest.dispatched_run_id)
+        .outerjoin(AgentRun, AgentRun.id == AgentInput.dispatched_run_id)
         .outerjoin(AgentTurn, AgentTurn.id == AgentRun.turn_id)
         .where(AgentSchedule.uid == uid, item.schedule_id == schedule_id)
         .order_by(item.scheduled_for.desc())

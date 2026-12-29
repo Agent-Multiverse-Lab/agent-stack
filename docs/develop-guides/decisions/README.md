@@ -4,6 +4,8 @@
 
 当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。 执行段接续、等待点与结果归属见 [Turn 统一管理执行段与结果](implemented/2026-12-21-turn-lifecycle.md)。会话、轮次、输入与命令边界见[轮次与输入回执](implemented/2026-12-22-turn-resources.md)。创建子会话、委派输入和恢复方式见[协作会话与检查点恢复](implemented/2026-12-22-cooperation-sessions.md)。路由和客户端迁移见 [Agent 会话 API](implemented/2026-12-22-agent-session-api.md)。
 
+[原始输入与会话消息](implemented/2026-12-29-agent-input.md)记录接收、消费与正式消息的事务边界。
+
 知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)和[个人知识库与共享管理目录](implemented/2026-12-27-knowledge-management.md)。评估任务与报告见[知识库评估基准与运行记录](implemented/2026-12-27-knowledge-evaluation.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
 
 回答评价的归属和管理员可见范围见[本人回答反馈](implemented/2026-12-27-answer-feedback.md)。

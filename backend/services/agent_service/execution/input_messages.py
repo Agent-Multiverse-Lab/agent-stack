@@ -44,7 +44,7 @@ def build_agent_input_msg(
         file_ids = []
     if not isinstance(file_ids, list):
         raise ValueError("msg_metadata.attachment_file_ids 必须是列表")
-    if not query and not image_content and not file_ids:
+    if not query.strip() and not image_content and not file_ids:
         raise ValueError("Agent 输入不能为空")
 
     if msg_type is None:

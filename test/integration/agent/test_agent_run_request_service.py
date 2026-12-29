@@ -5,10 +5,11 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest, AgentSession, Attachment, Message, MessageAttachment, User
+from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSession, Attachment, Message, MessageAttachment, User
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution import requests as agent_run_request_service
-from backend.services.agent_service.repositories import AgentRunRepository, AgentRunRequestRepository
+from backend.services.agent_service.execution.input_messages import build_agent_input_msg
+from backend.services.agent_service.repositories import AgentInputRepository, AgentRunRepository
 from backend.services.agent_service.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from test.support.sqlite import SQLiteChatTestCase
 
@@ -47,7 +48,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
     def _counts(self) -> tuple[int, int, int, int]:
         return tuple(
             int(self.session.scalar(select(func.count()).select_from(model)) or 0)
-            for model in (AgentRunRequest, Message, AgentRun, MessageAttachment)
+            for model in (AgentInput, Message, AgentRun, MessageAttachment)
         )
 
     async def test_busy_enqueue_steer_and_queued_retry_idempotency(self):
@@ -112,17 +113,12 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
         self.assertEqual(retried.model_spec, "test:initial")
         self.assertEqual(retried.queue_position, 2)
 
-        self.assertEqual(self._counts(), (2, 2, 1, 0))
-        req_enq = self.session.get(AgentRunRequest, "req-enq")
-        req_steer = self.session.get(AgentRunRequest, "req-steer")
+        self.assertEqual(self._counts(), (2, 0, 1, 0))
+        req_enq = self.session.get(AgentInput, "req-enq")
+        req_steer = self.session.get(AgentInput, "req-steer")
         self.assertEqual((req_enq.status, req_enq.queue_seq), ("queued", 1))
         self.assertEqual((req_steer.status, req_steer.queue_seq), ("queued", 2))
-        self.assertEqual(
-            self.session.get(Message, req_enq.trigger_message_id).status, "queued"
-        )
-        self.assertEqual(
-            self.session.get(Message, req_steer.trigger_message_id).status, "queued"
-        )
+        self.assertEqual((req_enq.content, req_steer.content), ("first", "urgent"))
 
     async def test_busy_reject_persists_rejected_and_pending_interaction_raises_conflict(self):
         blocker = await AgentRunRepository(self.db).create_run(
@@ -154,7 +150,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
         self.assertIsInstance(rejected, RejectedAgentRunResponse)
         self.assertEqual(rejected.status, "rejected")
         self.assertEqual(rejected.request_id, "req-rejected")
-        self.assertEqual(self._counts(), (1, 1, 1, 0))
+        self.assertEqual(self._counts(), (1, 0, 1, 0))
         self.assertEqual(self.session.get(Attachment, 1).object_name, source)
         self.assertEqual(
             self.session.get(AgentSession, 1).agent_session_metadata["model_spec"],
@@ -166,7 +162,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
             dispatch_policy="reject",
         )
         self.assertEqual(replayed, rejected)
-        self.assertEqual(self._counts(), (1, 1, 1, 0))
+        self.assertEqual(self._counts(), (1, 0, 1, 0))
 
         blocker.agent_status = "interrupted"
         self.session.commit()
@@ -176,7 +172,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
                     request_metadata={"type": "chat", "request_id": f"req-{policy}"},
                     dispatch_policy=policy,
                 )
-        self.assertEqual(self._counts(), (1, 1, 1, 0))
+        self.assertEqual(self._counts(), (1, 0, 1, 0))
 
     async def test_paused_queue_blocks_bypass_and_steer_requires_running_chat_run(self):
         failed_run = await AgentRunRepository(self.db).create_run(
@@ -191,15 +187,12 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
         )
         failed_at = datetime.now(UTC)
         failed_run.finished_at = failed_at
-        old_msg = Message(agent_session_id=1, role="user", content="older", status="queued")
-        self.session.add(old_msg)
-        self.session.flush()
-        old_req = await AgentRunRequestRepository(self.db).create_agent_run_request(
+        old_req = await AgentInputRepository(self.db).create(
             request_id="req-old",
             uid="user-1",
             thread_id="thread-1",
             agent_id="leader",
-            trigger_message_id=old_msg.id,
+            message=build_agent_input_msg(query="older"),
             dispatch_policy="enqueue",
             status="queued",
             queue_seq=1,
@@ -294,17 +287,12 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
             trigger_message_id=None,
             agent_status="completed",
         )
-        msg = Message(
-            agent_session_id=1, role="user", content="cancelled", status="cancelled"
-        )
-        self.session.add(msg)
-        self.session.flush()
-        await AgentRunRequestRepository(self.db).create_agent_run_request(
+        await AgentInputRepository(self.db).create(
             request_id="req-cancelled",
             uid="user-1",
             thread_id="thread-1",
             agent_id="leader",
-            trigger_message_id=msg.id,
+            message=build_agent_input_msg(query="cancelled"),
             dispatch_policy="enqueue",
             status="cancelled",
             queue_seq=1,

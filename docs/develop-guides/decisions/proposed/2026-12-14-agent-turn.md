@@ -45,7 +45,7 @@
 
 ### 后续接入方案
 
-1. [用户请求](../../../../backend/services/agent_service/execution/requests.py)沿用 `agent_run_request` 和输入消息。排队、被拒绝或派发前撤回的输入没有 Turn。[派发](../../../../backend/services/agent_service/repositories/agent_run_request_queue_repository.py)在会话锁下把 Turn、首个 Run、输入绑定与请求更新放入同一保存点，冲突时一起回滚。重试同一请求返回已有记录。
+1. [用户请求](../../../../backend/services/agent_service/execution/requests.py)由 [AgentInput](../implemented/2026-12-29-agent-input.md) 保存。排队、被拒绝或派发前撤回的输入没有 Turn。[派发](../../../../backend/services/agent_service/execution/run_creation.py)在会话锁下把 Turn、首个 Run、输入绑定与请求更新放入同一保存点，冲突时一起回滚。重试同一请求返回已有记录。
 2. [内部委派](../../../../backend/services/agent_service/collaboration/dispatch.py)在同一事务内创建子会话、会话关系、该会话的首个 Turn 和 Run。A 可以并行委派多个任务，由等待条件决定何时挂起。
 3. B 仍在执行时，A 的 Run 可以挂起，T1 保持 `running`。若 T2 需要审批且 T1 没有其他可继续推进的分支，两轮都可以处于 `waiting`。人工回答在 T2 下新建 [resume Run](../../../../backend/services/agent_service/execution/runs.py)。A 等待 T2 的最终结果，R2 的 `interrupted` 仅结束这次 Run。
 4. 停止 T1 时，校验权限并锁定 T1。以本轮的 Run 为起点，结合有效的子会话关系和内部委派 Run 的调用来源，找到 R2 所属的 T2。处理 T2 时覆盖本轮全部 Run，包括 R3，递归查找它们发起的委派。保留独立的 T3、S2 的其他轮次和排队输入。

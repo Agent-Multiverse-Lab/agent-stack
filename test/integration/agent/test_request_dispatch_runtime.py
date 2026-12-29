@@ -1,7 +1,7 @@
 """会话 API 的排队、拒绝、转向和取消。"""
 
 from backend.configs import config
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest, AgentSession, User
+from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSession, Message, User
 from test.support.sqlite import SQLiteChatTestCase
 
 
@@ -50,21 +50,24 @@ class DispatchHTTPTest(SQLiteChatTestCase):
             self.assertEqual(response.status_code, 422)
         for extra in ({"options": {"mode": "queue"}}, {"agent_id": "untrusted"}):
             self.assertEqual((await self.post(self.message | extra, "key")).status_code, 422)
-        self.assertEqual(self.session.query(AgentRunRequest).count(), 0)
+        self.assertEqual(self.session.query(AgentInput).count(), 0)
 
     async def test_busy_session_persists_one_queued_input_per_key_and_rejects_on_request(self):
         for _ in range(2):
             response = await self.post(self.message, "message")
             self.assertEqual(response.status_code, 202, response.text)
             self.assertEqual(response.json()["status"], "queued")
-        queued = self.session.query(AgentRunRequest).one()
+        queued = self.session.query(AgentInput).one()
         self.assertEqual((queued.thread_id, queued.agent_id, queued.dispatch_policy), ("t", "leader", "enqueue"))
         self.assertEqual(queued.request_id, response.json()["input_id"])
+        self.assertEqual((await self.client.get("queue")).json()["requests"][0]["content"], "hello")
+        self.assertEqual((await self.client.get(f"inputs/{queued.request_id}")).json()["content"], "hello")
         rejected = await self.post(self.message | {"options": {"mode": "reject"}}, "reject")
         self.assertEqual(rejected.status_code, 202, rejected.text)
         self.assertEqual(rejected.json()["status"], "rejected")
         self.assertIsNone(rejected.json()["run_id"])
-        self.assertEqual(self.session.get(AgentRunRequest, rejected.json()["request_id"]).status, "rejected")
+        self.assertEqual(self.session.get(AgentInput, rejected.json()["request_id"]).status, "rejected")
+        self.assertEqual(self.session.query(Message).count(), 0)
 
     async def test_queue_control_is_scoped_to_the_session(self):
         response = await self.post(self.message, "message")
@@ -80,10 +83,11 @@ class DispatchHTTPTest(SQLiteChatTestCase):
         self.assertEqual(promoted.json()["steering_run_id"], "r")
         blocked = await self.post(cancel, "blocked")
         self.assertEqual(blocked.status_code, 409, blocked.text)
-        self.assertEqual(self.session.get(AgentRunRequest, key).status, "queued")
+        self.assertEqual(self.session.get(AgentInput, key).status, "queued")
         self.session.get(AgentRun, "r").agent_status = "completed"
         self.session.commit()
         cancelled = await self.post(cancel, "cancel")
         self.assertEqual(cancelled.status_code, 202, cancelled.text)
         self.assertEqual(cancelled.json()["status"], "cancelled")
-        self.assertEqual(self.session.get(AgentRunRequest, key).status, "cancelled")
+        self.assertEqual(self.session.get(AgentInput, key).status, "cancelled")
+        self.assertEqual(self.session.query(Message).count(), 0)

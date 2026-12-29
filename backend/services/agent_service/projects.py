@@ -5,7 +5,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import AgentRunRequest, AgentSession, AgentTurn, Project, User
+from backend.infrastructure.database.models import AgentInput, AgentSession, AgentTurn, Project, User
 from backend.services.agent_service.repositories import AgentSessionRepository, ProjectRepository
 from backend.services.workspace_service import allocate_directory, project_directory_base, require_workdir
 
@@ -107,9 +107,9 @@ async def delete_project(db: AsyncSession, *, uid: str, project_id: str) -> None
         pending = await db.scalar(select(AgentTurn.id).where(
             AgentTurn.agent_session_id.in_([m.id for m in members]), AgentTurn.finished_at.is_(None),
         ).limit(1))
-        queued = await db.scalar(select(AgentRunRequest.request_id).where(
-            AgentRunRequest.uid == uid, AgentRunRequest.thread_id.in_([m.thread_id for m in members]),
-            AgentRunRequest.status == "queued",
+        queued = await db.scalar(select(AgentInput.request_id).where(
+            AgentInput.uid == uid, AgentInput.thread_id.in_([m.thread_id for m in members]),
+            AgentInput.status == "queued",
         ).limit(1))
         if pending or queued:
             raise ValueError("请先结束项目中未完成的轮次和排队请求")

@@ -16,10 +16,10 @@ from backend.api.router.public_v1.agents import public_agents_router
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import (
     Agent,
+    AgentInput,
     AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -41,7 +41,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         AgentRun.metadata.create_all(engine, tables=[
             model.__table__ for model in (
-                Project, AgentSession, AgentSessionRelation, AgentTurn, AgentRun, AgentRunRequest, AgentInputReceipt,
+                Project, AgentSession, AgentSessionRelation, AgentTurn, AgentRun, AgentInput, AgentInputReceipt,
                 Message, AnswerFeedback, Attachment, MessageAttachment, ToolCall, Agent, AgentRunExecution, CooperationEvent, ModelProvider,
             )
         ])
@@ -298,7 +298,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
             options={"mode": "steer"},
         )
         self.assertEqual(202, response.status_code, response.text)
-        pending = self.db.query(AgentRunRequest).one()
+        pending = self.db.query(AgentInput).one()
         self.assertEqual(pending.agent_request_config["model_spec"], "test:running")
         self.assertEqual((pending.thread_id, pending.dispatch_policy, pending.status), ("thread", "steer", "queued"))
 

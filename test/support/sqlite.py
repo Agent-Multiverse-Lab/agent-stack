@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 from backend.configs import config
 from backend.infrastructure.database.models import (
     Agent,
+    AgentInput,
     AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -117,7 +117,7 @@ class SQLiteChatTestCase(unittest.IsolatedAsyncioTestCase):
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
             create_test_tables(
                 connection, User, Agent, ModelProvider, Project, AgentSession, AgentSessionRelation, AgentTurn,
-                AgentRun, AgentRunExecution, AgentRunRequest, AgentInputReceipt, Message, ToolCall, Attachment, MessageAttachment,
+                AgentRun, AgentRunExecution, AgentInput, AgentInputReceipt, Message, ToolCall, Attachment, MessageAttachment,
             )
         self.session = Session(engine, expire_on_commit=False)
         self.addCleanup(self.session.close)

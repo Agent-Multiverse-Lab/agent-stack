@@ -10,8 +10,8 @@ from sqlalchemy.exc import IntegrityError
 
 from backend.configs import config
 from backend.infrastructure.database.models import (
+    AgentInput,
     AgentRun,
-    AgentRunRequest,
     AgentSchedule,
     AgentScheduleOccurrence,
     AgentSession,
@@ -111,14 +111,14 @@ class TaskIntegrationTests(TaskCase):
 
     @asynccontextmanager
     async def reject_submission(self):
-        # 触发意图已提交，但生成的输入消息无法写入。其他计划照常提交。
+        # 触发意图已提交，但原始输入无法写入。其他计划照常提交。
         async with self.sessions.begin() as db:
-            await db.execute(text("ALTER TABLE message ADD CONSTRAINT reject_input CHECK (content <> 'blocked')"))
+            await db.execute(text("ALTER TABLE agent_input ADD CONSTRAINT reject_input CHECK (content <> 'blocked')"))
         try:
             yield
         finally:
             async with self.sessions.begin() as db:
-                await db.execute(text("ALTER TABLE message DROP CONSTRAINT reject_input"))
+                await db.execute(text("ALTER TABLE agent_input DROP CONSTRAINT reject_input"))
 
     async def test_due_schedule_cannot_reopen_a_stopped_tree(self):
         schedule_id, due = await self.create_schedule()
@@ -128,7 +128,7 @@ class TaskIntegrationTests(TaskCase):
         self.assertTrue(await self.fire(due))
         async with self.sessions() as db:
             self.assertTrue(await db.scalar(select(AgentSession.cooperation_stopped).where(AgentSession.thread_id == "thread")))
-            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentRunRequest)), 0)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentInput)), 0)
             occurrence = await db.scalar(select(AgentScheduleOccurrence).where(AgentScheduleOccurrence.schedule_id == schedule_id))
             self.assertEqual(occurrence.status, "failed")
             self.assertIn("协作树已停止", occurrence.error)
@@ -149,7 +149,7 @@ class TaskIntegrationTests(TaskCase):
         await self.assert_jobs(run.id)
         self.assertTrue(await self.fire(due + timedelta(minutes=120)))
         async with self.sessions() as db:
-            statuses = (await db.scalars(select(AgentRunRequest.status))).all()
+            statuses = (await db.scalars(select(AgentInput.status))).all()
             self.assertEqual(statuses, ["dispatched"])
         await self.assert_jobs(run.id)
         path = f"/scheduled-tasks/{sid}/occurrences"
@@ -342,9 +342,9 @@ class TaskIntegrationTests(TaskCase):
         async with self.sessions() as db:
             key = occurrences[first].occurrence_id
             self.assertEqual((await db.get(AgentScheduleOccurrence, key)).status, "submitted")
-            self.assertEqual((await db.get(AgentRunRequest, key)).status, "queued")
-            self.assertEqual((await db.get(AgentRunRequest, run.request_id)).status, "dispatched")
-            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentRunRequest)), 2)
+            self.assertEqual((await db.get(AgentInput, key)).status, "queued")
+            self.assertEqual((await db.get(AgentInput, run.request_id)).status, "dispatched")
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentInput)), 2)
         await self.assert_jobs(run.id)
 
     async def test_queue_outage_after_commit_recovers_the_same_run(self):

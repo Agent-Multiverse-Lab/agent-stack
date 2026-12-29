@@ -19,10 +19,10 @@ from backend.configs import config
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import (
     Agent,
+    AgentInput,
     AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -41,7 +41,7 @@ from backend.services.agent_service.execution import request_queue as agent_run_
 from backend.services.agent_service.execution import requests as agent_run_request_service
 from backend.services.agent_service.execution import runs as run_service
 from backend.services.agent_service.execution import scheduler
-from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository, AgentRunRequestQueueRepository
+from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentMessageRepository, AgentRunRepository
 from backend.services.agent_service.schemas import RejectedAgentRunResponse
 from backend.worker import lease
 from test.support.redis_queue import RedisQueueTestCase
@@ -71,7 +71,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         async with self.engine.begin() as connection:
             await connection.run_sync(
                 create_test_tables, User, Agent, ModelProvider, Project, AgentSession, AgentTurn, Message, AgentRun, AgentRunExecution,
-                Attachment, MessageAttachment, ToolCall, AgentSessionRelation, AgentInputReceipt, AgentRunRequest,
+                Attachment, MessageAttachment, ToolCall, AgentSessionRelation, AgentInputReceipt, AgentInput,
             )
         self.file_id = str(uuid4())
         self.source = f"save/attachments/{self.file_id}"
@@ -305,7 +305,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         async with self.sessions() as db:
             return tuple([
                 await db.scalar(select(func.count()).select_from(model))
-                for model in (AgentRunRequest, Message, AgentRun, MessageAttachment)
+                for model in (AgentInput, Message, AgentRun, MessageAttachment)
             ])
 
     async def add_blocking_run(self, status="running"):
@@ -330,8 +330,8 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         self.assertEqual(run.agent_status, "pending", run.error)
         self.assertIsNone(run.error_type)
         async with self.sessions() as observer:
-            request = await observer.get(AgentRunRequest, "request-1")
-            message = await observer.get(Message, request.trigger_message_id)
+            request = await observer.get(AgentInput, "request-1")
+            message = await observer.get(Message, run.trigger_message_id)
             self.assertEqual((message.id, message.agent_run_id), (run.trigger_message_id, run.id))
             self.assertEqual((message.content, message.image_content), ("原始输入", "https://example.test/input.png"))
             self.assertEqual((message.status, message.message_type), ("completed", "multimodal"))
@@ -378,7 +378,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         self.assertEqual(queued.queue_position, 2)
         self.assertIsNone(queued.steering_run_id)
         async with self.sessions() as db:
-            self.assertFalse(await AgentRunRequestQueueRepository(db).has_queued_steer_for_thread("thread-1"))
+            self.assertFalse(await AgentInputQueueRepository(db).has_queued_steer_for_thread("thread-1"))
         self.assertIsNone(await self.promote())
         await self.finish_blocker()
         run = await self.promote()
@@ -407,10 +407,10 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         self.assertEqual(run.request_id, "valid")
         await self.assert_jobs(run.id)
         async with self.sessions() as db:
-            failed = await db.get(AgentRunRequest, "invalid")
+            failed = await db.get(AgentInput, "invalid")
             self.assertEqual(failed.status, "failed")
             self.assertIn("已停用", failed.error)
-            self.assertEqual((await db.get(Message, failed.trigger_message_id)).status, "failed")
+            self.assertIsNone(await db.scalar(select(Message).where(Message.request_id == failed.request_id)))
         frame, = [event async for event in agent_run_request_queue_service.stream_request_events(
             request_id="invalid", current_uid=self.user.uid,
         )]
@@ -430,17 +430,17 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         async with self.sessions.begin() as db:
             failed = await db.get(AgentRun, "blocker")
             failed.agent_status, failed.finished_at = "failed", datetime.now(UTC)
-            (await db.get(AgentRunRequest, "new")).created_at = failed.finished_at + timedelta(seconds=1)
+            (await db.get(AgentInput, "new")).created_at = failed.finished_at + timedelta(seconds=1)
             (await db.get(AgentRun, "other")).agent_status = "completed"
 
         self.assertEqual(len(await scheduler.recover_ready_queued_requests()), 1)
         async with self.sessions() as db:
-            other = (await db.get(AgentRunRequest, "ready")).dispatched_run_id
+            other = (await db.get(AgentInput, "ready")).dispatched_run_id
             await self.assert_jobs(other)
-            self.assertEqual((await db.get(AgentRunRequest, "old")).status, "queued")
+            self.assertEqual((await db.get(AgentInput, "old")).status, "queued")
             await agent_run_request_queue_service.cancel_queued_request(db=db, current_user=self.user, request_id="old")
         async with self.sessions() as db:
-            successor = (await db.get(AgentRunRequest, "new")).dispatched_run_id
+            successor = (await db.get(AgentInput, "new")).dispatched_run_id
         await self.assert_jobs(other, successor)
 
     async def test_soft_cancel_and_steer_upgrade_contracts(self):
@@ -523,7 +523,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         async with self.sessions() as db:
             message = await db.get(Message, run.trigger_message_id)
             self.assertEqual((message.content, message.status, message.agent_run_id), ("原始输入", "completed", run.id))
-            self.assertGreater(message.sequence, 1)
+            self.assertEqual(message.sequence, 1)
         self.assertEqual((await self.submit()).id, run.id)
         await self.assert_jobs(run.id)
 
@@ -557,8 +557,8 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         })
         await self.assert_jobs(run.id)
         async with self.sessions() as db:
-            request = await db.get(AgentRunRequest, "options")
-            message = await db.get(Message, request.trigger_message_id)
+            request = await db.get(AgentInput, "options")
+            message = await db.get(Message, run.trigger_message_id)
             for key, expected in {"tool_approval_mode": "always_trust", "skills": ["demo"], "preload_skills": ["demo"]}.items():
                 self.assertEqual(request.agent_request_config[key], expected)
                 self.assertEqual(run.run_metadata[key], expected)
@@ -591,7 +591,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
             receipt = (await db.scalars(select(AgentInputReceipt))).one()
             self.assertEqual((receipt.run_id, receipt.event_type, receipt.turn_id), (run.id, "message", run.turn_id))
 
-    async def test_run_creation_failure_rolls_back_received_input(self):
+    async def test_consumption_failure_preserves_input_and_receipt_for_retry(self):
         from test.support.object_storage import isolated_storage
 
         storage = self.enterContext(isolated_storage())
@@ -600,20 +600,23 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         metadata = {"type": "chat", "request_id": "request-1", "attachment_file_ids": [self.file_id]}
         async with self.engine.begin() as connection:
             await connection.execute(text(
-                "ALTER TABLE agent_run ADD CONSTRAINT reject_first_request CHECK (request_id <> 'request-1')"
+                "ALTER TABLE message ADD CONSTRAINT reject_first_request CHECK (request_id <> 'request-1')"
             ))
         with self.assertRaises(IntegrityError):
-            await self.submit(model_spec="test:changed", request_metadata=metadata)
+            await self.submit(model_spec="test:changed", request_metadata=metadata, idempotency_key="accept")
         await self.assert_jobs()
-        self.assertEqual(await self.counts(), (0, 0, 0, 0))
+        self.assertEqual(await self.counts(), (1, 0, 0, 0))
         async with self.sessions() as db:
-            self.assertEqual((await db.get(Attachment, 1)).object_name, self.source)
-            self.assertEqual((await db.get(AgentSession, 1)).agent_session_metadata["model_spec"], "test:initial")
-        self.assertEqual(await storage.adownload_file(bucket, self.source), b"abc")
-        self.assertFalse(list(storage.get_client().list_objects(bucket, prefix=self.target)))
+            self.assertEqual((await db.get(Attachment, 1)).object_name, self.target)
+            self.assertEqual((await db.get(AgentInput, "request-1")).status, "queued")
+            self.assertEqual(await db.scalar(select(AgentInputReceipt.input_id)), "request-1")
+            self.assertEqual(await db.scalar(select(func.count()).select_from(AgentTurn)), 0)
+            self.assertEqual((await db.get(AgentSession, 1)).agent_session_metadata["model_spec"], "test:changed")
+        self.assertEqual(await storage.adownload_file(bucket, self.target), b"abc")
+        self.assertFalse(list(storage.get_client().list_objects(bucket, prefix=self.source)))
         async with self.engine.begin() as connection:
-            await connection.execute(text("ALTER TABLE agent_run DROP CONSTRAINT reject_first_request"))
-        run = await self.submit(model_spec="test:changed", request_metadata=metadata)
+            await connection.execute(text("ALTER TABLE message DROP CONSTRAINT reject_first_request"))
+        run = await self.submit(model_spec="test:changed", request_metadata=metadata, idempotency_key="accept")
         await self.assert_jobs(run.id)
         self.assertEqual(await self.counts(), (1, 1, 1, 1))
 
@@ -659,6 +662,27 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         self.assertEqual(await self.counts(), (1, 1, 1, 0))
         await self.assert_jobs(first.id)
 
+    async def test_message_can_reference_the_full_input_id(self):
+        request_id = "x" * 128
+        run = await self.submit(request_id)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Message, run.trigger_message_id)).request_id, request_id)
+
+    async def test_reject_during_pending_cleanup_leaves_attachment_in_staging(self):
+        await self.add_blocking_run()
+        async with self.sessions.begin() as db:
+            await db.execute(update(AgentRun).values(
+                agent_status="completed", finished_at=datetime.now(UTC), runtime_cleanup_pending=True,
+            ))
+        result = await self.submit(
+            dispatch_policy="reject", request_metadata={"request_id": "rejected", "attachment_file_ids": [self.file_id]},
+        )
+        self.assertIsInstance(result, RejectedAgentRunResponse)
+        self.assertEqual(await self.counts(), (1, 0, 1, 0))
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(Attachment, 1)).object_name, self.source)
+        await self.assert_jobs()
+
     async def test_different_requests_concurrently_accept_only_one_run(self):
         results = await asyncio.wait_for(asyncio.gather(
             self.submit("request-a", dispatch_policy="reject"),
@@ -667,7 +691,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         ), 15)
         self.assertEqual(sum(isinstance(value, AgentRun) for value in results), 1)
         self.assertEqual(sum(isinstance(value, RejectedAgentRunResponse) for value in results), 1)
-        self.assertEqual(await self.counts(), (2, 2, 1, 0))
+        self.assertEqual(await self.counts(), (2, 1, 1, 0))
         await self.assert_jobs(next(item.id for item in results if isinstance(item, AgentRun)))
 
     async def test_same_request_across_threads_conflicts_without_duplicate_input(self):
@@ -694,15 +718,58 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         await self.submit(dispatch_policy="steer")
         with self.assertRaisesRegex(AgentRunConflictError, "其他请求"):
             await self.submit(thread_id="thread-2")
-        self.assertEqual(await self.counts(), (1, 1, 1, 0))
+        self.assertEqual(await self.counts(), (1, 0, 1, 0))
 
-    async def test_message_delete_cascades_to_request(self):
+    async def test_message_deletion_cannot_erase_queued_inputs(self):
         await self.add_blocking_run()
         await self.submit(dispatch_policy="steer")
-        async with self.sessions() as db:
+        async with self.sessions.begin() as db:
             await db.execute(delete(Message))
-            await db.commit()
-        self.assertEqual(await self.counts(), (0, 0, 1, 0))
+        self.assertEqual(await self.counts(), (1, 0, 1, 0))
+        async with self.sessions.begin() as db:
+            await db.execute(delete(AgentSession).where(AgentSession.id == 1))
+        self.assertEqual(await self.counts(), (0, 0, 0, 0))
+
+    async def test_attachment_only_input_binds_links_on_dispatch_in_original_order(self):
+        await self.add_blocking_run()
+        other_file_id = str(uuid4())
+        async with self.sessions.begin() as db:
+            (await db.get(Attachment, 1)).object_name = self.target
+            db.add(Attachment(
+                id=2, file_id=other_file_id, user_id=7, file_name="other.txt",
+                content_type="text/plain", file_size=3, object_name="save/thread-1/attachments/other",
+            ))
+        await self.submit(query="", image_content=None, request_metadata={
+            "request_id": "files", "attachment_file_ids": [other_file_id, self.file_id, other_file_id],
+        })
+        self.assertEqual(await self.counts(), (1, 0, 1, 0))
+        await self.finish_blocker()
+        run = await self.promote()
+        self.assertEqual(await self.counts(), (1, 1, 2, 2))
+        async with self.sessions() as db:
+            message = await db.get(Message, run.trigger_message_id)
+            self.assertEqual((message.message_type, message.content, message.agent_run_id), ("attachment", "", run.id))
+            self.assertEqual(message.msg_metadata["attachment_file_ids"], [other_file_id, self.file_id])
+            ids = await db.scalars(select(MessageAttachment.attachment_id).where(
+                MessageAttachment.message_id == message.id,
+            ).order_by(MessageAttachment.position))
+            self.assertEqual(ids.all(), [2, 1])
+
+    async def test_deleted_queued_attachment_fails_only_its_input(self):
+        await self.add_blocking_run()
+        async with self.sessions.begin() as db:
+            (await db.get(Attachment, 1)).object_name = self.target
+        await self.submit(request_metadata={"request_id": "bad-file", "attachment_file_ids": [self.file_id]})
+        await self.submit("later")
+        async with self.sessions.begin() as db:
+            (await db.get(Attachment, 1)).deleted_at = datetime.now(UTC)
+        await self.finish_blocker()
+        run = await self.promote()
+        self.assertEqual(run.request_id, "later")
+        self.assertEqual(await self.counts(), (2, 1, 2, 0))
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(AgentInput, "bad-file")).status, "failed")
+            self.assertEqual(await db.scalar(select(Message.request_id)), "later")
 
     async def test_agent_session_delete_cascades_to_request(self):
         await self.submit()

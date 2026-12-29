@@ -40,7 +40,7 @@ def test_invalid_input_rolls_back_and_key_can_be_reused(client, session):
 def test_empty_message_and_conflicting_stream_filters_are_rejected(client, session):
     path = f"{SESSIONS}/{session}"
     empty = event(client, session, message("  "))
-    assert empty.status_code == 422 and empty.json()["detail"] == "请输入消息或添加附件"
+    assert empty.status_code == 422 and empty.json()["detail"] == "请输入消息"
     assert client.get(path + "/items").raise_for_status().json()["messages"] == []
     run = event(client, session, message("第一条有效输入")).raise_for_status().json()
     params = {"run_id": run["run_id"], "input_id": run["input_id"]}

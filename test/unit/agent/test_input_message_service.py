@@ -39,8 +39,9 @@ class InputMessageServiceTest(unittest.TestCase):
             )
 
     def test_empty_input_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "Agent 输入不能为空"):
-            build_agent_input_msg(msg_metadata={})
+        for query in ("", " \t\n"):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "Agent 输入不能为空"):
+                build_agent_input_msg(query=query, msg_metadata={})
 
 
 if __name__ == "__main__":

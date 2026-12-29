@@ -87,3 +87,46 @@ def test_app_init_rejects_missing_table_even_at_head(database):
     with pytest.raises(RuntimeError, match="业务库缺少表 user_memory"):
         upgrade_schema(db)
     assert not sa.inspect(db).has_table("user_memory")
+
+
+def test_input_upgrade_preserves_original_inputs_and_only_consumed_history(database):
+    db, settings = database
+    command.upgrade(settings, "0001_initial")
+    db.exec_driver_sql("""
+        INSERT INTO agent_session (id, uid, thread_id, agent_id, title, agent_session_metadata)
+        VALUES (1, 'owner', 'thread', 'agent', 'conversation', '{}')
+    """)
+    db.exec_driver_sql("""
+        INSERT INTO agent_run (id, thread_id, agent_session_id, uid, agent_id, agent_status, trigger_message_id)
+        VALUES ('run', 'thread', 1, 'owner', 'agent', 'completed', 5)
+    """)
+    for index, status in enumerate(("queued", "rejected", "cancelled", "failed", "dispatched"), 1):
+        db.execute(sa.text("""
+            INSERT INTO message (id, agent_session_id, agent_run_id, role, content, image_content, status, request_id, msg_metadata)
+            VALUES (:id, 1, :run, 'user', :content, 'image', :message_status, :status, '{"source":"web"}')
+        """), {
+            "id": index, "content": status, "status": status, "run": "run" if index == 5 else None,
+            "message_status": "completed" if index == 5 else status,
+        })
+        db.execute(sa.text("""
+            INSERT INTO agent_run_request
+              (request_id, uid, thread_id, agent_id, trigger_message_id, agent_request_config, status, dispatched_run_id)
+            VALUES (:status, 'owner', 'thread', 'agent', :id, '{}', :status, :run)
+        """), {"id": index, "status": status, "run": "run" if index == 5 else None})
+    db.execute(User.__table__.insert().values(id=1, uid="owner", email="owner@example.test", password_hash="unused"))
+    db.exec_driver_sql("""
+        INSERT INTO attachment (id, user_id, file_id, file_name, content_type, file_size, object_name)
+        VALUES (1, 1, 'a', 'a.txt', 'text/plain', 1, 'a'), (2, 1, 'b', 'b.txt', 'text/plain', 1, 'b')
+    """)
+    db.exec_driver_sql("INSERT INTO message_attachment (message_id, attachment_id, position) VALUES (1,1,1), (1,2,0), (5,1,0)")
+    upgrade_schema(db)
+    command.check(settings)
+    assert db.exec_driver_sql("SELECT id, agent_run_id FROM message").all() == [(5, "run")]
+    assert db.exec_driver_sql("SELECT message_id, attachment_id FROM message_attachment").all() == [(5, 1)]
+    assert db.exec_driver_sql("SELECT count(*) FROM attachment").scalar_one() == 2
+    assert db.exec_driver_sql("SELECT count(*) FROM agent_input WHERE request_id = content AND image_content = 'image'").scalar_one() == 5
+    assert db.exec_driver_sql("SELECT msg_metadata FROM agent_input WHERE status='queued'").scalar_one() == {
+        "source": "web", "attachment_file_ids": ["b", "a"],
+    }
+    assert db.exec_driver_sql("SELECT dispatched_run_id FROM agent_input WHERE status='dispatched'").scalar_one() == "run"
+    assert db.exec_driver_sql("SELECT trigger_message_id FROM agent_run").scalar_one() == 5

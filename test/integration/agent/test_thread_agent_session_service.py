@@ -6,8 +6,8 @@ from uuid import uuid4
 
 from backend.configs import config
 from backend.infrastructure.database.models import (
+    AgentInput,
     AgentRun,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     Attachment,
@@ -40,12 +40,9 @@ class ThreadFunctionTest(SQLiteChatTestCase):
         return run
 
     def enqueue(self, thread, policy, seq):
-        message = Message(agent_session_id=thread.id, role="user", content=f"question {seq}")
-        self.session.add(message)
-        self.session.flush()
-        request = AgentRunRequest(
+        request = AgentInput(
             request_id=str(uuid4()), uid=thread.uid, thread_id=thread.thread_id, agent_id=thread.agent_id,
-            trigger_message_id=message.id, dispatch_policy=policy, queue_seq=seq, status="queued",
+            content=f"question {seq}", dispatch_policy=policy, queue_seq=seq, status="queued",
             agent_request_config={"model_spec": "test:initial"},
         )
         self.session.add(request)

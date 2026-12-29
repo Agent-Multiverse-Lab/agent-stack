@@ -115,7 +115,7 @@ class RejectedAgentRunResponse(BaseModel):
 
 
 class AgentRunRequestViewResponse(BaseModel):
-    """单条 AgentRunRequest 视图（用于请求查询与线程队列快照）。"""
+    """单条 AgentInput 视图（用于请求查询与线程队列快照）。"""
 
     request_id: str
     thread_id: str

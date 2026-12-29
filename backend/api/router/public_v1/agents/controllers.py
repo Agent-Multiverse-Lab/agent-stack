@@ -73,7 +73,7 @@ class SessionController:
                 raise ValueError("单条消息仅支持一张内联图片，其他图片请使用附件")
             options = event.options
             if not (query.strip() or images or options.attachment_file_ids):
-                raise ValueError("请输入消息或添加附件")
+                raise ValueError("请输入消息")
             result = await request_service.submit_agent_run_request(
                 db=self.db, current_user=self.user,
                 request_input=request_service.SubmitAgentRunRequestInput(

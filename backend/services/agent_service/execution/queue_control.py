@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest
-from backend.services.agent_service.repositories import AgentRunRepository, AgentRunRequestQueueRepository
+from backend.infrastructure.database.models import AgentInput, AgentRun
+from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentRunRepository
 from backend.services.agent_service.schemas import QueueStateResponse
 
 
@@ -26,7 +26,7 @@ async def get_thread_queue_state(
     db: AsyncSession,
     uid: str,
     thread_id: str,
-    head: AgentRunRequest | None = None,
+    head: AgentInput | None = None,
     head_loaded: bool = False,
     queue_paused: bool = False,
     run_repo: AgentRunRepository | None = None,
@@ -37,7 +37,7 @@ async def get_thread_queue_state(
 ) -> QueueStateResponse:
     """基于队头、活跃 Run、待回答中断与最新顶层 Run 实时派生队列五态。"""
     if not head_loaded:
-        head = await AgentRunRequestQueueRepository(db).peek_queue_head_for_thread(
+        head = await AgentInputQueueRepository(db).peek_queue_head_for_thread(
             thread_id
         )
     if head is None:

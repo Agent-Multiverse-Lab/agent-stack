@@ -7,9 +7,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.infrastructure.database.models import (
+    AgentInput,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentTurn,
     Message,
@@ -32,7 +32,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             create_test_tables(
-                conn, ModelProvider, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentRunRequest, Message, ToolCall,
+                conn, ModelProvider, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentInput, Message, ToolCall,
             )
         self.sql = Session(engine, expire_on_commit=False)
         self.addCleanup(self.sql.close)
@@ -56,16 +56,12 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sql.commit()
 
     def queue_steer(self):
-        message = Message(agent_session_id=1, role="user", content="redirect", status="queued")
-        self.sql.add(message)
-        self.sql.flush()
-        self.sql.add(AgentRunRequest(
+        self.sql.add(AgentInput(
             request_id="steer", uid="u", thread_id="thread", agent_id="leader",
-            trigger_message_id=message.id, agent_request_config={"model_spec": "test:model"},
+            content="redirect", agent_request_config={"model_spec": "test:model"},
             dispatch_policy="steer", status="queued", queue_seq=1,
         ))
         self.sql.commit()
-        return message.id
 
     async def settle(self, run_id="first", *, answer=None, interrupt=None, role="assistant"):
         async def persist():
@@ -83,7 +79,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_promoted_input_cannot_elevate_tool_approval(self):
         self.queue_steer()
-        self.sql.get(AgentRunRequest, "steer").agent_request_config = {
+        self.sql.get(AgentInput, "steer").agent_request_config = {
             "model_spec": "test:model", "tool_approval_mode": "always_trust",
         }
         self.sql.commit()
@@ -92,7 +88,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tool_approval_mode", successor.run_metadata)
 
     async def test_first_model_steer_hands_off_without_answer_and_successor_owns_result(self):
-        message_id = self.queue_steer()
+        self.queue_steer()
         receipt = await self.settle()
         self.sql.expire_all()
         self.assertEqual(receipt.status, "yielded")
@@ -102,8 +98,9 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         first = self.sql.get(AgentRun, "first")
         self.assertEqual(first.run_metadata["next_run_id"], receipt.next_run_id)
         self.assertIsNone(first.output_message_id)
-        self.assertEqual(self.sql.get(AgentRunRequest, "steer").dispatched_run_id, receipt.next_run_id)
-        self.assertEqual(self.sql.get(Message, message_id).agent_run_id, receipt.next_run_id)
+        self.assertEqual(self.sql.get(AgentInput, "steer").dispatched_run_id, receipt.next_run_id)
+        message = self.sql.get(Message, self.sql.get(AgentRun, receipt.next_run_id).trigger_message_id)
+        self.assertEqual((message.content, message.agent_run_id), ("redirect", receipt.next_run_id))
         self.assertEqual(self.sql.scalar(select(AgentRunExecution.status)), "yielded")
         self.assertEqual(self.sql.query(AgentTurn).count(), 1)
         successor = await self.service.runs.set_running(receipt.next_run_id, worker_id="owner")
@@ -127,7 +124,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.service.runs.set_running(resume.id, worker_id="owner")
         self.queue_steer()
-        self.sql.get(AgentRunRequest, "steer").agent_request_config = {"model_spec": "other:model"}
+        self.sql.get(AgentInput, "steer").agent_request_config = {"model_spec": "other:model"}
         self.sql.commit()
         result = await self.settle(resume.id)
         self.assertEqual(result.status, "yielded")
@@ -135,30 +132,30 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((successor.turn_id, successor.run_metadata["model_spec"]), (self.turn_id, "test:model"))
 
     async def test_steer_rejects_another_sessions_input_and_rolls_back(self):
-        message_id = self.queue_steer()
+        self.queue_steer()
         self.sql.add(AgentSession(id=2, uid="other", thread_id="foreign", agent_id="leader", title="foreign"))
         self.sql.flush()
-        self.sql.get(Message, message_id).agent_session_id = 2
+        self.sql.get(AgentInput, "steer").uid = "other"
         self.sql.commit()
-        with self.assertRaisesRegex(AgentRunConflictError, "排队输入"):
+        with self.assertRaisesRegex(AgentRunConflictError, "归属"):
             await self.settle()
         self.assertEqual(self.sql.get(AgentTurn, self.turn_id).current_run_id, "first")
         self.assertEqual(self.sql.get(AgentRun, "first").agent_status, "running")
-        self.assertEqual(self.sql.get(AgentRunRequest, "steer").status, "queued")
-        self.assertIsNone(self.sql.get(Message, message_id).agent_run_id)
+        self.assertEqual(self.sql.get(AgentInput, "steer").status, "queued")
+        self.assertIsNone(self.sql.scalar(select(Message).where(Message.request_id == "steer")))
 
     async def test_steer_failure_restores_owner_queue_and_open_execution(self):
-        message_id = self.queue_steer()
+        self.queue_steer()
         self.sql.execute(text("""
-            CREATE TRIGGER reject_dispatch BEFORE UPDATE OF status ON agent_run_request
+            CREATE TRIGGER reject_dispatch BEFORE UPDATE OF status ON agent_input
             WHEN NEW.status = 'dispatched'
             BEGIN SELECT RAISE(ABORT, 'reject dispatch'); END
         """))
         with self.assertRaisesRegex(IntegrityError, "reject dispatch"):
             await self.settle()
         self.assertEqual(self.sql.get(AgentTurn, self.turn_id).current_run_id, "first")
-        self.assertEqual(self.sql.get(AgentRunRequest, "steer").status, "queued")
-        self.assertIsNone(self.sql.get(Message, message_id).agent_run_id)
+        self.assertEqual(self.sql.get(AgentInput, "steer").status, "queued")
+        self.assertIsNone(self.sql.scalar(select(Message).where(Message.request_id == "steer")))
         self.assertEqual(self.sql.get(AgentRun, "first").agent_status, "running")
         self.assertIsNone(self.sql.scalar(select(AgentRunExecution)).finished_at)
         self.assertEqual(self.sql.query(AgentRun).count(), 1)
@@ -219,5 +216,5 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         receipt = await self.settle()
         self.assertEqual(receipt.status, "cancelled")
         self.assertIsNone(receipt.next_run_id)
-        self.assertEqual(self.sql.get(AgentRunRequest, "steer").status, "queued")
+        self.assertEqual(self.sql.get(AgentInput, "steer").status, "queued")
         self.assertIsNone(self.sql.get(AgentTurn, self.turn_id).result_run_id)

@@ -10,7 +10,7 @@ Owner：Agent、会话 API、Worker 与聊天页
 
 ## 决策
 
-按职责拆分[会话、输入、轮次、执行与消息映射](../../../../backend/services/agent_service/models)。保留现有表名、Run 事件流与旧版客户端入口。[轮次结算规则](2026-12-21-turn-lifecycle.md)继续生效。
+按职责拆分[会话、输入、轮次、执行与消息映射](../../../../backend/services/agent_service/models)。[输入与会话消息](2026-12-29-agent-input.md)按消费时机分别保存。保留 Run 事件流与旧版客户端入口。[轮次结算规则](2026-12-21-turn-lifecycle.md)继续生效。
 
 | 入口 | 职责 |
 | --- | --- |

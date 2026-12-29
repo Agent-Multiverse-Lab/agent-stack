@@ -1,15 +1,13 @@
-"""正式消息、等待输入、执行状态与工具调用的持久化。"""
+"""正式消息、执行状态与工具调用的持久化。"""
 
-from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.infrastructure.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentSession, Message, ToolCall
-from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.repositories.agent_session_repository import AgentSessionRepository
 
 
@@ -54,11 +52,11 @@ class AgentMessageRepository:
         before_message_id: int | None = None,
         turn_id: str | None = None,
     ) -> list[Message]:
-        """按 Run 接收顺序分页，晋升的旧 Message 随新 Run 出现在历史末尾。"""
+        """按 Run 和消息的创建顺序分页。"""
         history_time = func.coalesce(AgentRun.created_at, Message.created_at)
         statement = select(Message).outerjoin(AgentRun, AgentRun.id == Message.agent_run_id).where(
             Message.agent_session_id == agent_session_id,
-            Message.status.not_in(("queued", "cancelled", "rejected", "failed")),
+            Message.status == "completed",
             # 已结束的审计操作也是执行过程；running 行仍由 SSE 恢复。
             or_(
                 func.coalesce(Message.message_type, "text").not_in(AUDIT_MESSAGE_TYPES),
@@ -112,94 +110,20 @@ class AgentMessageRepository:
         )
 
     async def create_agent_input_message(
-        self,
-        *,
-        agent_session_id: int | str,
-        content: str,
-        image_content: str | None = None,
-        message_type: str = "text",
-        request_id: str | None = None,
-        msg_metadata: dict | None = None,
+        self, *, run: AgentRun, content: str, image_content: str | None,
+        message_type: str, msg_metadata: dict,
     ) -> Message:
-        """创建用户输入消息。"""
+        """仅在消费输入时为已创建的 Run 写入一条用户消息。"""
         return await self._create_message(
-            agent_session_id=agent_session_id,
+            agent_session_id=run.agent_session_id,
+            agent_run_id=run.id,
             role="user",
             content=content,
             image_content=image_content,
             message_type=message_type,
-            request_id=request_id,
+            request_id=run.request_id,
             msg_metadata=msg_metadata,
         )
-
-    async def promote_queued_input_message(self, run: AgentRun) -> None:
-        """只能消费本会话中尚未绑定执行段的排队输入。"""
-        message = await self.session.get(Message, run.trigger_message_id)
-        if (
-            message is None or message.agent_session_id != run.agent_session_id
-            or message.status != "queued" or message.agent_run_id is not None or message.role != "user"
-        ):
-            raise AgentRunConflictError("排队输入不属于当前会话或已消费")
-        message.sequence = await self.next_sequence(message.agent_session_id)
-        message.status = "completed"
-        message.agent_run_id = run.id
-        await self.session.flush()
-
-    async def cancel_queued_input_message(self, message_id: int) -> None:
-        await self.session.execute(
-            update(Message)
-            .where(
-                Message.id == message_id,
-                Message.status == "queued",
-                Message.agent_run_id.is_(None),
-            )
-            .values(status="cancelled")
-        )
-        await self.session.flush()
-
-    async def mark_queued_input_message_status(
-        self, message_id: int, *, status: str
-    ) -> None:
-        """将尚未绑定 Run 的排队输入消息收敛为 failed/rejected/cancelled。"""
-        if status not in {"cancelled", "rejected", "failed"}:
-            raise ValueError(f"不支持的未派发输入消息终态：{status}")
-        await self.session.execute(
-            update(Message)
-            .where(
-                Message.id == message_id,
-                Message.status == "queued",
-                Message.agent_run_id.is_(None),
-            )
-            .values(status=status)
-        )
-        await self.session.flush()
-
-    async def cancel_queued_input_messages(self, message_ids: Sequence[int]) -> None:
-        """批量软取消尚未绑定 Run 的排队输入消息。"""
-        if not message_ids:
-            return
-        await self.session.execute(
-            update(Message)
-            .where(
-                Message.id.in_(message_ids),
-                Message.status == "queued",
-                Message.agent_run_id.is_(None),
-            )
-            .values(status="cancelled")
-        )
-        await self.session.flush()
-
-    async def bind_input_message_to_run(self, run: AgentRun) -> None:
-        """在 Run 创建事务内关联已接收的输入消息。"""
-        await self.session.execute(
-            update(Message)
-            .where(
-                Message.id == run.trigger_message_id,
-                Message.agent_session_id == run.agent_session_id,
-            )
-            .values(agent_run_id=run.id)
-        )
-        await self.session.flush()
 
     async def create_agent_output_message(
         self,

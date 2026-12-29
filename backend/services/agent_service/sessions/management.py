@@ -14,7 +14,7 @@ from backend.infrastructure.database.models import User
 from backend.services.agent_service.execution.queue_control import get_thread_queue_state
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
 from backend.services.agent_service.projects import create_implicit_project
-from backend.services.agent_service.repositories import AgentRepository, AgentRunRepository, AgentRunRequestQueueRepository, AgentSessionRepository, AgentTurnRepository, ProjectRepository
+from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentRepository, AgentRunRepository, AgentSessionRepository, AgentTurnRepository, ProjectRepository
 from backend.services.agent_service.repositories.input_receipt import AgentInputReceiptRepository
 from backend.services.agent_service.sessions.access import require_root_thread, require_thread
 from backend.services.agent_service.sessions.public_items import list_session_items
@@ -208,7 +208,7 @@ async def get_thread_detail(
             uid=uid,
             thread_id=thread_id,
         )
-    queued_requests = await AgentRunRequestQueueRepository(db).list_queued_for_thread(
+    queued_requests = await AgentInputQueueRepository(db).list_queued_for_thread(
         thread_id,
         uid=uid,
     )
@@ -249,11 +249,7 @@ async def get_thread_detail(
                 "dispatch_policy": str(item.dispatch_policy),
                 "queue_seq": item.queue_seq,
                 "model_spec": item.agent_request_config["model_spec"],
-                "content": (
-                    str(item.trigger_message.content)
-                    if item.trigger_message is not None
-                    else ""
-                ),
+                "content": item.content,
                 "created_at": item.created_at,
             }
             for item in queued_requests
@@ -334,7 +330,7 @@ async def delete_thread(
     ):
         raise ThreadConflictError("当前对话仍有未结束的 Agent Run")
 
-    queue_repo = AgentRunRequestQueueRepository(db)
+    queue_repo = AgentInputQueueRepository(db)
     for item in agent_session_tree:
         await queue_repo.cancel_all_queued_for_thread(str(item.thread_id), uid=uid)
 

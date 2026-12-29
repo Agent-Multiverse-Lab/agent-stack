@@ -13,15 +13,16 @@ from backend.sandbox.transport import run_owner
 from backend.services.agent_service.collaboration.events import CooperationEvents
 from backend.services.agent_service.collaboration.runtime import require_tree_running
 from backend.services.agent_service.collaboration.sessions import create_member, identity, resolve_target, session_directory
+from backend.services.agent_service.execution.input_messages import build_agent_input_msg
 from backend.services.agent_service.execution.runs import request_cancel_agent_run
-from backend.services.agent_service.execution.scheduler import dispatch_head_in_transaction, enqueue_committed_run
+from backend.services.agent_service.execution.scheduler import dispatch_accepted_input, enqueue_committed_run
 from backend.services.agent_service.receipts import intent_hash
 from backend.services.agent_service.repositories import (
+    AgentInputQueueRepository,
+    AgentInputRepository,
     AgentMessageRepository,
     AgentRepository,
     AgentRunRepository,
-    AgentRunRequestQueueRepository,
-    AgentRunRequestRepository,
     AgentSessionRepository,
     AgentTurnRepository,
 )
@@ -114,14 +115,14 @@ class CollaborationService(CooperationEvents):
                 caller = await self._caller(db)
             parent = await db.get(AgentSession, caller.agent_session_id)
             turns = AgentTurnRepository(db)
-            requests = AgentRunRequestRepository(db)
+            requests = AgentInputRepository(db)
             runs = AgentRunRepository(db)
             key = f"{self.uid}:{caller.turn_id or self.run_id}:{tool_call_id}"
             input_id = sha256(key.encode()).hexdigest()
             fingerprint = intent_hash({
                 "agent": agent_slug, "target": thread_id, "name": name, "mode": mode, "description": description,
             })
-            existing = await requests.get_run_request_by_request_id(input_id)
+            existing = await requests.get_by_id(input_id)
             if existing is not None:
                 config = existing.agent_request_config or {}
                 if existing.uid != self.uid or config.get("intent") != fingerprint or config.get("sender") != self.thread_id:
@@ -131,6 +132,12 @@ class CollaborationService(CooperationEvents):
                 )
                 if member is None:
                     raise ValueError("目标会话不可用")
+                if existing.status == "queued":
+                    await db.commit()
+                    run = await dispatch_accepted_input(db, existing, replay=True)
+                    await db.commit()
+                    if run is not None:
+                        await enqueue_committed_run(db, run)
                 return await _input_receipt(db, existing, member)
 
             # 兼容升级前直接创建的委派执行，防止旧 checkpoint 重启时再次创建。
@@ -178,14 +185,10 @@ class CollaborationService(CooperationEvents):
                 and member.workdir_path == parent.workdir_path
             )
             approval_mode = (caller.run_metadata or {}).get("tool_approval_mode") if same_scope else None
-            message = await AgentMessageRepository(db).create_agent_input_message(
-                agent_session_id=member.id, content=description, request_id=input_id,
-            )
-            message.status = "queued"
-            queue = AgentRunRequestQueueRepository(db)
-            request = await requests.create_agent_run_request(
+            queue = AgentInputQueueRepository(db)
+            request = await requests.create(
                 request_id=input_id, uid=self.uid, thread_id=member.thread_id, agent_id=agent.slug,
-                trigger_message_id=message.id, dispatch_policy="enqueue", status="queued",
+                message=build_agent_input_msg(query=description), dispatch_policy="enqueue", status="queued",
                 queue_seq=await queue.get_next_queue_seq(member.thread_id),
                 agent_request_config={
                     "model_spec": model, "tool_call_id": tool_call_id, "intent": fingerprint,
@@ -193,9 +196,8 @@ class CollaborationService(CooperationEvents):
                     **({"tool_approval_mode": approval_mode} if approval_mode else {}),
                 },
             )
-            run, _ = await dispatch_head_in_transaction(
-                db=db, agent_session=member, skip_model_check_request_id=input_id,
-            )
+            await db.commit()
+            run = await dispatch_accepted_input(db, request)
             await db.commit()
             if run is not None:
                 await enqueue_committed_run(db, run)
@@ -206,7 +208,7 @@ class CollaborationService(CooperationEvents):
             caller = await self._caller(db)
             results = []
             for input_id in dict.fromkeys(input_ids):
-                item = await AgentRunRequestRepository(db).get_run_request_by_request_id(input_id)
+                item = await AgentInputRepository(db).get_by_id(input_id)
                 if not item or item.uid != self.uid:
                     raise ValueError("输入不存在或不属于当前用户")
                 child = await db.scalar(

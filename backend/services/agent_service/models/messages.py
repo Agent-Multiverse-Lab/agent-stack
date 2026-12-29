@@ -48,7 +48,7 @@ class Message(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     message_type = Column(String(30), default="text", comment="消息类型，是普通文本还是工具调用")
 
-    request_id = Column(String(64), nullable=True, index=True, comment="Request ID for idempotency")
+    request_id = Column(String(128), nullable=True, index=True, comment="Request ID for idempotency")
 
     agent_session = relationship("AgentSession", back_populates="messages")
     agent_run = relationship(

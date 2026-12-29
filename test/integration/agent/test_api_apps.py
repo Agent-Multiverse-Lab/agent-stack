@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from backend.api.main import app
 from backend.configs import config
 from backend.infrastructure.database import get_db
-from backend.infrastructure.database.models import Agent, AgentRun, AgentRunRequest, AgentSession, AgentTurn, AppEndUser, AppKey, Message, ModelProvider, User
+from backend.infrastructure.database.models import Agent, AgentInput, AgentRun, AgentSession, AgentTurn, AppEndUser, AppKey, Message, ModelProvider, User
 from backend.services.identity_service.auth import create_access_token
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
@@ -344,9 +344,9 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         with Session(self.engine) as db, db.begin():
             run = db.scalars(select(AgentRun)).one()
             delegated_id = str(uuid4())
-            db.add(AgentRunRequest(
+            db.add(AgentInput(
                 request_id=delegated_id, uid=run.uid, thread_id=session_id, agent_id=run.agent_id,
-                trigger_message_id=run.output_message_id, agent_request_config={"delegated_by": run.id},
+                content="internal", agent_request_config={"delegated_by": run.id},
                 dispatch_policy="enqueue", status="queued",
             ))
         self.assertEqual((await self.http.get(inputs + "/" + delegated_id, headers=self.headers)).status_code, 404)

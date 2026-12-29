@@ -6,7 +6,7 @@ from langchain.agents.middleware import AgentMiddleware, hook_config
 
 from backend.infrastructure.database.session import session_context
 from backend.services.agent_service.execution.queue_control import is_steerable_run
-from backend.services.agent_service.repositories import AgentRunRepository, AgentRunRequestQueueRepository
+from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentRunRepository
 
 
 def _last_message_has_tool_calls(state: object) -> bool:
@@ -26,7 +26,7 @@ async def should_stop_for_steer(run_id: str) -> bool:
         run = await AgentRunRepository(db).get_run(run_id)
         if not is_steerable_run(run):
             return False
-        return await AgentRunRequestQueueRepository(db).has_queued_steer_for_thread(
+        return await AgentInputQueueRepository(db).has_queued_steer_for_thread(
             str(run.thread_id)
         )
 

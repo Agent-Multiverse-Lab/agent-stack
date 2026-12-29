@@ -6,13 +6,14 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest, Message
+from backend.infrastructure.database.models import AgentInput, AgentRun, Attachment, Message
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution.queue_control import is_steerable_run
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.repositories import (
+    AgentInputQueueRepository,
+    AgentInputRepository,
     AgentRunRepository,
-    AgentRunRequestQueueRepository,
     AgentSessionRepository,
     AgentTurnRepository,
 )
@@ -35,9 +36,9 @@ class RunLifecycle:
         self.turns = AgentTurnRepository(db)
         self.runs = AgentRunRepository(db)
         self.sessions = AgentSessionRepository(db)
-        self.queue = AgentRunRequestQueueRepository(db)
+        self.queue = AgentInputQueueRepository(db)
 
-    async def _pending_steer(self, run: AgentRun) -> AgentRunRequest | None:
+    async def _pending_steer(self, run: AgentRun) -> tuple[AgentInput, list[Attachment]] | None:
         if not is_steerable_run(run):
             return None
         head = await self.queue.pop_next_queued_for_thread(run.thread_id)
@@ -57,11 +58,12 @@ class RunLifecycle:
         head.agent_request_config = config
         try:
             await get_enabled_model(self.db, (head.agent_request_config or {}).get("model_spec"), category="chat")
+            attachments = await AgentInputRepository(self.db).load_attachments(head)
         except (LookupError, ValueError) as exc:
             # 未产生输出时不可伪造完成。事务回滚后仍可显式重试该输入。
             await self.queue.mark_failed(head.request_id, error=str(exc))
             return None
-        return head
+        return head, attachments
 
     async def settle_checkpoint(
         self, *, thread_id: str, uid: str, run_id: str, worker_id: str,
@@ -83,7 +85,7 @@ class RunLifecycle:
             ):
                 raise AgentRunConflictError("执行段已失效，不能提交本轮结果")
 
-            steer = await self._pending_steer(run) if interrupt is None else None
+            pending = await self._pending_steer(run) if interrupt is None else None
 
             output = await persist_messages()
             if output is not None:
@@ -94,7 +96,7 @@ class RunLifecycle:
                 status = "cancelled"
             elif interrupt is not None:
                 status = "interrupted"
-            elif steer is not None:
+            elif pending is not None:
                 status = "yielded"
             elif output is not None:
                 status = "completed"
@@ -111,15 +113,16 @@ class RunLifecycle:
             status = str(terminal.run.agent_status)
             next_run_id = None
             if status == "yielded":
-                if steer is None:
+                if pending is None:
                     raise AgentRunConflictError("缺少接续请求")
+                steer, attachments = pending
                 if turn is None:
                     # 兼容迁移前已在执行、尚未分组的 chat Run。
                     turn = await self.turns.create_turn(int(session.id))
                     run.turn_id = turn.id
                     await self.turns.set_current(turn, run)
                 successor = await RunCreation(self.db).dispatch_request(
-                    session, steer, continuing=turn,
+                    session, steer, continuing=turn, attachments=attachments,
                     run_metadata={**(steer.agent_request_config or {}), "request_id": str(steer.request_id)},
                 )
                 next_run_id = str(successor.id)

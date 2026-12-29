@@ -26,10 +26,10 @@ from backend.configs import config
 from backend.infrastructure.database.models import (
     Agent,
     AgentEnvironment,
+    AgentInput,
     AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -137,7 +137,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
             await conn.run_sync(
                 create_test_tables, User, AgentEnvironment, Project, AgentSession, AgentSessionRelation, AgentRun,
-                AgentRunExecution, AgentTurn, Message, Agent, ModelProvider, AgentRunRequest, AgentInputReceipt,
+                AgentRunExecution, AgentTurn, Message, Agent, ModelProvider, AgentInput, AgentInputReceipt,
                 Attachment, MessageAttachment, ToolCall, Skill, SkillAgent,
             )
             await conn.execute(text("CREATE TABLE effects (value integer)"))
@@ -201,7 +201,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
         async with self.sessions() as db:
             message = await db.get(Message, run.output_message_id)
             self.assertEqual((message.agent_run_id, message.content), (run.id, "perform action"))
-            successor = (await db.get(AgentRunRequest, "next")).dispatched_run_id
+            successor = (await db.get(AgentInput, "next")).dispatched_run_id
         self.assertIsNotNone(successor)
         await self.assert_jobs(successor)
         before = await self.events(run.id)
@@ -224,11 +224,11 @@ class WorkerRecoveryTest(RedisQueueTestCase):
         self.assertEqual((await self.saved_run()).agent_status, "completed")
         await self.assert_jobs()
         async with self.sessions.begin() as db:
-            self.assertEqual((await db.get(AgentRunRequest, "next")).status, "queued")
+            self.assertEqual((await db.get(AgentInput, "next")).status, "queued")
             await db.execute(text("ALTER TABLE agent_run DROP CONSTRAINT reject_next"))
         await self.process()
         async with self.sessions() as db:
-            successor = (await db.get(AgentRunRequest, "next")).dispatched_run_id
+            successor = (await db.get(AgentInput, "next")).dispatched_run_id
         await self.assert_jobs(successor)
         self.assertEqual(len(await self.attempts()), 1)
 
@@ -699,7 +699,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
         ])
         await self.assert_jobs(f"{child}:wake:slot:waiting-since")
         async with self.sessions() as db:
-            self.assertEqual((await db.get(AgentRunRequest, "next")).status, "queued")
+            self.assertEqual((await db.get(AgentInput, "next")).status, "queued")
             self.assertEqual((await db.get(AgentRun, self.run_id)).agent_status, "interrupted")
 
     async def test_reconciliation_isolates_failed_transactions_and_only_refreshes_health_after_recovery(self):

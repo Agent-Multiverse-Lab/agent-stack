@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import AgentInputReceipt, AgentRun, AgentRunRequest, ApiApplication, User
+from backend.infrastructure.database.models import AgentInput, AgentInputReceipt, AgentRun, ApiApplication, User
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution.app_waitpoints import pending_action
 from backend.services.agent_service.execution.requests import SubmitAgentRunRequestInput, submit_agent_run_request
@@ -51,13 +51,13 @@ class AppSessions:
         )
         return {"input_id": result.request_id}
 
-    async def _input(self, session_id: str, input_id: str) -> tuple[AgentRunRequest, AgentRun | None]:
+    async def _input(self, session_id: str, input_id: str) -> tuple[AgentInput, AgentRun | None]:
         session = await self._require_session(session_id)
         item = await self.db.scalar(
-            select(AgentRunRequest).join(AgentInputReceipt, AgentInputReceipt.input_id == AgentRunRequest.request_id)
+            select(AgentInput).join(AgentInputReceipt, AgentInputReceipt.input_id == AgentInput.request_id)
             .where(
-                AgentRunRequest.uid == self.user.uid, AgentRunRequest.thread_id == session_id,
-                AgentRunRequest.agent_id == self.app.agent_id, AgentRunRequest.request_id == input_id,
+                AgentInput.uid == self.user.uid, AgentInput.thread_id == session_id,
+                AgentInput.agent_id == self.app.agent_id, AgentInput.request_id == input_id,
                 AgentInputReceipt.event_type == "message", AgentInputReceipt.uid == self.user.uid,
                 AgentInputReceipt.thread_id == session_id,
             )

@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.configs import config
 from backend.infrastructure.database.models import (
     Agent,
+    AgentInput,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -35,7 +35,7 @@ from backend.services.agent_service.execution import requests as request_service
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.models.docker_sandbox import DockerSandbox
 from backend.services.agent_service.models.inputs import AgentInputReceipt
-from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository
+from backend.services.agent_service.repositories import AgentRunRepository
 from backend.services.agent_service.repositories.cooperation_runtime import deferred_member
 from backend.services.agent_service.repositories.cooperation_settings import save_cooperation_limits
 from test.support.schema import create_test_tables
@@ -57,7 +57,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
             await conn.run_sync(
                 create_test_tables, User, Agent, Project, AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution,
-                AgentTurn, AgentRunRequest, Message, AgentInputReceipt, DockerSandbox,
+                AgentTurn, AgentInput, Message, AgentInputReceipt, DockerSandbox,
             )
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
         self.enterContext(patch.object(cancellation_cleanup, "session_context", self.sessions.begin))
@@ -158,14 +158,14 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await scheduler.recover_ready_queued_requests(), [])
         async with self.sessions() as db:
             self.assertTrue((await db.get(AgentSession, self.right.agent_session_id)).queue_paused)
-            self.assertEqual((await db.get(AgentRunRequest, right.request_id)).status, "queued")
+            self.assertEqual((await db.get(AgentInput, right.request_id)).status, "queued")
 
     async def test_user_input_restarts_only_its_fifo_until_continue_all(self):
         left = await self.submit("left", "old-left")
         right = await self.submit("right", "old-right")
         async with self.sessions.begin() as db:
             # 普通失败允许委派继续派发，但整树暂停必须阻止同样的后台自动派发。
-            head = await db.get(AgentRunRequest, right.request_id)
+            head = await db.get(AgentInput, right.request_id)
             head.agent_request_config = {**head.agent_request_config, "delegated_by": "main", "sender": "main"}
         await self.control("stop", True)
         self.assertEqual((await self.submit("right", "old-right")).request_id, right.request_id)
@@ -186,15 +186,15 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             queue = await request_queue_service.get_thread_queue_snapshot(db=db, uid="u", thread_id="right")
             self.assertEqual(queue.queue.status, "paused")
             self.assertTrue(queue.queue.can_continue)
-            self.assertEqual((await db.get(AgentRunRequest, right.request_id)).status, "queued")
-            self.assertEqual((await db.get(AgentRunRequest, first.request_id)).status, "queued")
-            left_run_id = (await db.get(AgentRunRequest, left.request_id)).dispatched_run_id
+            self.assertEqual((await db.get(AgentInput, right.request_id)).status, "queued")
+            self.assertEqual((await db.get(AgentInput, first.request_id)).status, "queued")
+            left_run_id = (await db.get(AgentInput, left.request_id)).dispatched_run_id
             self.assertTrue(left_run_id)
             self.enqueue.assert_awaited_once_with(left_run_id)
         await self.control("resume-remaining", False)
         await self.control("resume-remaining", False)
         async with self.sessions() as db:
-            right_run_id = (await db.get(AgentRunRequest, right.request_id)).dispatched_run_id
+            right_run_id = (await db.get(AgentInput, right.request_id)).dispatched_run_id
             self.assertTrue(right_run_id)
             self.assertFalse((await db.get(AgentSession, self.right.agent_session_id)).queue_paused)
             self.assertEqual(self.enqueue.await_count, 2)
@@ -249,7 +249,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await AgentRunRepository(db).request_cancel("left")
         await self.control("continue", False)
         async with self.sessions() as db:
-            self.assertEqual((await db.get(AgentRunRequest, queued.request_id)).status, "queued")
+            self.assertEqual((await db.get(AgentInput, queued.request_id)).status, "queued")
         self.enqueue.assert_not_awaited()
 
     async def test_detached_session_cannot_control_or_be_stopped_with_former_tree(self):
@@ -350,13 +350,9 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await AgentRunRepository(db).suspend_for_turns(
                 "main", "worker-main", [{"id": "wait", "mode": "all", "turn_ids": [self.left.turn_id]}],
             )
-            message = await AgentMessageRepository(db).create_agent_input_message(
-                agent_session_id=self.right.agent_session_id, content="later", request_id="later",
-            )
-            message.status = "queued"
-            db.add(AgentRunRequest(
+            db.add(AgentInput(
                 request_id="later", uid="u", thread_id="right", agent_id="agent", status="queued", queue_seq=1,
-                trigger_message_id=message.id, agent_request_config={"model_spec": "test:model"},
+                content="later", agent_request_config={"model_spec": "test:model"},
             ))
         with self.assertRaises(LookupError):
             await self.control("deny", True, uid="someone-else")
@@ -379,7 +375,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 await scheduler.dispatch_head_in_transaction(db=db, agent_session=right, allow_paused=True),
                 (None, None),
             )
-            self.assertEqual((await db.get(AgentRunRequest, "later")).status, "queued")
+            self.assertEqual((await db.get(AgentInput, "later")).status, "queued")
             await AgentRunRepository(db).set_agent_terminal("left", worker_id="worker-left", status="cancelled")
         with patch.object(cancellation_cleanup, "_cleanup_graph", side_effect=OSError("checkpoint offline")):
             with self.assertRaises(RuntimeError):
@@ -398,7 +394,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.control("stop", True, target="left"), original)
         async with self.sessions() as db:
             self.assertFalse((await db.get(AgentSession, self.root.agent_session_id)).cooperation_stopped)
-            request = await db.get(AgentRunRequest, "later")
+            request = await db.get(AgentInput, "later")
             self.assertEqual(request.status, "dispatched")
             self.assertNotEqual(request.dispatched_run_id, "right")
             self.enqueue.assert_awaited_once_with(request.dispatched_run_id)

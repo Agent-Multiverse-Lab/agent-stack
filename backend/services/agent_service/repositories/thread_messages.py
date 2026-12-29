@@ -37,7 +37,7 @@ class ThreadMessagesRepository:
         ))
 
     def _messages(self, *, include_tools: bool = False):
-        # 与会话页一致，晋升的排队消息按实际执行时间排列。
+        # 与会话页一致，按实际消费输入的执行段顺序排列。
         history_time = func.coalesce(AgentRun.created_at, Message.created_at).label("history_time")
         # 调用行的模型正文也可能含参数。搜索与默认读取只允许无调用的普通消息。
         has_calls = Message.tool_calls.any()
