@@ -6,6 +6,8 @@
 
 [原始输入与会话消息](implemented/2026-12-29-agent-input.md)记录接收、消费与正式消息的事务边界。
 
+[视觉 MCP 和地球观测工具](implemented/2026-12-29-vision-mcp.md)记录独立部署、图片发送审批和产物交付边界。
+
 知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)和[个人知识库与共享管理目录](implemented/2026-12-27-knowledge-management.md)。评估任务与报告见[知识库评估基准与运行记录](implemented/2026-12-27-knowledge-evaluation.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
 
 回答评价的归属和管理员可见范围见[本人回答反馈](implemented/2026-12-27-answer-feedback.md)。

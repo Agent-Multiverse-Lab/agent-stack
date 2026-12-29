@@ -31,6 +31,7 @@ from backend.services.extension_service.mcp.personal_runtime import with_persona
 from backend.services.extension_service.mcp.service import get_mcp_tools
 from backend.services.extension_service.tools.builtin.ask_user import ask_user
 from backend.services.extension_service.tools.builtin.calculator import calculator
+from backend.services.extension_service.tools.builtin.call_image_mcp import call_image_mcp
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.services.extension_service.tools.builtin.image import edit_image, generate_image
 from backend.services.extension_service.tools.builtin.mysql import mysql_tools_for
@@ -51,7 +52,7 @@ class LeaderAgent(BaseAgent):
     agent_context = LeaderAgentContext
     builtin_tools = (
         *SKILL_TOOLS, *COLLABORATION_TOOLS, ask_user, calculator, ocr_parse_file, present_artifacts,
-        web_search, web_fetch, generate_image, edit_image,
+        web_search, web_fetch, generate_image, edit_image, call_image_mcp,
     )
 
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):

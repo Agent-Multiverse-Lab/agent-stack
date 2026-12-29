@@ -10,7 +10,7 @@ from backend.services.model_service.image_models import IMAGE_MODELS
 from backend.services.workspace_service.filesystem import normalize_workspace_path
 
 IMAGE_TOOLS = ("generate_image", "edit_image")
-SENSITIVE_TOOLS = ("execute", "write_file", "edit_file", *IMAGE_TOOLS)
+SENSITIVE_TOOLS = ("execute", "write_file", "edit_file", "call_image_mcp", *IMAGE_TOOLS)
 
 
 def _image_target(value: str | None) -> str:
@@ -29,7 +29,7 @@ def create_tool_approval_middleware(context) -> HumanInTheLoopMiddleware:
     def requires_approval(request) -> bool:
         if trusted:
             return False
-        if request.tool_call["name"] in ("execute", *IMAGE_TOOLS) or not has_project:
+        if request.tool_call["name"] in ("execute", "call_image_mcp", *IMAGE_TOOLS) or not has_project:
             return True
         args = request.tool_call.get("args")
         path = args.get("file_path") if isinstance(args, dict) else None

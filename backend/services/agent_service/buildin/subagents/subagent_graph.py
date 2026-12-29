@@ -18,6 +18,7 @@ from backend.services.agent_service.middlewares.tool_approval import create_tool
 from backend.services.agent_service.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.services.extension_service.mcp.personal_runtime import with_personal_tools
 from backend.services.extension_service.mcp.service import get_mcp_server_errors, get_mcp_tools, list_mcp_servers
+from backend.services.extension_service.tools.builtin.call_image_mcp import call_image_mcp
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_PROMPT, COLLABORATION_TOOLS
 from backend.services.extension_service.tools.builtin.knowledge import (
     find_kb_document,
@@ -67,7 +68,7 @@ class SubAgentGraph(BaseAgent):
     agent_context = SubAgentContext
     builtin_tools = (
         *SKILL_TOOLS,
-        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, ocr_parse_file,
+        list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, ocr_parse_file, call_image_mcp,
         *COLLABORATION_TOOLS, web_search, web_fetch,
     )
 

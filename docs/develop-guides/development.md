@@ -192,6 +192,10 @@ RUN_DOCKER_SANDBOX_TEST=1 uv run --no-sync python -m pytest -q test/integration/
 将 `SANDBOX_RUNNER_SECRET` 的原值移至 `SANDBOX_SERVICE_SECRET`。生产环境使用对应的
 `--env-file` 和 `-f` 参数。升级无需清空数据卷或迁移工作区文件。
 
+## 视觉 MCP
+
+[接入外部视觉 MCP](vision-mcp.md)说明如何通过公共 MCP 目录调用已部署的服务、安装 Skill 并验证工作区文件交付。
+
 ## Skill 安装与运行验证
 
 升级数据库时按[数据库迁移](#数据库迁移)备份，并保留工作区和技能包。
