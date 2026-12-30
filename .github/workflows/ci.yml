@@ -15,6 +15,9 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  TEST_REPORT_DIR: ${{ github.workspace }}/test-reports
+
 jobs:
   backend-quality:
     name: Backend Quality
@@ -37,7 +40,8 @@ jobs:
       - name: Lint Python and check sandbox formatting
         run: |
           uv run --no-sync ruff check backend .github/workflows/scripts test/support test/e2e test/integration/services \
-            test/unit/test_{repository_guards,entity_schema_boundaries}.py test/unit/knowledge/test_chunker_*.py \
+            test/unit/test_{repository_guards,entity_schema_boundaries,ci_results,suite_environment,storage_isolation}.py \
+            test/conftest.py test/unit/agent/test_{chat_replay,load_metrics,provider_probe}.py test/unit/knowledge/test_chunker_*.py \
             test/unit/sandbox/test_sandbox_middleware.py test/unit/agent/test_run_stream_contract.py \
             test/integration/sandbox/test_{sandbox_*,cube_sandbox_backend,composite_backend}.py
           uv run --no-sync ruff format --check backend/sandbox backend/services/workspace_service
@@ -55,15 +59,29 @@ jobs:
       - *setup-uv
       - *install
       - name: Verify E2E discovery without calling the live API
-        run: uv run --no-sync python -m pytest -q --collect-only test/e2e
-      - name: Run unit and local integration tests with line coverage
+        run: |
+          uv run --no-sync python -m pytest -q --collect-only test/e2e
+          uv run --no-sync python -m pytest -q --collect-only test/e2e/api/{performance,browser,provider}.py
+      - name: Run unit and local integration tests with packaged OCR and line coverage
+        env:
+          RUN_KNOWLEDGE_OCR_TEST: "1"
         run: bash .github/workflows/scripts/test_backend.sh offline
+
+      - &upload-reports
+        name: Save test results and slow cases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ github.job }}-${{ matrix.suite || 'default' }}
+          path: ${{ env.TEST_REPORT_DIR }}/*
+          if-no-files-found: error
+          retention-days: 7
 
   sandbox-integration:
     name: Sandbox Integration
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
+    services: &test-services
       postgres:
         image: postgres:16-alpine
         env:
@@ -84,11 +102,6 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer
-      - name: Run API and Worker E2E with PostgreSQL, Redis and MinIO
-        env:
-          SANDBOX_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
-          SANDBOX_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/1
-        run: bash .github/workflows/scripts/test_backend.sh e2e-api
       - name: Test Docker, PostgreSQL and the Redis/ARQ queue
         env:
           SANDBOX_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
@@ -96,6 +109,8 @@ jobs:
         run: |
           docker pull python:3.13-slim
           bash .github/workflows/scripts/test_backend.sh services
+
+      - *upload-reports
 
   frontend:
     name: Frontend
@@ -116,6 +131,65 @@ jobs:
       - name: Lint frontend and validate lint rules
         run: npm run lint && npm run test:lint
       - name: Test frontend
-        run: npm test
+        run: bash ../.github/workflows/scripts/test_frontend.sh vitest
       - name: Build frontend
         run: npm run build
+      - *upload-reports
+
+  system:
+    name: System (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [e2e-api, storage, browser, performance]
+    services: *test-services
+    steps:
+      - uses: actions/checkout@v6
+      - *setup-uv
+      - *install
+      - if: matrix.suite == 'browser'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Exercise the app in Chromium with controlled responses
+        if: matrix.suite == 'browser'
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+          bash ../.github/workflows/scripts/test_frontend.sh playwright
+      - name: Exercise isolated APIs, Workers and storage
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+          SANDBOX_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:sandbox-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          SANDBOX_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/1
+        run: |
+          if [[ "$TEST_SUITE" == storage ]]; then
+            bash .github/workflows/scripts/test_storage.sh
+          else
+            bash .github/workflows/scripts/test_backend.sh "$TEST_SUITE"
+          fi
+      - *upload-reports
+
+  required:
+    name: CI required
+    if: always()
+    needs: [backend-quality, backend-tests, sandbox-integration, frontend, system]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every test group
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          jobs = json.loads(os.environ["RESULTS"])
+          print({name: job["result"] for name, job in jobs.items()})
+          if not jobs or any(job["result"] != "success" for job in jobs.values()):
+              raise SystemExit(1)
+          PY
