@@ -221,7 +221,7 @@ class Config(BaseSettings):
     document_parser_api_timeout_seconds: float = Field(default=120.0, description="Document parser API request timeout")
 
     # ---------- Sandbox ----------
-    sandbox_provider: Literal["cube", "docker"] = "cube"
+    sandbox_provider: Literal["cube", "docker"] = "docker"
     sandbox_docker_image: str = "python:3.13-slim"
     sandbox_docker_socket: str = "/var/run/docker.sock"
     sandbox_docker_host_save_dir: str = ""
@@ -246,7 +246,7 @@ class Config(BaseSettings):
     # ---------- Langfuse ----------
     langfuse_public_key: str = Field(default="", description="Langfuse Public Key")
     langfuse_secret_key: str = Field(default="", description="Langfuse Secret Key")
-    langfuse_base_url: str = Field(default="https://cloud.langfuse.com", description="Langfuse 服务地址")
+    langfuse_base_url: str = Field(default="https://us.cloud.langfuse.com", description="Langfuse 服务地址")
     langfuse_tracing_enabled: bool = Field(default=False, description="是否启用 Langfuse tracing")
     langfuse_tracing_environment: str = Field(default="development", description="Langfuse 环境")
 
