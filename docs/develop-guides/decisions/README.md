@@ -37,7 +37,7 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 个人命令时限、空闲休眠与实例管理见[个人沙箱偏好与环境管理](implemented/2026-12-27-user-sandbox.md)。
 
-智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。
+智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。 默认角色与旧库清理范围见[内置角色保留通用对话和资料检索](implemented/2026-12-30-agent-presets.md)。
 
 按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。知识库向外部客户端开放检索见[单库只读 MCP 接入](implemented/2026-12-27-knowledge-mcp.md)。个人端点登记、连接测试与授权见[个人 MCP 服务、凭据和运行身份](implemented/2026-12-27-personal-mcp.md)。跨部门的权限变更见[受管库的 MCP 文档读取权限](implemented/2026-12-27-knowledge-mcp-grants.md)。
 

@@ -245,6 +245,8 @@ tail -n 200 -f "logs/s2c-$(date +%F).log"
 
 [0002_agent_input](../../migrate/versions/0002_agent_input.py) 将原请求表迁为独立输入表，回填正文、图片和附件标识，清理未消费的占位消息。升级会重写输入数据，需预留磁盘空间。回退时恢复升级前备份和旧版服务。
 
+[0003_retire_agent_presets](../../migrate/versions/0003_retire_agent_presets.py) 只移除未改动、无关联的引用校验和图像处理预设。管理员配置和历史绑定保留，具体条件见[内置角色范围](decisions/implemented/2026-12-30-agent-presets.md)。
+
 ### 空库和已切换的数据库
 
 **Compose 部署**时，`docker compose up` 启动 API、Agent Worker、任务进程或沙箱服务会自动带起一次性服务 `app-init`。它等待 PostgreSQL 健康，执行 Alembic 升级和 LangGraph 初始化，核对两个连接下的必需表，再补齐内置供应商和固定 Agent。成功时 `docker compose ps -a app-init` 显示退出码 0。部署时使用 `up`，单独重启容器或使用 `--no-deps` 会跳过依赖编排。

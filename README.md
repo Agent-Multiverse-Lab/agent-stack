@@ -19,9 +19,9 @@ Web 端提供登录、会话和聊天界面。FastAPI 接收请求，派发时�
 | 预设 Agent | 当前职责 |
 | --- | --- |
 | `LeaderAgent` | 默认对话入口，按需调用工具与其他 Agent |
-| `SearchAgent` | 网络与知识库检索 |
-| `CitationAgent` | 核对回答声明与检索证据 |
-| `ImageProcessingAgent` | 装配已配置的图像处理 MCP 工具，并校验工具返回的内嵌单帧图像能否完整解码 |
+| `search_agent` | 网络与知识库检索，整理来源和证据 |
+
+其他分工使用 `create_session` 描述任务。省略 `agent_id` 时沿用当前会话的配置和模型，指定时可使用资料检索或管理员配置的角色。发起方核对引用，图像任务可直接使用已授权的图片和 MCP 工具。
 
 知识模块负责文件解析、切块、索引与检索；RustFS 保存文件和解析产物，Milvus 保存向量索引。工作区文件由 API 和 Agent Worker 直接访问。执行命令时，Agent Worker 通过独立 ARQ 队列交给 Sandbox Service，由该服务按部署配置调用 CubeSandbox 或 Docker。MCP 服务需单独部署并在 `.env` 中配置，未配置时相应工具不可用。
 

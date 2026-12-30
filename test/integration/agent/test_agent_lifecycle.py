@@ -146,6 +146,15 @@ class AgentLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 409, slug)
         self.assertEqual((await self.client.get(PATH)).json(), [created.json()])
 
+    async def test_retired_preset_names_are_available_for_custom_roles(self):
+        for slug in ("citation_agent", "image_processing_agent"):
+            result = await self.client.post(PATH, json={**CREATE, "slug": slug})
+            self.assertEqual(result.status_code, 201, result.text)
+            self.assertEqual(result.json()["id"], slug)
+            with Session(self.engine) as session:
+                role = session.scalar(select(Agent).where(Agent.slug == slug))
+                self.assertEqual((role.backend_id, role.agent_config), ("LeaderAgent", {}))
+
     async def test_invalid_source_is_rejected_without_echoing_its_configuration(self):
         for backend, settings in (
             ("retired", {}), ("LeaderAgent", {"system_prompt": {"secret": "private"}}),

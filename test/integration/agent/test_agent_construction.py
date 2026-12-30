@@ -25,10 +25,15 @@ from backend.services.agent_service.execution import runner as thread_service
 from backend.services.agent_service.execution import runs as agent_run_service
 from backend.services.agent_service.library import AgentLibrary
 from backend.services.agent_service.library.leader import LEADER_AGENT
-from backend.services.agent_service.library.subagents import CITATION_AGENT, SEARCH_AGENT, SUBAGENTS
+from backend.services.agent_service.library.subagents import SEARCH_AGENT
 from backend.services.agent_service.middlewares import SkillMiddleware
 from backend.services.agent_service.repositories.agent_repository import AgentRepository
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
+
+CUSTOM_AGENT = AgentLibrary(
+    slug="custom-writer", name="自定义写作", description="", backend_id="SubAgentGraph",
+    internal_only=True, context={"system_prompt": "按要求撰写初稿。"},
+)
 
 
 class SessionAdapter:
@@ -61,9 +66,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(session.close)
         self.db = SessionAdapter(session)
         self.repository = AgentRepository(self.db)
-        for definition in (SEARCH_AGENT, CITATION_AGENT):
-            await self.repository.ensure_agent(definition=definition)
-        await self.repository.ensure_agent(definition=LEADER_AGENT)
+        await ensure_agents_exist(self.db)
 
     async def runtime(self, slug, run_type="subagent"):
         agent_session = SimpleNamespace(agent_id=slug)
@@ -85,7 +88,20 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             )
         return record, instance
 
-    async def test_app_init_creates_missing_agents_and_preserves_all_existing_fields(self):
+    async def test_app_init_seeds_only_leader_and_search(self):
+        rows = await self.repository.list_agents(include_disabled=True)
+        self.assertEqual({row.slug for row in rows}, {"LeaderAgent", "search_agent"})
+        for definition in (LEADER_AGENT, SEARCH_AGENT):
+            row = await self.repository.get_by_slug(definition.slug)
+            self.assertEqual(row.backend_id, definition.backend_id)
+            self.assertEqual(row.name, definition.name)
+            self.assertEqual(row.description, definition.description)
+            self.assertEqual(row.agent_config, definition.context)
+            self.assertEqual(row.internal_only, definition.internal_only)
+            self.assertTrue(row.enabled)
+
+    async def test_app_init_preserves_all_existing_fields(self):
+        await self.repository.ensure_agent(definition=CUSTOM_AGENT)
         existing = {}
         for definition in (SEARCH_AGENT, LEADER_AGENT):
             row = await self.repository.get_by_slug(definition.slug)
@@ -96,37 +112,23 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             row.internal_only = definition is LEADER_AGENT
             row.enabled = definition is LEADER_AGENT
         self.db.session.flush()
-        for definition in (SEARCH_AGENT, LEADER_AGENT):
+        for definition in (SEARCH_AGENT, LEADER_AGENT, CUSTOM_AGENT):
             row = await self.repository.get_by_slug(definition.slug)
             existing[row.slug] = {column.name: getattr(row, column.name) for column in Agent.__table__.columns}
 
-        expected_slugs = {LEADER_AGENT.slug, *(definition.slug for definition in SUBAGENTS)}
         for _ in range(2):
             await ensure_agents_exist(self.db)
             self.db.session.expire_all()
             rows = self.db.session.execute(select(Agent)).scalars().all()
-            self.assertEqual({row.slug for row in rows}, expected_slugs)
-            self.assertEqual(len(rows), len(expected_slugs))
-            for row in rows:
-                if row.slug in existing:
-                    self.assertEqual(
-                        {column.name: getattr(row, column.name) for column in Agent.__table__.columns},
-                        existing[row.slug],
-                    )
-            for definition in SUBAGENTS:
-                if definition.slug in existing:
-                    continue
-                row = await self.repository.get_by_slug(definition.slug)
-                self.assertEqual(row.backend_id, definition.backend_id)
-                self.assertEqual(row.name, definition.name)
-                self.assertEqual(row.description, definition.description)
-                self.assertEqual(row.agent_config, definition.context)
-                self.assertTrue(row.internal_only)
-                self.assertTrue(row.enabled)
+            self.assertEqual(
+                {row.slug: {c.name: getattr(row, c.name) for c in Agent.__table__.columns} for row in rows},
+                existing,
+            )
 
     async def test_roles_share_class_and_create_new_instances_from_sql_configuration(self):
+        await self.repository.ensure_agent(definition=CUSTOM_AGENT)
         first_record, first = await self.runtime(SEARCH_AGENT.slug)
-        second_record, second = await self.runtime(CITATION_AGENT.slug)
+        second_record, second = await self.runtime(CUSTOM_AGENT.slug)
         _, third = await self.runtime(SEARCH_AGENT.slug)
         self.assertIsInstance(first, SubAgentGraph)
         self.assertIs(type(first), type(second))
@@ -144,7 +146,8 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fresh_record.agent_config, SEARCH_AGENT.context)
 
     async def test_public_list_and_delegation_only_include_enabled_roles(self):
-        row = await self.repository.get_by_slug(CITATION_AGENT.slug)
+        await self.repository.ensure_agent(definition=CUSTOM_AGENT)
+        row = await self.repository.get_by_slug(CUSTOM_AGENT.slug)
         row.enabled = False
         self.db.session.flush()
         public = await self.repository.list_agents(public_only=True)
@@ -293,7 +296,8 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
 
         checkpointer, store = InMemorySaver(), InMemoryStore()
         model = Model(responses=[AIMessage(content="role result")])
-        for definition in (SEARCH_AGENT, CITATION_AGENT):
+        await self.repository.ensure_agent(definition=CUSTOM_AGENT)
+        for definition in (SEARCH_AGENT, CUSTOM_AGENT):
             record, agent = await self.runtime(definition.slug)
             context = SubAgentContext(
                 uid="user-1",

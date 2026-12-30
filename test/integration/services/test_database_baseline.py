@@ -61,6 +61,22 @@ def test_upgrade_from_empty_and_repeat_without_overwriting_data(database):
     assert sa.inspect(db).has_table("checkpoints")
 
 
+def test_retiring_specialists_preserves_custom_configuration(database):
+    db, settings = database
+    command.upgrade(settings, "0002_agent_input")
+    db.exec_driver_sql("""
+        INSERT INTO agent (slug, backend_id, name, description, agent_config, internal_only, enabled)
+        VALUES ('citation_agent', 'SubAgentGraph', '引用校验', '校验声明与所提供检索证据的对应关系',
+                '{"system_prompt":"自定义提示词"}', true, true),
+               ('image_processing_agent', 'SubAgentGraph', '图像处理', '通过 MCP 处理已有图像并返回产物引用',
+                '{"mcps":["custom"]}', true, true)
+    """)
+    original = db.exec_driver_sql("SELECT * FROM agent ORDER BY slug").all()
+    upgrade_schema(db)
+    require_schema_head(db)
+    assert db.exec_driver_sql("SELECT * FROM agent ORDER BY slug").all() == original
+
+
 def test_previous_head_requires_explicit_switch_and_preserves_rows(database):
     db, settings = database
     command.upgrade(settings, "0001_initial")

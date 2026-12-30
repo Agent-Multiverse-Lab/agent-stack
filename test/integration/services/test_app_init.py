@@ -57,7 +57,7 @@ async def _check_deployment(url: sa.URL, business: str, graph: str):
             tables = await db.run_sync(lambda conn: set(sa.inspect(conn).get_table_names()))
             expected = set(Base.metadata.tables) | {"alembic_version"}
             assert tables == (expected | LANGGRAPH_TABLES if graph == business else expected)
-            assert set(await db.scalars(sa.text("SELECT slug FROM agent"))) == set(discover_agents())
+            assert set(await db.scalars(sa.text("SELECT slug FROM agent"))) == set(discover_agents()) == {"LeaderAgent", "search_agent"}
             providers = await db.scalars(sa.text("SELECT provider_id FROM model_provider"))
             assert set(providers) == {preset.provider_id for preset in MODEL_PROVIDER_PRESETS}
             await db.exec_driver_sql(f'ALTER TABLE "{graph}".checkpoint_writes RENAME TO missing_writes')
