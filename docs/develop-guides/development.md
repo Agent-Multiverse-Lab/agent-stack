@@ -339,41 +339,82 @@ git diff --check
 
 ## 后端测试分层
 
-在仓库根目录运行 `uv sync --locked`，再按验证范围选择[后端测试脚本](../../.github/workflows/scripts/test_backend.sh)的入口。
+先运行 `uv sync --locked`。单元和离线测试可保留开发用的 `.env`。pytest 在收集前按测试组筛选配置，关闭应用和依赖库自动加载 `.env` 的行为，并为每次运行分配临时工作目录。启动 PostgreSQL、Redis 或本机 API 的服务与系统测试仍要求无 `.env` 的独立检出目录。自动启动服务需要 Linux、Docker Compose 和 OpenSSL。
+
+本地配置可选。首次使用时，将[测试模板](../../test/.env.test.example)复制为 `test/.env.test`，仅填写专用测试值。Git 忽略本地文件。普通测试和自动服务无需填写账号或连接地址。
+
+```bash
+cp -n test/.env.test.example test/.env.test
+bash .github/workflows/scripts/test_backend.sh unit
+```
+
+- [测试入口](../../test/support/suite_environment.py)优先使用进程中已设置的值（包括空字符串），其次读取本组允许的 `test/.env.test` 变量，其余使用测试默认值。文件按字面值解析，不展开变量或执行命令。不要从开发配置复制密钥。
+- `test_isolated.sh` 始终使用当次分配的服务连接。`test_backend.sh` 可从测试文件读取自备实例的 `SANDBOX_TEST_POSTGRES_URL` 和 `SANDBOX_TEST_REDIS_URL`。直接使用 pytest 时，单独选中服务目录或 API 用例才会从文件读取这些连接。
+- 仅显式选择对应测试组或文件时，pytest 才会收到供应商、测试账号或视觉 MCP 的配置。普通测试不会因文件中填了密钥而自动调用真实模型。
 
 | 分类 | 验证范围 | 命令 |
 | --- | --- | --- |
 | [单元测试](../../test/unit/) | 验证单个模块的业务规则、输入校验和协议转换 | `bash .github/workflows/scripts/test_backend.sh unit` |
-| [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_backend.sh integration` |
-| [服务端 E2E](../../test/e2e/api/) | 启动 API 和独立测试库，验证会话、权限、排队、定时任务、文件、知识库和 Worker 失败处理 | `bash .github/workflows/scripts/test_backend.sh e2e-api` |
+| [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_isolated.sh integration` |
+| [服务端 E2E](../../test/e2e/api/) | 启动 API、独立测试库和真实 Worker，验证 SSE、审批、排队、协作、撤权和 MCP 故障隔离 | `bash .github/workflows/scripts/test_isolated.sh e2e-api` |
+| [知识库存储](../../test/e2e/api/test_knowledge.py) | 使用临时 Milvus、Neo4j、RustFS 运行存储集成，并用独立任务进程和临时 MinIO 核对解析、检索、引用与删除 | `bash .github/workflows/scripts/test_isolated.sh storage` |
+| [浏览器](../../frontend/browser/) | Chromium 操作真实页面，分别使用受控响应和临时 API | 见下方浏览器命令 |
+| [并发采样](../../test/e2e/api/performance.py) | 不同数量的 Worker 和并发账号分别执行固定回放 | `bash .github/workflows/scripts/test_isolated.sh performance` |
+| [独立供应商探针](../../test/e2e/api/provider.py) | 临时 API、独立普通用户和真实 Worker 核对流式文本、执行结果及历史 | `bash .github/workflows/scripts/test_isolated.sh provider` |
 | [模型 E2E](../../test/e2e/test_leader_agent_stream.py) | 在已部署的测试环境验证多轮对话、真实搜索、跨会话协作和工具审批 | `bash .github/workflows/scripts/test_backend.sh e2e` |
 
 按业务模块查找已有用例，优先扩充已有场景。跨模块行为通过真实的 HTTP 路由、SQLite、临时工作区或执行图验证，核心用户流程放在 E2E。单独验证 Docker、PostgreSQL 或 Redis 组件协作的用例放到 `test/integration/services/`。[共用代码](../../test/support/)存放测试夹具和辅助客户端。
 
-`e2e-api` 需要 Linux、Docker 和专用的测试服务。设置 `SANDBOX_TEST_POSTGRES_URL`（使用有建库权限的账号）和 `SANDBOX_TEST_REDIS_URL`（使用可丢弃的独立 Redis 库）。测试自动启动临时 MinIO，先执行 `python -m backend.bootstrap.app` 初始化空库、LangGraph 和共享预设，再启动 Uvicorn。结束时删除本次创建的 PostgreSQL 库。派发用例将消息保留在独立队列。执行失败用例在消息入队后停用模型供应商，再启动 ARQ Worker，检查 SSE、运行状态、用户可见错误和后续提交。该组不调用外部模型。
+[自动入口](../../.github/workflows/scripts/test_isolated.sh)为每次运行创建一个[临时 Compose 项目](../../test/support/compose.test.yml)。PostgreSQL 和 Redis 只绑定回环地址的随机端口。每次新建数据库密码，使用内存文件系统，脚本退出时回收自己的容器、卷和网络。可用 `bash .github/workflows/scripts/test_isolated.sh services` 单独运行服务组。完整集成和服务组需要 LibreOffice Writer 以及 `python:3.13-slim` 镜像。
 
-`e2e` 需要已部署的 API、Worker、支持工具调用的模型、网络搜索和协作工具。使用独立测试账号，设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。`AGENT_STACK_SMOKE_BASE_URL` 默认为 `http://127.0.0.1:5050`。测试会保留会话并产生真实模型用量。审批用例会请求创建随机命名的工作区文件，拒绝执行后检查文件仍不存在。两个 E2E 入口缺少必要配置或有用例跳过时都会报错。
+[API 夹具](../../test/e2e/api/conftest.py)按服务栈创建随机数据库、队列、存储桶、密钥和工作区。管理员和普通用户通过 HTTP 注册。用例可在同一栈中复用账号和数据库。测试结束时回收临时库和队列。浏览器测试只接收临时 API 地址。`npm run test:browser` 单独检查浏览器测试的类型，测试构建忽略开发代理和业务环境文件。Docker 构建时通过 [.dockerignore](../../.dockerignore) 排除测试目录、本地环境文件和报告。
+
+CI 或自备服务可使用[后端测试脚本](../../.github/workflows/scripts/test_backend.sh)。服务组和系统组需显式设置 `SANDBOX_TEST_POSTGRES_URL`（专用实例，账号有建库权限）和 `SANDBOX_TEST_REDIS_URL`（可丢弃的独立 Redis 库）。该入口保留自备实例。请使用测试专用资源。
+
+`e2e-api` 使用本机模型回放，检查成功、失败、取消和恢复后的 SSE、会话历史及持久状态。存储脚本需要 Docker Compose，按运行创建项目并通过回环随机端口连接。存储组默认排除需要另行配置本地模型的测试。使用自备的专用存储时可直接运行 `bash .github/workflows/scripts/test_backend.sh storage`，同时按[存储用例](../../test/integration/services/test_knowledge_storage.py)配置端点、凭据和可选模型。
+
+浏览器在临时构建完成后通过回环地址的 4183 端口访问应用。受控场景覆盖上传、停止、刷新、流式重连、拒绝审批、引用跳转和协作会话切换。联跑场景在临时 API 注册、登录并验证会话改名后刷新仍能回读。
+
+```bash
+(
+  cd frontend
+  npm ci
+  npx playwright install --with-deps --only-shell chromium
+  npm run test:browser
+)
+bash .github/workflows/scripts/test_isolated.sh browser
+```
+
+并发组默认用 1、2 个 Worker 分别服务 1、3 个用户，每用户运行 2 轮。可用 `PERF_WORKERS`、`PERF_USERS` 和 `PERF_ROUNDS` 指定逗号分隔的取值，每批最多 500 次请求。结果写入 `${TEST_REPORT_DIR:-.pytest_cache}/performance.json`，记录排队、首个文本分片和完成耗时的 p50/p95，以及错误率和吞吐。请求错误会使该组失败。请在相同资源条件下比较结果。
+
+独立供应商探针只在显式运行时使用 OpenAI 兼容端点。配置专用的 `TEST_PROVIDER_BASE_URL`、`TEST_PROVIDER_MODEL` 和 `TEST_PROVIDER_API_KEY`，也可在 GitHub 的 `provider-test` 环境设置前两项变量及最后一项 Secret，再手动触发[独立探针](../../.github/workflows/provider-probe.yml)。探针只提交一轮用户输入。真实供应商会产生用量，失败时 Worker 可能重试。常规 CI 使用本机回放。外部视觉 MCP 只在显式选择 `test/integration/extension/test_vision_mcp.py` 时接收 `VISION_TEST_URLS` 和 `VISION_TEST_IMAGE`。
+
+`e2e` 需要已部署的 API、Worker、支持工具调用的模型、网络搜索和协作工具。使用独立测试账号，设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。通过测试脚本运行时还需显式提供 `AGENT_STACK_SMOKE_BASE_URL` 指向测试部署。测试会保留会话并产生真实模型用量。审批用例会请求创建随机命名的工作区文件，拒绝执行后检查文件仍不存在。必需配置缺失或选中用例跳过时，服务和 E2E 检查失败。
 
 用 [Agent 执行评测](vision-mcp.md#agent-执行评测)核对 RGB 题单、追踪工具调用并重跑失败用例。需要连续处理遥感时间序列时，单独运行 [Earth-Bench 长程 E2E](vision-mcp.md#长程-e2e)。该场景会上传影像，并在同一会话累计多轮模型用量。
 
 ## CI 等价检查
 
-[CI 工作流](../../.github/workflows/ci.yml) 在所有 Pull Request、向 `main` 推送、手动触发和每周一北京时间 04:17 运行。四个任务并行执行。
+[CI 工作流](../../.github/workflows/ci.yml) 在所有 Pull Request、向 `main` 推送、手动触发和每周一北京时间 04:17 运行。各组并行执行后，由 `CI required` 汇总结果。
 
 | 任务 | 验证范围 |
 | --- | --- |
 | Backend Quality | 锁文件、Python 编译、Ruff、补丁空白检查。格式检查覆盖 Sandbox 和 Workspace，类型检查还覆盖 Worker 租约。 |
-| Backend Tests | 运行单元测试和本地集成测试，统计离线行覆盖率。检查全部 E2E 能否被 pytest 收集。模型 E2E 需在测试环境单独运行。 |
-| Sandbox Integration | 运行服务端 E2E，使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
+| Backend Tests | 运行单元测试、本地 ONNX OCR 和本地集成测试，统计离线行覆盖率。检查全部 E2E 能否被 pytest 收集。模型 E2E 需在测试环境单独运行。 |
+| Sandbox Integration | 使用 Docker、PostgreSQL、Redis 和 ARQ 验证迁移、派发、取消、容器复用、终态通知与崩溃巡检。使用 LibreOffice Writer 验证 DOCX 预览。选中的测试只要有一项跳过，检查就会失败。 |
 | Frontend | ESLint、规则测试、Vitest、TypeScript 和 Vite 构建。 |
+| System | 分别运行服务端 E2E、知识库存储、浏览器和并发采样。每个任务独享 PostgreSQL 与 Redis。 |
+| CI required | 所有上游任务都成功才通过。 |
 
-本机运行 `integration` 或 `services` 时需安装 LibreOffice Writer。配置好本机 Milvus、Neo4j 和 RustFS 后，设置 `RUN_KNOWLEDGE_STORAGE_TEST=1` 可同时运行真实存储测试。
+CI 保留后端、Vitest、Chromium 测试报告 7 天。本地设置 `TEST_REPORT_DIR` 可收集后端 JUnit、最慢的 15 项和显式排除的路径。报告省略用例的标准输出、方括号内的参数值和异常堆栈。参见[系统测试的隔离与结果判定](decisions/implemented/2026-12-30-isolated-system-tests.md)。
+
+自备专用 Milvus、Neo4j 和 RustFS 后，使用 `test_backend.sh` 运行 `integration` 或 `services` 时设置 `RUN_KNOWLEDGE_STORAGE_TEST=1` 可同时运行真实存储测试。
 
 在仓库根目录安装锁定的依赖并运行离线测试。
 
 ```bash
 uv sync --locked
-bash .github/workflows/scripts/test_backend.sh offline
+RUN_KNOWLEDGE_OCR_TEST=1 bash .github/workflows/scripts/test_backend.sh offline
 ```
 
 [后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 在离线阶段运行知识库用例，服务集成阶段使用 PostgreSQL 验证领取、发布和清理。真实模型冒烟测试需要单独提供测试账号和模型配置。

@@ -1,5 +1,6 @@
 """启动真实 API。派发用例保留待领取的工作，执行用例使用独立数据库和 Worker。"""
 
+import json
 import os
 import secrets
 import socket
@@ -7,12 +8,16 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from test.e2e.api.sessions import configure_chat, create_session, login
+from test import PROJECT_ROOT
+from test.e2e.api.sessions import configure_chat, configure_replay, create_session, login
+from test.support.chat_replay import replay_server
+from test.support.empty_docker import empty_docker_engine
 
 
 @contextmanager
@@ -90,17 +95,38 @@ def infrastructure():
 
 
 @contextmanager
-def _stack(infrastructure, directory):
+def _stack(infrastructure, directory, *, mcp_servers=None):
+    from cryptography.fernet import Fernet
     from redis import Redis
 
+    # Config 从源码根目录读取 .env。避免测试进程加载本机业务配置。
+    if (PROJECT_ROOT / ".env").exists():
+        pytest.fail("API E2E 需要不含 .env 的独立测试目录，请从干净检出运行")
+    for server in (mcp_servers or {}).values():
+        if urlsplit(server["url"]).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("测试 MCP 只连接回环地址")
+    keep = {"PATH", "HOME", "LANG", "TMPDIR", "LD_LIBRARY_PATH", "VIRTUAL_ENV", "UV_CACHE_DIR"}
+    if os.getenv("RUN_KNOWLEDGE_STORAGE_TEST") == "1":
+        keep.update({"MILVUS_URI", "MILVUS_TOKEN", "NEO4J_URI", "NEO4J_USER", "NEO4J_PASSWORD"})
     pg, redis, storage = infrastructure
-    with _database(pg) as db:
+    with _database(pg) as db, empty_docker_engine() as docker_socket:
         env = dict(
-            os.environ,
+            {name: os.environ[name] for name in keep if name in os.environ},
+            PYTHON_DOTENV_DISABLED="1",
+            FASTMCP_ENV_FILE=os.devnull,
+            HF_HUB_OFFLINE="1",
+            MODEL_CREDENTIAL_KEY=Fernet.generate_key().decode(),
+            MCP_SERVERS=json.dumps(mcp_servers or {}),
+            MCP_CONNECT_TIMEOUT_SECONDS="2",
+            MCP_TOOL_CALL_TIMEOUT_SECONDS="2",
             DATABASE_URL=db.set(drivername="postgresql+asyncpg").render_as_string(hide_password=False),
             LANGGRAPH_DATABASE_URL=db.render_as_string(hide_password=False),
             REDIS_URL=redis,
             ARQ_QUEUE_NAME=db.database,
+            SANDBOX_PROVIDER="docker",
+            SANDBOX_DOCKER_SOCKET=docker_socket,
+            SANDBOX_QUEUE_NAME=f"{db.database}:sandbox",
+            SANDBOX_SERVICE_SECRET=secrets.token_urlsafe(32),
             ENABLE_RUN_QUEUE="true",
             JWT_SECRET=secrets.token_urlsafe(32),
             ADMIN_EMAILS="operator@example.com",
@@ -113,13 +139,22 @@ def _stack(infrastructure, directory):
             SAVE_DIR=str(directory),
         )
         try:
-            with _api(env) as url:
+            with _api(env) as url, _process("backend.sandbox.main", env=env) as sandbox:
+                # 运行结束后必须由独立的沙箱服务确认回收，Agent Worker 才能接续。
+                with Redis.from_url(redis) as connection:
+                    deadline = time.monotonic() + 90
+                    while not connection.exists(env["SANDBOX_QUEUE_NAME"] + ":health-check"):
+                        if sandbox.poll() is not None or time.monotonic() >= deadline:
+                            pytest.fail("等待沙箱服务启动失败")
+                        time.sleep(0.1)
                 yield url, env
+                assert sandbox.poll() is None, "沙箱服务提前退出"
         finally:
             # ARQ 待领取队列没有 TTL。仅移除本次随机队列及其中尚未领取的作业。
             with Redis.from_url(redis, decode_responses=True) as connection:
-                jobs = connection.zrange(env["ARQ_QUEUE_NAME"], 0, -1)
-                connection.delete(env["ARQ_QUEUE_NAME"], *(f"arq:job:{job}" for job in jobs))
+                for queue in (env["ARQ_QUEUE_NAME"], env["SANDBOX_QUEUE_NAME"]):
+                    jobs = connection.zrange(queue, 0, -1)
+                    connection.delete(queue, *(f"arq:job:{job}" for job in jobs))
 
 
 @pytest.fixture(scope="session")
@@ -135,6 +170,22 @@ def worker_stack(infrastructure, tmp_path):
         with httpx.Client(base_url=url, timeout=120, trust_env=False) as admin:
             login(admin, env["ADMIN_EMAILS"])
             yield admin, _process("backend.worker.worker_main", env=env)
+
+
+@pytest.fixture(scope="session")
+def replay_model():
+    with replay_server() as model:
+        yield model
+
+
+@pytest.fixture(scope="session")
+def replay_stack(infrastructure, tmp_path_factory, replay_model):
+    with _stack(infrastructure, tmp_path_factory.mktemp("replay")) as (url, env):
+        with httpx.Client(base_url=url, timeout=120, trust_env=False) as admin:
+            login(admin, env["ADMIN_EMAILS"])
+            model = configure_replay(admin, replay_model.url)
+            with _process("backend.worker.worker_main", env=env):
+                yield admin, model
 
 
 @pytest.fixture(scope="session")

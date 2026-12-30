@@ -1,0 +1,27 @@
+# 每次验证指定独立的 Compose 项目名。主机端口随机分配，数据库随容器退出销毁。
+services:
+  postgres:
+    image: postgres:16
+    ports: ["127.0.0.1::5432"]
+    environment:
+      POSTGRES_USER: ci
+      POSTGRES_DB: agent_test
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?}
+    tmpfs:
+      - /var/lib/postgresql/data:size=1g
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ci", "-d", "agent_test", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  redis:
+    image: redis:7.4.0
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1::6379"]
+    tmpfs:
+      - /data:size=128m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 4s
+      retries: 30

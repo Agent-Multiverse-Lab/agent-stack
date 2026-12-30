@@ -80,6 +80,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 业务服务的职责划分、进程入口和跨服务调用见[后端业务服务边界](implemented/2026-12-27-backend-services.md)。
 
+测试账号、数据隔离与 CI 通过条件见[系统测试的隔离与结果判定](implemented/2026-12-30-isolated-system-tests.md)。
+
 ## 生命周期目录
 
 按需在 `docs/develop-guides/decisions/` 下创建对应子目录（仅在存在记录时创建空目录以外的文件）：

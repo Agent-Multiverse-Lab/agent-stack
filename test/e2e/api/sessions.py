@@ -27,6 +27,15 @@ def configure_chat(admin, *, enabled):
     return f"{preset['provider_id']}:{model['model_id']}"
 
 
+def configure_replay(admin, url):
+    admin.post("/api/models/providers", json={
+        "provider_id": "replay", "name": "Local replay", "protocol": "openai_compatible",
+        "base_url": url, "api_key": "offline-only", "is_enabled": True,
+        "models": [{"model_id": "chat", "category": "chat"}],
+    }).raise_for_status()
+    return "replay:chat"
+
+
 def create_session(client, *, agent_id=DEFAULT_AGENT_ID, **fields):
     response = client.post(
         SESSIONS, headers={"Idempotency-Key": str(uuid4())}, json={"agent_id": agent_id, **fields},
