@@ -182,7 +182,7 @@ it("respects remote cancellation and refreshes after a failed request without af
   expect(screen.getByRole("button", { name: "Cancelling first" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
   expect(await screen.findByText("request failed")).toBeTruthy();
-  expect(listDockerInstances).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(listDockerInstances).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole("button", { name: "Cancel command second" }));
   expect(await screen.findByRole("button", { name: "Cancelling second" })).toBeTruthy();
   expect(screen.queryByText("request failed")).toBeNull();
