@@ -22,6 +22,8 @@ def _selected_suite(args):
             tests / "e2e/api/provider.py": "provider",
             tests / "e2e/api/performance.py": "performance",
             tests / "e2e/api/browser.py": "browser",
+            tests / "e2e/api/test_worker_replay.py": "e2e-api",
+            tests / "e2e/api": "e2e-api",
             tests / "e2e/test_leader_agent_stream.py": "e2e",
             tests / "integration/extension/test_vision_mcp.py": "vision",
         }.get(paths[0])

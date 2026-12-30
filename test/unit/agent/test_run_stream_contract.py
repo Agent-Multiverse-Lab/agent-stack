@@ -4,6 +4,7 @@ import json
 
 import httpx
 
+from test.e2e.api import sessions
 from test.support.agent_stream import DEFAULT_AGENT_ID, DEFAULT_QUERY, _check_collaboration, run_smoke
 
 
@@ -45,6 +46,30 @@ def test_run_stream_contract() -> None:
         assert json.loads(requests[1].content) == {"events": [{"type": "agent.session.input.message", "input": [
             {"role": "user", "content": [{"type": "input_text", "text": DEFAULT_QUERY}]},
         ]}]}
+
+
+def test_resume_retries_only_pending_cleanup_with_the_original_receipt(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(sessions.time, "sleep", lambda _: None)
+    replies = [
+        httpx.Response(409, json={"detail": "仍在清理上一执行段，请稍后重试"}),
+        httpx.Response(202, json={"run_id": "resume"}),
+        httpx.Response(409, json={"detail": "等待点已变化"}),
+    ]
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return replies.pop(0)
+
+    answer = {"type": "agent.session.input.resume", "waitpoint_id": "approval"}
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as client:
+        assert sessions.resume_after_cleanup(client, "thread", answer, key="original") == {"run_id": "resume"}
+        assert [r.headers["Idempotency-Key"] for r in requests] == ["original", "original"]
+        assert requests[0].content == requests[1].content
+        with pytest.raises(httpx.HTTPStatusError, match="409"):
+            sessions.resume_after_cleanup(client, "thread", answer)
 
 
 def test_run_stream_follows_the_successor_and_rejects_cycles() -> None:

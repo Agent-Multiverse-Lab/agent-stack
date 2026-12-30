@@ -1,6 +1,7 @@
 """通过公开接口准备账号和会话，保留原始响应供调用方检查。"""
 
 import secrets
+import time
 from uuid import uuid4
 
 from test.support.agent_stream import DEFAULT_AGENT_ID
@@ -48,6 +49,16 @@ def event(client, session, data, *, key=None):
         f"{SESSIONS}/{session}/events",
         headers={"Idempotency-Key": key or str(uuid4())}, json={"events": [data]},
     )
+
+
+def resume_after_cleanup(client, session, resume, *, key=None):
+    """中断事件可能先于沙箱回收，沿用同一幂等键重试这一次回答。"""
+    key = key or str(uuid4())
+    while True:
+        response = event(client, session, resume, key=key)
+        if response.status_code != 409 or response.json().get("detail") != "仍在清理上一执行段，请稍后重试":
+            return response.raise_for_status().json()
+        time.sleep(0.5)
 
 
 def message(text, **options):

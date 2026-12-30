@@ -9,8 +9,9 @@ import httpx
 import pytest
 from httpx_sse import connect_sse
 
-from test.e2e.api.sessions import SESSIONS, create_session, event, login, message
+from test.e2e.api.sessions import SESSIONS, create_session, event, login, message, resume_after_cleanup
 from test.support.agent_stream import _wait_for_event, follow_run
+from test.support.langfuse import check_turn_traces
 
 
 def test_successful_stream_reconnects_and_matches_persisted_output(replay_stack):
@@ -110,6 +111,8 @@ def test_queued_retry_executes_only_once(replay_stack, replay_model, monkeypatch
     final = client.get(path + "/turns/" + last["id"]).raise_for_status().json()
     assert final["result_run_id"] == next_run["run_id"] and final["output"]["content"] == "第二轮完成"
     assert client.get(path + "/queue").raise_for_status().json()["requests"] == []
+    if cancel_first:
+        check_turn_traces(turn, first["run_id"])
 
 
 def test_disabled_owner_cannot_resume_then_rejection_keeps_one_turn(replay_stack, replay_model, monkeypatch):
@@ -178,7 +181,7 @@ def test_disabled_owner_cannot_resume_then_rejection_keeps_one_turn(replay_stack
         assert owner.get(download, params=params).status_code == 404
         assert len(model_calls) == 1
 
-        accepted = event(owner, thread, resume, key=resume_key).raise_for_status().json()
+        accepted = resume_after_cleanup(owner, thread, resume, key=resume_key)
         assert accepted["turn_id"] == run["turn_id"] and accepted["run_id"] != run["run_id"]
         assert follow_run(owner, thread, accepted) == accepted["run_id"]
         only, = owner.get(path + "/turns").raise_for_status().json()["data"]

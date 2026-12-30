@@ -391,6 +391,13 @@ bash .github/workflows/scripts/test_isolated.sh browser
 
 `e2e` 需要已部署的 API、Worker、支持工具调用的模型、网络搜索和协作工具。使用独立测试账号，设置 `AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（格式为 `provider_id:model_id`）。通过测试脚本运行时还需显式提供 `AGENT_STACK_SMOKE_BASE_URL` 指向测试部署。测试会保留会话并产生真实模型用量。审批用例会请求创建随机命名的工作区文件，拒绝执行后检查文件仍不存在。必需配置缺失或选中用例跳过时，服务和 E2E 检查失败。
 
+如需验证 Langfuse 上报，在 `test/.env.test` 或进程环境中一起设置 `TEST_LANGFUSE_BASE_URL`、`TEST_LANGFUSE_PUBLIC_KEY` 和 `TEST_LANGFUSE_SECRET_KEY`。使用支持 [Observations API v2](https://langfuse.com/docs/api-and-data-platform/features/public-api) 的测试项目。地址使用 HTTPS，本机回环地址也可使用 HTTP。
+
+- `e2e-api` 的回放 Worker 会向该项目上报模型输入和工具数据，环境为 `test`。
+- `e2e` 只回查该项目。已部署的 Worker 需要自行启用追踪并指向同一项目。即使测试端没有配置回查，已部署的 Worker 仍按自身配置决定是否上报。
+
+两组的审批恢复用例在轮次完成后[回查追踪](../../test/support/langfuse.py)，分别核对对话与恢复的 Run ID、会话归属和已结束的父子观察。`e2e-api` 还核对执行中被取消的 Run。回查只重试查询，不重发模型请求。三项留空时，原有业务断言照常运行。配置不全、查询失败或重试后仍缺少记录都会使检查失败。
+
 用 [Agent 执行评测](vision-mcp.md#agent-执行评测)核对 RGB 题单、追踪工具调用并重跑失败用例。需要连续处理遥感时间序列时，单独运行 [Earth-Bench 长程 E2E](vision-mcp.md#长程-e2e)。该场景会上传影像，并在同一会话累计多轮模型用量。
 
 ## CI 等价检查

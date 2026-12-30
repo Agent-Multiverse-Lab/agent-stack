@@ -14,7 +14,7 @@ from uuid import uuid4
 import httpx
 from httpx_sse import connect_sse
 
-from test.e2e.api.sessions import SESSIONS, create_session, event, message
+from test.e2e.api.sessions import SESSIONS, create_session, event, message, resume_after_cleanup
 from test.support.agent_stream import (
     COLLABORATION_QUERY,
     DEFAULT_AGENT_ID,
@@ -23,6 +23,7 @@ from test.support.agent_stream import (
     follow_run,
     send_turn,
 )
+from test.support.langfuse import check_turn_traces
 
 DEFAULT_BASE_URL = "http://127.0.0.1:5050"
 
@@ -154,11 +155,12 @@ def test_reject_tool_approval_resumes_the_same_turn_without_writing():
         stale = event(client, thread, {**resume, "waitpoint_id": str(uuid4())})
         assert stale.status_code == 409 and stale.json()["detail"] == "等待点已变化"
         assert client.get(turn_path).raise_for_status().json()["waitpoint"] == pending["waitpoint"]
-        accepted = event(client, thread, resume).raise_for_status().json()
+        accepted = resume_after_cleanup(client, thread, resume)
         assert accepted["turn_id"] == run["turn_id"] and accepted["run_id"] != run["run_id"]
         completed = _completed_turn(client, thread, follow_run(client, thread, accepted))
         assert completed["id"] == pending["id"] and completed["waitpoint"] is None
         assert client.get(download, params=target).status_code == 404
+        check_turn_traces(completed, run["run_id"], accepted["run_id"])
 
 
 if __name__ == "__main__":

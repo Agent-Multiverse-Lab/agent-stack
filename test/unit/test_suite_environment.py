@@ -24,6 +24,8 @@ def _source():
         "NEO4J_URI": "business", "MILVUS_DB_NAME": "business", "MINIO_ACCESS_KEY": "business",
         "ARQ_QUEUE_NAME": "business", "SAVE_DIR": "business", "JWT_SECRET": "business",
         "VISION_TEST_URLS": "local-probe", "TEST_PROVIDER_API_KEY": "real-provider", "AGENT_STACK_SMOKE_TOKEN": "deployed-only",
+        "LANGFUSE_PUBLIC_KEY": "business", "LANGFUSE_SECRET_KEY": "business", "LANGFUSE_TRACING_ENABLED": "true",
+        "TEST_LANGFUSE_SECRET_KEY": "test-project",
     }
 
 
@@ -35,6 +37,8 @@ def test_each_suite_inherits_only_its_inputs(suite):
     assert "VISION_TEST_URLS" not in env
     assert ("TEST_PROVIDER_API_KEY" in env) == (suite == "provider")
     assert ("AGENT_STACK_SMOKE_TOKEN" in env) == (suite == "e2e")
+    assert "LANGFUSE_TRACING_ENABLED" not in env
+    assert ("TEST_LANGFUSE_SECRET_KEY" in env) == (suite in {"e2e", "e2e-api"})
     if suite in {"unit", "offline", "e2e"}:
         assert "DATABASE_URL" not in env and env["REDIS_URL"] == "redis://127.0.0.1:1/0"
     else:
@@ -90,6 +94,20 @@ def test_optional_dotenv_is_literal_and_process_values_win(tmp_path, monkeypatch
     }
     assert with_test_defaults("e2e", {}, path) == {"AGENT_STACK_SMOKE_TOKEN": "deployed-only"}
     assert with_test_defaults("offline", {}, path) == {}
+
+
+def test_langfuse_project_is_explicit_and_only_in_e2e(tmp_path):
+    path = tmp_path / ".env.test"
+    project = {
+        "TEST_LANGFUSE_BASE_URL": "https://traces.example.com",
+        "TEST_LANGFUSE_PUBLIC_KEY": "test-public",
+        "TEST_LANGFUSE_SECRET_KEY": "test-secret",
+    }
+    path.write_text("LANGFUSE_SECRET_KEY=business\n" + "".join(f"{key}={value}\n" for key, value in project.items()))
+    assert with_test_defaults("e2e-api", {}, path, script="test_isolated.sh") == project
+    assert with_test_defaults("e2e", {}, path) == project
+    assert with_test_defaults("provider", {}, path) == {}
+    assert with_test_defaults("direct", {}, path) == {}
 
 
 def test_file_cannot_redirect_automatic_services_or_enable_storage_twice(tmp_path):

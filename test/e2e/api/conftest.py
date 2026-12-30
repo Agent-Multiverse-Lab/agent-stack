@@ -18,6 +18,7 @@ from test import PROJECT_ROOT
 from test.e2e.api.sessions import configure_chat, configure_replay, create_session, login
 from test.support.chat_replay import replay_server
 from test.support.empty_docker import empty_docker_engine
+from test.support.langfuse import langfuse_settings
 
 
 @contextmanager
@@ -180,11 +181,12 @@ def replay_model():
 
 @pytest.fixture(scope="session")
 def replay_stack(infrastructure, tmp_path_factory, replay_model):
+    tracing = langfuse_settings()
     with _stack(infrastructure, tmp_path_factory.mktemp("replay")) as (url, env):
         with httpx.Client(base_url=url, timeout=120, trust_env=False) as admin:
             login(admin, env["ADMIN_EMAILS"])
             model = configure_replay(admin, replay_model.url)
-            with _process("backend.worker.worker_main", env=env):
+            with _process("backend.worker.worker_main", env={**env, **tracing}):
                 yield admin, model
 
 
