@@ -69,8 +69,8 @@ class AsyncSessionAdapter:
     async def flush(self) -> None:
         self.session.flush()
 
-    async def get(self, model, key):
-        return self.session.get(model, key)
+    async def get(self, model, key, **kwargs):
+        return self.session.get(model, key, **kwargs)
 
     async def scalar(self, statement):
         return self.session.scalar(statement)

@@ -40,10 +40,12 @@ from backend.services.agent_service.execution import runs as run_service
 from backend.services.agent_service.execution import scheduler
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.execution.runner import check_agent_interrupt_handler
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
 from backend.services.agent_service.repositories import AgentRunRepository, AgentTurnRepository
 from backend.services.agent_service.repositories.cooperation_settings import save_cooperation_limits
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lease
+from test.support.sandbox_cleanup import release_empty_sandboxes
 from test.support.schema import create_test_tables
 
 
@@ -71,6 +73,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 AgentTurn,
                 AgentRun,
                 AgentRunExecution,
+                DockerSandbox,
                 AgentInput,
                 Message,
                 ToolCall,
@@ -97,7 +100,14 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(run_service, "enqueue_agent_run", AsyncMock()))
         self.enterContext(patch.object(run_service, "publish_agent_run_cancel_signal", AsyncMock()))
         self.wake = self.enterContext(patch.object(lease, "enqueue_agent_run", AsyncMock()))
-        self.enterContext(patch.object(lease, "enqueue_sandbox_release", AsyncMock()))
+
+        # 这组测试没有独立沙箱进程，收到通知后在独立事务中完成空容器回收。
+        async def release(run_id):
+            await release_empty_sandboxes(sessions, run_id)
+            return True
+
+        self.release = release
+        self.enterContext(patch.object(lease, "enqueue_sandbox_release", release))
         async with self.session() as db:
             db.add(User(uid="u", email="agent@example.test", password_hash="unused"))
             db.add(Agent(slug="general", name="通用", backend_id="LeaderAgent", internal_only=False))
@@ -567,6 +577,8 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             await runs.set_agent_terminal(
                 task["run_id"], status="interrupted", worker_id="worker-b", error=json.dumps(payload)
             )
+        # 直接写入中断状态时不会触发 Worker 的提交后通知。
+        await self.release(task["run_id"])
         waiting = (await self.service.inspect_turns([task["turn_id"]]))[0]
         self.assertFalse(waiting["terminal"])
         self.assertEqual(waiting["status"], "waiting")

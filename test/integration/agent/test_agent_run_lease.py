@@ -8,10 +8,12 @@ from sqlalchemy.orm import Session
 
 from backend.configs import config
 from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
 from backend.services.agent_service.repositories.agent_run_repository import (
     DEFAULT_RUN_LEASE_SECONDS,
     AgentRunRepository,
 )
+from test.support.sandbox_cleanup import release_sandbox
 from test.support.sqlite import AsyncSessionAdapter
 
 
@@ -26,7 +28,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
             Message.__table__,
             AgentRun.__table__,
             AgentRunExecution.__table__,
-            CooperationSettings.__table__,
+            CooperationSettings.__table__, DockerSandbox.__table__,
         ])
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
@@ -356,7 +358,7 @@ class LeaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["run-1"], await self.repository.runtime_cleanup_ids())
         self.assertEqual([], await self.repository.recover_unclaimed_pending_runs())
         self.assertIsNone(await self.repository.set_running("new", worker_id="next"))
-        self.run.runtime_cleanup_pending = False
+        await release_sandbox(self.db, self.run.id)
         self.assertIs(next_run, await self.repository.set_running("new", worker_id="next"))
 
     async def test_cancelled_run_blocks_recovery_until_its_turn_closes(self):

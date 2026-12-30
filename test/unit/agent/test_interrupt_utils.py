@@ -1,12 +1,8 @@
 """验证提问数据的外层结构转换。"""
 
-import runpy
 import unittest
 
-from test import PROJECT_ROOT
-
-# 避免加载 backend.infrastructure.observability 包时初始化无关的认证和 Worker 依赖。
-parse_interrupt_questions = runpy.run_path(str(PROJECT_ROOT / "backend/services/agent_service/execution/interrupts.py"))["parse_interrupt_questions"]
+from backend.services.agent_service.execution.interrupts import parse_interrupt_questions
 
 
 class InterruptQuestionsTest(unittest.TestCase):

@@ -21,6 +21,8 @@ from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.execution.run_lifecycle import RunLifecycle
 from backend.services.agent_service.execution.turns import TurnService
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
+from test.support.sandbox_cleanup import release_sandbox
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter, chat_provider
 
@@ -32,7 +34,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             create_test_tables(
-                conn, ModelProvider, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentInput, Message, ToolCall,
+                conn, ModelProvider, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentInput, Message, ToolCall, DockerSandbox,
             )
         self.sql = Session(engine, expire_on_commit=False)
         self.addCleanup(self.sql.close)
@@ -103,6 +105,8 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((message.content, message.agent_run_id), ("redirect", receipt.next_run_id))
         self.assertEqual(self.sql.scalar(select(AgentRunExecution.status)), "yielded")
         self.assertEqual(self.sql.query(AgentTurn).count(), 1)
+        self.assertIsNone(await self.service.runs.set_running(receipt.next_run_id, worker_id="owner"))
+        await release_sandbox(self.sql, "first")
         successor = await self.service.runs.set_running(receipt.next_run_id, worker_id="owner")
         self.assertEqual(successor.turn_id, self.turn_id)
         self.assertEqual(successor.run_metadata["previous_run_id"], "first")
@@ -118,6 +122,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
             "name": "ask_user", "interrupt_id": "ask",
             "questions": [{"question_id": "q", "question": "继续？", "options": [{"label": "继续", "value": "yes"}]}],
         })
+        await release_sandbox(self.sql, "first")
         resume, _ = await self.service.resume_turn(
             uid="u", thread_id="thread", agent_id="leader", interrupted_run_id="first",
             request_id="answer", run_metadata={"resume": {"answers": {"q": "yes"}}},
@@ -195,6 +200,10 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
                 request_id=key, run_metadata={"resume": {"answers": {"q": "yes"}}},
             )
 
+        with self.assertRaisesRegex(AgentRunConflictError, "仍在清理"):
+            await submit("answer")
+        self.assertEqual(turn.waitpoint["id"], "question-1")
+        await release_sandbox(self.sql, parent.id)
         resume, created = await submit("answer")
         self.assertTrue(created)
         self.sql.commit()

@@ -1,29 +1,17 @@
-"""直接加载生产函数，隔离应用启动和外部基础设施，验证流子任务回收。"""
+"""验证生产流的子任务回收和运行控制器的取消语义。"""
 
-import ast
 import asyncio
 import unittest
-from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from unittest.mock import patch
 
-from test import PROJECT_ROOT
-
-
-def load_cancellable_stream():
-    path = PROJECT_ROOT / "backend" / "worker" / "stream.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    node = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
-                and n.name == "cancellable_stream")
-    namespace = {"asyncio": asyncio, "AsyncIterator": AsyncIterator,
-                 "Any": Any, "AgentRunController": Any}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
-    return namespace["cancellable_stream"]
+from backend.services.agent_service.repositories.agent_run_repository import RunStopState
+from backend.worker import lease
+from backend.worker.stream import cancellable_stream
 
 
 class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.wrap = load_cancellable_stream()
         self.cancel_signal = asyncio.Event()
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -48,7 +36,7 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
             self.stream_closed.set()
 
     def wrapped(self, stream):
-        return self.wrap(stream, run_controller=self.controller)
+        return cancellable_stream(stream, run_controller=self.controller)
 
     async def start_blocked(self):
         owner = asyncio.create_task(anext(self.wrapped(self.blocked_stream())))
@@ -128,16 +116,19 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
             for value in (1, 2):
                 self.children.append(asyncio.current_task())
                 yield ("messages", value)
+
         result = [chunk async for chunk in self.wrapped(stream())]
         self.assertEqual(result, [("messages", 1), ("messages", 2)])
         self.assert_children_finished()
 
     async def test_stream_failure_preserves_exception(self):
         failure = ValueError("model failed")
+
         async def stream():
             self.children.append(asyncio.current_task())
             raise failure
             yield
+
         with self.assertRaises(ValueError) as raised:
             await anext(self.wrapped(stream()))
         self.assertIs(raised.exception, failure)
@@ -145,10 +136,12 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_waiter_failure_preserves_exception(self):
         failure = RuntimeError("listener failed")
+
         async def failed_waiter():
             self.children.append(asyncio.current_task())
             await self.started.wait()
             raise failure
+
         self.controller.wait_cancel_signal = failed_waiter
         with self.assertRaises(RuntimeError) as raised:
             await anext(self.wrapped(self.blocked_stream()))
@@ -161,12 +154,14 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
         for outcome in ("value", "exhausted", "error"):
             with self.subTest(outcome=outcome):
                 self.cancel_signal.set()
+
                 async def stream():
                     self.children.append(asyncio.current_task())
                     if outcome == "error":
                         raise ValueError("simultaneous failure")
                     if outcome == "value":
                         yield ("messages", "done")
+
                 with self.assertRaises(asyncio.CancelledError):
                     await anext(self.wrapped(stream()))
                 self.assert_children_finished()
@@ -182,6 +177,7 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
                 yield ("messages", {})
             finally:
                 raise ValueError("cleanup failed")
+
         owner = asyncio.create_task(anext(self.wrapped(stream())))
         await self.started.wait()
         owner.cancel("original cancellation")
@@ -206,6 +202,7 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
             self.children.append(asyncio.current_task())
             raise asyncio.CancelledError("stream cancelled")
             yield
+
         with self.assertRaises(asyncio.CancelledError) as raised:
             await anext(self.wrapped(stream()))
         self.assertEqual(raised.exception.args, ("stream cancelled",))
@@ -213,21 +210,40 @@ class CancellableStreamTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentRunControllerWaitCancelTest(unittest.IsolatedAsyncioTestCase):
-    async def test_wait_cancel_signal_returns_immediately_when_event_set_even_if_listener_pending(self):
-        from backend.worker.lease import AgentRunController
+    async def test_heartbeat_wakes_waiters_while_the_queue_listener_is_blocked(self):
+        for reason, lost in (("cancel_requested", False), ("owner_mismatch", True), ("lease_expired", True)):
+            with self.subTest(reason=reason):
+                listening = asyncio.Event()
+                closed = asyncio.Event()
 
-        controller = AgentRunController(run_id="test-run", worker_id="test-worker")
-        never_ending_event = asyncio.Event()
+                async def listen(run_id):
+                    listening.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        closed.set()
 
-        async def fake_watch():
-            await never_ending_event.wait()
+                async def renewal_denied(run_id, worker_id):
+                    await listening.wait()
+                    return False
 
-        controller._cancel_listener_task = asyncio.create_task(fake_watch())
-        self.addAsyncCleanup(controller.close)
-
-        # 模拟心跳或数据库发现取消信号，触发 _cancel_event
-        controller._cancel_event.set()
-
-        # wait_cancel_signal 必须在超时前直接返回，不能等待 fake_watch
-        await asyncio.wait_for(controller.wait_cancel_signal(), timeout=1.0)
-        self.assertTrue(await controller.has_cancel_signal())
+                controller = lease.AgentRunController(run_id="run", worker_id="worker")
+                with (
+                    patch.object(lease, "RUN_HEARTBEAT_SECONDS", 0),
+                    patch.object(lease, "wait_agent_run_cancel_signal", side_effect=listen) as listener,
+                    patch.object(lease, "_renew_run_lease", side_effect=renewal_denied) as renew,
+                    patch.object(lease, "_check_run_stopped", return_value=RunStopState(True, reason)) as check,
+                ):
+                    controller.start()
+                    controller.start()
+                    try:
+                        await asyncio.wait_for(controller.wait_cancel_signal(), timeout=1)
+                        self.assertTrue(await controller.has_cancel_signal())
+                        self.assertEqual(controller.lease_lost, lost)
+                        self.assertFalse(closed.is_set())
+                    finally:
+                        await controller.close()
+                    self.assertTrue(closed.is_set())
+                    listener.assert_awaited_once_with("run")
+                    renew.assert_awaited_once_with("run", "worker")
+                    check.assert_awaited_once_with("run", "worker")

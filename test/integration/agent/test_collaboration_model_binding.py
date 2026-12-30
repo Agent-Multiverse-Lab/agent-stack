@@ -15,8 +15,10 @@ from backend.services.agent_service.collaboration.dispatch import CollaborationS
 from backend.services.agent_service.collaboration.recovery import recover_wait
 from backend.services.agent_service.execution import scheduler
 from backend.services.agent_service.execution.checkpoint_messages import save_message_from_langgraph_state
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
 from backend.services.agent_service.repositories import AgentRunRepository, AgentTurnRepository
 from backend.services.agent_service.sessions.management import update_thread
+from test.support.sandbox_cleanup import release_sandbox
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter as _sqlite_async_adapter
 
@@ -27,7 +29,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-            create_test_tables(conn, Agent, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, AgentInput, ToolCall)
+            create_test_tables(conn, Agent, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, AgentInput, ToolCall, DockerSandbox)
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
         self.agent = Agent(slug="search", backend_id="SubAgentGraph", name="检索", agent_config={"model_spec": "deepseek:deepseek-v4-flash"})
@@ -130,7 +132,9 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(scheduler, "session_context", collaboration_service.session_context), patch.object(
             scheduler, "get_enabled_model", self.resolve_model,
         ):
-            await scheduler.dispatch_next_queued_request(first["thread_id"])
+            self.assertIsNone(await scheduler.dispatch_next_queued_request(first["thread_id"]))
+            await release_sandbox(self.db, first["run_id"])
+            self.assertIsNotNone(await scheduler.dispatch_next_queued_request(first["thread_id"]))
         second, = await self.service.inspect_inputs([queued["input_id"]])
         self.assertEqual(first["thread_id"], second["thread_id"])
         self.assertNotEqual(first["turn_id"], second["turn_id"])
@@ -269,7 +273,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other["root_thread_id"], other["thread_id"])
         ids = [local["input_id"], other["input_id"]]
         await runs.suspend_for_turns(planner["run_id"], "planner", [{"id": "collect", "mode": "all", "input_ids": ids}])
-        self.db.commit()
+        await release_sandbox(self.db, planner["run_id"])
 
         async def complete(task, text):
             run = await runs.set_running(task["run_id"], worker_id="worker")
@@ -317,6 +321,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.parent.output_message_id)
         self.assertEqual((await runs.get_latest_active_for_thread(uid="u", thread_id="caller")).id, "run-a")
         self.assertIsNone(await runs.get_pending_interaction_run(uid="u", thread_id="caller"))
+        await release_sandbox(self.db, self.parent.id)
         return first
 
     async def test_resume_after_child_failure_replays_existing_input_and_rejects_old_caller(self):

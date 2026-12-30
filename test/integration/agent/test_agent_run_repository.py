@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentTurn, CooperationSettings, Message, User
 from backend.services.agent_service.execution import runs as run_service
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
 from backend.services.agent_service.repositories.agent_run_repository import AgentRunRepository
+from test.support.sandbox_cleanup import release_sandbox
 from test.support.sqlite import AsyncSessionAdapter
 
 
@@ -21,7 +23,7 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         AgentRun.metadata.create_all(engine, tables=[
             User.__table__, AgentSession.__table__, AgentTurn.__table__, Message.__table__, AgentRun.__table__,
             AgentRunExecution.__table__,
-            CooperationSettings.__table__,
+            CooperationSettings.__table__, DockerSandbox.__table__,
         ])
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
@@ -104,7 +106,9 @@ class AgentRunOwnershipTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.run.worker_id)
         self.assertEqual(self.run.agent_status, "pending")
         self.db.commit()
-        await self.repository.set_running("run-1", worker_id="worker-a:2")
+        self.assertIsNone(await self.repository.set_running("run-1", worker_id="worker-a:2"))
+        await release_sandbox(self.db, "run-1")
+        self.assertIs(self.run, await self.repository.set_running("run-1", worker_id="worker-a:2"))
         self.db.commit()
 
         terminal = await self.repository.set_agent_terminal(

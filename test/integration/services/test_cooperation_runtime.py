@@ -38,6 +38,7 @@ from backend.services.agent_service.models.inputs import AgentInputReceipt
 from backend.services.agent_service.repositories import AgentRunRepository
 from backend.services.agent_service.repositories.cooperation_runtime import deferred_member
 from backend.services.agent_service.repositories.cooperation_settings import save_cooperation_limits
+from test.support.sandbox_cleanup import release_empty_sandboxes
 from test.support.schema import create_test_tables
 
 
@@ -377,6 +378,8 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual((await db.get(AgentInput, "later")).status, "queued")
             await AgentRunRepository(db).set_agent_terminal("left", worker_id="worker-left", status="cancelled")
+        self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 0)
+        await release_empty_sandboxes(self.sessions, "main", "left")
         with patch.object(cancellation_cleanup, "_cleanup_graph", side_effect=OSError("checkpoint offline")):
             with self.assertRaises(RuntimeError):
                 await cancellation_cleanup.reconcile_checkpoints()
@@ -413,6 +416,10 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 "main", "worker-main", [{"id": "wait", "mode": "all", "turn_ids": [self.left.turn_id]}],
             )
             await runs.request_cancel("left")
+            self.assertIsNone(await recover_wait(db, self.root.turn_id))
+        await release_empty_sandboxes(self.sessions, "main")
+        async with self.sessions.begin() as db:
+            runs = AgentRunRepository(db)
             successor = await recover_wait(db, self.root.turn_id)
             self.assertEqual(successor.agent_status, "pending")
             turn = await db.get(AgentTurn, self.root.turn_id)
@@ -434,6 +441,8 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await AgentRunRepository(db).set_agent_terminal(
                 "main", worker_id="worker-main", status="failed", error_type="ExecutionTimeout", error="timeout",
             )
+        self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 0)
+        await release_empty_sandboxes(self.sessions, "main")
         with patch.object(cancellation_cleanup, "_cleanup_graph", side_effect=OSError("checkpoint offline")):
             with self.assertRaises(RuntimeError):
                 await cancellation_cleanup.reconcile_checkpoints()
