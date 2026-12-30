@@ -5,12 +5,28 @@ import secrets
 import subprocess
 import time
 from contextlib import contextmanager
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+from urllib3 import PoolManager
 
-from backend.infrastructure.storage import get_storage
+from backend.infrastructure.storage import minio
 from backend.infrastructure.storage.minio import MinioStorage
+
+
+class LocalSTSClient(PoolManager):
+    """MinIO 的对象接口就绪时，临时凭据服务可能还在初始化。"""
+
+    def urlopen(self, method, url, **kwargs):
+        deadline = time.monotonic() + 5
+        while True:
+            response = super().urlopen(method, url, **kwargs)
+            if response.status != 400 or b"Server not initialized, please try again" not in response.data:
+                return response
+            if time.monotonic() >= deadline:
+                return response
+            time.sleep(0.1)
 
 
 @contextmanager
@@ -55,13 +71,9 @@ def isolated_minio():
 @contextmanager
 def isolated_storage():
     """让使用全局存储的服务连接同一个临时 MinIO。"""
-    with isolated_minio() as local:
-        storage = get_storage()
-        previous, storage._client = storage._client, local.get_client()
-        try:
-            yield storage
-        finally:
-            storage._client = previous
+    # 上传结果使用实例上的 endpoint 拼接 URL，客户端、地址和凭据必须一起切换。
+    with isolated_minio() as local, patch.object(minio, "_storage_instance", local):
+        yield local
 
 
 @contextmanager

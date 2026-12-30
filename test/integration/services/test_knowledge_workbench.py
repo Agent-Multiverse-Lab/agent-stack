@@ -591,24 +591,20 @@ class WorkbenchTests(TaskCase):
     @unittest.skipUnless(os.getenv("RUN_KNOWLEDGE_STORAGE_TEST") == "1", "显式启用本机存储测试")
     async def test_local_storage_roundtrip(self):
         from urllib.parse import urlsplit
-        from uuid import uuid4
 
         from backend.configs import config
         from backend.infrastructure.storage.minio import MinioStorage
         from backend.services.knowledge_service import cleanup
         from backend.services.knowledge_service.store.milvus.milvus import MilvusKnowledge
         from backend.services.knowledge_service.store.neo4j.neo4j_store import Neo4jGraphStore
+        from test.support.object_storage import knowledge_bucket
 
         for url in (config.milvus.uri, config.neo4j.uri, "http://" + config.minio_endpoint):
             self.assertIn(urlsplit(url).hostname, {"127.0.0.1", "localhost", "::1"})
-        bucket = "kb-verify-" + uuid4().hex
         storage = MinioStorage()
         fs = storage.get_client()
-        self.assertFalse(fs.bucket_exists(bucket))
-        fs.make_bucket(bucket)
-        self.addCleanup(fs.remove_bucket, bucket)
-        self.addAsyncCleanup(storage.adelete_objects_by_prefix, bucket, "knowledge-files/")
-        self.enterContext(patch.object(service, "_KNOWLEDGE_BUCKET", bucket))
+        # 导入中断时，暂存区和正式文档都可能有残留。
+        bucket = self.enterContext(knowledge_bucket(storage))
         self.enterContext(patch.object(service, "get_storage", return_value=storage))
         self.use_embedding()
         store = MilvusKnowledge()

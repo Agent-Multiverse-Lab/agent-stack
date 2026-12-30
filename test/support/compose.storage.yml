@@ -1,0 +1,31 @@
+# 与 compose.milvus.yml 合用。仅三个测试端口通过回环地址开放给 pytest。
+services:
+  milvus:
+    networks: [default, clients]
+    ports: ["127.0.0.1::19530"]
+  neo4j:
+    image: neo4j:5.26
+    networks: [clients]
+    ports: ["127.0.0.1::7687"]
+    environment:
+      NEO4J_AUTH: neo4j/${STORAGE_TEST_SECRET:?}
+      NEO4J_server_memory_heap_max__size: 384m
+      NEO4J_server_memory_pagecache_size: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:7474"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  rustfs:
+    image: rustfs/rustfs:1.0.0-rc.6
+    networks: [clients]
+    ports: ["127.0.0.1::9000"]
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_ACCESS_KEY: teststorage
+      RUSTFS_SECRET_KEY: ${STORAGE_TEST_SECRET:?}
+    tmpfs:
+      - /data:size=512m,mode=1777
+networks:
+  clients: {}

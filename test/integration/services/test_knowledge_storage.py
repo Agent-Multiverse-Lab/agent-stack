@@ -1,5 +1,6 @@
 """知识库存储集成测试。每次只写随机测试命名空间，结束时回收本次资源。"""
 
+import asyncio
 import json
 import os
 import unittest
@@ -29,7 +30,7 @@ from backend.services.knowledge_service.repositories.task_repository import Task
 from backend.services.knowledge_service.schemas import KnowledgeSearchOptions
 from backend.services.knowledge_service.store.neo4j.neo4j_store import get_graph_store
 from backend.services.model_service.model_provider.embedding import HttpEmbeddings
-from test.support.object_storage import isolated_minio, knowledge_bucket
+from test.support.object_storage import LocalSTSClient, isolated_minio, knowledge_bucket
 from test.support.schema import create_test_tables
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -50,7 +51,7 @@ def test_prefix_delete_reports_partial_failure():
         }]}
         credentials = AssumeRoleProvider(
             sts_endpoint=f"http://{admin.minio_endpoint}", access_key=admin.minio_access_key,
-            secret_key=admin.minio_secret_key, policy=json.dumps(policy),
+            secret_key=admin.minio_secret_key, policy=json.dumps(policy), http_client=LocalSTSClient(),
         )
         limited = MinioStorage()
         limited._client = Minio(admin.minio_endpoint, secure=False, credentials=credentials)
@@ -109,6 +110,19 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(store.drop_collection, collection_name=name)
         return name, store
 
+    async def publish_fixture(self, client, name, expected):
+        # flush 只保证落盘。先用强一致读验收写入，再等测试所用的默认读视图看见整批数据。
+        await client.flush(collection_name=name)
+        options = {"collection_name": name, "filter": "", "output_fields": ["count(*)"]}
+        strong, = await client.query(**options, consistency_level="Strong", timeout=15)
+        self.assertEqual(strong["count(*)"], expected)
+        async with asyncio.timeout(15):
+            while True:
+                visible, = await client.query(**options, timeout=5)
+                if visible["count(*)"] == expected:
+                    return
+                await asyncio.sleep(0.1)
+
     async def index_chunk(self, store, name, file_id, generation, content, *, lines=(1, 1)):
         record = KnowledgeRecord(
             id=f"{generation}:0", content=content, vector=[1.0] * self.chunk_dimension,
@@ -122,7 +136,7 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
         vector = [1.0] * self.chunk_dimension
         for generation, file_id in (("old", "f"), ("gen", "f"), ("other", "other")):
             await self.index_chunk(store, name, file_id, generation, "知识库 文档 采购", lines=(18, 19))
-        await client.flush(collection_name=name)
+        await self.publish_fixture(client, name, 3)
         self.assertEqual(await store.capabilities(name), {"bm25": True, "text_match": True})
 
         # 同一客户端的实体集合独立绑定维度，不能沿用分块向量的维度。
@@ -132,7 +146,7 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
             "id": "e", "name": "采购", "entity_type": "topic", "description": "采购主题",
             "file_id": "f", "entity_embeding": entity_vector,
         }])
-        await client.flush(collection_name=entities)
+        await self.publish_fixture(client, entities, 1)
         [entity] = await store.search_entities(collection_name=entities, vector=entity_vector, limit=1)
         self.assertEqual(entity["id"], "e")
 
@@ -200,7 +214,7 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
         for file_id, content in documents.items():
             file = await db.get(KnowledgeFile, file_id)
             await self.index_chunk(store, name, file_id, file.index_generation, content)
-        await store.milvus_client.flush(collection_name=name)
+        await self.publish_fixture(store.milvus_client, name, len(documents))
         result = await operations.chat(
             db, uid="owner", kb_id=name, query="采购合同的质保期是多久？", limit=2, model_ref=model_ref,
         )
@@ -317,7 +331,7 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
             for key, file_id, vector in (("visible", "f", visible), ("hidden", "removed", hidden))
         ]
         await store.upsert_entities(collection_name=name, dimension=service.dimension, rows=rows)
-        await store.milvus_client.flush(collection_name=name)
+        await self.publish_fixture(store.milvus_client, name, len(rows))
         raw = await store.search_entities(collection_name=name, vector=query_vector, limit=2)
         scores = {row["id"]: row["distance"] for row in raw}
         self.assertEqual(set(scores), {"visible", "hidden"})
@@ -390,7 +404,7 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
             metadata={"start_line": 201, "end_line": 202, "chunk_id": "f:64"},
         ))
         await store.build_file_index(collection_name=name, file_id="f", dimension=self.chunk_dimension, records=records)
-        await store.milvus_client.flush(collection_name=name)
+        await self.publish_fixture(store.milvus_client, name, len(records))
         chunks = [chunk async for chunk in operations._published_chunks(store, name, file)]
         self.assertEqual([text for text, _ in chunks], [row.content for row in records])
         self.assertEqual(chunks[-1][1], {
@@ -422,7 +436,7 @@ class LocalKnowledgeStorageTests(unittest.IsolatedAsyncioTestCase):
                 {"entity_id": key, "name": key, "type": "test", "description": key, "source": None},
             ])
         await store.upsert_entities(collection_name=collection, dimension=self.chunk_dimension, rows=rows)
-        await store.milvus_client.flush(collection_name=collection)
+        await self.publish_fixture(store.milvus_client, collection, len(rows))
 
         lease = await self.claim_extraction(db, name)
         _, file = await lease.file(db, "owner", name, "f", "extract", start=True)
