@@ -18,6 +18,8 @@
 
 会话提及后的读取、历史搜索与结果展示见[主智能体查询历史消息](implemented/2026-12-27-thread-messages.md)。
 
+个人密钥和诊断使用的[完整路由模板](implemented/2026-12-30-fastapi-route-templates.md)随 FastAPI 升级核对。
+
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
 工具注册信息、配置说明和参数的可见范围见[内置工具目录](implemented/2026-12-27-tool-catalog.md)。执行命令与写入文件的确认时机见[会话工具调用审批](implemented/2026-12-27-tool-approval.md)。全站服务选择、密钥和调用边界见[网页搜索与正文抓取](implemented/2026-12-27-web-search.md)。图片生成、编辑和本地 OCR 见[图片外发审批与媒体工具的执行归属](implemented/2026-12-27-media-approval.md)。
@@ -39,7 +41,7 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。 默认角色与旧库清理范围见[内置角色保留通用对话和资料检索](implemented/2026-12-30-agent-presets.md)。
 
-按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。知识库向外部客户端开放检索见[单库只读 MCP 接入](implemented/2026-12-27-knowledge-mcp.md)。个人端点登记、连接测试与授权见[个人 MCP 服务、凭据和运行身份](implemented/2026-12-27-personal-mcp.md)。跨部门的权限变更见[受管库的 MCP 文档读取权限](implemented/2026-12-27-knowledge-mcp-grants.md)。
+按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。知识库的授权与传输分别见[单库只读 MCP 接入](implemented/2026-12-27-knowledge-mcp.md)和[FastMCP 服务端](implemented/2026-12-30-knowledge-fastmcp.md)。个人端点登记、连接测试与授权见[个人 MCP 服务、凭据和运行身份](implemented/2026-12-27-personal-mcp.md)。跨部门的权限变更见[受管库的 MCP 文档读取权限](implemented/2026-12-27-knowledge-mcp-grants.md)。
 
 技能发版、文件比较和恢复见[Skill 历史版本与恢复](implemented/2026-12-27-skill-versions.md)。
 

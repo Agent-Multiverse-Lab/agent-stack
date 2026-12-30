@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
             ):
                 logger.warning("启动时模型列表缓存预热失败。")
         app.state.knowledge_mcp = KnowledgeMcp()
-        async with app.state.knowledge_mcp.manager.run():
+        async with app.state.knowledge_mcp.lifespan():
             logger.info("FastAPI 服务已启动。")
             yield
     finally:

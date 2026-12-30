@@ -4,11 +4,11 @@ import unittest
 from collections import deque
 from unittest.mock import patch
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from backend.api.dependencies.auth import get_current_user
-from backend.api.middleware.diagnostics import DIAGNOSTICS_PATH, DiagnosticsMiddleware
+from backend.api.middleware.diagnostics import DIAGNOSTICS_PATH, DiagnosticsMiddleware, recent_requests
 from backend.api.router.dashboard.diagnostics import router
 from backend.configs import config
 from backend.infrastructure.database import User
@@ -40,6 +40,25 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_reject_non_admin(self):
         self.app.dependency_overrides[get_current_user] = lambda: User(email="me@example.test")
         self.assertEqual(403, (await self.client.get(DIAGNOSTICS_PATH)).status_code)
+
+    async def test_reused_router_preserves_prefixes_without_recording_values(self):
+        inner = APIRouter()
+
+        @inner.get("/items/{item_id}")
+        async def read_item(item_id: str):
+            return {"id": item_id}
+
+        outer = APIRouter()
+        outer.include_router(inner, prefix="/nested")
+        for prefix in ("/api/first", "/api/second"):
+            self.app.include_router(outer, prefix=prefix)
+            response = await self.client.get(f"{prefix}/nested/items/private-value")
+            self.assertEqual(200, response.status_code)
+
+        self.assertEqual(
+            ["/api/first/nested/items/{item_id}", "/api/second/nested/items/{item_id}"],
+            [event.route for event in recent_requests()],
+        )
 
     async def test_only_templates_and_safe_settings(self):
         self.app.dependency_overrides[get_current_user] = lambda: User(email="admin@example.test")

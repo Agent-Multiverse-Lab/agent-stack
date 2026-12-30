@@ -67,6 +67,10 @@ class CredentialBoundaries(IsolatedAsyncioTestCase):
         app = await self.client.get("/api/app/v1/agent", headers={"X-App-Key": token, "X-End-User-Id": "staff"})
         self.assertEqual(401, app.status_code)
 
+    async def test_head_does_not_inherit_personal_key_get_access(self):
+        result = await self.client.head(AGENTS, headers=auth(self.key))
+        self.assertEqual(403, result.status_code)
+
     async def test_no_credential_fallback(self):
         duplicate = [("Authorization", f"Bearer {token}") for token in (self.login, self.key)]
         self.assertEqual(401, (await self.client.get(DIAGNOSTICS, headers=duplicate)).status_code)

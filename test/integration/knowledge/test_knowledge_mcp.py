@@ -1,5 +1,7 @@
 """通过真正的 Streamable HTTP 传输、登录鉴权、内存库验证单库授权，存储和模型离线替代。"""
 
+import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import wraps
@@ -7,11 +9,14 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
+from fastmcp.server.dependencies import get_http_request
 from httpx import ASGITransport, AsyncClient
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.api.knowledge_mcp import KnowledgeMcp, KnowledgeMcpTransport
+from backend.api.knowledge_mcp import KnowledgeMcp, KnowledgeMcpTransport, KnowledgeTool
 from backend.api.middleware import AuthMiddleware
 from backend.api.router.knowledge.mcp import router
 from backend.configs import config
@@ -46,7 +51,7 @@ def with_transport(test):
 
     @wraps(test)
     async def wrapped(self):
-        async with self.mcp.manager.run():
+        async with self.mcp.lifespan():
             await test(self)
 
     return wrapped
@@ -96,8 +101,8 @@ class KnowledgeMcpTests(IsolatedAsyncioTestCase):
         token = create_access_token(user.id, user.uid, user.email, password_hash=user.password_hash)
         return {"Authorization": f"Bearer {token}"}
 
-    async def issue(self, auth=None):
-        result = await self.http.post(KEYS, headers=auth or self.auth, json={"name": " OCR ", "ttl_days": 7})
+    async def issue(self, auth=None, *, kb_id="books"):
+        result = await self.http.post(KEYS.replace("books", kb_id), headers=auth or self.auth, json={"name": " OCR ", "ttl_days": 7})
         assert result.status_code == 201, result.text
         assert result.headers["cache-control"] == "no-store"
         data = result.json()
@@ -223,6 +228,72 @@ class KnowledgeMcpTests(IsolatedAsyncioTestCase):
             assert denied["isError"] and "restricted" not in str(denied)
             assert (await self.rpc()).status_code == 401
             assert (await self.http.get(KEYS, headers=self.login(self.reader))).status_code == 403
+
+    @with_transport
+    async def test_sdk_client_preserves_schemas_and_result_formats(self):
+        await self.issue()
+        self.http.headers.update(self.key)
+        async with (
+            streamable_http_client("http://localhost:5050/api/mcp", http_client=self.http) as (rx, tx, session_id),
+            ClientSession(rx, tx) as client,
+        ):
+            await client.initialize()
+            assert session_id() is None
+            tools = (await client.list_tools()).tools
+            assert {tool.name: tool.inputSchema for tool in tools} == {
+                name: model.model_json_schema() for name, (model, _) in knowledge_mcp.TOOLS.items()
+            }
+            result = await client.call_tool("list_kbs", {})
+            assert not result.isError
+            books = json.loads(result.content[0].text)
+            assert [book["kb_id"] for book in books] == ["books"]
+            assert result.structuredContent == {"knowledge_bases": books}
+            bad = await client.call_tool("list_kbs", {"include_capabilities": "true"})
+            assert bad.isError and bad.structuredContent is None
+
+    @with_transport
+    async def test_fastmcp_respects_configured_hosts_and_strips_bearer(self):
+        await self.issue()
+        # FastMCP 默认允许回环地址，部署仅允许 localhost:* 时不能扩大范围。
+        assert (await self.rpc(headers={**self.key, "Host": "127.0.0.1:5050"})).status_code == 421
+        duplicate = [("Authorization", self.key["Authorization"])] * 2
+        assert (await self.http.post("/api/mcp", headers=duplicate)).status_code == 401
+
+        async def inspect_request(db, digest, name, arguments):
+            request = get_http_request()
+            assert "authorization" not in request.headers
+            assert request.state.knowledge_mcp_digest == digest
+            return await knowledge_mcp.run_tool(db, digest, name, arguments)
+
+        with patch("backend.api.knowledge_mcp.run_tool", inspect_request):
+            assert not (await self.call("list_kbs"))["isError"]
+
+    @with_transport
+    async def test_concurrent_keys_read_only_their_own_knowledge_base(self):
+        await self.issue(kb_id="books")
+        books = self.key
+        await self.issue(kb_id="other")
+        other = self.key
+        ready = asyncio.Barrier(2)
+        run = KnowledgeTool.run
+
+        async def concurrent_run(tool, arguments):
+            # 两个请求都进入 FastMCP 后才读取各自的密钥摘要，避免顺序执行也能通过。
+            await ready.wait()
+            return await run(tool, arguments)
+
+        async def files(headers):
+            # 同一签发人、同一查询，不通过参数指定知识库。
+            response = await self.rpc("tools/call", {"name": "search_file", "arguments": {"query": ".txt"}}, headers=headers)
+            result = response.raise_for_status().json()["result"]
+            assert not result["isError"]
+            return [(row["kb_id"], row["file_id"]) for row in result["structuredContent"]["files"]]
+
+        with patch.object(KnowledgeTool, "run", concurrent_run):
+            async with asyncio.timeout(10):
+                first, second = await asyncio.gather(files(books), files(other))
+        assert first == [("books", "one")]
+        assert second == [("other", "x")]
 
     @with_transport
     async def test_protocol_and_published_file_window(self):
