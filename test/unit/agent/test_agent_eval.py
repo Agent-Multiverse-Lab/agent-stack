@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from io import BytesIO
@@ -11,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 from PIL import Image
 
+from test import PROJECT_ROOT
 from test.e2e import agent_eval as evaluation
 from test.support.eval_process import POLICY, score
 from test.support.eval_trace import Audit
@@ -188,6 +192,42 @@ class EvalTests(unittest.TestCase):
                 self.assertEqual(report["turn"]["history_error"], "HTTPStatusError")
         for path in (self.dest / "attempts").rglob("*.json*"):
             self.assertNotIn(SECRET, path.read_text())
+
+    def test_system_log_links_attempt_to_tool_and_transport_failures(self):
+        with self.assertLogs("s2c") as logs:
+            self.mode = "error"
+            batch = self.batch([self.row])
+            self.mode = "timeout"
+            self.batch([self.row])
+        attempt = batch["jobs"][0]["attempt"]
+        output = "\n".join(logs.output)
+        self.assertIn(f"batch_id={batch['batch_id']} case=RGB/1 attempt={attempt}", output)
+        self.assertIn(f"dispatched attempt={attempt} run_id=run", output)
+        self.assertIn(f"issue attempt={attempt} run_id=run step=1 tool=call_image_mcp tool_call_id=tool-1 reason=permission", output)
+        self.assertIn("reason=timeout phase=session exception=ReadTimeout", output)
+        self.assertNotIn(SECRET, output)
+        self.assertNotIn("/workspace/", output)
+
+    def test_daily_business_log_survives_isolated_process_cleanup(self):
+        log_dir = self.root / "retained"
+        for marker in ("first", "second"):
+            with tempfile.TemporaryDirectory() as work:
+                subprocess.run(
+                    [
+                        sys.executable, "-c",
+                        "import sys; from backend.infrastructure.observability import logger; "
+                        "logger.info('agent.eval attempt=%s', sys.argv[1])",
+                        marker,
+                    ],
+                    cwd=work,
+                    env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT), "AGENT_STACK_LOG_DIR": str(log_dir)},
+                    check=True,
+                    capture_output=True,
+                )
+        output = "".join(p.read_text(encoding="utf-8") for p in sorted(log_dir.glob("s2c-????-??-??.log")))
+        self.assertEqual(output.count("agent.eval attempt="), 2)
+        self.assertIn("attempt=first", output)
+        self.assertIn("attempt=second", output)
 
     def test_timeout_upload_and_skipped_analysis(self):
         for mode, reason in [

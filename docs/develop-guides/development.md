@@ -230,13 +230,15 @@ API 与 Agent Worker 使用相同的 `MODEL_CREDENTIAL_KEY` 和部署配置。�
 
 ## 业务日志
 
-API 和 Worker 的业务日志默认同时输出到控制台和 `logs/s2c-YYYY-MM-DD.log`，例如 `s2c-2026-10-19.log`。文件按进程本地日期每天分开，跨天自动切换，同一天重启后继续追加；使用 UTF-8，包含异常堆栈。日志目录固定为项目根目录下的 `logs/`，自动创建，不受 `SAVE_DIR` 影响。
+API 和 Worker 的业务日志默认同时输出到控制台和 `logs/s2c-YYYY-MM-DD.log`。文件按进程本地日期每天分开，跨天自动切换，同一天重启后继续追加。日志目录默认为项目根目录下的 `logs/`，自动创建，不受 `SAVE_DIR` 影响。源码运行时可在进程启动前将 `AGENT_STACK_LOG_DIR` 指向持久目录。业务日志包含异常堆栈，限定访问范围后再归档。
 
 Compose 将 API 和 Worker 的 `/app/logs` 挂载到项目根目录的 `./logs`，容器重建后日志保留。
 
 ```bash
-tail -n 200 -f "logs/s2c-$(date +%F).log"
+tail -n 200 -f "${AGENT_STACK_LOG_DIR:-logs}/s2c-$(date +%F).log"
 ```
+
+按 `run_id` 和 `tool_call_id` 关联 Worker 日志。`agent.tool` 记录工具事件和耗时，`awaiting_terminal` 表示还需结合运行终态判断中断或失败。`agent.command` 记录命令非零退出码，工具消息成功也可能伴随命令失败。`agent.image_mcp` 标明图片处理失败的阶段。
 
 ## 数据库迁移
 

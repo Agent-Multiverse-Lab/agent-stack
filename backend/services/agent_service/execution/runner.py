@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import backend.services.agent_service.buildin as agent
 from backend.infrastructure.database import Agent, AgentSession, User, postgres_manager
-from backend.infrastructure.observability import logger
+from backend.infrastructure.observability import log_identifier, logger
 from backend.infrastructure.observability.langfuse import with_langfuse_config
 from backend.services.agent_service import AgentStateDTO, BaseAgent
 from backend.services.agent_service.attachments import materialize_attachments
@@ -279,7 +279,7 @@ async def _finish_checkpoint(
                 context=context, checkpoint=checkpoint, db=session, interrupt_chunks=chunks,
             )
     except Exception:
-        logger.exception("最终输出与执行段结算失败")
+        logger.exception("最终输出与执行段结算失败 run_id=%s thread_id=%s", log_identifier(runtime_metadata.get("run_id")), log_identifier(thread_id))
         yield make_event(status="error", error="最终输出持久化或绑定失败", error_type="output_persistence_error")
         return
 
@@ -407,7 +407,7 @@ async def stream_agent_response(
             yield event
     except asyncio.CancelledError:
         # 取消由 Worker 收敛终态，这里先把已经流出的部分输出落库。
-        logger.warning("Agent stream 已取消：保存部分输出")
+        logger.warning("Agent stream 已取消，保存部分输出 run_id=%s thread_id=%s", log_identifier(run_id), log_identifier(thread_id))
         full_msg = result.partial_message()
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
@@ -430,7 +430,7 @@ async def stream_agent_response(
         raise
 
     except Exception as e:
-        logger.exception(f"Error streaming messages: {e}")
+        logger.exception("Error streaming messages run_id=%s thread_id=%s", log_identifier(run_id), log_identifier(thread_id))
 
         error_msg = f"Error streaming messages: {e}"
         error_type = "unexpected_error"
@@ -557,7 +557,7 @@ async def resume_agent_response(
         ):
             yield event
     except asyncio.CancelledError:
-        logger.warning("Agent Resume stream 已取消：保存部分输出")
+        logger.warning("Agent Resume stream 已取消，保存部分输出 run_id=%s thread_id=%s", log_identifier(run_id), log_identifier(thread_id))
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:
                 await _save_partial_stream_checkpoint(
@@ -579,7 +579,7 @@ async def resume_agent_response(
         raise
 
     except Exception as exc:
-        logger.exception(f"Error during resume: {exc}")
+        logger.exception("Error during resume run_id=%s thread_id=%s", log_identifier(run_id), log_identifier(thread_id))
 
         async with postgres_manager.get_async_session_context() as new_db:
             if graph is not None:

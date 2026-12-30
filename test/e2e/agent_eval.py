@@ -294,6 +294,9 @@ def summarize(batch):
 
 
 def run_batch(client, root, selected, args):
+    # backend 初始化会读取 .env。仅在评测目标和测试客户端已确定后加载。
+    from backend.infrastructure.observability import log_identifier, logger
+
     dest = root / "reports/retrieval"
     batch_id = uuid4().hex
     index = dest / "batches" / batch_id / "summary.json"
@@ -319,6 +322,8 @@ def run_batch(client, root, selected, args):
         job["process"] = "running"
         summarize(batch)
         save(index, batch)
+        case_id = "/".join(log_identifier(part) for part in job["case"].split("/"))
+        logger.info("agent.eval start batch_id=%s case=%s attempt=%s", batch_id, case_id, job["attempt"])
         start = perf_counter()
         try:
             report = run_case(client, root, folder, spec, args)
@@ -347,6 +352,20 @@ def run_batch(client, root, selected, args):
             job["langfuse_lookup"] = report["langfuse_lookup"]
         summarize(batch)
         save(index, batch)
+        run_id = log_identifier(report.get("turn", {}).get("run_id"))
+        log = logger.info if job["process"] == "passed" else logger.warning
+        log(
+            "agent.eval finish batch_id=%s case=%s attempt=%s run_id=%s thread_id=%s status=%s duration_ms=%s",
+            batch_id, case_id, job["attempt"], run_id, log_identifier(report.get("thread_id")),
+            job["process"], job["elapsed_ms"],
+        )
+        for issue in report["issues"]:
+            logger.warning(
+                "agent.eval issue attempt=%s run_id=%s step=%s tool=%s tool_call_id=%s reason=%s phase=%s exception=%s",
+                job["attempt"], run_id, issue.get("step", "-"), log_identifier(issue.get("tool")),
+                log_identifier(issue.get("tool_call_id")), log_identifier(issue.get("reason")),
+                log_identifier(issue.get("phase")), log_identifier(issue.get("exception")),
+            )
         print(job["case"], job["process"], job.get("first_failure", {}).get("reason", ""), flush=True)
     print(json.dumps(batch["summary"], ensure_ascii=False))
     return batch

@@ -46,6 +46,8 @@ uv run --no-sync python -m test.e2e.agent_eval --data-root "$BENCH_ROOT" --suite
 
 真实评测使用隔离的 API、Worker、测试用户和支持工具调用的聊天模型。设置 `AGENT_STACK_SMOKE_BASE_URL`、`AGENT_STACK_SMOKE_TOKEN` 和 `AGENT_STACK_SMOKE_MODEL_SPEC`（`provider_id:model_id`）。默认角色为 `LeaderAgent`，可用 `--agent` 指定。原题需挂载图片工具和公共视觉 MCP。检索题还需独立的影像检索 MCP，与评测客户端共享报告目录。通过 `--mcp` 或 `AGENT_EVAL_MCP` 指定其注册名。
 
+使用临时源码目录时，在启动 API、Worker 和评测客户端前分别设置 `AGENT_STACK_LOG_DIR`，指向临时目录以外的专用持久路径，例如 `"$BENCH_ROOT/reports/retrieval/logs"`。容器部署挂载对应的日志目录。评测客户端在[业务日志](development.md#业务日志)写入 `agent.eval`，按 `attempt` 找到 `run_id` 后可在 Worker 日志中定位具体工具。清理环境前确认各进程的日志已保留。
+
 `--isolated` 会创建真实会话并显式设置 `always_trust`。仅为测试用户开放本轮所需工具，避免挂载个人数据或生产凭据。模型与影像服务会接收相应输入并产生用量。用 `--limit` 限制题目数，`--repeat` 重复选中的题目，每次创建独立会话。
 
 ```bash

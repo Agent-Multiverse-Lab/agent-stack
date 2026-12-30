@@ -69,6 +69,10 @@ class Audit:
         }
         with (self.folder / "agent.jsonl").open("a", encoding="utf8") as stream:
             stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        if event == "dispatched":
+            from backend.infrastructure.observability import logger
+
+            logger.info("agent.eval dispatched attempt=%s run_id=%s", ident(self.folder.name), ident(row.get("run_id")))
 
     def request(self, name, args):
         tool = ident(name)

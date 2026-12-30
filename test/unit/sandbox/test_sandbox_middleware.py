@@ -2,19 +2,24 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest, ToolRuntime
 from langgraph.types import Command
 
+from backend.services.agent_service.backends.sandbox import SandboxServiceBackend
+from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.middlewares.sandbox_middleware import MAX_EXECUTE_OUTPUT_BYTES, SandboxMiddleware
 
 
-def request_for(name: str):
-    runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=None, tool_call_id="call", store=None)
+def request_for(name: str, call_id: str = "call"):
+    runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=None, tool_call_id=call_id, store=None)
     return ToolCallRequest(
-        tool_call={"name": name, "id": "call", "args": {"size": MAX_EXECUTE_OUTPUT_BYTES}, "type": "tool_call"},
-        tool=None, state=runtime.state, runtime=runtime,
+        tool_call={"name": name, "id": call_id, "args": {"size": MAX_EXECUTE_OUTPUT_BYTES}, "type": "tool_call"},
+        tool=None,
+        state=runtime.state,
+        runtime=runtime,
     )
 
 
@@ -47,6 +52,29 @@ class SandboxMiddlewareTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.update["messages"][0].content.endswith("[output truncated]"))
         self.assertEqual(result.update["artifacts"], ["/workspace/result"])
         self.assertNotIn("sandbox", result.update)
+
+    async def test_parallel_command_logs_use_real_exit_codes_without_exposing_commands(self):
+        backend = SandboxServiceBackend(context=BaseContext(run_id="run", thread_id="thread"))
+
+        async def execute(context, command, timeout):
+            await asyncio.sleep(0)
+            if command == "private-a":
+                raise ValueError("private-error")
+            return {"exit_code": 17, "output": "private-output"}
+
+        async def handler(request):
+            result = await backend.aexecute("private-" + request.tool_call["id"])
+            return ToolMessage(content=result.output, tool_call_id=request.tool_call["id"])
+
+        requests = [request_for("execute", name) for name in ("a", "b")]
+        with patch("backend.sandbox.client.execute", execute), self.assertLogs("s2c", "WARNING") as logs:
+            await asyncio.gather(*(self.middleware.awrap_tool_call(req, handler) for req in requests))
+            await backend.aexecute("private-other")
+        output = "\n".join(logs.output)
+        self.assertIn("run_id=run thread_id=thread tool_call_id=a tool=execute exit_code=1 reason=sandbox_unavailable exception=ValueError", output)
+        self.assertIn("tool_call_id=b tool=execute exit_code=17 reason=nonzero_exit", output)
+        self.assertIn("tool_call_id=- tool=execute exit_code=17", output)
+        self.assertNotIn("private-", output)
 
     async def test_async_calls_forward_cancellation_and_errors(self):
         async def wait_for_output(request):

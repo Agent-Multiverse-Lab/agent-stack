@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any, TypedDict
 
 from backend.infrastructure.database import postgres_manager
+from backend.infrastructure.observability import log_identifier, logger
 from backend.services.agent_service.event_types import AgentSessionEventType as EventType
 from backend.services.agent_service.repositories.model_message_audit_repository import ModelMessageAuditRepository
 from backend.services.agent_service.repositories.tool_message_audit_repository import ToolMessageAuditRepository
@@ -74,7 +76,7 @@ class MessageAuditCollector:
             "worker_id": worker_id,
         }
         self._models: dict[tuple[tuple[str, ...], str], _ModelOperation] = {}
-        self._tools: dict[str, float | None] = {}
+        self._tools: dict[str, tuple[str, float | None]] = {}
         self.last_model_operation_id: str | None = None
 
     async def consume(self, event: AgentStreamMessage) -> None:
@@ -161,6 +163,7 @@ class MessageAuditCollector:
             if not isinstance(tool_input, dict):
                 raise ValueError("tool-started input 必须是对象")
             start = monotonic()
+            self._log_tool(tool, tool.tool_name, "started")
             async with postgres_manager.get_async_session_context() as db:
                 _, created = await ToolMessageAuditRepository(db).start(
                     **self._owner,
@@ -171,13 +174,23 @@ class MessageAuditCollector:
                     started_at=time,
                     metadata={"namespace": list(event.namespace)},
                 )
-            self._tools.setdefault(tool_call_id, start if created else None)
+            self._tools.setdefault(tool_call_id, (tool.tool_name, start if created else None))
             return
 
         output = tool.output
         content = _tool_output_content(output)
         failed = isinstance(output, dict) and output.get("status") == "error"
         error_message = (content or "Tool 执行失败") if failed else None
+        # 在写库前记录观察到的事件。数据库不可写时也能定位最后一条工具调用。
+        name, started = self._tools.get(tool_call_id, (tool.tool_name, None))
+        if not name and isinstance(output, dict):
+            name = output.get("name")
+        duration_ms = _duration_ms(started)
+        if event.type == EventType.TOOL_ERROR:
+            # 图等待也会产生 tool-error，不能在这里断言最终失败。
+            self._log_tool(tool, name, "awaiting_terminal", duration_ms)
+        else:
+            self._log_tool(tool, name, "failed" if failed else "completed", duration_ms)
         if event.type == EventType.TOOL_RESULT:
             async with postgres_manager.get_async_session_context() as db:
                 await ToolMessageAuditRepository(db).record_unstarted_result(
@@ -196,7 +209,7 @@ class MessageAuditCollector:
             **self._owner,
             "tool_call_id": tool_call_id,
             "finished_at": time,
-            "duration_ms": _duration_ms(self._tools.get(tool_call_id)),
+            "duration_ms": duration_ms,
             "finished_sequence": seq,
         }
         async with postgres_manager.get_async_session_context() as db:
@@ -209,6 +222,23 @@ class MessageAuditCollector:
             else:
                 await repository.fail(**terminal, output=output, content=content, error_message=error_message)
         self._tools.pop(tool_call_id, None)
+
+    def _log_tool(self, tool: ToolEvent, name: str, status: str, duration_ms: int | None = None) -> None:
+        log = logger.info
+        reason = "-"
+        if status == "failed":
+            log, reason = logger.error, "tool_error"
+        elif status == "awaiting_terminal":
+            # 仅记录中间件发送的异常类型，原生工具事件可能携带异常正文。
+            reason = tool.message if re.fullmatch(r"[A-Za-z]{1,60}(?:Error|Interrupt|Exception)", tool.message) else "tool_error"
+            if reason != "GraphInterrupt":
+                log = logger.warning
+        log(
+            "agent.tool run_id=%s thread_id=%s tool_call_id=%s tool=%s event=%s status=%s duration_ms=%s reason=%s",
+            log_identifier(self._owner["run_id"]), log_identifier(self._owner["thread_id"]),
+            log_identifier(tool.tool_call_id), log_identifier(name), tool.type.value.rsplit(".", 1)[-1],
+            status, duration_ms if duration_ms is not None else "-", reason,
+        )
 
 
 def _tool_output_content(output: Any) -> str:

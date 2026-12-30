@@ -212,6 +212,32 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             await collector.consume(AgentStreamMessage(payload, seq=1, timestamp=1))
         self.assertEqual(self.transactions, [])
 
+    async def test_tool_logs_correlate_concurrent_calls_without_contents(self):
+        audit = _collector()
+        events = [
+            ToolEvent(EventType.TOOL_STARTED, "a", "search", input={"q": "secret-input"}),
+            ToolEvent(EventType.TOOL_STARTED, "b", "read_file"),
+            ToolEvent(EventType.TOOL_OUTPUT_DELTA, "a", delta="secret-delta"),
+            ToolEvent(EventType.TOOL_FINISHED, "b", output={"content": "secret-result"}),
+            ToolEvent(EventType.TOOL_FINISHED, "a", output={"status": "error", "content": "secret-error"}),
+            ToolEvent(EventType.TOOL_RESULT, "c", output={"name": "blocked", "status": "error", "content": "secret-policy"}),
+            ToolEvent(EventType.TOOL_STARTED, "d", "wait_inputs"),
+            ToolEvent(EventType.TOOL_ERROR, "d", message="GraphInterrupt"),
+        ]
+        with self.assertLogs("s2c") as logs:
+            for i, payload in enumerate(events):
+                await audit.consume(AgentStreamMessage(payload, seq=i, timestamp=1_777_000_000_000 + i))
+        self.assertEqual(len(logs.records), 7)
+        self.assertNotIn("secret-", str(logs.output))
+        self.assertTrue(all("run_id=run-1 thread_id=thread-1" in line for line in logs.output))
+        self.assertIn("tool_call_id=b tool=read_file event=finished status=completed", logs.output[2])
+        self.assertRegex(logs.output[3], r"tool_call_id=a tool=search event=finished status=failed duration_ms=\d+")
+        self.assertEqual(logs.records[3].levelname, "ERROR")
+        self.assertIn("tool=blocked event=result status=failed duration_ms=-", logs.output[4])
+        self.assertIn("status=awaiting_terminal", logs.output[-1])
+        self.assertIn("reason=GraphInterrupt", logs.output[-1])
+        self.assertEqual(logs.records[-1].levelname, "INFO")
+
     async def test_tool_lifecycle_needs_protocol_seq(self):
         audit = _collector()
         data = {"event": "tool-started", "tool_name": "search", "tool_call_id": "call-2"}

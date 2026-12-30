@@ -166,6 +166,19 @@ class VisionToolTest(SQLiteChatTestCase):
         self.assertTrue(json.loads(result.content)["result"]["above"])
 
     @with_echo_server
+    async def test_vision_failure_logs_only_stage_and_identifiers(self):
+        with self.assertLogs("s2c", "WARNING") as logs:
+            await self.invoke("unmounted", self.paths)
+            with patch("backend.services.extension_service.tools.builtin.call_image_mcp.call_mcp_tool", side_effect=TimeoutError("private-header")):
+                result = await self.invoke("field_compare", self.paths)
+        self.assertEqual(result.status, "error")
+        output = "\n".join(logs.output)
+        self.assertIn("run_id=run tool_call_id=call-1 mcp_tool=unmounted reason=unmounted_tool_name", output)
+        self.assertIn("mcp_tool=field_compare reason=mcp_call exception=TimeoutError", output)
+        self.assertNotIn("private-header", output)
+        self.assertNotIn("/workspace/", output)
+
+    @with_echo_server
     async def test_scope_path_and_lease_rejected_before_publication(self):
         (self.project / "link").symlink_to(self.project / "nir.tif")
         for path in ("file:///etc/passwd", "/workspace/../nir.tif", "/workspace/link", "/workspace/absent"):

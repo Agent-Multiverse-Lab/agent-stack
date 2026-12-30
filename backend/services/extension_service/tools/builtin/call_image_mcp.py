@@ -12,6 +12,8 @@ from langchain_core.messages import ToolMessage
 from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import BaseModel, Field
 
+from backend.infrastructure.observability import log_identifier, logger
+from backend.services.agent_service import BaseContext
 from backend.services.agent_service.execution.media_execution import MediaExecutionExpired, require_media_execution
 from backend.services.extension_service.mcp import call_mcp_tool, get_mcp_tools
 from backend.services.extension_service.tools.registry import register
@@ -93,16 +95,23 @@ def _publish(files, staging, tool_name, paths, report, artifacts):
         "返回摘要、完整报告路径和图片路径。请勿手写 Base64。"
     ),
 )
-async def call_image_mcp(tool_name: str, files: dict[str, str], runtime: ToolRuntime, arguments: dict | None = None) -> dict | ToolMessage:
-    def failure(message):
+async def call_image_mcp(tool_name: str, files: dict[str, str], runtime: ToolRuntime[BaseContext], arguments: dict | None = None) -> dict | ToolMessage:
+    context = runtime.context
+
+    def failure(message, reason, exc=None):
+        # 上游异常可能带有完整编码、内部路径或请求头。只记录失败阶段和异常类型。
+        logger.warning(
+            "agent.image_mcp run_id=%s tool_call_id=%s mcp_tool=%s reason=%s exception=%s",
+            log_identifier(context.run_id), log_identifier(runtime.tool_call_id), log_identifier(tool_name),
+            reason, log_identifier(type(exc).__name__) if exc is not None else "-",
+        )
         return ToolMessage(content=message, tool_call_id=runtime.tool_call_id, status="error")
 
-    context = runtime.context
     arguments = arguments or {}
     tools = await get_mcp_tools(context.mcps)
     target = next((tool for tool in tools if tool.name == tool_name), None)
     if target is None or not isinstance(target.args_schema, dict):
-        return failure("当前角色未挂载此公共 MCP 工具。")
+        return failure("当前角色未挂载此公共 MCP 工具。", "unmounted_tool_name")
     schema = target.args_schema.get("properties", {})
     image_types = {
         name: info["contentMediaType"] for name, info in schema.items()
@@ -112,23 +121,25 @@ async def call_image_mcp(tool_name: str, files: dict[str, str], runtime: ToolRun
     missing = set(target.args_schema.get("required", ())) - files.keys() - arguments.keys()
     non_image_fields = schema.keys() - image_types.keys()
     if missing or not files.keys() <= image_types.keys() or not arguments.keys() <= non_image_fields:
-        return failure("请核对 MCP 工具参数，图片字段只能通过 files 传入。")
+        return failure("请核对 MCP 工具参数，图片字段只能通过 files 传入。", "image_argument_mismatch")
     try:
         execution = await require_media_execution(context)
         workspace, staging, encoded = await asyncio.to_thread(_read, context, files, image_types)
     except MediaExecutionExpired:
-        return failure("当前运行或工作区绑定已失效。")
-    except Exception:
-        return failure("请在当前 /workspace/ 选择格式匹配且可读取的单帧图片，最大 8 MiB、800 万像素。")
+        return failure("当前运行或工作区绑定已失效。", "execution_expired")
+    except Exception as exc:
+        return failure("请在当前 /workspace/ 选择格式匹配且可读取的单帧图片，最大 8 MiB、800 万像素。", "image_read_or_size", exc)
 
+    phase = "mcp_call"
     try:
         await require_media_execution(context, execution)
         result = await call_mcp_tool(tool_name, {**arguments, **encoded})
+        phase = "mcp_result"
         report, artifacts = await asyncio.to_thread(_unpack, result)
         await require_media_execution(context, execution)
+        phase = "publish"
         return await asyncio.to_thread(_publish, workspace, staging, tool_name, files, report, artifacts)
     except MediaExecutionExpired:
-        return failure("执行已失效，未交付图像结果。")
-    except Exception:
-        # 上游异常可能带有完整编码、内部路径或请求头。
-        return failure("MCP 调用或结果校验失败，请检查任务参数、图像和服务状态。")
+        return failure("执行已失效，未交付图像结果。", "execution_expired")
+    except Exception as exc:
+        return failure("MCP 调用或结果校验失败，请检查任务参数、图像和服务状态。", phase, exc)
