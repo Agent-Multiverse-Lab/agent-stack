@@ -1,4 +1,4 @@
-"""只连接测试专用的本地 MinIO，默认在临时容器中运行。"""
+"""测试使用本地隔离的 S3 服务，默认启动临时 RustFS 容器。"""
 
 import os
 import secrets
@@ -39,12 +39,14 @@ def isolated_minio():
             user = os.environ["SANDBOX_TEST_MINIO_USER"]
             password = os.environ["SANDBOX_TEST_MINIO_PASSWORD"]
         else:
-            user, password = "test", secrets.token_urlsafe(24)
+            user, password = "teststorage", secrets.token_urlsafe(24)
             container = subprocess.check_output(
                 ["docker", "run", "--rm", "-d", "-p", "127.0.0.1::9000",
-                 "-e", "MINIO_ROOT_USER", "-e", "MINIO_ROOT_PASSWORD",
-                 "minio/minio:RELEASE.2023-03-20T20-16-18Z", "server", "/data"],
-                env={**os.environ, "MINIO_ROOT_USER": user, "MINIO_ROOT_PASSWORD": password},
+                 "--tmpfs", "/data:size=512m,mode=1777",
+                 "-e", "RUSTFS_VOLUMES=/data", "-e", "RUSTFS_ADDRESS=0.0.0.0:9000",
+                 "-e", "RUSTFS_ACCESS_KEY", "-e", "RUSTFS_SECRET_KEY",
+                 "rustfs/rustfs:1.0.0-rc.6"],
+                env={**os.environ, "RUSTFS_ACCESS_KEY": user, "RUSTFS_SECRET_KEY": password},
                 text=True,
             ).strip()
             bound = subprocess.check_output(["docker", "port", container, "9000/tcp"], text=True)
@@ -59,7 +61,7 @@ def isolated_minio():
                     pass
                 time.sleep(0.1)
             else:
-                raise RuntimeError("测试 MinIO 未就绪")
+                raise RuntimeError("测试对象存储未就绪")
         storage = MinioStorage()
         storage.minio_endpoint, storage.minio_access_key, storage.minio_secret_key = endpoint, user, password
         yield storage
@@ -70,7 +72,7 @@ def isolated_minio():
 
 @contextmanager
 def isolated_storage():
-    """让使用全局存储的服务连接同一个临时 MinIO。"""
+    """让使用全局存储的服务连接同一个测试实例。"""
     # 上传结果使用实例上的 endpoint 拼接 URL，客户端、地址和凭据必须一起切换。
     with isolated_minio() as local, patch.object(minio, "_storage_instance", local):
         yield local
@@ -78,7 +80,7 @@ def isolated_storage():
 
 @contextmanager
 def knowledge_bucket(storage):
-    """仅在隔离的 MinIO 测试实例内，为用例创建独立桶。"""
+    """仅在隔离的对象存储内为用例创建独立桶。"""
     from backend.services.knowledge_service import operations
 
     fs = storage.get_client()

@@ -372,7 +372,7 @@ bash .github/workflows/scripts/test_backend.sh unit
 | [单元测试](../../test/unit/) | 验证单个模块的业务规则、输入校验和协议转换 | `bash .github/workflows/scripts/test_backend.sh unit` |
 | [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_isolated.sh integration` |
 | [服务端 E2E](../../test/e2e/api/) | 启动 API、独立测试库和真实 Worker，验证 SSE、审批、排队、协作、撤权和 MCP 故障隔离 | `bash .github/workflows/scripts/test_isolated.sh e2e-api` |
-| [知识库存储](../../test/e2e/api/test_knowledge.py) | 使用临时 Milvus、Neo4j、RustFS 运行存储集成，并用独立任务进程和临时 MinIO 核对解析、检索、引用与删除 | `bash .github/workflows/scripts/test_isolated.sh storage` |
+| [知识库存储](../../test/e2e/api/test_knowledge.py) | 使用临时 Milvus、Neo4j、RustFS 运行存储集成，并用独立任务进程和临时 RustFS 核对解析、检索、引用与删除 | `bash .github/workflows/scripts/test_isolated.sh storage` |
 | [浏览器](../../frontend/browser/) | Chromium 操作真实页面，分别使用受控响应和临时 API | 见下方浏览器命令 |
 | [并发采样](../../test/e2e/api/performance.py) | 不同数量的 Worker 和并发账号分别执行固定回放 | `bash .github/workflows/scripts/test_isolated.sh performance` |
 | [独立供应商探针](../../test/e2e/api/provider.py) | 临时 API、独立普通用户和真实 Worker 核对流式文本、执行结果及历史 | `bash .github/workflows/scripts/test_isolated.sh provider` |
