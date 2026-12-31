@@ -546,6 +546,8 @@ async def resume_agent_response(
         )
         resume = resume_decisions(pending, resume_input, image_model=getattr(agent_context, "image_model", None))
         result.rejected_calls = rejected_tool_calls(pending, resume, checkpoint)
+        if audit is not None:
+            await audit.bind_resume(getattr(checkpoint, "values", {}).get("messages", []))
         stream_events = agent_instance.stream_message_by_resume(
             Command(resume=resume),
             runtime_context=agent_context,

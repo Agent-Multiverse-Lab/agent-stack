@@ -14,6 +14,8 @@ uv run --no-sync alembic current --check-heads
 
 已有库升级 [0005_tool_execution](versions/0005_tool_execution.py) 前，请[停写、备份并检查重复工具编号](../docs/develop-guides/development.md#数据库迁移)。迁移会删除旧工具表，回退需要恢复升级前备份。
 
+[0006_tool_declaration](versions/0006_tool_declaration.py) 按来源模型消息区分同一 Run 内的同号工具。已有同号异源记录时旧唯一索引无法恢复，详见[升级与回退](../docs/develop-guides/development.md#数据库迁移)。
+
 ## 增加迁移
 
 从已升级到最新版本的独立开发库开始，修改 ORM 后创建下一个版本。以下命令使用示例编号和名称。

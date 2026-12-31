@@ -20,9 +20,10 @@ class Message(Base):
         # 按 Run 读取状态等未携带 operation_id 的消息也需要索引。
         Index("ix_message_run_operation", "agent_run_id", "operation_id"),
         CheckConstraint("message_type != 'tool_audit' OR content = ''", name="ck_message_tool_output_only"),
-        # 工具执行按 Run 唯一。模型用量允许同一操作保留多条记录，按最新一条计数。
+        # 恢复 Run 的新模型声明可以复用旧调用编号。无来源的历史执行仍按 Run 和编号唯一。
         Index(
-            "uq_message_run_tool_operation", "agent_run_id", "operation_id", unique=True,
+            "uq_message_run_tool_declaration", "agent_run_id", "operation_id",
+            text("COALESCE(msg_metadata ->> 'source_model_message_id', '0')"), unique=True,
             postgresql_where=text("role = 'tool' AND operation_id IS NOT NULL"),
             sqlite_where=text("role = 'tool' AND operation_id IS NOT NULL"),
         ),

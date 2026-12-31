@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.models import MODEL_AUDIT_MESSAGE_TYPE, TOOL_AUDIT_MESSAGE_TYPE, AgentRun, Message
@@ -34,6 +34,7 @@ class ToolMessageAuditRepository:
         sequence: int,
         started_at: datetime,
         metadata: dict[str, Any] | None = None,
+        source_model_message_id: int | None = None,
     ) -> tuple[Message, bool]:
         """幂等创建 running 的 Tool 审计消息。"""
         operation_id = tool_call_id.strip()
@@ -52,7 +53,8 @@ class ToolMessageAuditRepository:
             thread_id=thread_id,
             worker_id=worker_id,
         )
-        existing = await self._get(run_id, operation_id)
+        declaration = await self._declaration(run, operation_id, source_model_message_id)
+        existing = await self._get(run_id, operation_id, declaration["source_model_message_id"])
         if existing is not None:
             self._require_same_owner(
                 existing,
@@ -85,7 +87,6 @@ class ToolMessageAuditRepository:
                 await self.db.flush()
             return existing, False
 
-        declaration = await self._declaration(run, operation_id)
         if declaration["tool_name"] != normalized_name:
             raise ValueError("工具名称与模型声明不一致")
         message = Message(
@@ -126,6 +127,7 @@ class ToolMessageAuditRepository:
         finished_at: datetime,
         duration_ms: int | None,
         finished_sequence: int | None,
+        source_model_message_id: int | None = None,
     ) -> Message:
         """完成同一 Tool 审计消息（成功）。"""
         return await self._finish(
@@ -141,6 +143,7 @@ class ToolMessageAuditRepository:
             finished_at=finished_at,
             duration_ms=duration_ms,
             finished_sequence=finished_sequence,
+            source_model_message_id=source_model_message_id,
         )
 
     async def fail(
@@ -157,6 +160,7 @@ class ToolMessageAuditRepository:
         finished_at: datetime,
         duration_ms: int | None,
         finished_sequence: int | None,
+        source_model_message_id: int | None = None,
     ) -> Message:
         """关闭失败 Tool 审计消息。"""
         return await self._finish(
@@ -172,6 +176,7 @@ class ToolMessageAuditRepository:
             finished_at=finished_at,
             duration_ms=duration_ms,
             finished_sequence=finished_sequence,
+            source_model_message_id=source_model_message_id,
         )
 
     async def record_unstarted_result(
@@ -189,13 +194,14 @@ class ToolMessageAuditRepository:
         sequence: int | None,
         namespace: list[str],
         source_model_message_id: int | None = None,
+        source: Literal["middleware", "approval_rejection"] = "middleware",
     ) -> Message:
         """中间件直接返回或审批拒绝都没有执行开始时间，审批必须绑定已确认的原始声明。"""
         return await self._finish(
             uid=uid, run_id=run_id, request_id=request_id, thread_id=thread_id, worker_id=worker_id,
             tool_call_id=tool_call_id, execution_status="failed" if error_message is not None else "completed",
             output=output, error_message=error_message, finished_at=finished_at,
-            duration_ms=None, finished_sequence=sequence, unstarted_namespace=namespace,
+            duration_ms=None, finished_sequence=sequence, unstarted_namespace=namespace, unstarted_source=source,
             source_model_message_id=source_model_message_id,
         )
 
@@ -212,6 +218,7 @@ class ToolMessageAuditRepository:
         finished_at: datetime,
         duration_ms: int | None,
         finished_sequence: int,
+        source_model_message_id: int | None = None,
     ) -> Message:
         """保存裸 tool-error，最终状态由 Run 终态收敛裁决。"""
         operation_id = tool_call_id.strip()
@@ -229,7 +236,7 @@ class ToolMessageAuditRepository:
             thread_id=thread_id,
             worker_id=worker_id,
         )
-        message = await self._get(run_id, operation_id)
+        message = await self._get(run_id, operation_id, source_model_message_id)
         if message is None:
             raise ValueError("Tool error 缺少对应的 start 事实")
         self._require_same_owner(
@@ -253,11 +260,13 @@ class ToolMessageAuditRepository:
         await self.db.refresh(message)
         return message
 
-    async def get(self, *, run_id: str, operation_id: str) -> Message | None:
-        """按同一 Run 的 tool_call_id 读取审计消息。"""
-        return await self._get(run_id, operation_id)
+    async def get(
+        self, *, run_id: str, operation_id: str, source_model_message_id: int | None = None,
+    ) -> Message | None:
+        """同一 Run 多次使用同一编号时，必须指定发起调用的模型消息。"""
+        return await self._get(run_id, operation_id, source_model_message_id)
 
-    async def pending_error_sources(self, run_id: str) -> dict[str, int]:
+    async def pending_error_sources(self, run_id: str) -> set[tuple[int, str]]:
         """只取等待终态的错误与声明编号，避免重新加载已完成工具的完整输出。"""
         rows = await self.db.execute(
             select(Message.operation_id, Message.msg_metadata["source_model_message_id"])
@@ -266,7 +275,7 @@ class ToolMessageAuditRepository:
                 Message.execution_status == "running", Message.msg_metadata["awaiting_run_terminal"].as_boolean().is_(True),
             )
         )
-        return {operation_id: source_id for operation_id, source_id in rows if type(source_id) is int}
+        return {(source_id, operation_id) for operation_id, source_id in rows if type(source_id) is int}
 
     async def list_for_run(self, run_id: str) -> list[Message]:
         """按 ProtocolEvent sequence 返回 Run 的 Tool 时间线。"""
@@ -297,6 +306,7 @@ class ToolMessageAuditRepository:
         duration_ms: int | None,
         finished_sequence: int | None,
         unstarted_namespace: list[str] | None = None,
+        unstarted_source: Literal["middleware", "approval_rejection"] | None = None,
         source_model_message_id: int | None = None,
     ) -> Message:
         """原子关闭 Tool 审计事实。"""
@@ -317,11 +327,17 @@ class ToolMessageAuditRepository:
             thread_id=thread_id,
             worker_id=worker_id,
         )
-        message = await self._get(run_id, operation_id)
+        declaration = None
+        if unstarted_source is not None:
+            declaration = await self._declaration(
+                run, operation_id, source_model_message_id,
+                approval_rejection=unstarted_source == "approval_rejection",
+            )
+            source_model_message_id = declaration["source_model_message_id"]
+        message = await self._get(run_id, operation_id, source_model_message_id)
         if message is None:
-            if unstarted_namespace is None:
+            if declaration is None:
                 raise ValueError("Tool terminal 缺少对应的 start 事实")
-            declaration = await self._declaration(run, operation_id, source_model_message_id)
             message = Message(
                 agent_session_id=int(run.agent_session_id), agent_run_id=run.id, request_id=request_id,
                 role="tool", message_type=TOOL_AUDIT_MESSAGE_TYPE, operation_id=operation_id,
@@ -329,17 +345,13 @@ class ToolMessageAuditRepository:
                 msg_metadata={
                     **declaration,
                     "audit_kind": "tool", "tool_call_id": operation_id, "namespace": unstarted_namespace,
-                    "unstarted": True,
-                    "source": "approval_rejection" if source_model_message_id is not None else "middleware",
+                    "unstarted": True, "source": unstarted_source,
                 },
             )
             self.db.add(message)
-        elif bool(message.msg_metadata.get("unstarted")) != (unstarted_namespace is not None):
+        elif bool(message.msg_metadata.get("unstarted")) != (unstarted_source is not None):
             raise ValueError("工具执行与未执行的结果不能互相覆盖")
-        elif unstarted_namespace is not None and (
-            (message.msg_metadata.get("source") == "approval_rejection") != (source_model_message_id is not None)
-            or (source_model_message_id is not None and message.msg_metadata.get("source_model_message_id") != source_model_message_id)
-        ):
+        elif unstarted_source is not None and message.msg_metadata.get("source") != unstarted_source:
             raise ValueError("未执行的工具结果来源不一致")
         self._require_same_owner(
             message,
@@ -375,21 +387,28 @@ class ToolMessageAuditRepository:
         await self.db.refresh(message)
         return message
 
-    async def _get(self, run_id: str, operation_id: str) -> Message | None:
-        result = await self.db.execute(
-            select(Message)
-            .where(
-                Message.agent_run_id == run_id,
-                Message.operation_id == operation_id,
-                Message.role == "tool",
-                Message.message_type == TOOL_AUDIT_MESSAGE_TYPE,
-            )
-            .execution_options(populate_existing=True)
+    async def _get(
+        self, run_id: str, operation_id: str, source_model_message_id: int | None,
+    ) -> Message | None:
+        statement = select(Message).where(
+            Message.agent_run_id == run_id,
+            Message.operation_id == operation_id,
+            Message.role == "tool",
+            Message.message_type == TOOL_AUDIT_MESSAGE_TYPE,
         )
-        return result.scalar_one_or_none()
+        if source_model_message_id is not None:
+            statement = statement.where(
+                cast(Message.msg_metadata["source_model_message_id"], String) == str(source_model_message_id),
+            )
+        result = await self.db.execute(statement.limit(2).execution_options(populate_existing=True))
+        rows = result.scalars().all()
+        if len(rows) > 1:
+            raise ValueError("同号工具执行必须指定来源模型消息")
+        return rows[0] if rows else None
 
     async def _declaration(
         self, run: AgentRun, operation_id: str, source_model_message_id: int | None = None,
+        *, approval_rejection: bool = False,
     ) -> dict[str, Any]:
         """按恢复链从近到远匹配声明。审批拒绝只接受等待点指定的消息。"""
         run_ids = await self._source_run_ids(run)
@@ -407,8 +426,12 @@ class ToolMessageAuditRepository:
                 and_(Message.role.in_(("assistant", "ai")), Message.message_type == "text"),
             ),
         )
+        if approval_rejection:
+            if source_model_message_id is None:
+                raise ValueError("审批拒绝缺少来源模型声明")
+            statement = statement.where(Message.agent_run_id != run.id)
         if source_model_message_id is not None:
-            statement = statement.where(Message.id == source_model_message_id, Message.agent_run_id != run.id)
+            statement = statement.where(Message.id == source_model_message_id)
 
         matches = {}
         for message_id, run_id, model_id, graph_id, calls in (await self.db.execute(statement)).all():
@@ -421,7 +444,7 @@ class ToolMessageAuditRepository:
             if run_id not in matches:
                 continue
             if len(matches[run_id]) != 1:
-                raise ValueError("同一 Run 存在重复的工具声明")
+                raise ValueError("工具声明有歧义，无法绑定执行结果")
             message_id, model_id, call = matches[run_id][0]
             if not isinstance(call.get("name"), str) or not call["name"] or not isinstance(call.get("args"), dict):
                 raise ValueError("模型工具声明的名称或参数无效")

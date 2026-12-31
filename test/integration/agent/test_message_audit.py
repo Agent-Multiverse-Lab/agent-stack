@@ -7,7 +7,7 @@ from functools import partial
 from time import monotonic
 from types import SimpleNamespace
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
 from sqlalchemy import create_engine, select
 from sqlalchemy import event as sql_event
@@ -392,6 +392,67 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(blocked.duration_ms)
         self.assertIsNone(blocked.started_at)
 
+    async def test_returned_tool_error_survives_cancellation_of_a_later_step(self):
+        self._declare(("same", "lookup", {}), model_id="source")
+        audit = _collector()
+        start = ToolEvent(EventType.TOOL_STARTED, "same", "lookup")
+        error = ToolEvent(EventType.TOOL_ERROR, "same", message="ValidationError")
+        failure = ToolMessage(content="invalid input", status="error", tool_call_id="same")
+        stale = AIMessage(id="older", content="")
+        source = AIMessage(id="source", content="")
+        updates = (
+            start, error,
+            GraphEvent(EventType.STATE_UPDATED, {"messages": [stale, failure]}),
+            GraphEvent(EventType.STATE_UPDATED, {"messages": [source, failure]}),
+        )
+
+        async def events():
+            for seq, payload in enumerate(updates, 1):
+                yield AgentStreamMessage(payload, seq=seq, timestamp=1000 + seq)
+                if seq == 3:
+                    row, = self._messages(TOOL_AUDIT_MESSAGE_TYPE)
+                    self.assertEqual(row.execution_status, "running")
+                    self.db.rollback()
+
+        # 后续流取消，没有最终快照。Run 收尾也不能把已确认的错误改成中断。
+        stream = process_agent_stream(events(), thread_id="thread-1", result=AgentStreamResult(), audit=audit)
+        _ = [chunk async for chunk in stream]
+        await AgentRunRepository(self.session).close_running_audit_messages("run-1", execution_status="interrupted")
+        self.db.expire_all()
+        row, = self._messages(TOOL_AUDIT_MESSAGE_TYPE)
+        self.assertEqual(row.execution_status, "failed")
+        self.assertEqual(row.msg_metadata["output"]["content"], "invalid input")
+
+    async def test_delayed_tool_finish_cannot_close_the_next_declaration(self):
+        audit = _collector()
+
+        async def send(seq, payload):
+            return await audit.consume(AgentStreamMessage(payload, seq=seq, timestamp=1000 + seq))
+
+        async def declare(seq, model):
+            block = {"type": "tool_call", "id": "same", "name": "lookup", "args": {}}
+            await send(seq, ModelEvent(EventType.MODEL_STARTED, message_id=model))
+            await send(seq + 1, ModelEvent(EventType.TOOL_CALL_ADDED, block=block))
+            await send(seq + 2, ModelEvent(EventType.MODEL_COMPLETED))
+
+        start = ToolEvent(EventType.TOOL_STARTED, "same", "lookup")
+        first = ToolEvent(EventType.TOOL_FINISHED, "same", output={"content": "first"})
+        await declare(1, "model-a")
+        await send(4, start)
+        await send(5, first)
+        await declare(6, "model-b")
+        await send(9, start)
+        self.assertFalse(await send(5, first))
+        await send(10, ToolEvent(EventType.TOOL_FINISHED, "same", output={"content": "second"}))
+
+        tools = ToolMessageAuditRepository(self.session)
+        with self.assertRaisesRegex(ValueError, "指定来源"):
+            await tools.get(run_id="run-1", operation_id="same")
+        for source in self._messages(MODEL_AUDIT_MESSAGE_TYPE):
+            row = await tools.get(run_id="run-1", operation_id="same", source_model_message_id=source.id)
+            expected = {"model-a": "first", "model-b": "second"}[source.operation_id]
+            self.assertEqual(row.msg_metadata["output"]["content"], expected)
+
     async def _start_model(self, sequence: int = 7):
         return await ModelMessageAuditRepository(self.session).start(
             uid="user-1",
@@ -591,11 +652,12 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
             **owner, tool_call_id="rejected", output={"content": "denied", "status": "error"},
             error_message="denied", finished_at=datetime.now(UTC), sequence=None, namespace=[],
         )
+        approval = {**reject, "source": "approval_rejection"}
         with self.assertRaisesRegex(ValueError, "模型声明"):
-            await repo.record_unstarted_result(**reject, source_model_message_id=executed.id)
-        rejected = await repo.record_unstarted_result(**reject, source_model_message_id=source.id)
+            await repo.record_unstarted_result(**approval, source_model_message_id=executed.id)
+        rejected = await repo.record_unstarted_result(**approval, source_model_message_id=source.id)
         self.db.commit()
-        duplicate = await repo.record_unstarted_result(**reject, source_model_message_id=source.id)
+        duplicate = await repo.record_unstarted_result(**approval, source_model_message_id=source.id)
         self.assertEqual(duplicate.id, rejected.id)
         self.assertEqual(rejected.msg_metadata["input"], {"q": "original"})
         self.assertEqual(rejected.msg_metadata["source_model_message_id"], source.id)
@@ -606,7 +668,7 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "来源不一致"):
             await repo.record_unstarted_result(**reject)
         with self.assertRaisesRegex(ValueError, "不能互相覆盖"):
-            await repo.record_unstarted_result(**(reject | {"tool_call_id": "allowed"}), source_model_message_id=source.id)
+            await repo.record_unstarted_result(**(approval | {"tool_call_id": "allowed"}), source_model_message_id=source.id)
         with self.assertRaisesRegex(ValueError, "重复 Tool start"):
             await repo.start(**(start | {"tool_call_id": "rejected"}))
 

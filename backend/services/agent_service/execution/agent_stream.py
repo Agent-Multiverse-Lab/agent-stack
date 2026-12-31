@@ -65,6 +65,8 @@ async def process_agent_stream(
             if event.type == EventType.STATE_UPDATED:
                 if event.namespace:
                     continue
+                if audit is not None and event.has_position:
+                    await audit.record_tool_errors(event, payload.data.get("messages", []), result.rejected_calls)
                 state: AgentStateDTO = {"agent_todo": list(payload.data.get("todos") or [])}
                 if state != last_state:
                     if persist_state is not None:
@@ -79,8 +81,8 @@ async def process_agent_stream(
 
         if isinstance(payload, ModelEvent) and payload.metadata.get("thread_id", thread_id) != thread_id:
             continue
-        if audit is not None and event.has_position:
-            await audit.consume(event)
+        if audit is not None and event.has_position and not await audit.consume(event):
+            continue
 
         if isinstance(payload, ToolEvent):
             source["tool_call_id"] = payload.tool_call_id

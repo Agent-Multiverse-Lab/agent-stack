@@ -21,6 +21,7 @@ from backend.services.agent_service.middlewares.tool_approval import create_tool
 from backend.services.agent_service.middlewares.tool_lifecycle import ToolLifecycleMiddleware
 from backend.services.agent_service.repositories import AgentRunRepository
 from backend.services.agent_service.sessions.public_items import list_session_items
+from backend.services.extension_service.tools.builtin.ask_user import ask_user
 from backend.services.model_service.model_provider.chat import build_chat_model
 from test.support.chat_replay import replay_server
 from test.support.schema import use_postgres_sessions
@@ -55,9 +56,9 @@ class ToolResultIsolationTest(SQLiteChatTestCase):
                 yield AsyncSessionAdapter(session)
 
         self.enterContext(use_postgres_sessions(sessions))
-        server = self.enterContext(replay_server())
-        server.reply = _reply
-        model = build_chat_model(protocol="openai_compatible", model_id="offline", base_url=server.url, api_key="test")
+        self.server = self.enterContext(replay_server())
+        self.server.reply = _reply
+        self.model = build_chat_model(protocol="openai_compatible", model_id="offline", base_url=self.server.url, api_key="test")
         self.executed = []
 
         @tool
@@ -71,12 +72,23 @@ class ToolResultIsolationTest(SQLiteChatTestCase):
             self.executed.append(command)
             return f"executed-{command}"
 
-        graph = create_agent(
-            model=model, tools=[lookup, execute], checkpointer=InMemorySaver(), context_schema=BaseContext,
-            middleware=[create_tool_approval_middleware(BaseContext()), ToolLifecycleMiddleware()],
-        )
         self.agent = BaseAgent()
+        self.tools = [lookup, execute, ask_user]
+        self._configure_agent()
+
+    def _configure_agent(self, *, lifecycle=True):
+        middleware = [create_tool_approval_middleware(BaseContext())]
+        if lifecycle:
+            middleware.append(ToolLifecycleMiddleware())
+        graph = create_agent(
+            model=self.model, tools=self.tools, checkpointer=InMemorySaver(), context_schema=BaseContext,
+            middleware=middleware,
+        )
         self.agent.get_agent = AsyncMock(return_value=graph)
+
+    def _reply_with_calls(self, *calls):
+        replies = iter({"tool_calls": [call]} for call in calls)
+        self.server.reply = lambda body: next(replies, {"content": "完成"})
 
     def _thread(self, number):
         thread = AgentSession(
@@ -151,19 +163,103 @@ class ToolResultIsolationTest(SQLiteChatTestCase):
             self.assertEqual([call["output"]["content"] for call in calls], expected)
             self.assertEqual([call["args"]["value"] for call in calls], values)
 
-    async def test_mixed_approval_binds_both_results_to_interrupted_model(self):
-        thread = self._thread(1)
-        parent = await self._start(thread, "batch")
+    async def _resume(self, thread, parent, *choices):
         self.assertEqual(parent.agent_status, "interrupted")
-        self.assertEqual(self._audits(parent), [])
         questions = parent.run_metadata["interrupt"]["questions"]
-        answers = {q["question_id"]: choice for q, choice in zip(questions, ("approve", "reject"), strict=True)}
+        answers = {q["question_id"]: choice for q, choice in zip(questions, choices, strict=True)}
         child, created = await TurnService(self.db).resume_turn(
             uid=thread.uid, thread_id=thread.thread_id, agent_id=thread.agent_id, interrupted_run_id=parent.id,
             request_id="answer", run_metadata={"resume": {"answers": answers}},
         )
         self.assertTrue(created)
-        await self._stream(thread, child, answers=answers)
+        return await self._stream(thread, child, answers=answers)
+
+    async def test_rejected_call_id_can_be_reused_by_a_new_model_message(self):
+        self._reply_with_calls(
+            _call("call_0", "execute", command="skip"),
+            _call("call_0", "lookup", value="next"),
+        )
+        thread = self._thread(1)
+        parent = await self._start(thread, "reuse")
+        child = await self._resume(thread, parent, "reject")
+        self.assertEqual(child.agent_status, "completed")
+        self.assertEqual(self.session.get(Message, child.output_message_id).content, "完成")
+        self.assertEqual(self.executed, [])
+        rejected, executed = sorted(self._audits(child), key=lambda row: row.msg_metadata["tool_name"])
+        for row, run, name in ((rejected, parent, "execute"), (executed, child, "lookup")):
+            self.assertEqual(row.operation_id, "call_0")
+            source = self.session.get(Message, row.msg_metadata["source_model_message_id"])
+            self.assertEqual(source.agent_run_id, run.id)
+            declaration, = source.msg_metadata["tool_calls"]
+            self.assertEqual((declaration["id"], declaration["name"]), ("call_0", name))
+        self.assertEqual(rejected.execution_status, "failed")
+        self.assertIsNone(rejected.started_at)
+        self.assertEqual(rejected.msg_metadata["output"]["status"], "error")
+        self.assertEqual(executed.execution_status, "completed")
+        self.assertEqual(executed.msg_metadata["output"]["content"], "answer-next")
+
+    async def test_resume_replays_only_the_question_that_reused_an_earlier_call_id(self):
+        question = {"question_id": "continue", "question": "继续吗？", "options": [{"label": "继续", "value": "yes"}]}
+        self._reply_with_calls(
+            _call("call_0", "lookup", value="before"),
+            _call("call_0", "ask_user", questions=[question]),
+            _call("call_0", "lookup", value="after"),
+        )
+        thread = self._thread(1)
+        parent = await self._start(thread, "question")
+        child = await self._resume(thread, parent, "yes")
+        self.assertEqual(child.agent_status, "completed")
+        before, waiting, resumed, after = sorted(self._audits(parent) + self._audits(child), key=lambda row: row.id)
+        self.assertEqual([row.execution_status for row in (before, waiting, resumed, after)],
+                         ["completed", "interrupted", "completed", "completed"])
+        sources = [row.msg_metadata["source_model_message_id"] for row in (before, waiting, resumed, after)]
+        self.assertEqual(sources[1], sources[2])
+        self.assertEqual(len(set(sources)), 3)
+        self.assertEqual(before.msg_metadata["output"]["content"], "answer-before")
+        self.assertIn("yes", resumed.msg_metadata["output"]["content"])
+        self.assertEqual(after.msg_metadata["output"]["content"], "answer-after")
+
+    async def test_rejection_precedes_answer_across_single_message_pages(self):
+        self._reply_with_calls(_call("call_0", "execute", command="skip"))
+        thread = self._thread(1)
+        parent = await self._start(thread, "reject")
+        child = await self._resume(thread, parent, "reject")
+        rejected, = self._audits(child)
+        first = await list_session_items(self.db, thread, turn_id=child.turn_id, message_limit=1)
+        answer, = first["messages"]
+        self.assertEqual((answer["message_id"], answer["content"]), (child.output_message_id, "完成"))
+        self.assertEqual(first["next_before_message_id"], answer["message_id"])
+        second = await list_session_items(
+            self.db, thread, turn_id=child.turn_id, message_limit=1, before_message_id=first["next_before_message_id"],
+        )
+        tool, = second["messages"]
+        self.assertEqual((tool["message_id"], tool["role"]), (rejected.id, "tool"))
+        self.assertEqual(tool["tool_calls"][0]["status"], "error")
+
+    async def test_unmanaged_tool_error_is_settled_before_next_approval(self):
+        self._configure_agent(lifecycle=False)
+        self._reply_with_calls(
+            _call("invalid", "lookup", wrong="value"),
+            _call("pending", "execute", command="wait"),
+        )
+        run = await self._start(self._thread(1), "invalid-then-approval")
+        self.assertEqual(run.agent_status, "interrupted")
+        question, = run.run_metadata["interrupt"]["questions"]
+        self.assertEqual(question["tool_name"], "execute")
+        self.assertEqual(self.executed, [])
+        failed, = self._audits(run)
+        self.assertEqual((failed.operation_id, failed.execution_status), ("invalid", "failed"))
+        output = failed.msg_metadata["output"]
+        self.assertEqual((output["tool_call_id"], output["status"]), ("invalid", "error"))
+        self.assertIn("lookup", output["content"])
+        self.assertIn("wrong", output["content"])
+        self.assertNotIn("awaiting_run_terminal", failed.msg_metadata)
+
+    async def test_mixed_approval_binds_both_results_to_interrupted_model(self):
+        thread = self._thread(1)
+        parent = await self._start(thread, "batch")
+        self.assertEqual(self._audits(parent), [])
+        child = await self._resume(thread, parent, "approve", "reject")
         self.assertEqual(self.executed, ["first"])
         results = {message.operation_id: message for message in self._audits(child)}
         self.assertEqual(set(results), {"exec-1", "exec-2"})

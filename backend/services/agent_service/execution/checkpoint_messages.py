@@ -1,7 +1,6 @@
 """将 LangGraph 快照投影到持久化消息，部分消息不结束轮次。"""
 
-from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import StateSnapshot
@@ -9,12 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.models import AgentRun, Message
 from backend.infrastructure.observability import logger
+from backend.services.agent_service.execution.message_audit import AuditOwner, persist_tool_error
 from backend.services.agent_service.execution.run_lifecycle import RunLifecycle, TurnSettlement
 from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository
 from backend.services.agent_service.repositories.model_message_audit_repository import ModelMessageAuditRepository
 from backend.services.agent_service.repositories.tool_message_audit_repository import ToolMessageAuditRepository
-from backend.services.agent_service.stream_message import json_safe
-from backend.services.agent_service.tool_results import tool_declarations, tool_output_content
+from backend.services.agent_service.tool_results import tool_declarations
 
 
 def _resolve_interrupt_state(chunk: dict[str, Any]) -> dict:
@@ -218,33 +217,31 @@ async def save_ai_message(
 
 async def _reconcile_tool_errors(
     db: AsyncSession, *, run_id: str, worker_id: str, errors: list[tuple[Message, ToolMessage]],
-    rejected_calls: set[tuple[str, str]], interrupted: bool,
+    rejected_calls: set[tuple[str, str]], partial_only: bool,
 ) -> None:
     """只接受已验证的审批拒绝或本段尚未裁决的工具异常，忽略历史和已完成的输出。"""
     run = await db.get(AgentRun, run_id)
+    if run is None:
+        raise ValueError("工具结果缺少所属 Run")
+    owner = AuditOwner(
+        uid=str(run.uid), thread_id=str(run.thread_id), run_id=run_id,
+        request_id=str(run.request_id), worker_id=worker_id,
+    )
     tools = ToolMessageAuditRepository(db)
-    pending = {} if interrupted else await tools.pending_error_sources(run_id)
+    # 等待另一项审批不改变已经返回错误的调用。没有对应 ToolMessage 的中断仍交给 Run 收尾。
+    pending = set() if partial_only else await tools.pending_error_sources(run_id)
     for source, message in errors:
         call_id = message.tool_call_id
         source_id = (source.msg_metadata or {}).get("langgraph_message_id")
         rejected = (source_id, call_id) in rejected_calls
         # 审批由仓储沿显式的 resume 链校验来源，普通错误必须属于尚待裁决的执行。
-        if not rejected and pending.get(call_id) != source.id:
+        key = cast(int, source.id), call_id
+        if not rejected and key not in pending:
             continue
-
-        output = json_safe(message)
-        fields = dict(
-            uid=run.uid, thread_id=run.thread_id, run_id=run.id, request_id=run.request_id,
-            worker_id=worker_id, tool_call_id=call_id, output=output, finished_at=datetime.now(UTC),
-            error_message=tool_output_content(output) or "工具执行失败",
+        await persist_tool_error(
+            tools, owner=owner, message=message, source_model_message_id=key[0], rejected=rejected,
         )
-        if rejected:
-            await tools.record_unstarted_result(
-                **fields, sequence=None, namespace=[], source_model_message_id=source.id,
-            )
-        else:
-            await tools.fail(**fields, duration_ms=None, finished_sequence=None)
-            pending.pop(call_id)
+        pending.discard(key)
 
 
 async def save_message_from_langgraph_state(
@@ -276,10 +273,10 @@ async def save_message_from_langgraph_state(
                     errors.append((source, message))
             else:
                 source = None
-        if errors and (rejected_calls or not (partial_only or interrupt_chunks)):
+        if errors and (rejected_calls or not partial_only):
             await _reconcile_tool_errors(
                 db, run_id=run_id, worker_id=worker_id, errors=errors, rejected_calls=rejected_calls or set(),
-                interrupted=partial_only or bool(interrupt_chunks),
+                partial_only=partial_only,
             )
         return output
 

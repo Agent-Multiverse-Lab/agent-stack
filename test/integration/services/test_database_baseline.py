@@ -147,13 +147,58 @@ def test_tool_migration_keeps_only_owned_results_and_declarations(database):
     assert messages[5]["source_model_operation_id"] == "same"
     assert messages[5]["output"] == "accepted"
     assert db.exec_driver_sql("SELECT DISTINCT content FROM message WHERE message_type='tool_audit'").all() == [("",)]
-    with pytest.raises(RuntimeError, match="恢复迁移前备份"):
+    with pytest.raises(RuntimeError, match="恢复迁移前备份"), db.begin_nested():
         command.downgrade(settings, "0004_agent_config_snapshot")
     require_schema_head(db)
     with pytest.raises(sa.exc.IntegrityError, match="ck_message_tool_output_only"), db.begin_nested():
         db.exec_driver_sql("UPDATE message SET content='duplicate' WHERE id=2")
+    with pytest.raises(sa.exc.IntegrityError, match="uq_message_run_tool_declaration"), db.begin_nested():
+        db.exec_driver_sql("UPDATE message SET operation_id='duplicate' WHERE id=11")
+
+
+def test_tool_declaration_index_preserves_0005_audits_and_guards_downgrade(database):
+    db, settings = database
+    command.upgrade(settings, "0005_tool_execution")
+    db.exec_driver_sql("""
+        INSERT INTO agent_session (id, uid, thread_id, agent_id, title, config_snapshot, agent_session_metadata)
+        VALUES (1, 'u', 't', 'a', 'A', '{}', '{}')
+    """)
+    db.exec_driver_sql("""
+        INSERT INTO agent_run (id, thread_id, agent_session_id, uid, agent_id, agent_status, run_type, created_by_run_id)
+        VALUES ('first', 't', 1, 'u', 'a', 'interrupted', 'chat', NULL),
+               ('next', 't', 1, 'u', 'a', 'completed', 'resume', 'first')
+    """)
+    db.exec_driver_sql("""
+        INSERT INTO message (id, agent_session_id, agent_run_id, role, message_type, operation_id, content, msg_metadata, status)
+        VALUES (1, 1, 'first', 'assistant', 'text', 'm1', '', '{"tool_calls":[{"id":"call_0","name":"read"}]}', 'completed'),
+               (2, 1, 'next', 'tool', 'tool_audit', 'call_0', '',
+                '{"source_model_message_id":1,"output":"rejected"}', 'completed'),
+               (3, 1, 'next', 'assistant', 'text', 'm2', '', '{"tool_calls":[{"id":"call_0","name":"write"}]}', 'completed'),
+               (4, 1, 'next', 'tool', 'tool_audit', 'legacy', '', '{"output":"unbound"}', 'completed')
+    """)
+    audits = "SELECT id, operation_id, msg_metadata FROM message WHERE role='tool' ORDER BY id"
+    previous = db.exec_driver_sql(audits).all()
+    upgrade_schema(db)
+    command.check(settings)
+    command.downgrade(settings, "0005_tool_execution")
+    assert MigrationContext.configure(db).get_current_revision() == "0005_tool_execution"
+    assert db.exec_driver_sql(audits).all() == previous
+    upgrade_schema(db)
+    assert db.exec_driver_sql(audits).all() == previous
+
+    db.exec_driver_sql("""
+        INSERT INTO message (id, agent_session_id, agent_run_id, role, message_type, operation_id, content, msg_metadata, status)
+        VALUES (5, 1, 'next', 'tool', 'tool_audit', 'call_0', '', '{"source_model_message_id":3,"output":"done"}', 'completed')
+    """)
+    with pytest.raises(sa.exc.IntegrityError, match="uq_message_run_tool_declaration"), db.begin_nested():
+        db.exec_driver_sql("""UPDATE message SET msg_metadata='{"source_model_message_id":1}' WHERE id=5""")
+    with pytest.raises(sa.exc.IntegrityError, match="uq_message_run_tool_declaration"), db.begin_nested():
+        db.exec_driver_sql("""UPDATE message SET operation_id='legacy', msg_metadata='{"source_model_message_id":null}' WHERE id=5""")
     with pytest.raises(sa.exc.IntegrityError, match="uq_message_run_tool_operation"), db.begin_nested():
-        db.exec_driver_sql("UPDATE message SET operation_id='same' WHERE id=11")
+        command.downgrade(settings, "0005_tool_execution")
+    require_schema_head(db)
+    command.check(settings)
+    assert db.exec_driver_sql(audits).all() == [*previous, (5, "call_0", {"source_model_message_id": 3, "output": "done"})]
 
 
 def test_duplicate_execution_stops_upgrade_before_retiring_table(database):

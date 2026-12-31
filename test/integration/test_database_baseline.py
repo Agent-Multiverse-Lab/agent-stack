@@ -1,13 +1,16 @@
-"""离线验证 Alembic 版本链和不依赖现有表的 PostgreSQL DDL。"""
+"""离线验证 Alembic 版本链、PostgreSQL DDL 和 SQLite 约束。"""
 
 from io import StringIO
 
+import pytest
+import sqlalchemy as sa
 import yaml
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from backend.configs import config
+from backend.infrastructure.database.models import Message
 from test import PROJECT_ROOT
 
 
@@ -53,3 +56,38 @@ def test_tool_execution_migration_offline_sql(monkeypatch):
     assert "ON message (agent_run_id, operation_id) WHERE role = 'tool' AND operation_id IS NOT NULL" in sql
     assert sql.index("CREATE UNIQUE INDEX uq_message_run_tool_operation") < sql.index("DROP TABLE tool_call")
     assert "ck_message_tool_output_only" in sql
+
+
+def test_tool_declaration_migration_offline_sql(monkeypatch):
+    monkeypatch.setattr(config, "database_url", "postgresql+asyncpg://localhost/offline")
+    output = StringIO()
+    settings = Config(PROJECT_ROOT / "alembic.ini", output_buffer=output)
+    command.upgrade(settings, "0005_tool_execution:0006_tool_declaration", sql=True)
+    sql = output.getvalue()
+    assert sql.index("CREATE UNIQUE INDEX uq_message_run_tool_declaration") < sql.index("DROP INDEX uq_message_run_tool_operation")
+    assert "COALESCE(msg_metadata ->> 'source_model_message_id', '0')" in sql
+    assert "WHERE role = 'tool' AND operation_id IS NOT NULL" in sql
+    assert "UPDATE message" not in sql and "DELETE FROM message" not in sql
+
+
+def test_sqlite_tool_execution_is_unique_per_declaration():
+    engine = sa.create_engine("sqlite://")
+    try:
+        with engine.begin() as db:
+            table = Message.__table__
+            table.create(db)
+            insert = table.insert().values(agent_session_id=1, agent_run_id="resume", operation_id="call_0")
+            model = insert.values(role="assistant", message_type="model_audit")
+            db.execute(model)
+            db.execute(model)
+            tool = insert.values(role="tool", message_type="tool_audit")
+            db.execute(tool, [
+                {"msg_metadata": {"source_model_message_id": 1}},
+                {"msg_metadata": {"source_model_message_id": 2}},
+                {"msg_metadata": {}},
+            ])
+            for source in (1, None):
+                with pytest.raises(sa.exc.IntegrityError, match="uq_message_run_tool_declaration"), db.begin_nested():
+                    db.execute(tool.values(msg_metadata={"source_model_message_id": source}))
+    finally:
+        engine.dispose()

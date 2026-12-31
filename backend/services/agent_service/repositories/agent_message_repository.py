@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentSession, Message
@@ -64,16 +64,21 @@ class AgentMessageRepository:
         )
         if turn_id is not None:
             statement = statement.where(AgentRun.turn_id == turn_id, AgentRun.agent_session_id == agent_session_id)
+        cursor = None
         if before_message_id is not None:
-            cursor = await self.session.scalar(
-                statement.with_only_columns(history_time, maintain_column_froms=True).where(Message.id == before_message_id)
+            # 时间和编号都在库内比较，避免时间经过 Python 重新绑定后改变精度或文本格式。
+            cursor = (
+                statement.with_only_columns(history_time, Message.id, maintain_column_froms=True)
+                .where(Message.id == before_message_id)
+                .correlate(None)
             )
-            if cursor is None:
-                raise ValueError("消息游标不属于当前会话或轮次")
-            statement = statement.where(or_(history_time < cursor, and_(history_time == cursor, Message.id < before_message_id)))
+            statement = statement.where(tuple_(history_time, Message.id) < cursor.scalar_subquery())
 
         result = await self.session.execute(statement.order_by(history_time.desc(), Message.id.desc()).limit(limit))
-        return list(result.scalars().all())
+        messages = list(result.scalars().all())
+        if not messages and cursor is not None and await self.session.scalar(cursor) is None:
+            raise ValueError("消息游标不属于当前会话或轮次")
+        return messages
 
     async def save_agent_state(self, *, run: AgentRun, state: dict) -> Message | None:
         """每个 Run 保留一条最新任务状态，空列表也会覆盖已有状态。"""

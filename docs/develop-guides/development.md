@@ -264,6 +264,8 @@ HAVING count(*) > 1;
 
 有结果时先核对执行记录和备份，切勿按时间或编号直接删除。重复键会阻止升级。迁移会建立索引并重写相关消息，需预留磁盘空间和停写时间。所有进程统一升级，回退需恢复备份和旧版服务。详细取舍见[工具执行归属](decisions/implemented/2026-12-31-tool-execution.md)。
 
+[0006_tool_declaration](../../migrate/versions/0006_tool_declaration.py) 在工具唯一索引中加入来源模型消息。已处于 0005 的库直接升级，不重写已有消息。不同声明在同一 Run 复用编号后，上述查询会返回合法记录，此时降级到 0005 将因旧索引冲突而失败。保留这些记录，回退时恢复升级前备份和旧版服务。
+
 ### 空库和已切换的数据库
 
 **Compose 部署**时，`docker compose up` 启动 API、Agent Worker、任务进程或沙箱服务会自动带起一次性服务 `app-init`。它等待 PostgreSQL 健康，执行 Alembic 升级和 LangGraph 初始化，核对两个连接下的必需表，再补齐内置供应商和固定 Agent。成功时 `docker compose ps -a app-init` 显示退出码 0。部署时使用 `up`，单独重启容器或使用 `--no-deps` 会跳过依赖编排。
