@@ -22,7 +22,6 @@ async def diagnostics(admin: AdminUser, request: Request, response: Response) ->
         settings={
             "python": platform.python_version(),
             "api_version": request.app.version,
-            "enable_run_queue": config.enable_run_queue,
             "max_cooperation_depth": config.max_cooperation_depth,
             "max_cooperation_concurrency": config.max_cooperation_concurrency,
             "task_timeout_seconds": config.task_timeout_seconds,

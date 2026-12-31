@@ -97,8 +97,6 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
                 content_type="text/plain", file_size=3, object_name=self.source,
             ))
             await db.commit()
-        self.addCleanup(setattr, config, "enable_run_queue", config.enable_run_queue)
-        config.enable_run_queue = True
         self.enterContext(use_postgres_sessions(self.sessions))
 
     def client(self):

@@ -28,7 +28,6 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(config, "save_dir", self.enterContext(tempfile.TemporaryDirectory())))
         self.enterContext(patch.object(config, "jwt_secret", secrets.token_hex(32)))
         self.enterContext(patch.object(config, "admin_emails", "two@example.com"))
-        self.enterContext(patch.object(config, "enable_run_queue", True))
         self.enterContext(patch("backend.services.agent_service.execution.requests.enqueue_agent_run", new=AsyncMock()))
         self.engine = create_engine("sqlite://")
         self.addCleanup(self.engine.dispose)
@@ -149,8 +148,6 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.post(url, headers=self.headers, json=body)).status_code, 422)
         stale = await self.http.post(url, headers=headers, json={**body, "waitpoint_id": "a" * 64})
         self.assertEqual(stale.status_code, 409)
-        with patch.object(config, "enable_run_queue", False):
-            self.assertEqual((await self.http.post(url, headers=headers, json=body)).status_code, 503)
         enqueue.assert_not_awaited()
         for _ in range(2):
             accepted = await self.http.post(url, headers=headers, json=body)

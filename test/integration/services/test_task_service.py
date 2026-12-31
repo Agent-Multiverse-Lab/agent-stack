@@ -8,7 +8,6 @@ from uuid import uuid4
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from backend.configs import config
 from backend.infrastructure.database.models import (
     AgentInput,
     AgentRun,
@@ -25,7 +24,8 @@ from backend.services.agent_service import schedules as schedule_service
 from backend.services.knowledge_service import task_execution
 from backend.services.knowledge_service import tasks as task_service
 from backend.services.knowledge_service.repositories.task_repository import MAX_ATTEMPTS, LeaseLost, TaskLease, claim_next
-from backend.worker import lease
+from backend.worker import lease, lifespan
+from backend.worker.health import health_key
 from test.integration.services.task_case import TaskCase
 
 
@@ -238,10 +238,6 @@ class TaskIntegrationTests(TaskCase):
         path = f"/scheduled-tasks/{sid}"
         paused = (await self.client.patch(path, json={"enabled": False})).json()
         key = {"Idempotency-Key": str(uuid4())}
-        config.enable_run_queue = False
-        self.assertEqual((await self.client.post(path + "/run-now", headers=key)).status_code, 503)
-        self.assertEqual((await self.client.patch(path, json={"enabled": True})).status_code, 503)
-        config.enable_run_queue = True
         self.assertEqual((await self.client.post(path + "/run-now")).status_code, 422)
         responses = await asyncio.gather(*(self.client.post(path + "/run-now", headers=key) for _ in range(2)))
         self.assertEqual([response.status_code for response in responses], [200, 200])
@@ -267,7 +263,7 @@ class TaskIntegrationTests(TaskCase):
             await db.execute(update(AgentSession).where(AgentSession.thread_id == "thread").values(deleted_at=datetime.now(UTC)))
         self.assertFalse((await self.client.get(path + "/occurrences")).json()[1]["session_available"])
 
-    async def test_schedule_pending_manual_dispatch_recovers_original_instructions(self):
+    async def test_worker_startup_recovers_manual_dispatch_and_skips_overlapping_schedule(self):
         sid, _ = await self.create_schedule(query="blocked")
         path = f"/scheduled-tasks/{sid}"
         async with self.reject_submission():
@@ -276,9 +272,20 @@ class TaskIntegrationTests(TaskCase):
         self.assertEqual((await self.client.patch(path, json={"query": "different"})).status_code, 409)
         await self.assert_jobs()
         await self.age_dispatches()
-        self.assertEqual(await schedule_service.recover_scheduled_dispatches(), 1)
-        item, = (await self.client.get(path + "/occurrences")).json()
-        self.assertEqual(item["status"], "submitted")
+        async with self.sessions.begin() as db:
+            (await db.get(AgentSchedule, sid)).next_fire_at = datetime.now(UTC) - timedelta(minutes=1)
+
+        ctx = {"redis": self.pool}
+        self.addAsyncCleanup(self.pool.delete, health_key())
+        await lifespan.worker_startup(ctx)
+        try:
+            self.assertFalse(ctx["agent_scheduler"].done())
+        finally:
+            await lifespan.worker_shutdown(ctx)
+
+        item, overlap = (await self.client.get(path + "/occurrences")).json()
+        self.assertEqual((item["trigger"], item["status"]), ("manual", "submitted"))
+        self.assertEqual((overlap["trigger"], overlap["status"]), ("scheduled", "skipped"))
         await self.assert_jobs(item["run_id"])
         async with self.sessions() as db:
             self.assertEqual((await db.scalars(select(Message.content))).one(), "blocked")

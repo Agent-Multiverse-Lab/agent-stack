@@ -128,7 +128,6 @@ def _stack(infrastructure, directory, *, mcp_servers=None):
             SANDBOX_DOCKER_SOCKET=docker_socket,
             SANDBOX_QUEUE_NAME=f"{db.database}:sandbox",
             SANDBOX_SERVICE_SECRET=secrets.token_urlsafe(32),
-            ENABLE_RUN_QUEUE="true",
             JWT_SECRET=secrets.token_urlsafe(32),
             ADMIN_EMAILS="operator@example.com",
             DEFAULT_CHAT_MODEL="",

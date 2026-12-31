@@ -4,7 +4,9 @@
 
 ## 后端 API
 
-先启动 PostgreSQL 和 Redis。以下命令用于源码部署的空库或已切换的库，旧库先按[数据库迁移](#数据库迁移)核对。
+先启动 PostgreSQL 和 Redis。API 与 Agent Worker 连接同一业务库和 Redis 实例，使用相同的 `ARQ_QUEUE_NAME`。源码部署默认连接 `redis://localhost:6379/0`，使用其他实例时请在两端设置 `REDIS_URL`。
+
+以下命令用于源码部署的空库或已切换的库，旧库先按[数据库迁移](#数据库迁移)核对。
 
 ```bash
 uv sync
@@ -51,7 +53,7 @@ uv run --no-sync python -m backend.worker.task_worker
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。可选参数 `q` 按任务 ID、知识库 ID 或库名搜索。用 `GET /api/tasks/summary` 按相同的知识库、操作类型与搜索条件读取各状态的任务总数。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。
 - 在侧栏“定时任务”或 `/schedules` 管理本人计划。触发来源和重试规则见[定时任务管理](decisions/implemented/2026-12-27-schedule-management.md)。
-- API 与 Agent Worker 同时启用 `ENABLE_RUN_QUEUE=true` 后，通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
+- 通过 `POST /api/scheduled-tasks` 给已有会话安排消息。传入 `thread_id`、`query` 和带时区的未来 `start_at`，如 `2027-01-01T09:00:00+08:00`。省略 `interval_minutes` 时执行一次，传入 `1440` 时每隔 24 小时触发。省略 `model_spec` 时沿用触发时会话的模型。固定间隔按实际经过时间计算。
 - `GET /api/scheduled-tasks` 查看计划，向 `/api/scheduled-tasks/{schedule_id}` 发起 GET、PATCH 或 DELETE，分别查看详情、修改配置或删除。PATCH 可切换 `enabled`、修改指令、名称、模型和执行时间或间隔。向 `/api/scheduled-tasks/{schedule_id}/run-now` 发起 POST 可手动触发，需传 UUID 格式的 `Idempotency-Key` 请求头。根据计划的 `thread_id` 和 `last_request_id` 访问 `GET /api/v1/agents/sessions/{session_id}/inputs/{input_id}` 查看执行结果。调度器空闲时每 5 秒检查一次。
 - `GET /api/scheduled-tasks/{schedule_id}/occurrences` 按原定时刻倒序查询自己的计划，可按 `limit` 和 `offset` 分页。`submitted` 表示输入已提交，可用 `request_id` 和 `turn_id` 继续查询。停机错过的周期合并触发一次，上一轮尚未结束时本次记为 `skipped`。停用会取消未提交的触发，删除计划会删除触发历史。
 
@@ -426,7 +428,7 @@ RUN_KNOWLEDGE_OCR_TEST=1 bash .github/workflows/scripts/test_backend.sh offline
 
 [后端测试脚本](../../.github/workflows/scripts/test_backend.sh) 在离线阶段运行知识库用例，服务集成阶段使用 PostgreSQL 验证领取、发布和清理。真实模型冒烟测试需要单独提供测试账号和模型配置。
 
-在隔离的测试环境完成数据库升级，使用同一版本的 API 和 Agent Worker，设置 `ENABLE_RUN_QUEUE=true` 并接入相同的 PostgreSQL 和 Redis。在服务端启用支持工具调用的聊天模型。以下[协作冒烟测试](../../test/e2e/test_leader_agent_stream.py)会创建会话、保留消息，并产生真实模型用量。
+在隔离的测试环境完成数据库升级，启动同一版本的 API 和 Agent Worker，接入相同的 PostgreSQL 和 Redis。在服务端启用支持工具调用的聊天模型。以下[协作冒烟测试](../../test/e2e/test_leader_agent_stream.py)会创建会话、保留消息，并产生真实模型用量。
 
 ```bash
 uv run --no-sync python -m test.e2e.test_leader_agent_stream --collaboration \

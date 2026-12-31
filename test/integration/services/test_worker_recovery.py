@@ -30,6 +30,8 @@ from backend.infrastructure.database.models import (
     AgentInputReceipt,
     AgentRun,
     AgentRunExecution,
+    AgentSchedule,
+    AgentScheduleOccurrence,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -139,6 +141,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
                 create_test_tables, User, AgentEnvironment, Project, AgentSession, AgentSessionRelation, AgentRun,
                 AgentRunExecution, AgentTurn, Message, Agent, ModelProvider, AgentInput, AgentInputReceipt,
                 Attachment, MessageAttachment, ToolCall, Skill, SkillAgent,
+                AgentSchedule, AgentScheduleOccurrence,
             )
             await conn.execute(text("CREATE TABLE effects (value integer)"))
         self.sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -703,8 +706,6 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             self.assertEqual((await db.get(AgentRun, self.run_id)).agent_status, "interrupted")
 
     async def test_reconciliation_isolates_failed_transactions_and_only_refreshes_health_after_recovery(self):
-        self.addCleanup(setattr, config, "enable_run_queue", config.enable_run_queue)
-        config.enable_run_queue = False
         self.addAsyncCleanup(self.pool.delete, health_key())
         bad = await self.another_run("fault")
         good = await self.another_run("expired")

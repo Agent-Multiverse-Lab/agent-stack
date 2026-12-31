@@ -4,7 +4,6 @@ x-api-worker-env: &api-worker-env
   DATABASE_URL: &database-url postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
   LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
   REDIS_URL: redis://redis:6379/0
-  ENABLE_RUN_QUEUE: "true"
   ARQ_QUEUE_NAME: ${ARQ_QUEUE_NAME:-agent-runs}
   ARQ_MAX_JOBS: "${ARQ_MAX_JOBS:-64}"
   SAVE_DIR: /app/save

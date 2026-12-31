@@ -18,7 +18,6 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.router.knowledge import knowledge_router
 from backend.api.router.tasks.background_jobs import router as task_router
 from backend.api.router.tasks.schedules import router as schedule_router
-from backend.configs import config
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import (
     Agent,
@@ -89,8 +88,6 @@ class TaskCase(RedisQueueTestCase):
                 )
             )
             db.add(KnowledgeBase(uid="owner", kb_id="kb", name="Knowledge"))
-        self.addCleanup(setattr, config, "enable_run_queue", config.enable_run_queue)
-        config.enable_run_queue = True
 
         async def session():
             async with self.sessions() as db:

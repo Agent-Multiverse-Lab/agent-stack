@@ -1,6 +1,5 @@
 """会话 API 的排队、拒绝、转向和取消。"""
 
-from backend.configs import config
 from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSession, Message, User
 from test.support.sqlite import SQLiteChatTestCase
 
@@ -14,8 +13,6 @@ class DispatchHTTPTest(SQLiteChatTestCase):
         from backend.api.router.controller_v1.agents import public_agents_router
         from backend.infrastructure.database import get_db
 
-        self.addCleanup(setattr, config, "enable_run_queue", config.enable_run_queue)
-        config.enable_run_queue = True
         self.session.add_all([
             AgentSession(id=i, uid="user-1", thread_id=t, agent_id="leader", title=t,
                          agent_session_metadata={"model_spec": "test:initial"})

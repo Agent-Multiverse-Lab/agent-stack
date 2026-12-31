@@ -206,7 +206,6 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
         self.db.add(edge)
         self.db.commit()
-        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         return edge
 
     async def test_session_resources_follow_active_ownership_at_any_depth(self):
@@ -350,7 +349,6 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
         self.db.add(edge)
         self.db.commit()
-        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         url = "/v1/agents/sessions/other/cooperation"
         self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign/cooperation")).status_code)
@@ -380,7 +378,6 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_resume_checks_waitpoint_and_replays_once(self):
         self.wait_for_answer()
-        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         payload = {
             "turn_id": "b", "expected_run_id": "last", "waitpoint_id": "ask", "key": "answer",
@@ -415,7 +412,6 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.db.add(parent)
         self.db.commit()
-        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         payload = {"session": "other", "expected_run_id": parent.id, "response": {"type": "answer", "answers": {"q": "yes"}}}
         self.assertEqual(404, (await self.command("resume", root_thread_id="foreign", **payload)).status_code)

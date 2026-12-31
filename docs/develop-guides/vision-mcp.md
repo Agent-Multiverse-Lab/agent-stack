@@ -72,7 +72,7 @@ uv run --no-sync python -m test.e2e.agent_eval --data-root "$BENCH_ROOT" --isola
 
 | 需要准备 | 如何提供 |
 | --- | --- |
-| 测试环境 | 独立的 API、Agent Worker、PostgreSQL 和 Redis。API 与 Worker 均开启 `ENABLE_RUN_QUEUE=true`。默认 API 为 `http://127.0.0.1:5050`，可用 `--base-url` 替换 |
+| 测试环境 | 独立部署 API 和 Agent Worker，两者共用测试用的 PostgreSQL 和 Redis。默认 API 为 `http://127.0.0.1:5050`，可用 `--base-url` 替换 |
 | 登录身份 | 使用专用普通用户，传 `--email` 后交互输入密码，或通过 `AGENT_STACK_SMOKE_TOKEN` 提供登录令牌 |
 | 真实模型 | 服务端启用支持工具调用的模型并配置供应商密钥。客户端通过 `--model-spec` 或 `AGENT_STACK_SMOKE_MODEL_SPEC` 选择 `provider_id:model_id` |
 | MCP 工具 | 为 LeaderAgent 选择有 `ndvi` 和 `statistics` 的公共服务。使用 `--mcp` 指定实际服务前缀，例中为 `earth`。NDVI 需支持 `profile=earth_bench_v2` |

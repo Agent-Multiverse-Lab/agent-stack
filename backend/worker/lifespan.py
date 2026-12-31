@@ -1,6 +1,5 @@
 import asyncio
 
-from backend.configs import config
 from backend.infrastructure.database import postgres_manager
 from backend.infrastructure.observability import logger
 from backend.services.agent_service.collaboration.runtime import reconcile_stopped_trees
@@ -28,8 +27,7 @@ async def worker_startup(ctx) -> None:
         await postgres_manager.initialize()
         await reconcile_once(ctx["redis"])
         ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper(ctx["redis"]))
-        if config.enable_run_queue:
-            ctx["agent_scheduler"] = asyncio.create_task(run_scheduler())
+        ctx["agent_scheduler"] = asyncio.create_task(run_scheduler())
     except Exception:
         logger.exception("Worker 启动资源初始化失败")
         await postgres_manager.dispose()
@@ -57,12 +55,9 @@ async def reconcile_once(redis) -> bool:
         ("cooperation_waits", recover_cooperation_waits),
         ("pending_runs", recover_unclaimed_pending_runs),
         ("queued_requests", recover_ready_queued_requests),
+        ("scheduled_dispatches", recover_scheduled_dispatches),
+        ("due_jobs", claim_and_dispatch_due_jobs),
     ]
-    if config.enable_run_queue:
-        phases.extend([
-            ("scheduled_dispatches", recover_scheduled_dispatches),
-            ("due_jobs", claim_and_dispatch_due_jobs),
-        ])
 
     healthy = True
     for name, operation in phases:

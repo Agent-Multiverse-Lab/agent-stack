@@ -4,7 +4,6 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.api.sse import event_stream
-from backend.configs import config
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution import request_queue as request_queue_service
 from backend.services.agent_service.execution import runs as run_service
@@ -19,10 +18,6 @@ router = APIRouter(prefix="/sessions/{session_id}")
 @router.post("/events", status_code=202)
 async def submit_event(session_id: str, payload: SessionEventCreate, idempotency_key: CommandKey, context: Context):
     event = payload.events[0]
-    if not config.enable_run_queue and event.type not in {
-        "agent.session.input.cancel", "agent.session.input.cancel_input", "agent.session.tree.stop",
-    }:
-        raise HTTPException(503, "请开启 ARQ 队列模式")
     try:
         result = await context.submit(session_id, event, idempotency_key)
         receipt = await context.receipt(session_id, idempotency_key)
