@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.identity.auth import router
 from backend.configs import config
-from backend.infrastructure.database import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, User, get_db
+from backend.infrastructure.database import Agent, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, User, get_db
 from backend.infrastructure.database.models import UserMemory
 from backend.services.agent_service.buildin.leader.agent import LeaderAgent
 from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
@@ -36,10 +36,11 @@ class UserMemoryTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(config, "save_dir", root))
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        for model in (User, UserMemory, AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution):
+        for model in (User, UserMemory, Agent, AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution):
             model.__table__.create(engine)
         self.db = self.enterContext(Session(engine))
         self.db.add_all(User(uid=uid, email=f"{uid}@example.com", password_hash="unused") for uid in ("alice", "bob"))
+        self.db.add(Agent(slug="leader", name="Leader", backend_id="LeaderAgent", enabled=True, internal_only=False, agent_config={}))
         self.alice = self.new_run("alice", 1)
         self.bob = self.new_run("bob", 2)
         self.db.commit()
@@ -50,6 +51,7 @@ class UserMemoryTest(unittest.IsolatedAsyncioTestCase):
                 db.commit()
 
         self.enterContext(patch("backend.services.agent_service.memory.session_context", asynccontextmanager(session)))
+        self.enterContext(patch("backend.services.agent_service.middlewares.authorization.session_context", asynccontextmanager(session)))
         self.app = FastAPI()
         self.app.include_router(router, prefix="/api")
         self.app.dependency_overrides[get_db] = session
@@ -60,6 +62,7 @@ class UserMemoryTest(unittest.IsolatedAsyncioTestCase):
     def new_run(self, uid, key):
         ctx = LeaderAgentContext(uid=uid, thread_id=f"thread-{key}", run_id=f"r{key}", request_id=f"req-{key}")
         ctx.worker_id = "worker"
+        ctx.agent_slug = "leader"
         lease = datetime.now(UTC) + timedelta(minutes=5)
         self.db.add(AgentSession(id=key, uid=uid, thread_id=ctx.thread_id, agent_id="leader", title="test"))
         self.db.add(AgentRun(

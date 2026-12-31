@@ -5,6 +5,7 @@ from langchain.agents import create_agent
 from backend.services.agent_service.backends.composite_backend import create_composite_backend, create_custom_filesystem_middleware
 from backend.services.agent_service.base_agent import BaseAgent
 from backend.services.agent_service.buildin.subagents.subagent_context import SubAgentContext
+from backend.services.agent_service.middlewares.authorization import AuthorizationMiddleware
 from backend.services.agent_service.middlewares.cooperation_middleware import CooperationMiddleware
 from backend.services.agent_service.middlewares.image_validation_middleware import (
     ImageValidationMiddleware,
@@ -34,18 +35,22 @@ from backend.services.extension_service.tools.builtin.web import web_fetch, web_
 from backend.services.model_service import load_chat_model
 
 
-def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
+def _create_middlewares(context: SubAgentContext, *, tools, mcp_tool_names: set[str]):
     backend = create_composite_backend(context, include_memory=False)
-    return [
+    middleware = [
         ToolLifecycleMiddleware(),
         create_tool_approval_middleware(context),
         create_sandbox_middleware(),
         *([SteerStopMiddleware()] if context.request_id else []),
         CooperationMiddleware(),
         create_custom_filesystem_middleware(context=context, backend=backend),
+        create_model_retry_middleware(max_retries=SubAgentGraph.model_retry_times),
+    ]
+    return [
+        *middleware,
+        AuthorizationMiddleware(tools, middleware),
         SkillMiddleware(),
         create_image_validation_middleware(tool_names=mcp_tool_names),
-        create_model_retry_middleware(max_retries=SubAgentGraph.model_retry_times),
     ]
 
 
@@ -86,7 +91,7 @@ class SubAgentGraph(BaseAgent):
             model=chat_model,
             system_prompt=f"{context.system_prompt or ''}\n\n{COLLABORATION_PROMPT}",
             tools=tools,
-            middleware=_create_middlewares(context, mcp_tool_names=mcp_tool_names or set()),
+            middleware=_create_middlewares(context, tools=tools, mcp_tool_names=mcp_tool_names or set()),
             context_schema=SubAgentContext,
             checkpointer=self.get_checkpointer(),
             store=self.get_store(),

@@ -1,7 +1,6 @@
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
-    ModelRetryMiddleware,
     TodoListMiddleware,
     ToolRetryMiddleware,
 )
@@ -17,8 +16,10 @@ from backend.services.agent_service.base_agent import BaseAgent
 from backend.services.agent_service.base_state import BaseState
 from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
 from backend.services.agent_service.buildin.leader.prompt import TODO_MIDDLEWARE_SYSTEM_PROMPT, build_prompt
+from backend.services.agent_service.middlewares.authorization import AuthorizationMiddleware
 from backend.services.agent_service.middlewares.cooperation_middleware import CooperationMiddleware
 from backend.services.agent_service.middlewares.memory_middleware import create_memory_middleware
+from backend.services.agent_service.middlewares.model_retry_middleware import create_model_retry_middleware, retry_execution
 from backend.services.agent_service.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.services.agent_service.middlewares.skill_middleware import SkillMiddleware
 from backend.services.agent_service.middlewares.steer_stop_middleware import SteerStopMiddleware
@@ -74,11 +75,10 @@ class LeaderAgent(BaseAgent):
                 backend=backend,
                 model=chat_model,
             ),
-            SkillMiddleware(),
             *([memory] if memory is not None else []),
             PatchToolCallsMiddleware(),
-            ModelRetryMiddleware(max_retries=self.model_retry_times, on_failure="continue"),
-            ToolRetryMiddleware(max_retries=5),
+            create_model_retry_middleware(max_retries=self.model_retry_times),
+            ToolRetryMiddleware(max_retries=5, retry_on=retry_execution),
             TodoListMiddleware(system_prompt=TODO_MIDDLEWARE_SYSTEM_PROMPT),
         ]
 
@@ -105,6 +105,8 @@ class LeaderAgent(BaseAgent):
         tools: list[BaseTool],
         chat_model: BaseChatModel,
     ) -> CompiledStateGraph:
+        middleware = await self._create_middlewares(runtime_context, chat_model=chat_model)
+        middleware.extend([AuthorizationMiddleware(tools, middleware), SkillMiddleware()])
         return create_agent(
             model=chat_model,
             tools=tools,
@@ -113,8 +115,5 @@ class LeaderAgent(BaseAgent):
             context_schema=type(runtime_context),
             checkpointer=self.get_checkpointer(),
             store=self.get_store(),
-            middleware=await self._create_middlewares(
-                runtime_context,
-                chat_model=chat_model,
-            ),
+            middleware=middleware,
         )  # ty:ignore[invalid-return-type]

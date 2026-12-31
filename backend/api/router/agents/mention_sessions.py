@@ -9,7 +9,7 @@ from backend.infrastructure.database import get_db
 from backend.services.agent_service.repositories import AgentRepository, AgentSessionRepository
 from backend.services.agent_service.sessions.access import dialog_run_type, require_thread
 from backend.services.extension_service.mcp.personal import enabled_servers, server_name
-from backend.services.extension_service.mcp.service import list_mcp_servers
+from backend.services.extension_service.mcp.service import list_mcp_servers, selected_mcp_servers
 
 from .schemas import MentionSessionItem
 
@@ -53,9 +53,12 @@ async def list_mention_mcps(
     agent = await AgentRepository(db).get_by_slug_for_run_type(slug=agent_id, run_type=run_type)
     if agent is None:
         raise HTTPException(404, "智能体不存在")
-    config = snapshot if isinstance(snapshot, dict) else agent.agent_config or {}
-    selected = {str(name).strip() for name in config.get("mcps") or () if str(name).strip()}
-    if selected:
-        return [name for name in list_mcp_servers() if name in selected]
+    role = selected_mcp_servers((agent.agent_config or {}).get("mcps"))
+    selected = selected_mcp_servers(snapshot.get("mcps")) if snapshot is not None else set()
+    if role or selected:
+        return [
+            name for name in list_mcp_servers()
+            if (not role or name in role) and (not selected or name in selected)
+        ]
     personal = await enabled_servers(db, str(current_user.uid))
     return [*list_mcp_servers(), *(server_name(row.slug) for row in personal)]

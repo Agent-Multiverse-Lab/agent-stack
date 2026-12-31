@@ -28,6 +28,7 @@ from langgraph.constants import TAG_NOSTREAM
 
 from backend.infrastructure.observability import logger
 from backend.services.agent_service.base_context import DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT, BaseContext
+from backend.services.agent_service.middlewares import authorization
 
 DEFAULT_SUMMARY_PROMPT = """你是对话上下文压缩助手。
 你的任务是把下面的对话历史压缩成后续智能体继续工作所需的高价值上下文。
@@ -76,6 +77,7 @@ _SUMMARY_COMPRESSION_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
 class S2CSummarizationMiddleware(SummarizationMiddleware):
     """先确定性压缩工具结果，再按同一压力阈值决定是否生成摘要。"""
 
+    _context: BaseContext | None = None
     _SUMMARY_INVOKE_CONFIG = {"metadata": {"lc_source": "summarization"}, "tags": [TAG_NOSTREAM]}
 
     def __init__(
@@ -384,6 +386,8 @@ class S2CSummarizationMiddleware(SummarizationMiddleware):
         prompt = self._build_summary_prompt(messages)
         if prompt is None:
             return "Previous conversation was too long to summarize."
+        if self._context is not None:
+            raise RuntimeError("运行中的摘要模型需通过异步入口授权")
         try:
             return self.model.invoke(prompt, config=self._SUMMARY_INVOKE_CONFIG).text.strip()
         except Exception as exc:
@@ -395,6 +399,8 @@ class S2CSummarizationMiddleware(SummarizationMiddleware):
         prompt = self._build_summary_prompt(messages)
         if prompt is None:
             return "Previous conversation was too long to summarize."
+        if self._context is not None:
+            await authorization.require_execution(self._context)
         try:
             response = await self.model.ainvoke(prompt, config=self._SUMMARY_INVOKE_CONFIG)
             return response.text.strip()
@@ -405,6 +411,8 @@ class S2CSummarizationMiddleware(SummarizationMiddleware):
         prompt = self._build_summary_prompt(messages) if messages else None
         if prompt is None:
             raise RuntimeError("没有可供主动压缩的对话历史")
+        if self._context is not None:
+            await authorization.require_execution(self._context)
         response = await self.model.ainvoke(prompt, config=self._SUMMARY_INVOKE_CONFIG)
         summary = response.text.strip()
         if not summary:
@@ -510,7 +518,7 @@ def create_summary_middleware_from_context(
 ) -> S2CSummarizationMiddleware:
     """按 Agent 运行时配置创建自动与主动压缩共用的摘要器。"""
     trigger_tokens = context.summary_threshold * 1024
-    return create_summary_middleware(
+    middleware = create_summary_middleware(
         model=model,
         backend=backend,
         trigger=("tokens", trigger_tokens),
@@ -519,6 +527,8 @@ def create_summary_middleware_from_context(
         trim_tokens_to_summarize=trigger_tokens,
         tool_result_offload_token_limit=context.summary_tool_result_token_limit,
     )
+    middleware._context = context
+    return middleware
 
 
 def _emit_compression(status: str, **extra: Any) -> None:

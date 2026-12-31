@@ -74,12 +74,14 @@ class MentionResourcesTest(SQLiteChatTestCase):
         agent.agent_config = {"mcps": ["notes", "missing"]}
         self.session.commit()
         self.assertEqual((await self.client.get(path)).json(), ["notes"])
-        self.assertEqual((await self.client.get(path + "&thread_id=chat")).json(), ["search"])
+        # 会话只选了 search，角色已撤销该服务，交集为空时不能放开全部。
+        self.assertEqual((await self.client.get(path + "&thread_id=chat")).json(), [])
         self.assertEqual((await self.client.get(path + "&thread_id=other")).status_code, 404)
         self.assertEqual((await self.client.get("/api/mention/mcps?agent_id=other&thread_id=chat")).status_code, 404)
         agent.agent_config = {}
         self.session.commit()
         self.assertEqual((await self.client.get(path)).json(), ["notes", "search"])
+        self.assertEqual((await self.client.get(path + "&thread_id=chat")).json(), ["search"])
 
     async def search(self, **params):
         return await self.client.get("/api/mention/search", params=params)

@@ -27,6 +27,7 @@ from backend.services.agent_service.library import AgentLibrary
 from backend.services.agent_service.library.leader import LEADER_AGENT
 from backend.services.agent_service.library.subagents import SEARCH_AGENT
 from backend.services.agent_service.middlewares import SkillMiddleware
+from backend.services.agent_service.middlewares.authorization import AuthorizationMiddleware
 from backend.services.agent_service.repositories.agent_repository import AgentRepository
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 
@@ -328,6 +329,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             )
             context.update_context(record.agent_config)
             with (
+                patch("backend.services.agent_service.middlewares.authorization.require_execution", return_value={}),
                 patch("backend.services.agent_service.buildin.subagents.subagent_graph.get_mcp_tools", AsyncMock(return_value=[])),
                 patch("backend.services.agent_service.buildin.subagents.subagent_graph.load_chat_model", AsyncMock(return_value=model)) as load_model,
                 patch.object(agent, "get_checkpointer", return_value=checkpointer),
@@ -365,7 +367,8 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             load_model.assert_awaited_once_with(provider_id="provider", model_id=model_id)
             self.assertTrue(all(tool in create_agent.call_args.kwargs["tools"] for tool in COLLABORATION_TOOLS))
             self.assertIs(create_agent.call_args.kwargs["model"], model)
-            self.assertTrue(any(isinstance(m, SkillMiddleware) for m in create_agent.call_args.kwargs["middleware"]))
+            middleware = [type(item) for item in create_agent.call_args.kwargs["middleware"]]
+            self.assertLess(middleware.index(AuthorizationMiddleware), middleware.index(SkillMiddleware))
             self.assertIs(summary.call_args.kwargs["model"], model)
 
     async def test_start_delegates_by_slug_without_waiting_using_runtime_identity(self):

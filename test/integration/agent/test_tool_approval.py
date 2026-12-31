@@ -158,6 +158,7 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["messages"][-1].content, "done")
 
     async def test_both_real_graphs_pause_before_filesystem_write_and_resume_after_rebuild(self):
+        self.enterContext(patch("backend.services.agent_service.middlewares.authorization.require_execution", return_value={}))
         with TemporaryDirectory() as directory, patch.object(config, "save_dir", directory):
             for agent in (LeaderAgent(), SubAgentGraph()):
                 thread = type(agent).__name__

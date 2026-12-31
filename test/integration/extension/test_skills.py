@@ -445,6 +445,7 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         ])
         module = "backend.services.agent_service.buildin.subagents.subagent_graph"
         with (
+            patch("backend.services.agent_service.middlewares.authorization.require_execution", AsyncMock(return_value={})),
             patch(f"{module}.get_mcp_tools", AsyncMock(return_value=[])),
             patch(f"{module}.load_chat_model", AsyncMock(return_value=model)),
             patch.object(agent, "get_checkpointer", return_value=saver),
