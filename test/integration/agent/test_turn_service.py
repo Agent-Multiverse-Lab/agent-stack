@@ -50,7 +50,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.sql.flush()
         run = await RunCreation(self.db).start_turn(
             session, agent_slug="leader", run_id="first", request_id="initial",
-            trigger_message_id=original.id, run_metadata={"model_spec": "test:model"},
+            trigger_message_id=original.id, run_metadata={"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "test:model", "tool_approval_mode": "default"}},
         )
         original.agent_run_id = run.id
         self.turn_id = run.turn_id
@@ -60,7 +60,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
     def queue_steer(self):
         self.sql.add(AgentInput(
             request_id="steer", uid="u", thread_id="thread", agent_id="leader",
-            content="redirect", agent_request_config={"model_spec": "test:model"},
+            content="redirect", agent_request_config={"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "test:model"}},
             dispatch_policy="steer", status="queued", queue_seq=1,
         ))
         self.sql.commit()
@@ -82,12 +82,12 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_promoted_input_cannot_elevate_tool_approval(self):
         self.queue_steer()
         self.sql.get(AgentInput, "steer").agent_request_config = {
-            "model_spec": "test:model", "tool_approval_mode": "always_trust",
+            "config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "test:model", "tool_approval_mode": "always_trust"},
         }
         self.sql.commit()
         result = await self.settle()
         successor = self.sql.get(AgentRun, result.next_run_id)
-        self.assertNotIn("tool_approval_mode", successor.run_metadata)
+        self.assertEqual(successor.run_metadata["config_snapshot"]["tool_approval_mode"], "default")
 
     async def test_first_model_steer_hands_off_without_answer_and_successor_owns_result(self):
         self.queue_steer()
@@ -117,7 +117,15 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sql.get(Message, successor.output_message_id).content, "done")
         self.assertIsNotNone(turn.finished_at)
 
-    async def test_promoted_steer_after_resume_keeps_original_model_and_turn(self):
+    async def test_promoted_steer_after_resume_keeps_original_config_and_turn(self):
+        original = {
+            "backend_id": "LeaderAgent", "model_spec": "test:model", "mcps": ["search"], "system_prompt": "original",
+            "skills": ["demo"], "preload_skills": [], "tool_approval_mode": "always_trust",
+        }
+        self.sql.get(AgentRun, "first").run_metadata = {
+            "config_snapshot": original, "manifest": {"resources": {}}, "manifest_fingerprint": "old",
+        }
+        self.sql.commit()
         await self.settle(interrupt={
             "name": "ask_user", "interrupt_id": "ask",
             "questions": [{"question_id": "q", "question": "继续？", "options": [{"label": "继续", "value": "yes"}]}],
@@ -127,14 +135,25 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
             uid="u", thread_id="thread", agent_id="leader", interrupted_run_id="first",
             request_id="answer", run_metadata={"resume": {"answers": {"q": "yes"}}},
         )
+        self.assertEqual(resume.run_metadata["config_snapshot"], original)
+        self.assertNotIn("manifest", resume.run_metadata)
+        self.assertNotIn("manifest_fingerprint", resume.run_metadata)
         await self.service.runs.set_running(resume.id, worker_id="owner")
         self.queue_steer()
-        self.sql.get(AgentInput, "steer").agent_request_config = {"model_spec": "other:model"}
+        queued = {"config_snapshot": {
+            "backend_id": "LeaderAgent", "model_spec": "other:model", "mcps": [], "skills": [], "preload_skills": ["other"],
+        }}
+        self.sql.get(AgentInput, "steer").agent_request_config = queued
         self.sql.commit()
         result = await self.settle(resume.id)
+        self.sql.expire_all()
+        self.assertEqual(self.sql.get(AgentInput, "steer").agent_request_config, queued)
         self.assertEqual(result.status, "yielded")
         successor = self.sql.get(AgentRun, result.next_run_id)
-        self.assertEqual((successor.turn_id, successor.run_metadata["model_spec"]), (self.turn_id, "test:model"))
+        self.assertEqual(successor.turn_id, self.turn_id)
+        self.assertEqual(successor.run_metadata["config_snapshot"], original)
+        self.assertNotIn("manifest", successor.run_metadata)
+        self.assertNotIn("manifest_fingerprint", successor.run_metadata)
 
     async def test_steer_rejects_another_sessions_input_and_rolls_back(self):
         self.queue_steer()

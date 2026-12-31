@@ -15,12 +15,12 @@ class DispatchHTTPTest(SQLiteChatTestCase):
 
         self.session.add_all([
             AgentSession(id=i, uid="user-1", thread_id=t, agent_id="leader", title=t,
-                         agent_session_metadata={"model_spec": "test:initial"})
+                         config_snapshot={"backend_id": "leader-backend", "model_spec": "test:initial", "tool_approval_mode": "default"})
             for i, t in enumerate(("t", "other"), 1)
         ])
         self.session.flush()
         self.session.add(AgentRun(id="r", agent_session_id=1, thread_id="t", uid="user-1",
-                                  agent_id="leader", agent_status="running", run_metadata={"model_spec": "test:initial"}))
+                                  agent_id="leader", agent_status="running", run_metadata={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}}))
         self.session.commit()
         user = self.session.get(User, 1)
         self.session.expunge(user)
@@ -37,6 +37,38 @@ class DispatchHTTPTest(SQLiteChatTestCase):
 
     async def post(self, event, key):
         return await self.client.post("events", headers={"Idempotency-Key": key}, json={"events": [event]})
+
+    async def test_input_overrides_never_change_session_defaults_or_other_queued_inputs(self):
+        thread = "http://test/v1/agents/sessions/t"
+        defaults = {"model_spec": "test:selected", "skills": ["demo"], "preload_skills": ["demo"]}
+        updated = await self.client.post(thread, json={"config_snapshot": defaults})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["config_snapshot"], defaults)
+        self.assertEqual(updated.json()["metadata"], {})
+        for key in ("backend_id", "tool_approval_mode", "system_prompt"):
+            denied = await self.client.post(thread, json={"config_snapshot": {key: "injected"}})
+            self.assertEqual(denied.status_code, 422)
+        options = {"model": "test:initial", "skills": [], "preload_skills": [], "tool_approval_mode": "always_trust"}
+        first = await self.post({**self.message, "options": options}, "once")
+        second = await self.post(self.message, "unchanged")
+        self.assertEqual((first.status_code, second.status_code), (202, 202))
+        single, inherited = [
+            self.session.get(AgentInput, response.json()["input_id"]).agent_request_config["config_snapshot"]
+            for response in (first, second)
+        ]
+        self.assertEqual(single["model_spec"], "test:initial")
+        self.assertEqual(single["skills"], [])
+        self.assertEqual(single["tool_approval_mode"], "always_trust")
+        self.assertEqual({name: inherited[name] for name in defaults}, defaults)
+        self.assertEqual(inherited["tool_approval_mode"], "default")
+        all_available = await self.post({**self.message, "options": {"skills": None}}, "all")
+        self.assertEqual(all_available.status_code, 202, all_available.text)
+        request = self.session.get(AgentInput, all_available.json()["input_id"])
+        self.assertIsNone(request.agent_request_config["config_snapshot"]["skills"])
+        changed = await self.client.post(thread, json={"config_snapshot": {"model_spec": "test:initial"}})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["config_snapshot"], {**defaults, "model_spec": "test:initial"})
+        self.assertEqual(inherited["model_spec"], "test:selected")
 
     async def test_invalid_commands_leave_no_input(self):
         for key in (" ", "x" * 129):

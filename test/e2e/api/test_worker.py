@@ -9,7 +9,7 @@ from test.support.agent_stream import _wait_for_event
 def test_provider_disabled_after_enqueue_fails_stream_and_turn(worker_stack):
     admin, worker = worker_stack
     model = configure_chat(admin, enabled=True)
-    thread = create_session(admin, metadata={"model_spec": model})
+    thread = create_session(admin, config_snapshot={"model_spec": model})
     path = f"{SESSIONS}/{thread}"
     accepted = event(admin, thread, message("读取报告")).raise_for_status().json()
     assert accepted["status"] == "pending"

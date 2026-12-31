@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import END, START
 from sqlalchemy import and_, or_, select
 
-from backend.infrastructure.database.models import Agent, AgentRun, AgentSession, AgentTurn
+from backend.infrastructure.database.models import AgentRun, AgentSession, AgentTurn
 from backend.infrastructure.database.session import session_context
 from backend.infrastructure.observability import logger
 from backend.services.agent_service.base_agent import build_agent_input_config
@@ -55,13 +55,10 @@ async def clear_waitpoint(graph, config: dict, *, failed: bool = False) -> None:
         raise RuntimeError("等待点清理未完成")
 
 
-async def _cleanup_graph(db, session, run):
-    backend = (session.agent_session_metadata or {}).get("backend_id")
-    if not backend:
-        backend = await db.scalar(select(Agent.backend_id).where(Agent.slug == run.agent_id))
-    agent = get_agent_class(backend)()
+async def _cleanup_graph(session: AgentSession, run: AgentRun):
+    agent = get_agent_class(session.config_snapshot["backend_id"])()
     context = agent.agent_context(
-        uid=run.uid, thread_id=run.thread_id, run_id=run.id, request_id=run.request_id or run.id,
+        uid=str(run.uid), thread_id=str(run.thread_id), run_id=str(run.id), request_id=str(run.request_id or run.id),
     )
     graph = await agent._build_agent(context, tools=list(agent.builtin_tools), chat_model=_MaintenanceModel())
     await clear_waitpoint(graph, build_agent_input_config(context), failed=run.agent_status == "failed")
@@ -94,7 +91,7 @@ async def finish_checkpoint_cleanup(turn_id: str) -> bool:
         if turn.waitpoint and turn.waitpoint.get("run_id") != run.id:
             raise ValueError("等待点与待清理执行不匹配")
         if session.deleted_at is None and (turn.waitpoint or run.checkpoint_cleanup_pending):
-            await _cleanup_graph(db, session, run)
+            await _cleanup_graph(session, run)
         run.checkpoint_cleanup_pending = False
         if cancelling:
             await turns.sync_run(run, cancellation_cleaned=True)

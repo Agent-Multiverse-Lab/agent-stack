@@ -1,5 +1,6 @@
 import json
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -211,7 +212,7 @@ class AgentRunRepository:
             run_type=run_type,
             agent_status=agent_status,
             created_by_run_id=created_by_run_id,
-            run_metadata=dict(run_metadata or {}),
+            run_metadata=deepcopy(run_metadata or {}),
         )
         self.session.add(run)
         await self.session.flush()

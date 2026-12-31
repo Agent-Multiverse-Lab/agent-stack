@@ -181,7 +181,7 @@ def run_case(client, root, folder, spec, args):
             client.post(
                 SESSIONS,
                 headers={"Idempotency-Key": str(uuid4())},
-                json={"agent_id": args.agent, "metadata": {"model_spec": args.model_spec}},
+                json={"agent_id": args.agent, "config_snapshot": {"model_spec": args.model_spec}},
             )
             .raise_for_status()
             .json()

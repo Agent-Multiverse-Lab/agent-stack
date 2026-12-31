@@ -80,7 +80,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         input_id = (await self.http.post(inputs, headers=headers, json={"text": "Task"})).json()["input_id"]
         with Session(self.engine) as db, db.begin():
             run = db.scalar(select(AgentRun).where(AgentRun.request_id == input_id))
-            self.assertEqual(run.run_metadata.get("tool_approval_mode", "default"), "default")
+            self.assertEqual(run.run_metadata["config_snapshot"]["tool_approval_mode"], "default")
             turn = db.get(AgentTurn, run.turn_id)
             if child:
                 run.agent_status, run.error_type = "interrupted", "cooperation_wait"
@@ -100,7 +100,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
                 run = AgentRun(
                     id="child-run", turn_id=turn.id, agent_session_id=session.id, uid=run.uid,
                     thread_id=session.thread_id, agent_id="internal", run_type="subagent",
-                    created_by_run_id=run.id, run_metadata={"model_spec": "offline:stub"},
+                    created_by_run_id=run.id, run_metadata={"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "offline:stub"}},
                 )
                 db.add(run)
                 turn.current_run_id = run.id
@@ -159,8 +159,8 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         with Session(self.engine) as db, db.begin():
             run = db.scalar(select(AgentRun).where(AgentRun.run_type == "resume"))
             self.assertEqual(run.run_metadata["resume"]["answers"], body["answers"])
-            self.assertEqual(run.run_metadata["model_spec"], "offline:stub")
-            self.assertEqual(run.run_metadata["tool_approval_mode"], "default")
+            self.assertEqual(run.run_metadata["config_snapshot"]["model_spec"], "offline:stub")
+            self.assertEqual(run.run_metadata["config_snapshot"]["tool_approval_mode"], "default")
             turn = db.get(AgentTurn, run.turn_id)
             run.agent_status = "interrupted"
             run.run_metadata = {**run.run_metadata, "interrupt": {
@@ -328,7 +328,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get(result, headers=self.headers)).json()["status"], "queued")
         with Session(self.engine) as db, db.begin():
             run = db.scalars(select(AgentRun)).one()
-            self.assertEqual(run.run_metadata["model_spec"], "offline:stub")
+            self.assertEqual(run.run_metadata["config_snapshot"]["model_spec"], "offline:stub")
             self.assertEqual(run.uid, db.get(AppEndUser, 1).uid)
             self.assertEqual(run.uid, db.get(AgentSession, run.agent_session_id).uid)
             message = Message(agent_session_id=run.agent_session_id, agent_run_id=run.id, role="ai", content="最终回答", msg_metadata={"reasoning_content": "hidden"})

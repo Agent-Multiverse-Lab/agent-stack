@@ -68,8 +68,8 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         self.repository = AgentRepository(self.db)
         await ensure_agents_exist(self.db)
 
-    async def runtime(self, slug, run_type="subagent"):
-        agent_session = SimpleNamespace(agent_id=slug)
+    async def build_runtime(self, slug, run_type, *, config_snapshot):
+        agent_session = SimpleNamespace(agent_id=slug, config_snapshot={"system_prompt": "session"})
         agent_sessions = SimpleNamespace(
             get_agent_session_by_thread_id_for_user=AsyncMock(return_value=agent_session),
         )
@@ -77,16 +77,37 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             patch.object(thread_service, "AgentSessionRepository", return_value=agent_sessions),
             patch.object(thread_service.SkillService, "prepare_for_run", AsyncMock(return_value=SimpleNamespace(root="/skills/run"))),
         ):
-            _, record, instance, _ = await thread_service._build_agent_runtime(
+            return await thread_service._build_agent_runtime(
                 agent_slug=slug,
                 user=SimpleNamespace(uid="user-1"),
                 thread_id="thread-1",
                 db=self.db,
                 run_id="run-1", request_id="request-1",
                 run_type=run_type,
-                model_spec="dashscope:qwen3.5-plus",
+                config_snapshot=config_snapshot,
             )
+
+    async def runtime(self, slug, run_type="subagent"):
+        agent_row = await self.repository.get_by_slug(slug)
+        snapshot = {**agent_row.agent_config, "backend_id": agent_row.backend_id, "model_spec": "dashscope:qwen3.5-plus"}
+        _, record, instance, _ = await self.build_runtime(slug, run_type, config_snapshot=snapshot)
         return record, instance
+
+    async def test_runtime_requires_run_snapshot_without_session_fallback(self):
+        minimal = {"backend_id": "LeaderAgent", "model_spec": "dashscope:qwen3.5-plus"}
+        snapshot = {**minimal, "system_prompt": "accepted", "mcps": ["search"], "summary_threshold": 42}
+        for run_type in ("chat", "resume"):
+            _, _, _, context = await self.build_runtime(
+                LEADER_AGENT.slug, run_type, config_snapshot=snapshot,
+            )
+            self.assertEqual((context.system_prompt, context.mcps, context.summary_threshold), ("accepted", ["search"], 42))
+            context.mcps.clear()
+            self.assertEqual(snapshot["mcps"], ["search"])
+            self.assertEqual(context.agent_slug, LEADER_AGENT.slug)
+            _, _, _, empty = await self.build_runtime(LEADER_AGENT.slug, run_type, config_snapshot=minimal)
+            self.assertEqual(empty.system_prompt, "")
+            with self.assertRaises(ValueError):
+                await self.build_runtime(LEADER_AGENT.slug, run_type, config_snapshot={})
 
     async def test_app_init_seeds_only_leader_and_search(self):
         rows = await self.repository.list_agents(include_disabled=True)
@@ -259,7 +280,6 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
             ({"unrecognized_field": True}, "未知 Agent Context"),
             ({"uid": "forged"}, "Run 身份"),
             ({"created_by_run_id": "forged"}, "Run 身份"),
-            ([], "配置必须是字典"),
             ({"summary_threshold": float("nan")}, "JSON compliant"),
         ):
             with self.subTest(config=config):

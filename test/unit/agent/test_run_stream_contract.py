@@ -41,7 +41,7 @@ def test_run_stream_contract() -> None:
         assert [request.url.raw_path.decode() for request in requests] == expected_paths
         assert [request.method for request in requests[:2]] == ["POST", "POST"]
         assert all(request.method == "GET" for request in requests[2:])
-        assert json.loads(requests[0].content) == {"agent_id": DEFAULT_AGENT_ID, "metadata": {"model_spec": "test:model"}}
+        assert json.loads(requests[0].content) == {"agent_id": DEFAULT_AGENT_ID, "config_snapshot": {"model_spec": "test:model"}}
         assert all("Idempotency-Key" in r.headers for r in requests[:2])
         assert json.loads(requests[1].content) == {"events": [{"type": "agent.session.input.message", "input": [
             {"role": "user", "content": [{"type": "input_text", "text": DEFAULT_QUERY}]},

@@ -82,7 +82,7 @@ export function ScheduledAgentEditor({ schedule, onClose, onSaved }: EditorProps
   const keys = useRef(new Map<string, string>())
   const creatingChat = newChat && !session
   const agentId = agent || agents[0]?.value || ""
-  const chatModel = creatingChat ? selectedModelId : session?.metadata?.model_spec
+  const chatModel = creatingChat ? selectedModelId : session?.config_snapshot?.model_spec
   const modelOptions = models.filter((item) => item.is_available).map((item) => ({
     value: item.id, label: `${item.provider_name} · ${item.name}`,
   }))

@@ -26,7 +26,7 @@ def identity(session: AgentSession) -> dict:
 
 async def create_member(
     db: AsyncSession, *, parent: AgentSession, caller: AgentRun, agent: Agent,
-    name: str, mode: str, request_id: str, model: str, inherit: bool,
+    name: str, mode: str, request_id: str, config_snapshot: dict,
 ) -> AgentSession:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
         raise ValueError("会话名称仅允许 1 到 64 位字母、数字、下划线或连字符")
@@ -46,13 +46,11 @@ async def create_member(
         AgentSession.cooperation_path == path, AgentSession.deleted_at.is_(None),
     )) is not None:
         raise ValueError("同一父会话下已有同名协作会话")
-    snapshot = parent.config_snapshot if inherit and parent.config_snapshot is not None else agent.agent_config
     sessions = AgentSessionRepository(db)
     member = await sessions.create_agent_session(
         uid=caller.uid, thread_id=thread_id, agent_slug=agent.slug, title=name,
         project_id=parent.project_id, workdir_path=parent.workdir_path, tree_root_thread_id=root, cooperation_name=name,
-        cooperation_path=path, config_snapshot=snapshot or {},
-        agent_session_metadata={"model_spec": model, "backend_id": agent.backend_id},
+        cooperation_path=path, config_snapshot=config_snapshot, agent_session_metadata={},
     )
     if child:
         await sessions.create_session_relation(

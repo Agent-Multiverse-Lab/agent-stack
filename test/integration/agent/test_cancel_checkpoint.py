@@ -2,7 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -62,14 +62,14 @@ class CancellationCheckpointTest(unittest.IsolatedAsyncioTestCase):
                 with patch.object(graph, "aupdate_state", side_effect=crash_after_end):
                     with self.assertRaises(ConnectionError):
                         await clear_waitpoint(graph, config)
-                session = SimpleNamespace(agent_session_metadata={"backend_id": backend})
+                session = SimpleNamespace(config_snapshot={"backend_id": backend})
                 run = SimpleNamespace(id="r", uid="u", thread_id="t", request_id="req", agent_status=outcome)
                 with (
                     patch.object(BaseAgent, "get_checkpointer", return_value=memory),
                     patch.object(BaseAgent, "get_store", return_value=None),
                 ):
                     for _ in range(2):
-                        await _cleanup_graph(AsyncMock(), session, run)
+                        await _cleanup_graph(session, run)
                 state = await graph.aget_state(config)
                 self.assertFalse(state.next)
                 self.assertFalse(state.interrupts)

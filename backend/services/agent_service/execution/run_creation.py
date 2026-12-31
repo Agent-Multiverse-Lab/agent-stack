@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSession, AgentTurn, Attachment
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.input_config import inherit_turn_config, read_config_snapshot
 from backend.services.agent_service.repositories import (
     AgentInputRepository,
     AgentRunRepository,
@@ -43,24 +44,18 @@ async def create_resume_run(
     runs: AgentRunRepository, turns: AgentTurnRepository, turn: AgentTurn, session: AgentSession,
     previous: AgentRun, *, request_id: str, metadata: dict,
 ) -> AgentRun:
-    """等待点只消费一次，恢复沿用原会话、原 Turn 和前段模型。"""
+    """等待点只消费一次，恢复沿用原会话、原 Turn 和前段配置。"""
     if (previous.turn_id != turn.id or previous.agent_session_id != session.id or previous.uid != session.uid
             or previous.thread_id != session.thread_id or previous.agent_id != session.agent_id
             or previous.agent_status != "interrupted" or turn.current_run_id != previous.id):
         raise AgentRunConflictError("恢复执行与当前轮次或会话不匹配")
-    parent = previous.run_metadata or {}
-    metadata = dict(metadata)
-    for key in ("skills", "preload_skills", "tool_approval_mode"):
-        metadata.pop(key, None)
-        if key in parent:
-            metadata[key] = parent[key]
-    model = parent.get("model_spec")
+    model = read_config_snapshot(previous.run_metadata).get("model_spec")
     if not isinstance(model, str) or not model:
         raise ValueError("父 Run 缺少模型配置")
     return await create_turn_run(
         runs, turns, turn, session, agent_slug=previous.agent_id, request_id=request_id,
         trigger_message_id=None, run_type="resume", created_by_run_id=previous.id,
-        run_metadata={**metadata, "model_spec": model},
+        run_metadata=inherit_turn_config(metadata, previous),
     )
 
 

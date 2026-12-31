@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from backend.infrastructure.database.models import AgentRun, AgentSession, AgentTurn
+from backend.services.agent_service.execution.input_config import SESSION_OPTIONS, read_config_snapshot
 from backend.services.agent_service.session_urls import run_events_url
 
 _FAILURE_KINDS = {
@@ -20,7 +21,7 @@ def run_response(run: AgentRun | None) -> dict[str, Any] | None:
     if run is None:
         return None
     metadata = dict(run.run_metadata or {})
-    model_spec = metadata.get("model_spec")
+    model_spec = read_config_snapshot(metadata).get("model_spec")
     visible = {key: metadata[key] for key in ("source", "stop_reason") if isinstance(metadata.get(key), str)}
     if run.agent_status == "failed":
         visible["failure_kind"] = _FAILURE_KINDS.get(getattr(run, "error_type", None), "unknown")
@@ -51,7 +52,7 @@ def resume_response(run: AgentRun) -> dict[str, Any]:
         "thread_id": run.thread_id,
         "status": run.agent_status,
         "request_id": run.request_id,
-        "model_spec": run.run_metadata["model_spec"],
+        "model_spec": read_config_snapshot(run.run_metadata)["model_spec"],
         "stream_url": (
             run_events_url(run.thread_id, run.id)
         ),
@@ -105,6 +106,7 @@ def thread_summary(
         "title": str(agent_session.title),
         "agent_id": str(agent_session.agent_id),
         "metadata": dict(agent_session.agent_session_metadata or {}),
+        "config_snapshot": {key: agent_session.config_snapshot[key] for key in SESSION_OPTIONS if key in agent_session.config_snapshot},
         "created_at": agent_session.created_at,
         "updated_at": agent_session.updated_at,
     }

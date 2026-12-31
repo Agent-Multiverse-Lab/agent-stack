@@ -28,7 +28,7 @@ from backend.infrastructure.database.models import Agent, Skill, SkillAgent, Ski
 from backend.services.agent_service.backends.composite_backend import create_composite_backend
 from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.buildin.subagents import SubAgentContext, SubAgentGraph
-from backend.services.agent_service.execution.requests import _skill_selection
+from backend.services.agent_service.execution.input_config import skill_selection
 from backend.services.agent_service.execution.runner import _build_agent_runtime
 from backend.services.agent_service.management import get_agent_context
 from backend.services.agent_service.middlewares.skill_middleware import SkillMiddleware
@@ -129,12 +129,12 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         return Path((await self.runtime(agent)).root)
 
     def test_request_accepts_only_identifiers(self):
-        self.assertEqual(_skill_selection({}), {})
-        self.assertEqual(_skill_selection({"skills": []}), {"skills": []})
-        self.assertEqual(_skill_selection({"skills": ["demo", "demo"]}), {"skills": ["demo"]})
+        self.assertEqual(skill_selection({}), {})
+        self.assertEqual(skill_selection({"skills": []}), {"skills": []})
+        self.assertEqual(skill_selection({"skills": ["demo", "demo"]}), {"skills": ["demo"]})
         for value in ("demo", None, ["../demo"], [{"slug": "demo", "description": "spoof"}]):
             with self.assertRaises(ValueError):
-                _skill_selection({"preload_skills": value})
+                skill_selection({"preload_skills": value})
 
     async def test_agent_selection_and_preload_use_the_authorized_manifest(self):
         directory = self.root / "skills" / "static"
@@ -159,8 +159,11 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         )
         with patch("backend.services.agent_service.execution.runner.AgentSessionRepository", return_value=sessions):
             _, _, _, context = await _build_agent_runtime(
-                "leader", self.me, "t", self.db, "run", "req", "provider:model",
-                skills=["data-check", "static", "data-check", "unknown"], preload_skills=["data-check", "unknown"],
+                "leader", self.me, "t", self.db, "run", "req",
+                config_snapshot={
+                    "backend_id": leader.backend_id, "model_spec": "provider:model",
+                    "skills": ["data-check", "static", "data-check", "unknown"], "preload_skills": ["data-check", "unknown"],
+                },
             )
         request = ModelRequest(
             model=object(), messages=[], runtime=SimpleNamespace(context=context), system_message=SystemMessage("original")

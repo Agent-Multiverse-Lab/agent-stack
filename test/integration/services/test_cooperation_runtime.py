@@ -83,6 +83,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def create_member(self, db, name, root):
         member = AgentSession(
             uid="u", thread_id=name, tree_root_thread_id=root, title=name, agent_id="agent",
+            config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"},
             cooperation_path="/root" if name == root else f"/root/{name}",
         )
         db.add(member)
@@ -95,7 +96,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await db.flush()
         return await RunCreation(db).start_turn(
             member, agent_slug="agent", run_id=name, request_id=f"input-{name}", trigger_message_id=1,
-            run_metadata={"model_spec": "test:model"},
+            run_metadata={"config_snapshot": member.config_snapshot},
         )
 
     async def control(self, key, stopped, *, uid="u", target="main"):
@@ -330,13 +331,13 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         # 独立的图存储不在该数据库夹具中。检查点只允许在各自容器移除后清理。
         with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as clean:
             self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
-            self.assertEqual(clean.await_args.args[2].id, "main")
+            self.assertEqual(clean.await_args.args[1].id, "main")
             with self.assertRaises(AgentRunConflictError):
                 await self.control("still-blocked", False)
             provider.release.side_effect = None
             await sandbox_service.release_candidates(provider, await docker_runtime.due_ids())
             self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
-            self.assertEqual(clean.await_args.args[2].id, "left")
+            self.assertEqual(clean.await_args.args[1].id, "left")
         await self.control("continue", False)
         self.assertEqual({call.args[0] for call in provider.release.await_args_list}, {"main", "left"})
         async with self.sessions() as db:
@@ -353,7 +354,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             )
             db.add(AgentInput(
                 request_id="later", uid="u", thread_id="right", agent_id="agent", status="queued", queue_seq=1,
-                content="later", agent_request_config={"model_spec": "test:model"},
+                content="later", agent_request_config={"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "test:model"}},
             ))
         with self.assertRaises(LookupError):
             await self.control("deny", True, uid="someone-else")
@@ -388,7 +389,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as cleanup:
             winners = await asyncio.gather(*(cancellation_cleanup.reconcile_checkpoints() for _ in range(2)))
             self.assertEqual(sum(winners), 2)
-            self.assertCountEqual([call.args[2].id for call in cleanup.await_args_list], ["main", "left"])
+            self.assertCountEqual([call.args[1].id for call in cleanup.await_args_list], ["main", "left"])
         async with self.sessions.begin() as db:
             root_turn = await db.get(AgentTurn, self.root.turn_id)
             self.assertEqual(root_turn.status, "cancelled")
@@ -429,7 +430,7 @@ class CooperationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(turn.status, "cancel_requested")
         with patch.object(cancellation_cleanup, "_cleanup_graph", AsyncMock()) as cleanup:
             self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 1)
-            self.assertEqual(cleanup.await_args.args[2].id, successor.id)
+            self.assertEqual(cleanup.await_args.args[1].id, successor.id)
             self.assertEqual(await cancellation_cleanup.reconcile_checkpoints(), 0)
         async with self.sessions() as db:
             self.assertFalse(await AgentRunRepository(db).has_pending_cleanup("main"))

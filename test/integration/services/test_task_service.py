@@ -145,7 +145,7 @@ class TaskIntegrationTests(TaskCase):
             self.assertEqual(run.request_id, row.last_request_id)
             self.assertIsNotNone(run.turn_id)
             self.assertEqual((await db.get(AgentTurn, run.turn_id)).agent_session_id, run.agent_session_id)
-            self.assertEqual(run.run_metadata["model_spec"], "test:model")
+            self.assertEqual(run.run_metadata["config_snapshot"]["model_spec"], "test:model")
         await self.assert_jobs(run.id)
         self.assertTrue(await self.fire(due + timedelta(minutes=120)))
         async with self.sessions() as db:

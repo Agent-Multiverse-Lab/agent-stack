@@ -6,7 +6,7 @@ const model = "local:chat";
 const now = "2026-01-01T00:00:00Z";
 const run = { run_id: "run", turn_id: "turn", run_type: "chat", status: "running", started_at: now };
 const root = {
-  title: "Research", thread_id: "root", agent_id: "LeaderAgent", metadata: { model_spec: model },
+  title: "Research", thread_id: "root", agent_id: "LeaderAgent", metadata: {}, config_snapshot: { model_spec: model },
   project_id: null, pinned: false, created_at: now, updated_at: now,
 };
 const child = { ...root, title: "Review", thread_id: "review" };

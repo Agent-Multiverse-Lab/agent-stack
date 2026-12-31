@@ -97,12 +97,21 @@ class SessionEventCreate(WireModel):
     events: list[SessionEvent] = Field(min_length=1, max_length=1)
 
 
-class ThreadRequest(BaseModel):
+class SessionConfig(WireModel):
+    """会话默认值的公开部分，未填写的字段沿用已有配置。"""
+
+    model_spec: str | None = Field(default=None, min_length=1, max_length=512)
+    skills: list[Identifier] | None = None
+    preload_skills: list[Identifier] = Field(default_factory=list)
+
+
+class ThreadRequest(WireModel):
     """创建顶层对话的请求。"""
 
     title: str | None = None
     agent_id: str
     metadata: dict[str, Any] | None = None
+    config_snapshot: SessionConfig | None = None
     project_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
@@ -155,6 +164,7 @@ class ThreadSummaryResponse(BaseModel):
     pinned: bool = False
     pinned_at: datetime | None = None
     agent_id: str
+    config_snapshot: SessionConfig
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -345,6 +355,7 @@ class ThreadUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=255)
     pinned: bool | None = None
     metadata: dict[str, Any] | None = None
+    config_snapshot: SessionConfig | None = None
 
 
 class AttachmentItem(BaseModel):

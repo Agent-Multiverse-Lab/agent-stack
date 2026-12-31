@@ -153,7 +153,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
                 agent_config={"model_spec": "test:model"},
             )])
             member = AgentSession(uid="u", thread_id="thread", title="root", agent_id="agent",
-                                  agent_session_metadata={"model_spec": "test:model"})
+                                  config_snapshot={"backend_id": "worker-test", "model_spec": "test:model"})
             db.add(member)
             await db.flush()
             message = Message(agent_session_id=member.id, role="user", content="perform action", message_type="text")
@@ -161,7 +161,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             await db.flush()
             run = await RunCreation(db).start_turn(
                 member, agent_slug="agent", run_id=self.run_id, request_id="input", trigger_message_id=message.id,
-                run_metadata={"model_spec": "test:model"},
+                run_metadata={"config_snapshot": member.config_snapshot},
             )
             message.agent_run_id = run.id
             self.turn_id = run.turn_id
@@ -304,7 +304,8 @@ class WorkerRecoveryTest(RedisQueueTestCase):
 
     async def test_resume_runtime_resolves_only_the_owned_session_and_bound_agent(self):
         async with self.sessions() as db:
-            options = dict(thread_id="thread", db=db, run_type="resume", model_spec="alt:chosen",
+            options = dict(thread_id="thread", db=db, run_type="resume",
+                           config_snapshot={"backend_id": "worker-test", "model_spec": "alt:chosen"},
                            run_id=self.run_id, request_id="input", worker_id="worker", created_by_run_id="parent")
             member, agent, graph, context = await runner._build_agent_runtime(None, self.user, **options)
             self.assertEqual((member.uid, agent.slug), (self.user.uid, "agent"))
@@ -327,16 +328,18 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             parent = await db.get(AgentRun, self.run_id)
             self.assertEqual(parent.agent_status, "interrupted", parent.error)
             question = parent.run_metadata["interrupt"]["questions"][0]
-            parent.run_metadata = {**parent.run_metadata, "tool_approval_mode": "default",
-                                   "skills": ["report"], "preload_skills": []}
+            parent.run_metadata = {**parent.run_metadata, "config_snapshot": {
+                **parent.run_metadata["config_snapshot"], "tool_approval_mode": "default",
+                "skills": ["report"], "preload_skills": [],
+            }}
         run = await self.resume(
             self.run_id, "approve", {question["question_id"]: "approve"},
             tool_approval_mode="always_trust", skills=["injected"], preload_skills=["injected"],
         )
-        self.assertEqual(run.run_metadata["tool_approval_mode"], "default")
-        self.assertEqual(run.run_metadata["model_spec"], "test:model")
-        self.assertEqual(run.run_metadata["skills"], ["report"])
-        self.assertEqual(run.run_metadata["preload_skills"], [])
+        self.assertEqual(run.run_metadata["config_snapshot"]["tool_approval_mode"], "default")
+        self.assertEqual(run.run_metadata["config_snapshot"]["model_spec"], "test:model")
+        self.assertEqual(run.run_metadata["config_snapshot"]["skills"], ["report"])
+        self.assertEqual(run.run_metadata["config_snapshot"]["preload_skills"], [])
         await self.assert_jobs(run.id)
         self.backend.compiled = compile_graph(echo)
         await self.process(run.id)
@@ -545,7 +548,8 @@ class WorkerRecoveryTest(RedisQueueTestCase):
 
     async def another_run(self, thread_id, **fields):
         async with self.sessions.begin() as db:
-            member = AgentSession(uid="u", thread_id=thread_id, title=thread_id, agent_id="agent", **fields)
+            member = AgentSession(uid="u", thread_id=thread_id, title=thread_id, agent_id="agent",
+                                  config_snapshot={"backend_id": "worker-test", "model_spec": "test:model"}, **fields)
             db.add(member)
             await db.flush()
             message = Message(agent_session_id=member.id, role="user", content=thread_id)
@@ -553,7 +557,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             await db.flush()
             run = await RunCreation(db).start_turn(
                 member, agent_slug="agent", request_id=thread_id, trigger_message_id=message.id,
-                run_metadata={"model_spec": "test:model"},
+                run_metadata={"config_snapshot": member.config_snapshot},
             )
             message.agent_run_id = run.id
             return self.track_stream(run.id)

@@ -61,6 +61,56 @@ def test_upgrade_from_empty_and_repeat_without_overwriting_data(database):
     assert sa.inspect(db).has_table("checkpoints")
 
 
+def test_agent_config_migration_preserves_frozen_values_and_execution_evidence(database):
+    db, settings = database
+    command.upgrade(settings, "0003_retire_agent_presets")
+    db.exec_driver_sql("""
+        INSERT INTO agent (slug, backend_id, name, description, agent_config, internal_only, enabled)
+        VALUES ('a', 'LeaderAgent', 'A', '', '{"system_prompt":"role"}', false, true)
+    """)
+    db.exec_driver_sql("""
+        INSERT INTO agent_session (id, uid, thread_id, agent_id, title, config_snapshot, agent_session_metadata)
+        VALUES (1, 'u', 't', 'a', 'A', '{"model_spec":"old:m","tools":["read"]}',
+                '{"backend_id":"LeaderAgent","model_spec":"session:m","knowledge_base_ids":["kb"]}'),
+               (2, 'u', 'empty', 'a', 'B', '{}', '{}'),
+               (3, 'u', 'missing', 'a', 'C', NULL, '{}')
+    """)
+    db.exec_driver_sql("""
+        INSERT INTO agent_input (request_id, uid, thread_id, agent_id, content, message_type, msg_metadata, agent_request_config)
+        VALUES ('i', 'u', 't', 'a', 'hello', 'text', '{}',
+                '{"model_spec":"input:m","skills":[],"preload_skills":[],"source":"chat"}')
+    """)
+    db.exec_driver_sql("""
+        INSERT INTO agent_run (id, thread_id, agent_session_id, uid, agent_id, agent_status, run_metadata)
+        VALUES ('r', 't', 1, 'u', 'a', 'completed',
+                '{"model_spec":"stale:m","tool_approval_mode":"always_trust","context_snapshot":{"model_spec":"run:m","tools":[]},
+                  "manifest":{"manifest_version":1},"manifest_fingerprint":"saved","source":"web"}'),
+               ('v0', 't', 1, 'u', 'a', 'completed', '{"model_spec":"older:m","skill_snapshot":[{"slug":"report"}]}')
+    """)
+    upgrade_schema(db)
+    command.check(settings)
+    session, metadata = db.exec_driver_sql(
+        "SELECT config_snapshot, agent_session_metadata FROM agent_session WHERE id=1"
+    ).one()
+    assert metadata == {"knowledge_base_ids": ["kb"]}
+    assert session["model_spec"] == "session:m"
+    assert session["backend_id"] == "LeaderAgent"
+    assert session["tool_approval_mode"] == "default"
+    assert db.exec_driver_sql(
+        "SELECT config_snapshot->>'system_prompt' FROM agent_session WHERE id>1 ORDER BY id"
+    ).scalars().all() == ["", "role"]
+    queued = db.exec_driver_sql("SELECT agent_request_config FROM agent_input").scalar_one()
+    assert queued == {"source": "chat", "config_snapshot": {**session, "model_spec": "input:m", "skills": []}}
+    run = db.exec_driver_sql("SELECT run_metadata FROM agent_run WHERE id='r'").scalar_one()
+    assert run == {
+        "source": "web", "manifest": {"manifest_version": 1}, "manifest_fingerprint": "saved",
+        "config_snapshot": {**session, "model_spec": "run:m", "tools": []},
+    }
+    older = db.exec_driver_sql("SELECT run_metadata FROM agent_run WHERE id='v0'").scalar_one()
+    assert older["manifest"] == {"resources": {"skills": [{"slug": "report"}]}}
+    assert "skill_snapshot" not in older and "manifest_fingerprint" not in older
+
+
 def test_retiring_specialists_preserves_custom_configuration(database):
     db, settings = database
     command.upgrade(settings, "0002_agent_input")

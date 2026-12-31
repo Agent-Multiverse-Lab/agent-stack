@@ -151,7 +151,7 @@ const catalog = {
 
 const thread = {
   uid: "user-1", thread_id: "thread-1", title: "Session", agent_id: "LeaderAgent",
-  metadata: { model_spec: deepseek }, created_at: "2026-10-14T00:00:00Z", updated_at: "2026-10-14T00:00:00Z",
+  metadata: {}, config_snapshot: { model_spec: deepseek }, created_at: "2026-10-14T00:00:00Z", updated_at: "2026-10-14T00:00:00Z",
 };
 
 beforeEach(() => {

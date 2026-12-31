@@ -20,9 +20,9 @@ from test.support.sqlite import SQLiteChatTestCase
 
 
 class ThreadFunctionTest(SQLiteChatTestCase):
-    async def create(self, metadata=None):
+    async def create(self, metadata=None, config_snapshot=None):
         return await session_service.create_thread(
-            self.db, uid="user-1", agent_id="leader", title="  新会话  ", metadata=metadata,
+            self.db, uid="user-1", agent_id="leader", title="  新会话  ", metadata=metadata, config_snapshot=config_snapshot,
         )
 
     async def detail(self, thread):
@@ -43,44 +43,62 @@ class ThreadFunctionTest(SQLiteChatTestCase):
         request = AgentInput(
             request_id=str(uuid4()), uid=thread.uid, thread_id=thread.thread_id, agent_id=thread.agent_id,
             content=f"question {seq}", dispatch_policy=policy, queue_seq=seq, status="queued",
-            agent_request_config={"model_spec": "test:initial"},
+            agent_request_config={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}},
         )
         self.session.add(request)
         self.session.flush()
         return request
 
-    async def test_create_and_update_preserve_server_metadata_and_selected_model(self):
+    async def test_default_snapshot_is_separate_from_metadata_and_public_fields_are_limited(self):
         unbound = await self.create()
-        self.assertNotIn("model_spec", unbound.agent_session_metadata)
+        self.assertIsNone(unbound.config_snapshot["model_spec"])
         config.default_chat_model = "test:initial"
         default = await self.create()
-        self.assertEqual(default.agent_session_metadata["model_spec"], "test:initial")
-        metadata = {"backend_id": "client", "workspace": "research", "model_spec": "test:selected"}
-        selected = await self.create(metadata)
+        self.assertEqual(default.config_snapshot["model_spec"], "test:initial")
+        selected = await self.create({"workspace": "research"}, {"model_spec": "test:selected", "skills": ["demo", "demo"]})
         self.session.refresh(selected)
-        self.assertEqual(metadata["backend_id"], "client")
         self.assertEqual(selected.title, "新会话")
-        self.assertEqual(selected.agent_session_metadata, {**metadata, "backend_id": "leader-backend"})
+        self.assertEqual(selected.agent_session_metadata, {"workspace": "research"})
+        self.assertEqual(selected.config_snapshot["backend_id"], "leader-backend")
+        self.assertEqual(selected.config_snapshot["tool_approval_mode"], "default")
+        selected.config_snapshot = {**selected.config_snapshot, "system_prompt": "private"}
+        self.session.commit()
 
         result = await session_service.update_thread(
             self.db, uid=selected.uid, thread_id=selected.thread_id, fields={"metadata"},
-            title=None, metadata={"backend_id": "client", "new": True},
+            title=None, metadata={"new": True},
+        )
+        self.assertEqual(result["metadata"], {"new": True})
+        self.assertEqual(result["config_snapshot"], {"model_spec": "test:selected", "skills": ["demo"], "preload_skills": []})
+        updated = await session_service.update_thread(
+            self.db, uid=selected.uid, thread_id=selected.thread_id, fields={"config_snapshot"},
+            title=None, metadata=None, config_snapshot={"model_spec": None, "preload_skills": ["demo"]},
         )
         self.session.refresh(selected)
-        self.assertNotIn("summary", result)
-        self.assertEqual(result["metadata"], {"backend_id": "leader-backend", "new": True})
-        self.assertEqual(selected.agent_session_metadata, result["metadata"])
+        self.assertEqual(updated["config_snapshot"], {"model_spec": None, "skills": ["demo"], "preload_skills": ["demo"]})
+        self.assertEqual(selected.config_snapshot["system_prompt"], "private")
+        self.assertEqual(selected.agent_session_metadata, {"new": True})
+        self.assertEqual((await self.detail(selected))["thread"]["config_snapshot"], updated["config_snapshot"])
+
+    async def test_forbidden_configuration_never_becomes_a_session_default(self):
+        for key in ("backend_id", "tool_approval_mode", "system_prompt", "uid"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                await self.create(config_snapshot={key: "injected"})
+        for key in ("backend_id", "model_spec", "model", "skills", "tool_approval_mode", "config_snapshot"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                await self.create(metadata={key: "injected"})
+        self.assertEqual(self.session.query(Project).count(), 0)
 
     async def test_invalid_model_creates_neither_session_nor_project(self):
         for model, error in ((42, ValueError), ("test:missing", LookupError), (" test:selected", LookupError)):
             with self.subTest(model=model), self.assertRaises(error):
-                await self.create({"model_spec": model})
+                await self.create(config_snapshot={"model_spec": model})
         self.assertEqual(self.session.query(AgentSession).count(), 0)
         self.assertEqual(self.session.query(Project).count(), 0)
 
     async def test_history_pages_restore_display_order_and_run_models(self):
         thread = await self.create()
-        finished = self.run_row(thread, "completed", run_metadata={"source": "web", "model_spec": "test:initial"})
+        finished = self.run_row(thread, "completed", run_metadata={"source": "web", "config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}})
         for index, role in enumerate(("user", "user", "assistant"), 1):
             self.session.add(Message(
                 id=index, agent_session_id=thread.id, role=role, content=f"消息 {index}", sequence=index,
@@ -95,7 +113,7 @@ class ThreadFunctionTest(SQLiteChatTestCase):
         self.assertIsNone(page["active_run"])
         self.assertIsNone(page["pending_interaction"])
         self.assertEqual(page["queued_requests"], [])
-        self.run_row(thread, "running", run_metadata={"model_spec": "test:selected"})
+        self.run_row(thread, "running", run_metadata={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:selected"}})
         self.assertEqual((await self.detail(thread))["active_run"]["model_spec"], "test:selected")
 
     async def test_detail_keeps_steer_first_when_queue_is_paused(self):

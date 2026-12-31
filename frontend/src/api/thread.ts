@@ -22,7 +22,14 @@ export interface TurnSummaryResponse {
   cancellation_pending: boolean;
 }
 
+export interface ThreadConfigSnapshot {
+  model_spec?: string | null;
+  skills?: string[] | null;
+  preload_skills?: string[];
+}
+
 export interface ThreadMetadataResponse {
+  config_snapshot?: ThreadConfigSnapshot;
   current_turn?: TurnSummaryResponse | null;
   thread_id: string;
   title: string;
@@ -114,6 +121,7 @@ export interface ThreadListResponse {
 }
 
 interface CreateThreadRequest {
+  config_snapshot?: ThreadConfigSnapshot;
   agent_id: string;
   project_id?: string;
   metadata: Record<string, unknown>;
@@ -157,14 +165,14 @@ export const listThreads = (options?: {
 };
 
 /**
- * 更新会话标题、所属项目或置顶状态。
+ * 更新会话标题、默认配置或置顶状态。
  * @param threadId 会话 ID。
- * @param fields 需要更新的标题或置顶状态。
+ * @param fields 需要更新的会话字段。
  * @returns 更新后的会话元数据。
  */
 export const updateThread = async (
   threadId: string,
-  fields: { title?: string; pinned?: boolean },
+  fields: { title?: string; pinned?: boolean; config_snapshot?: ThreadConfigSnapshot },
 ): Promise<ThreadMetadataResponse> => {
   const response = await apiClient.apiFetch(
     sessionPath(threadId),
@@ -210,7 +218,7 @@ export const deleteThread = (threadId: string) =>
 /**
  * 创建新会话。
  * @param agentId 绑定的 Agent 标识。
- * @param modelSpec 可选的 provider_id:model_id，写入会话初始 metadata.model_spec。
+ * @param modelSpec 可选的 provider_id:model_id，写入会话初始 config_snapshot.model_spec。
  * @param projectId 可选的归属项目 UUID。
  * @param key 可选的创建幂等键。
  * @param knowledgeBaseIds 用户为本会话选择的知识库 ID，检索时由服务端复查权限。
@@ -224,8 +232,8 @@ export const createThread = (
     {
       agent_id: agentId,
       project_id: projectId,
+      ...(modelSpec ? { config_snapshot: { model_spec: modelSpec } } : {}),
       metadata: {
-        ...(modelSpec ? { model_spec: modelSpec } : {}),
         ...(knowledgeBaseIds?.length ? { knowledge_base_ids: knowledgeBaseIds } : {}),
       },
     },

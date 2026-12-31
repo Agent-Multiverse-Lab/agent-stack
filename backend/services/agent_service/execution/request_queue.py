@@ -12,6 +12,7 @@ from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSe
 from backend.infrastructure.database.session import session_context
 from backend.services.agent_service.collaboration.runtime import resume_user_queue
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.input_config import read_config_snapshot
 from backend.services.agent_service.execution.queue_control import get_thread_queue_state, is_steerable_run
 from backend.services.agent_service.execution.scheduler import dispatch_head_in_transaction, enqueue_committed_run
 from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentInputRepository, AgentRunRepository, AgentSessionRepository
@@ -43,7 +44,7 @@ def _build_request_view(
         if request.dispatched_run_id is not None
         else None
     )
-    config = dict(request.agent_request_config or {})
+    config = read_config_snapshot(request.agent_request_config)
     return AgentRunRequestViewResponse(
         request_id=request_id,
         thread_id=thread_id,

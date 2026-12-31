@@ -39,6 +39,7 @@ class ChatProjectsTest(SQLiteChatTestCase):
         count = self.session.query(AgentSession).count()
         return await self.agent_sessions.create_agent_session(
             uid=uid, thread_id=f"thread-{count}", agent_slug="leader", title=f"Thread {count}", project_id=project_id,
+            config_snapshot={"backend_id": "LeaderAgent"},
         )
 
     async def linked_project(self, root):

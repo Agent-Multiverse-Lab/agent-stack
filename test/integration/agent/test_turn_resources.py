@@ -60,7 +60,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.path = "/v1/agents/sessions/thread/turns"
         self.start = datetime(2026, 1, 1, tzinfo=UTC)
         for index, thread_id, uid in [(1, "thread", "u"), (2, "other", "u"), (3, "foreign", "v")]:
-            self.db.add(AgentSession(id=index, uid=uid, thread_id=thread_id, agent_id="leader", title="chat"))
+            self.db.add(AgentSession(id=index, uid=uid, thread_id=thread_id, agent_id="leader", title="chat", config_snapshot={"backend_id": "LeaderAgent"}))
         self.db.flush()
         self.first = self.add_turn("a", "first", 1)
         self.second = self.add_turn("b", "last", 2)
@@ -192,7 +192,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         self.second.waitpoint = {"kind": "human", "run_id": "last", "id": "ask"}
         run = self.db.get(AgentRun, "last")
         run.agent_status = "interrupted"
-        run.run_metadata = {"model_spec": "test:model", "interrupt": {"name": "ask_user", "questions": [
+        run.run_metadata = {"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "test:model"}, "interrupt": {"name": "ask_user", "questions": [
             {"question_id": "q", "question": "继续？", "options": [{"label": "继续", "value": "yes"}]},
         ]}}
         self.db.commit()
@@ -201,7 +201,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         member = self.db.get(AgentSession, 1)
         member.cooperation_path = "/root/editor"
         member.tree_root_thread_id = "other"
-        member.agent_session_metadata = {"model_spec": "test:editor"}
+        member.config_snapshot = {"backend_id": "LeaderAgent", "model_spec": "test:editor"}
         self.db.add(Agent(slug="leader", backend_id="LeaderAgent", name="编辑", internal_only=True))
         edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
         self.db.add(edge)
@@ -290,7 +290,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         run = self.db.get(AgentRun, "last")
         run.agent_status, run.run_type = "running", "subagent"
         run.finished_at = None
-        run.run_metadata = {"model_spec": "test:running"}
+        run.run_metadata = {"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "test:running"}}
         self.db.commit()
         response = await self.command(
             "message", input=[{"role": "user", "content": [{"type": "input_text", "text": "先核对来源"}]}],
@@ -298,7 +298,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(202, response.status_code, response.text)
         pending = self.db.query(AgentInput).one()
-        self.assertEqual(pending.agent_request_config["model_spec"], "test:running")
+        self.assertEqual(pending.agent_request_config["config_snapshot"]["model_spec"], "test:running")
         self.assertEqual((pending.thread_id, pending.dispatch_policy, pending.status), ("thread", "steer", "queued"))
 
     async def test_cancel_checks_root_only_when_provided(self):

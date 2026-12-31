@@ -14,7 +14,7 @@ def _call(key, tool, **params):
 
 def test_two_children_resume_with_their_own_results(replay_stack, replay_model, monkeypatch):
     client, model = replay_stack
-    thread = create_session(client, metadata={"model_spec": model})
+    thread = create_session(client, config_snapshot={"model_spec": model})
     release = Event()
     receipts = []
     observed = []

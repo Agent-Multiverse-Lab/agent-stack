@@ -75,7 +75,7 @@ def sample(url, model, db, concurrency, rounds):
         for _ in range(concurrency):
             client = stack.enter_context(httpx.Client(base_url=url, timeout=90, trust_env=False))
             login(client)
-            users.append((client, create_session(client, metadata={"model_spec": model})))
+            users.append((client, create_session(client, config_snapshot={"model_spec": model})))
         start = time.perf_counter()
         futures = [pool.submit(run_user, *user, rounds) for user in users]
         samples = [row for future in futures for row in future.result()]

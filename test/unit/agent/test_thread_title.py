@@ -17,7 +17,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "require_thread",
-                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "provider:fast"})),
+                AsyncMock(return_value=SimpleNamespace(config_snapshot={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(return_value=model)) as load,
         ):
@@ -33,7 +33,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "require_thread",
-                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={"model_spec": "provider:fast"})),
+                AsyncMock(return_value=SimpleNamespace(config_snapshot={"model_spec": "provider:fast"})),
             ),
             patch.object(service, "load_chat_model", AsyncMock(side_effect=RuntimeError("unavailable"))),
         ):
@@ -47,7 +47,7 @@ class ThreadTitleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 service,
                 "require_thread",
-                AsyncMock(return_value=SimpleNamespace(agent_session_metadata={})),
+                AsyncMock(return_value=SimpleNamespace(config_snapshot={})),
             ),
             patch.object(service, "load_chat_model", new_callable=AsyncMock) as load,
         ):

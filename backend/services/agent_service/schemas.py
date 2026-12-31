@@ -5,6 +5,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field
 
+from backend.services.agent_service.execution.input_config import read_config_snapshot
 from backend.services.agent_service.session_urls import input_events_url
 
 FeedbackRating = Literal["like", "dislike"]
@@ -73,7 +74,7 @@ class QueuedAgentRunResponse(BaseModel):
         *,
         queue_position: int = 1,
     ) -> Self:
-        config = dict(request.agent_request_config or {})
+        config = read_config_snapshot(request.agent_request_config)
         request_id = str(request.request_id)
         return cls(
             thread_id=str(request.thread_id),

@@ -16,7 +16,7 @@ from test.support.langfuse import check_turn_traces
 
 def test_successful_stream_reconnects_and_matches_persisted_output(replay_stack):
     client, model = replay_stack
-    thread = create_session(client, metadata={"model_spec": model})
+    thread = create_session(client, config_snapshot={"model_spec": model})
     path = f"{SESSIONS}/{thread}"
     run = event(client, thread, message("请确认收到")).raise_for_status().json()
     with connect_sse(client, "GET", run["stream_url"]) as source:
@@ -45,7 +45,7 @@ def test_successful_stream_reconnects_and_matches_persisted_output(replay_stack)
 @pytest.mark.parametrize("cancel_first", [False, True], ids=["complete", "cancel-then-continue"])
 def test_queued_retry_executes_only_once(replay_stack, replay_model, monkeypatch, cancel_first):
     client, model = replay_stack
-    thread = create_session(client, metadata={"model_spec": model})
+    thread = create_session(client, config_snapshot={"model_spec": model})
     path = f"{SESSIONS}/{thread}"
     blocked, release = Event(), Event()
     requests = []
@@ -133,7 +133,7 @@ def test_disabled_owner_cannot_resume_then_rejection_keeps_one_turn(replay_stack
     monkeypatch.setattr(replay_model, "reply", reply)
     with httpx.Client(base_url=admin.base_url, timeout=120, trust_env=False) as owner:
         user = login(owner)
-        thread = create_session(owner, metadata={"model_spec": model})
+        thread = create_session(owner, config_snapshot={"model_spec": model})
         path = f"{SESSIONS}/{thread}"
         def denied_while_disabled(data):
             user_path = f"/api/admin/users/{user['id']}"

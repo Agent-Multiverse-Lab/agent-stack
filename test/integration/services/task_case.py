@@ -84,7 +84,7 @@ class TaskCase(RedisQueueTestCase):
                     agent_id="leader",
                     uid="owner",
                     title="Thread",
-                    agent_session_metadata={"model_spec": "test:model"},
+                    config_snapshot={"backend_id": "leader", "model_spec": "test:model"},
                 )
             )
             db.add(KnowledgeBase(uid="owner", kb_id="kb", name="Knowledge"))

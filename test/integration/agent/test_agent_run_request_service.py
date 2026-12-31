@@ -22,7 +22,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
         for index, thread_id in enumerate(("thread-1", "thread-2", "thread-other"), 1):
             self.session.add(AgentSession(
                 id=index, uid="user-2" if index == 3 else "user-1", thread_id=thread_id,
-                agent_id="leader", title=thread_id, agent_session_metadata={"model_spec": "test:initial"},
+                agent_id="leader", title=thread_id, config_snapshot={"backend_id": "leader-backend", "model_spec": "test:initial"},
             ))
         self.session.commit()
 
@@ -153,7 +153,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
         self.assertEqual(self._counts(), (1, 0, 1, 0))
         self.assertEqual(self.session.get(Attachment, 1).object_name, source)
         self.assertEqual(
-            self.session.get(AgentSession, 1).agent_session_metadata["model_spec"],
+            self.session.get(AgentSession, 1).config_snapshot["model_spec"],
             "test:initial",
         )
         # 幂等重放返回同一 rejected 视图
@@ -196,7 +196,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
             dispatch_policy="enqueue",
             status="queued",
             queue_seq=1,
-            agent_request_config={"model_spec": "test:initial"},
+            agent_request_config={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}},
         )
         old_req.created_at = failed_at - timedelta(seconds=5)
         self.session.commit()
@@ -267,14 +267,14 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
             with self.subTest(forbidden_key=forbidden_key), self.assertRaisesRegex(ValueError, "顶层 model_spec"):
                 await self._submit(request_metadata={"type": "chat", forbidden_key: "test:initial"})
         agent_session = self.session.get(AgentSession, 2)
-        agent_session.agent_session_metadata = {}
+        agent_session.config_snapshot = {"backend_id": "leader-backend"}
         self.session.commit()
         with self.assertRaisesRegex(ValueError, "未指定模型"):
             await self._submit(
                 thread_id="thread-2",
                 request_metadata={"type": "chat", "request_id": "req-no-model"},
             )
-        agent_session.agent_session_metadata = {"model_spec": "test:initial"}
+        agent_session.config_snapshot = {"backend_id": "leader-backend", "model_spec": "test:initial"}
         self.session.commit()
 
         existing = await AgentRunRepository(self.db).create_run(
@@ -296,7 +296,7 @@ class AgentRunRequestServiceTest(SQLiteChatTestCase):
             dispatch_policy="enqueue",
             status="cancelled",
             queue_seq=1,
-            agent_request_config={"model_spec": "test:initial"},
+            agent_request_config={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}},
         )
         self.session.commit()
 

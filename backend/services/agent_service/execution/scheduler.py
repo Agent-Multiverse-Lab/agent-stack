@@ -11,6 +11,7 @@ from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSe
 from backend.infrastructure.database.session import session_context
 from backend.infrastructure.observability import logger
 from backend.infrastructure.queue.agent_runs import enqueue_agent_run
+from backend.services.agent_service.execution.input_config import read_config_snapshot
 from backend.services.agent_service.execution.queue_control import get_thread_queue_state
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.execution.runtime_cleanup import has_pending_cleanup
@@ -127,7 +128,7 @@ async def dispatch_head_in_transaction(
         }
         try:
             if head.request_id != skip_model_check_request_id:
-                await get_enabled_model(db, run_metadata.get("model_spec"), category="chat")
+                await get_enabled_model(db, read_config_snapshot(run_metadata).get("model_spec"), category="chat")
             attachments = await AgentInputRepository(db).load_attachments(head)
         except (LookupError, ValueError) as exc:
             if head.dispatch_policy == "reject":

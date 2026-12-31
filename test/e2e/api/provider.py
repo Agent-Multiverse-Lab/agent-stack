@@ -64,7 +64,7 @@ def test_provider_stream_matches_saved_turn(capfd, worker_stack):
         stage = "普通用户提交消息"
         with httpx.Client(base_url=admin.base_url, timeout=180, trust_env=False) as owner:
             assert not login(owner)["is_admin"]
-            thread = create_session(owner, metadata={"model_spec": model})
+            thread = create_session(owner, config_snapshot={"model_spec": model})
             path = f"{SESSIONS}/{thread}"
             run = event(owner, thread, message("请只回复一句简短的问候，不使用工具。")).raise_for_status().json()
             stage = "Worker 流式回复"

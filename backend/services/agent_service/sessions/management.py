@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.configs import config
 from backend.infrastructure.database import AgentSession
 from backend.infrastructure.database.models import User
+from backend.services.agent_service.execution.input_config import SESSION_OPTIONS, read_config_snapshot, session_config, skill_selection
 from backend.services.agent_service.execution.queue_control import get_thread_queue_state
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
 from backend.services.agent_service.projects import create_implicit_project
@@ -24,28 +25,29 @@ from backend.services.model_service import get_enabled_model
 from backend.services.workspace_service import require_workdir
 
 _THREAD_CURSOR_VERSION = 2
-_SYSTEM_THREAD_METADATA_KEYS = frozenset({"backend_id"})
+_RESERVED_METADATA = {"config_snapshot", "backend_id", "model", "tool_approval_mode", *SESSION_OPTIONS}
 
 
 class ThreadConflictError(RuntimeError):
     """对话操作与当前运行状态冲突。"""
 
 
-async def _normalize_thread_metadata(
-    db: AsyncSession, metadata: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """复制会话元数据并校验可选的模型绑定。"""
-    result = dict(metadata or {})
-    if "model" in result:
-        raise ValueError("会话模型必须使用 metadata.model_spec")
-    model = result.get("model_spec")
-    if model is None or model == "":
-        result.pop("model_spec", None)
-    elif not isinstance(model, str):
-        raise ValueError("所选模型必须是字符串")
-    else:
-        resolved = await get_enabled_model(db, model, category="chat")
-        result["model_spec"] = resolved.model_ref
+def _thread_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    if metadata and _RESERVED_METADATA.intersection(metadata):
+        raise ValueError("会话配置请使用 config_snapshot，不能写入 metadata")
+    return dict(metadata or {})
+
+
+async def _apply_session_config(db: AsyncSession, snapshot: dict, changes: dict) -> dict:
+    """只允许会话所有者调整模型和技能，角色默认值与审批授权由服务端管理。"""
+    if changes.keys() - SESSION_OPTIONS:
+        raise ValueError("不支持的会话配置")
+    result = {**snapshot, **skill_selection(changes)}
+    if "model_spec" in changes:
+        model = changes["model_spec"]
+        if model is not None:
+            model = (await get_enabled_model(db, model, category="chat")).model_ref
+        result["model_spec"] = model
     return result
 
 
@@ -56,6 +58,7 @@ async def create_thread(
     agent_id: str,
     title: str | None,
     metadata: dict[str, Any] | None,
+    config_snapshot: dict | None = None,
     project_id: str | None = None,
     idempotency_key: str | None = None,
 ) -> AgentSession:
@@ -70,7 +73,7 @@ async def create_thread(
         thread_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"session:{uid}:{idempotency_key}"))
         receipt, replay = await AgentInputReceiptRepository(db).accept_locked(
             uid, thread_id, idempotency_key, "session.create",
-            {"agent_id": agent_id, "project_id": project_id, "title": title, "metadata": metadata},
+            {"agent_id": agent_id, "project_id": project_id, "title": title, "metadata": metadata, "config_snapshot": config_snapshot},
         )
         if replay:
             return await require_root_thread(AgentSessionRepository(db), uid, thread_id)
@@ -87,10 +90,11 @@ async def create_thread(
         raise LookupError("智能体不存在")
 
     title_text = (title or "").strip() or "新对话"
-    if config.default_chat_model and (metadata or {}).get("model_spec") in (None, ""):
-        metadata = {**(metadata or {}), "model_spec": config.default_chat_model}
-    thread_metadata = await _normalize_thread_metadata(db, metadata)
-    thread_metadata["backend_id"] = str(agent.backend_id)
+    thread_metadata = _thread_metadata(metadata)
+    defaults = session_config(agent)
+    changes = dict(config_snapshot or {})
+    changes.setdefault("model_spec", defaults.get("model_spec") or config.default_chat_model or None)
+    snapshot = await _apply_session_config(db, defaults, changes)
     if project is None:
         project = await create_implicit_project(db, uid=uid)
     else:
@@ -102,7 +106,7 @@ async def create_thread(
         agent_slug=str(agent.slug),
         title=title_text,
         agent_session_metadata=thread_metadata,
-        config_snapshot=agent.agent_config or {},
+        config_snapshot=snapshot,
         workdir_path=project.workdir_path,
         project_id=project.project_id,
     )
@@ -248,7 +252,7 @@ async def get_thread_detail(
                 "request_id": str(item.request_id),
                 "dispatch_policy": str(item.dispatch_policy),
                 "queue_seq": item.queue_seq,
-                "model_spec": item.agent_request_config["model_spec"],
+                "model_spec": read_config_snapshot(item.agent_request_config).get("model_spec"),
                 "content": item.content,
                 "created_at": item.created_at,
             }
@@ -266,19 +270,25 @@ async def update_thread(
     fields: set[str],
     title: str | None,
     metadata: dict[str, Any] | None,
+    config_snapshot: dict | None = None,
     pinned: bool | None = None,
 ) -> dict[str, Any]:
     """更新当前用户对话的可变字段。"""
-    allowed_fields = {"title", "metadata", "pinned"}
+    allowed_fields = {"title", "metadata", "pinned", "config_snapshot"}
     if not fields or not fields.issubset(allowed_fields):
         raise ValueError("未提供可更新的对话字段")
 
     agent_sessions = AgentSessionRepository(db)
-    agent_session = await require_root_thread(agent_sessions, uid, thread_id)
+    agent_session = await agent_sessions.get_top_level_for_user(uid=uid, thread_id=thread_id, for_update=True)
+    if agent_session is None:
+        raise LookupError("当前会话不存在")
     title_text = str(agent_session.title)
-    existing_metadata = dict(agent_session.agent_session_metadata or {})
-    thread_metadata = dict(existing_metadata)
-
+    thread_metadata = agent_session.agent_session_metadata
+    snapshot = None
+    if "config_snapshot" in fields:
+        if not config_snapshot:
+            raise ValueError("请提供要更新的会话配置")
+        snapshot = await _apply_session_config(db, agent_session.config_snapshot, config_snapshot)
     if "title" in fields:
         if title is None or not title.strip():
             raise ValueError("对话标题不能为空")
@@ -286,12 +296,7 @@ async def update_thread(
     if "metadata" in fields:
         if metadata is None:
             raise ValueError("对话 metadata 必须是对象")
-        thread_metadata = await _normalize_thread_metadata(db, metadata)
-        for key in _SYSTEM_THREAD_METADATA_KEYS:
-            if key in existing_metadata:
-                thread_metadata[key] = existing_metadata[key]
-            else:
-                thread_metadata.pop(key, None)
+        thread_metadata = _thread_metadata(metadata)
 
     organization = {}
     if "pinned" in fields:
@@ -301,8 +306,9 @@ async def update_thread(
 
     agent_session = await agent_sessions.update_agent_session(
         agent_session,
-        title=title_text if "title" in fields else agent_session.title,
-        agent_session_metadata=thread_metadata if "metadata" in fields else agent_session.agent_session_metadata,
+        title=title_text,
+        agent_session_metadata=thread_metadata,
+        config_snapshot=snapshot,
         organization=organization,
     )
     views = await AgentTurnRepository(db).list_current_views(session_ids=[agent_session.id], uid=uid)

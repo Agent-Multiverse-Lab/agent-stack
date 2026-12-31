@@ -214,4 +214,4 @@ def other(api_url):
 
 @pytest.fixture
 def session(client, model_spec):
-    return create_session(client, metadata={"model_spec": model_spec})
+    return create_session(client, config_snapshot={"model_spec": model_spec})

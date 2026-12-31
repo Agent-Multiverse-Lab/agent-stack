@@ -18,7 +18,7 @@ class ResumeServiceTest(SQLiteChatTestCase):
         self.parent = AgentRun(
             id="parent-run", uid="user-1", thread_id="thread-1", agent_session_id=7, turn_id=self.turn.id,
             agent_id="LeaderAgent", agent_status="interrupted",
-            run_metadata={"model_spec": "parent:model", "interrupt": {"name": "ask_user", "questions": QUESTIONS}},
+            run_metadata={"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "parent:model", "tool_approval_mode": "default"}, "interrupt": {"name": "ask_user", "questions": QUESTIONS}},
         )
         self.session.add(self.parent)
         self.turn.current_run_id = self.parent.id
@@ -36,7 +36,7 @@ class ResumeServiceTest(SQLiteChatTestCase):
         interrupt = build_agent_interrupt_message({
             "action_requests": [{"name": "execute", "args": {"command": "demo"}}],
         }, thread_id="thread-1", run_id="parent-run")
-        self.parent.run_metadata = {**self.parent.run_metadata, "interrupt": interrupt, "tool_approval_mode": "default"}
+        self.parent.run_metadata = {**self.parent.run_metadata, "interrupt": interrupt}
         answers = {interrupt["questions"][0]["question_id"]: "approve"}
         with self.assertRaises(LookupError):
             await self.submit(answers, uid="user-2")
@@ -99,7 +99,7 @@ class ResumeServiceTest(SQLiteChatTestCase):
     async def test_invalid_parent_questions(self):
         for questions in ([], [QUESTIONS[0], QUESTIONS[0]], [None],
                           [{**QUESTIONS[0], "options": ["postgresql"]}]):
-            self.parent.run_metadata = {"model_spec": "parent:model", "interrupt": {"name": "ask_user", "questions": questions}}
+            self.parent.run_metadata = {"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "parent:model", "tool_approval_mode": "default"}, "interrupt": {"name": "ask_user", "questions": questions}}
             with self.subTest(questions=questions), self.assertRaises(ValueError):
                 await self.submit()
 

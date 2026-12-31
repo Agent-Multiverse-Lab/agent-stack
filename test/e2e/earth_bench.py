@@ -299,7 +299,7 @@ def run(client, args, result, trace):
     inputs = {d: _reference(args.data, d) for d in range(1, args.days + 1)}
     start = perf_counter()
     thread = client.post(SESSIONS, headers={"Idempotency-Key": str(uuid4())}, json={
-        "agent_id": DEFAULT_AGENT_ID, "metadata": {"model_spec": args.model_spec},
+        "agent_id": DEFAULT_AGENT_ID, "config_snapshot": {"model_spec": args.model_spec},
     }).raise_for_status().json()
     result["thread_id"] = thread["thread_id"]
     print("thread", result["thread_id"], flush=True)

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.infrastructure.database.models import AgentInput, AgentRun, Attachment, Message
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.input_config import inherit_turn_config, read_config_snapshot
 from backend.services.agent_service.execution.queue_control import is_steerable_run
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.repositories import (
@@ -38,7 +39,7 @@ class RunLifecycle:
         self.sessions = AgentSessionRepository(db)
         self.queue = AgentInputQueueRepository(db)
 
-    async def _pending_steer(self, run: AgentRun) -> tuple[AgentInput, list[Attachment]] | None:
+    async def _pending_steer(self, run: AgentRun) -> tuple[AgentInput, list[Attachment], dict] | None:
         if not is_steerable_run(run):
             return None
         head = await self.queue.pop_next_queued_for_thread(run.thread_id)
@@ -46,24 +47,18 @@ class RunLifecycle:
             return None
         if head.uid != run.uid or head.agent_id != run.agent_id:
             raise AgentRunConflictError("转向请求与当前执行段归属不一致")
-        # 排队后提升为转向的输入也必须沿用当前段的模型。
-        model_spec = (run.run_metadata or {}).get("model_spec") if run.turn_id else None
-        config = dict(head.agent_request_config or {})
-        if model_spec:
-            config["model_spec"] = model_spec
-        # 转向接续同一轮任务，不能通过提升排队输入改变已授权的策略。
-        config.pop("tool_approval_mode", None)
-        if "tool_approval_mode" in (run.run_metadata or {}):
-            config["tool_approval_mode"] = run.run_metadata["tool_approval_mode"]
-        head.agent_request_config = config
         try:
-            await get_enabled_model(self.db, (head.agent_request_config or {}).get("model_spec"), category="chat")
+            # 提升为转向只改变后继 Run 使用的配置，保留输入首次接收的快照。
+            if not isinstance(head.agent_request_config, dict):
+                raise ValueError("转向输入配置必须是字典")
+            config = inherit_turn_config(head.agent_request_config, run)
+            await get_enabled_model(self.db, read_config_snapshot(config).get("model_spec"), category="chat")
             attachments = await AgentInputRepository(self.db).load_attachments(head)
         except (LookupError, ValueError) as exc:
             # 未产生输出时不可伪造完成。事务回滚后仍可显式重试该输入。
             await self.queue.mark_failed(head.request_id, error=str(exc))
             return None
-        return head, attachments
+        return head, attachments, config
 
     async def settle_checkpoint(
         self, *, thread_id: str, uid: str, run_id: str, worker_id: str,
@@ -115,7 +110,7 @@ class RunLifecycle:
             if status == "yielded":
                 if pending is None:
                     raise AgentRunConflictError("缺少接续请求")
-                steer, attachments = pending
+                steer, attachments, config = pending
                 if turn is None:
                     # 兼容迁移前已在执行、尚未分组的 chat Run。
                     turn = await self.turns.create_turn(int(session.id))
@@ -123,7 +118,7 @@ class RunLifecycle:
                     await self.turns.set_current(turn, run)
                 successor = await RunCreation(self.db).dispatch_request(
                     session, steer, continuing=turn, attachments=attachments,
-                    run_metadata={**(steer.agent_request_config or {}), "request_id": str(steer.request_id)},
+                    run_metadata={**config, "request_id": str(steer.request_id)},
                 )
                 next_run_id = str(successor.id)
                 run.run_metadata = {**(run.run_metadata or {}), "next_run_id": next_run_id}

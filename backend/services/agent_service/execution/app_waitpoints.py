@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 
 from backend.infrastructure.database.models import AgentRun, AgentSession, AgentTurn
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.input_config import read_config_snapshot
 from backend.services.agent_service.receipts import intent_hash
 from backend.services.agent_service.repositories import AgentSessionRepository
 
@@ -74,7 +75,7 @@ async def pending_action(db: AsyncSession, first: AgentRun) -> AppWaitpoint | No
         or interrupt.get("run_id", run.id) != run.id or interrupt.get("thread_id", run.thread_id) != run.thread_id
         or interrupt.get("name") not in ("tool_approval", "ask_user")
         or not isinstance(interrupt.get("questions"), list) or not interrupt["questions"]
-        or metadata.get("tool_approval_mode", "default") != "default"
+        or read_config_snapshot(metadata).get("tool_approval_mode", "default") != "default"
     ):
         raise AgentRunConflictError("当前输入没有可用的人工等待点")
     # 客户端只回传一次等待的标识和选择。实际参数、来源会话和轮次始终由服务端取得。

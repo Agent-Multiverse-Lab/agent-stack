@@ -63,7 +63,7 @@ def _run_live(
             login = client.post("/api/auth/login", json={"email": email, "password": password})
             token = login.raise_for_status().json()["access_token"]
         client.headers["Authorization"] = f"Bearer {token}"
-        thread = create_session(client, agent_id=agent_id, metadata={"model_spec": model_spec})
+        thread = create_session(client, agent_id=agent_id, config_snapshot={"model_spec": model_spec})
         turn = _chat(client, thread, query, collaboration=collaboration)
         return turn["result_run_id"]
 
@@ -80,7 +80,7 @@ def _live_session():
         base_url=os.getenv("AGENT_STACK_SMOKE_BASE_URL", DEFAULT_BASE_URL),
         headers={"Authorization": f"Bearer {token}"}, timeout=240,
     ) as client:
-        thread = create_session(client, metadata={"model_spec": model_spec})
+        thread = create_session(client, config_snapshot={"model_spec": model_spec})
         yield client, thread
 
 

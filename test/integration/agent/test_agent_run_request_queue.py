@@ -55,7 +55,7 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             thread_id="thread-1",
             agent_id="leader",
             title="test",
-            agent_session_metadata={"model_spec": "test:initial"},
+            config_snapshot={"backend_id": "leader-backend", "model_spec": "test:initial"},
         )
         self.db.add(self.agent_session)
         self.db.flush()
@@ -68,7 +68,7 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             request_id=key, uid="user-1", thread_id="thread-1", agent_id="leader",
             message=build_agent_input_msg(query=content), dispatch_policy="enqueue", status="queued",
             queue_seq=await self.queue.get_next_queue_seq("thread-1"),
-            agent_request_config={"model_spec": "test:initial"},
+            agent_request_config={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}},
         )
 
     async def test_request_snapshot_survives_session_change_and_rollback_of_run(self):
@@ -77,7 +77,7 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.db.rollback()
         self.assertIsNone(self.db.get(AgentInput, "req"))
         request = await self._request("req", "original")
-        self.agent_session.agent_session_metadata = {"model_spec": "test:changed"}
+        self.agent_session.config_snapshot = {"backend_id": "leader-backend", "model_spec": "test:changed"}
         self.db.commit()
 
         # SQLite 需要显式开启外层写事务，避免 RELEASE SAVEPOINT 自动提交。
@@ -89,8 +89,8 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get(Message, run.trigger_message_id).content, "original")
         self.db.rollback()
         request = await self.requests.get_by_id("req")
-        self.assertEqual(request.agent_request_config, {"model_spec": "test:initial"})
-        self.assertEqual(self.agent_session.agent_session_metadata, {"model_spec": "test:changed"})
+        self.assertEqual(request.agent_request_config, {"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}})
+        self.assertEqual(self.agent_session.config_snapshot, {"backend_id": "leader-backend", "model_spec": "test:changed"})
         self.assertEqual((request.status, request.content), ("queued", "original"))
         self.assertIsNone(request.dispatched_run_id)
         self.assertEqual(self.db.query(Message).count(), 0)
@@ -148,7 +148,7 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
                 request=popped_conflict,
                 attachments=[],
                 agent_session=self.agent_session,
-                run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
+                run_metadata={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}, "request_id": "req-3"},
                 run_id="run-conflict",
             )
         )
@@ -164,7 +164,7 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
             request=popped,
             attachments=[],
             agent_session=self.agent_session,
-            run_metadata={"model_spec": "test:initial", "request_id": "req-3"},
+            run_metadata={"config_snapshot": {"backend_id": "leader-backend", "model_spec": "test:initial"}, "request_id": "req-3"},
             run_id="run-promoted",
         )
         self.db.commit()

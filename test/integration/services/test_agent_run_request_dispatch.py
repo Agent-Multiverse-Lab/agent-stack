@@ -41,6 +41,7 @@ from backend.services.agent_service.execution import request_queue as agent_run_
 from backend.services.agent_service.execution import requests as agent_run_request_service
 from backend.services.agent_service.execution import runs as run_service
 from backend.services.agent_service.execution import scheduler
+from backend.services.agent_service.execution.input_config import session_config
 from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentMessageRepository, AgentRunRepository
 from backend.services.agent_service.schemas import RejectedAgentRunResponse
 from backend.worker import lease
@@ -80,14 +81,16 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
             db.add(chat_provider("initial", "changed"))
             self.user = User(id=7, uid="user-1", email="request@example.test", password_hash="unused")
             db.add(self.user)
-            db.add(Agent(
+            agent = Agent(
                 slug="leader", backend_id="test", name="test", internal_only=False,
                 agent_config={"model_spec": "test:initial"},
-            ))
+            )
+            db.add(agent)
+            self.defaults = session_config(agent)
             db.add_all([
                 AgentSession(
                     id=index, uid="user-1", thread_id=f"thread-{index}", agent_id="leader",
-                    title="test", agent_session_metadata={"model_spec": "test:initial", "workspace": "demo"},
+                    title="test", agent_session_metadata={"workspace": "demo"}, config_snapshot=self.defaults,
                 )
                 for index in (1, 2)
             ])
@@ -126,7 +129,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
 
                 return await asyncio.gather(post(), post())
 
-            create = {"agent_id": "leader", "metadata": {"model_spec": "test:initial"}}
+            create = {"agent_id": "leader", "config_snapshot": {"model_spec": "test:initial"}}
             first, replay = await post_twice(base, "create", create, 201)
             self.assertEqual(first["thread_id"], replay["thread_id"])
             conflict = await client.post(
@@ -336,10 +339,19 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
             self.assertEqual(message.msg_metadata, {"attachment_file_ids": [self.file_id], "source": "web"})
             self.assertEqual((request.status, request.queue_seq, request.dispatched_run_id), ("dispatched", 1, run.id))
             self.assertIsNotNone(request.dispatched_at)
-            self.assertEqual(request.agent_request_config, {"model_spec": "test:changed"})
-            self.assertEqual(run.run_metadata, {"model_spec": "test:changed", "request_id": "request-1"})
+            self.assertEqual(set(request.agent_request_config), {"config_snapshot"})
+            snapshot = request.agent_request_config["config_snapshot"]
+            self.assertEqual(snapshot["model_spec"], "test:changed")
+            self.assertEqual(snapshot["tool_approval_mode"], "default")
+            self.assertIsNone(snapshot["skills"])
+            self.assertEqual(snapshot["preload_skills"], [])
+            self.assertEqual(snapshot["summary_keep_messages"], 10)
+            self.assertNotIn("uid", snapshot)
+            self.assertNotIn("worker_id", snapshot)
+            self.assertEqual(run.run_metadata, {**request.agent_request_config, "request_id": "request-1"})
             session = await observer.get(AgentSession, 1)
-            self.assertEqual(session.agent_session_metadata["model_spec"], "test:changed")
+            self.assertEqual(session.config_snapshot, self.defaults)
+            self.assertEqual(session.agent_session_metadata, {"workspace": "demo"})
             self.assertEqual((await observer.get(Attachment, 1)).object_name, self.target)
         self.assertEqual(await self.counts(), (1, 1, 1, 1))
         self.assertEqual(await storage.adownload_file(bucket, self.target), b"abc")
@@ -501,6 +513,33 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
                 )
             self.assertEqual(steer_conflict.exception.run_id, promoted.id)
 
+    async def test_queued_input_keeps_accepted_context_after_session_change_and_replay(self):
+        await self.add_blocking_run()
+        original = {"system_prompt": "original", "mcps": ["search"], "summary_threshold": 42}
+        async with self.sessions.begin() as db:
+            await db.execute(update(AgentSession).values(config_snapshot={**self.defaults, **original}))
+        await self.submit()
+        async with self.sessions.begin() as db:
+            item = await db.get(AgentInput, "request-1")
+            accepted = item.agent_request_config["config_snapshot"]
+            self.assertEqual(accepted["model_spec"], "test:initial")
+            self.assertEqual({key: accepted[key] for key in original}, original)
+            await db.execute(update(AgentSession).values(config_snapshot={**self.defaults, "system_prompt": "later", "model_spec": "test:changed"}))
+        await self.submit()
+        await self.finish_blocker()
+        run = await self.promote()
+        self.assertEqual(run.run_metadata["config_snapshot"], accepted)
+        async with self.sessions() as db:
+            message = await db.get(Message, run.trigger_message_id)
+            self.assertNotIn("config_snapshot", message.msg_metadata or {})
+        await self.assert_jobs(run.id)
+
+    async def test_input_rejects_client_snapshots(self):
+        for key in ("config_snapshot", "manifest", "manifest_fingerprint"):
+            with self.assertRaisesRegex(ValueError, key):
+                await self.submit(request_metadata={key: {"system_prompt": "override"}})
+        self.assertEqual(await self.counts(), (0, 0, 0, 0))
+
     async def test_steer_retry_and_promotion_use_original_input_and_model_snapshot(self):
         await self.add_blocking_run()
         queued = await self.submit(dispatch_policy="steer")
@@ -510,14 +549,14 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         self.assertEqual(retried.model_spec, "test:initial")
         async with self.sessions() as db:
             self.assertEqual(await AgentMessageRepository(db).list_messages(agent_session_id=1, limit=10), [])
-            await db.execute(update(AgentSession).values(agent_session_metadata={"model_spec": "test:changed"}))
+            await db.execute(update(AgentSession).values(config_snapshot={**self.defaults, "model_spec": "test:changed"}))
             await db.commit()
         self.assertIsNone(await self.promote())
         await self.finish_blocker()
         first, second = await asyncio.gather(self.promote(), self.promote())
         run = first or second
         self.assertTrue(first is None or second is None)
-        self.assertEqual(run.run_metadata["model_spec"], "test:initial")
+        self.assertEqual(run.run_metadata["config_snapshot"]["model_spec"], "test:initial")
         async with self.sessions() as db:
             message = await db.get(Message, run.trigger_message_id)
             self.assertEqual((message.content, message.status, message.agent_run_id), ("原始输入", "completed", run.id))
@@ -558,19 +597,25 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
             request = await db.get(AgentInput, "options")
             message = await db.get(Message, run.trigger_message_id)
             for key, expected in {"tool_approval_mode": "always_trust", "skills": ["demo"], "preload_skills": ["demo"]}.items():
-                self.assertEqual(request.agent_request_config[key], expected)
-                self.assertEqual(run.run_metadata[key], expected)
+                self.assertEqual(request.agent_request_config["config_snapshot"][key], expected)
+                self.assertEqual(run.run_metadata["config_snapshot"][key], expected)
+                self.assertNotIn(key, run.run_metadata)
                 self.assertNotIn(key, message.msg_metadata or {})
 
     async def test_steer_binds_active_turn_model_and_rejects_cancelling(self):
-        first = await self.submit()
+        first = await self.submit(request_metadata={"skills": ["demo"], "tool_approval_mode": "always_trust"})
         async with self.sessions.begin() as db:
             await db.execute(update(AgentRun).values(agent_status="running"))
+            await db.execute(update(AgentSession).values(config_snapshot={**self.defaults, "system_prompt": "later", "model_spec": "test:changed"}))
         with self.assertRaisesRegex(ValueError, "转向输入继承"):
             await self.submit("steer", dispatch_policy="steer", model_spec="test:changed")
         queued = await self.submit("steer", dispatch_policy="steer")
         self.assertEqual(queued.model_spec, "test:initial")
         async with self.sessions.begin() as db:
+            item = await db.get(AgentInput, "steer")
+            self.assertEqual(item.agent_request_config["config_snapshot"], {
+                **first.run_metadata["config_snapshot"], "tool_approval_mode": "default",
+            })
             await db.execute(update(AgentRun).values(agent_status="cancel_requested"))
         with self.assertRaisesRegex(AgentRunConflictError, "正在取消"):
             await self.submit("late")
@@ -609,7 +654,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
             self.assertEqual((await db.get(AgentInput, "request-1")).status, "queued")
             self.assertEqual(await db.scalar(select(AgentInputReceipt.input_id)), "request-1")
             self.assertEqual(await db.scalar(select(func.count()).select_from(AgentTurn)), 0)
-            self.assertEqual((await db.get(AgentSession, 1)).agent_session_metadata["model_spec"], "test:changed")
+            self.assertEqual((await db.get(AgentSession, 1)).config_snapshot, self.defaults)
         self.assertEqual(await storage.adownload_file(bucket, self.target), b"abc")
         self.assertFalse(list(storage.get_client().list_objects(bucket, prefix=self.source)))
         async with self.engine.begin() as connection:

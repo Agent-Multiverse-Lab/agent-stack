@@ -86,7 +86,7 @@ def run_smoke(
 ) -> str:
     thread = client.post(
         "/api/v1/agents/sessions", headers={"Idempotency-Key": str(uuid4())},
-        json={"agent_id": agent_id, "metadata": {"model_spec": model_spec}},
+        json={"agent_id": agent_id, "config_snapshot": {"model_spec": model_spec}},
     ).raise_for_status().json()
     return send_turn(client, thread["thread_id"], query, collaboration=collaboration)
 

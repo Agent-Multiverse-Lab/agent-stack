@@ -65,7 +65,7 @@ def test_failed_mcp_discovery_keeps_chat_available(infrastructure, tmp_path, una
     ):
         login(client, env["ADMIN_EMAILS"])
         model = configure_replay(client, replay_model.url)
-        thread = create_session(client, metadata={"model_spec": model})
+        thread = create_session(client, config_snapshot={"model_spec": model})
         path = f"{SESSIONS}/{thread}"
         first = event(client, thread, message("开始对话")).raise_for_status().json()
         assert client.get(catalog_path).raise_for_status().json()["discovered_at"] is None

@@ -22,6 +22,7 @@ from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.event_types import AgentSessionEventType as EventType
 from backend.services.agent_service.execution.agent_stream import AgentStreamResult, process_agent_stream
 from backend.services.agent_service.execution.checkpoint_messages import save_message_from_langgraph_state, save_partial_message
+from backend.services.agent_service.execution.input_config import pop_config_snapshot
 from backend.services.agent_service.execution.input_messages import AgentInputMsg
 from backend.services.agent_service.execution.message_audit import MessageAuditCollector
 from backend.services.agent_service.execution.run_lifecycle import TurnSettlement
@@ -40,11 +41,9 @@ async def _build_agent_runtime(
     db: AsyncSession,
     run_id: str,
     request_id: str,
-    model_spec: str,
+    config_snapshot: dict,
     created_by_run_id: str | None = None,
     run_type: str = "chat",
-    skills: list[str] | None = None,
-    preload_skills: list[str] | None = None,
     worker_id: str = "",
 ) -> tuple[AgentSession, Agent, BaseAgent, BaseContext]:
     """按角色 slug 读取数据库属性，并为本次 Run 创建执行实例。"""
@@ -78,18 +77,25 @@ async def _build_agent_runtime(
 
     if not agent_record.slug.strip() or not agent_record.name.strip():
         raise ValueError("Agent slug 和名称不能为空")
+    defaults = dict(config_snapshot)
+    if defaults.pop("backend_id", None) != agent_record.backend_id:
+        raise ValueError("运行配置快照与智能体后端不一致")
     agent_class = agent.get_agent_class(agent_record.backend_id)
-    snapshot = getattr(current_thread, "config_snapshot", None)
+    skills = defaults.pop("skills", None)
+    preload_skills = defaults.pop("preload_skills", [])
+    tool_approval_mode = defaults.pop("tool_approval_mode", "default")
     context = agent_class.agent_context.from_run(
         uid=str(user.uid),
         thread_id=thread_id,
         run_id=run_id,
         request_id=request_id,
-        model_spec=model_spec,
-        defaults=snapshot if isinstance(snapshot, dict) else agent_record.agent_config,
+        model_spec=defaults.pop("model_spec"),
+        defaults=defaults,
         created_by_run_id=created_by_run_id,
     )
+    context.agent_slug = str(agent_record.slug)
     context.worker_id = worker_id
+    context.tool_approval_mode = tool_approval_mode
     context.workdir_path = getattr(current_thread, "workdir_path", None)
     await require_workdir(str(user.uid), context.workdir_path)
     context.skill_runtime = await SkillService(db).prepare_for_run(
@@ -302,11 +308,7 @@ async def stream_agent_response(
     db: AsyncSession | None = None,
     on_settled: Callable[[TurnSettlement], None] | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """合并 SQL 配置与 Worker 的运行身份，使用一次性 Context 快照启动 Agent。
-
-    消息进入 Graph State；runtime_metadata 仅显式选取身份、模型和父 Run 参数。
-    执行期间不重新读取或热更新 Agent 配置。
-    """
+    """按 Run 中保存的上下文配置和 Worker 的运行身份启动 Agent，快照不进入消息流。"""
 
     runtime_metadata = dict(runtime_metadata)
     run_id = runtime_metadata["run_id"]
@@ -327,10 +329,8 @@ async def stream_agent_response(
             run_id=run_id,
             request_id=runtime_metadata["request_id"],
             created_by_run_id=runtime_metadata.get("created_by_run_id"),
-            model_spec=runtime_metadata["model_spec"],
-            skills=runtime_metadata.get("skills"),
-            preload_skills=runtime_metadata.get("preload_skills"),
             worker_id=runtime_metadata.get("worker_id", ""),
+            config_snapshot=pop_config_snapshot(runtime_metadata),
         )
         file_ids = thread_input_message.msg_metadata.get("attachment_file_ids")
         if file_ids and getattr(agent_context, "workdir_path", None):
@@ -363,7 +363,6 @@ async def stream_agent_response(
 
     graph = None
     try:
-        agent_context.tool_approval_mode = runtime_metadata.get("tool_approval_mode", "default")
         graph = await agent_instance.get_agent(agent_context)
         attachment_file_ids = thread_input_message.msg_metadata.get(
             "attachment_file_ids", []
@@ -494,10 +493,8 @@ async def resume_agent_response(
                 created_by_run_id=runtime_metadata.get("created_by_run_id"),
                 run_id=run_id,
                 request_id=runtime_metadata["request_id"],
-                model_spec=runtime_metadata["model_spec"],
-                skills=runtime_metadata.get("skills"),
-                preload_skills=runtime_metadata.get("preload_skills"),
                 worker_id=runtime_metadata.get("worker_id", ""),
+                config_snapshot=pop_config_snapshot(runtime_metadata),
             )
         audit = _build_message_audit_collector(
             runtime_metadata,
@@ -506,7 +503,6 @@ async def resume_agent_response(
             agent_session=agent_session,
         )
         runtime_metadata.update({"thread_id": thread_id, "uid": current_user.uid})
-        agent_context.tool_approval_mode = runtime_metadata.get("tool_approval_mode", "default")
         graph = await agent_instance.get_agent(agent_context)
         checkpoint = await graph.aget_state(build_agent_input_config(agent_context))
         pending = _resolve_agent_interrupt(checkpoint)

@@ -49,6 +49,7 @@ uv run --no-sync python -m backend.worker.task_worker
 - 从 `GET /settings` 读取集合能力、模型和 `settings_revision`。保存时带回同名修订，409 表示需要重新读取配置。新集合启用文本匹配。旧集合缺少相应索引时，改用支持的条件或另行迁移集合。查询不会触发迁移。
 - 向 `POST /search` 提交 `{"query":"GX-17","limit":8,"options":{"search_mode":"hybrid","required_terms":"采购","excluded_terms":"草案","rerank":false}}` 可单次测试混合检索。向量和 BM25 默认权重分别为 0.7 和 0.3。切换为 `keyword` 可跳过查询嵌入。测试选项不写入库配置。
 - 已发布旧分块缺少行号时，引用可打开文件。新分块在入库时记录行号，正文修订或代次变化后请重新检索。抽取图谱会对每个分块调用模型，长文件请先核对配额和任务超时。详见[检索与引用规则](decisions/implemented/2026-12-21-knowledge-retrieval.md)。
+- 创建或更新会话时用 `config_snapshot` 指定默认配置，例如 `{"config_snapshot":{"model_spec":"provider:model","skills":["report"],"preload_skills":[]}}`。单条消息的 `options` 只影响本次输入。发布时应一并升级前端、API 和 Worker，先备份再执行[配置快照迁移](decisions/implemented/2026-11-27-request-model-config.md)。
 - 使用内置 `knowledge_search` 时，在 `POST /api/v1/agents/sessions`（创建时需提供 `Idempotency-Key` 请求头）或 `POST /api/v1/agents/sessions/{session_id}` 的 `metadata.knowledge_base_ids` 中传入所选个人库 ID 数组。更新时保留其他会话元数据，清空数组可撤销选择。
 - `GET /api/tasks?operation=parse&status=running` 列出当前用户的解析任务，可按知识库过滤和分页。可选参数 `q` 按任务 ID、知识库 ID 或库名搜索。用 `GET /api/tasks/summary` 按相同的知识库、操作类型与搜索条件读取各状态的任务总数。用 `GET /api/tasks/{task_id}` 轮询进度。单文件查看 `stage`，批次查看 `completed`、`total` 和 `failed`，其中已处理数包含失败项。逐项错误位于 `results`。通过 `POST /api/tasks/{task_id}/cancel` 申请取消，通过 `POST /api/tasks/{task_id}/retry` 重试解析并获取新任务 ID。
 - 任务进程每次执行一个任务，可增加副本。单次超时由 `TASK_TIMEOUT_SECONDS` 控制，默认 3600 秒。进程意外中止后，租约到期的解析和入库任务可由其他进程接管。同一进程也处理外部存储清理，连续失败时检查 `knowledge_cleanup` 的错误信息和下次重试时间。

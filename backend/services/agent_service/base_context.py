@@ -58,6 +58,7 @@ class BaseContext:
 
     tool_approval_mode: str = field(default="default", init=False, repr=False)
     worker_id: str = field(default="", init=False, repr=False)
+    agent_slug: str = field(default="", init=False, repr=False)
     workdir_path: str | None = field(default=None, init=False, repr=False)
     skill_runtime: SkillRuntime | None = field(default=None, init=False, repr=False)
 
@@ -108,15 +109,15 @@ class BaseContext:
     def update_context(self, context: dict):
         "更新前端覆盖的参数"
         for k, v in context.items():
-            if k not in {"skill_runtime", "workdir_path", "tool_approval_mode", "worker_id"} and hasattr(self, k):
+            if k not in {"skill_runtime", "workdir_path", "tool_approval_mode", "worker_id", "agent_slug"} and hasattr(self, k):
                 setattr(self, k, v)
 
 
-def validate_agent_config(config: object, context_class: type[BaseContext] | None = None) -> None:
+def validate_agent_config(config: object, context_class: type[BaseContext] | None = None) -> dict[str, Any]:
     """校验可持久化的 Agent 配置，已知 backend 时同时校验该角色的字段。"""
     if not isinstance(config, dict):
         raise ValueError("Agent Context 配置必须是字典")
-    if {"uid", "run_id", "thread_id", "request_id", "worker_id", "created_by_run_id", "parent_thread_id"} & config.keys():
+    if {"uid", "run_id", "thread_id", "request_id", "worker_id", "agent_slug", "created_by_run_id", "parent_thread_id"} & config.keys():
         raise ValueError("Agent 预设配置不能包含 Run 身份")
     json.dumps(config, allow_nan=False)
 
@@ -125,3 +126,4 @@ def validate_agent_config(config: object, context_class: type[BaseContext] | Non
         unknown_fields = config.keys() - config_fields
         if unknown_fields:
             raise ValueError(f"未知 Agent Context 参数：{', '.join(sorted(unknown_fields))}")
+    return config

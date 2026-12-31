@@ -34,6 +34,7 @@ async def create_session(payload: ThreadRequest, context: Context, idempotency_k
             agent_id=payload.agent_id,
             title=payload.title,
             metadata=payload.metadata,
+            config_snapshot=payload.config_snapshot.model_dump(exclude_unset=True) if payload.config_snapshot else None,
             project_id=payload.project_id,
             idempotency_key=idempotency_key,
         )
@@ -117,6 +118,7 @@ async def update_session(session_id: str, payload: ThreadUpdateRequest, context:
             fields=payload.model_fields_set,
             title=payload.title,
             metadata=payload.metadata,
+            config_snapshot=payload.config_snapshot.model_dump(exclude_unset=True) if payload.config_snapshot else None,
             pinned=payload.pinned,
         )
     )

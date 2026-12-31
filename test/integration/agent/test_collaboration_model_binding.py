@@ -37,7 +37,10 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.db.flush()
         self.db.add(AgentTurn(id="turn-a", agent_session_id=1))
         self.db.flush()
-        self.parent = AgentRun(id="run-a", thread_id="caller", agent_session_id=1, turn_id="turn-a", uid="u", agent_id="general", run_metadata={"model_spec": "dashscope:qwen3.8-max"}, agent_status="running")
+        self.parent = AgentRun(
+            id="run-a", thread_id="caller", agent_session_id=1, turn_id="turn-a", uid="u", agent_id="general", agent_status="running",
+            run_metadata={"config_snapshot": {"backend_id": "LeaderAgent", "model_spec": "dashscope:qwen3.8-max", "system_prompt": "parent"}},
+        )
         self.db.add(self.parent)
         self.db.flush()
         self.db.get(AgentTurn, "turn-a").current_run_id = self.parent.id
@@ -71,8 +74,14 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.create(), record)
         run = self.db.get(AgentRun, record["run_id"])
         session = self.db.get(AgentSession, run.agent_session_id)
-        self.assertEqual(session.agent_session_metadata, {"model_spec": "deepseek:deepseek-v4-flash", "backend_id": "SubAgentGraph"})
-        self.assertEqual(run.run_metadata, {"model_spec": "deepseek:deepseek-v4-flash", "tool_call_id": "tool-1", "request_id": record["input_id"]})
+        self.assertEqual(session.agent_session_metadata, {})
+        self.assertEqual(session.config_snapshot["backend_id"], "SubAgentGraph")
+        self.assertEqual(run.run_metadata, {
+            "config_snapshot": session.config_snapshot,
+            "tool_call_id": "tool-1", "request_id": record["input_id"],
+        })
+        self.assertEqual(session.config_snapshot["model_spec"], "deepseek:deepseek-v4-flash")
+        self.assertFalse(session.config_snapshot["require_mcp_tools"])
         self.assertEqual(run.turn_id, record["turn_id"])
         self.assertNotEqual(record["thread_id"], "caller")
         relation = self.db.query(AgentSessionRelation).one()
@@ -80,14 +89,27 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get(Message, run.trigger_message_id).agent_run_id, run.id)
         self.enqueue.assert_awaited_once_with(record["run_id"])
 
+    async def test_child_uses_callers_run_snapshot_unless_another_role_is_selected(self):
+        self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False))
+        self.db.get(AgentSession, 1).config_snapshot = {"backend_id": "LeaderAgent", "system_prompt": "later"}
+        self.agent.agent_config = {**self.agent.agent_config, "system_prompt": "search"}
+        self.db.commit()
+        child = await self.service.submit(description="继承", tool_call_id="same")
+        search = await self.create()
+        for record, prompt in ((child, "parent"), (search, "search")):
+            item = self.db.get(AgentInput, record["input_id"])
+            run = self.db.get(AgentRun, record["run_id"])
+            self.assertEqual(item.agent_request_config["config_snapshot"]["system_prompt"], prompt)
+            self.assertEqual(run.run_metadata["config_snapshot"], item.agent_request_config["config_snapshot"])
+
     async def test_only_scoped_children_inherit_this_turns_tool_trust(self):
         self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False))
-        self.parent.run_metadata = {**self.parent.run_metadata, "tool_approval_mode": "always_trust"}
+        self.parent.run_metadata = {"config_snapshot": {**self.parent.run_metadata["config_snapshot"], "tool_approval_mode": "always_trust"}}
         self.db.commit()
         child = await self.create()
         root = await self.service.submit(mode="root", tool_call_id="root", description="独立")
-        self.assertEqual(self.db.get(AgentRun, child["run_id"]).run_metadata["tool_approval_mode"], "always_trust")
-        self.assertNotIn("tool_approval_mode", self.db.get(AgentRun, root["run_id"]).run_metadata)
+        self.assertEqual(self.db.get(AgentRun, child["run_id"]).run_metadata["config_snapshot"]["tool_approval_mode"], "always_trust")
+        self.assertEqual(self.db.get(AgentRun, root["run_id"]).run_metadata["config_snapshot"]["tool_approval_mode"], "default")
 
     async def test_replayed_tool_call_cannot_change_the_task(self):
         await self.create()
@@ -98,7 +120,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
     async def test_missing_agent_model_inherits_parent_run_model(self):
         self.agent.agent_config = {}
         record = await self.create()
-        self.assertEqual(self.db.get(AgentRun, record["run_id"]).run_metadata["model_spec"], "dashscope:qwen3.8-max")
+        self.assertEqual(self.db.get(AgentRun, record["run_id"]).run_metadata["config_snapshot"]["model_spec"], "dashscope:qwen3.8-max")
 
     async def test_missing_both_agent_and_parent_model_fails(self):
         self.agent.agent_config = {}
@@ -219,7 +241,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.db.flush()
         parent.project_id = "project-1"
         parent.workdir_path = "projects/20261226/test01"
-        parent.config_snapshot = {"system_prompt": "parent"}
+        parent.config_snapshot = {"backend_id": "LeaderAgent", "system_prompt": "parent"}
         self.db.add(Agent(slug="general", backend_id="LeaderAgent", name="通用", internal_only=False, agent_config={"system_prompt": "new"}))
         self.db.commit()
         args = dict(name="research", description="资料", tool_call_id="split")
@@ -228,8 +250,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().workdir_path, parent.workdir_path)
         self.assertEqual(task["path"], "/root/research")
         self.assertEqual(task["root_thread_id"], "caller")
-        self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().config_snapshot,
-                         {"system_prompt": "parent"})
+        self.assertEqual(self.db.query(AgentSession).filter_by(thread_id=task["thread_id"]).one().config_snapshot["system_prompt"], "parent")
         self.assertEqual([i["path"] for i in await self.service.list_sessions()], ["/root", "/root/research"])
         followup = dict(tool_call_id="more", description="补充")
         queued = await self.service.submit(target="research", **followup)

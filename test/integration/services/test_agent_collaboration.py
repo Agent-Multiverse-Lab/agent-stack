@@ -112,7 +112,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             db.add(User(uid="u", email="agent@example.test", password_hash="unused"))
             db.add(Agent(slug="general", name="通用", backend_id="LeaderAgent", internal_only=False))
             db.add(Agent(slug="search", name="检索", backend_id="SubAgentGraph", internal_only=True))
-            root = AgentSession(uid="u", title="测试", thread_id="root", agent_id="general")
+            root = AgentSession(uid="u", title="测试", thread_id="root", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"})
             db.add(root)
             await db.flush()
             run = await RunCreation(db).start_turn(
@@ -121,7 +121,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 run_id="a",
                 request_id="initial",
                 trigger_message_id=1,
-                run_metadata={"model_spec": "test:model"},
+                run_metadata={"config_snapshot": root.config_snapshot},
             )
             self.root_turn = run.turn_id
             await AgentRunRepository(db).set_running("a", worker_id="worker-a")
@@ -368,8 +368,8 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
 
         task = await self.spawn()
         async with self.session() as db:
-            db.add(AgentSession(uid="u", title="独立", thread_id="peer", agent_id="general"))
-            db.add(AgentSession(uid="other", title="他人", thread_id="other", agent_id="general"))
+            db.add(AgentSession(uid="u", title="独立", thread_id="peer", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"}))
+            db.add(AgentSession(uid="other", title="他人", thread_id="other", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"}))
             await AgentRunRepository(db).set_running(task["run_id"], worker_id="child")
         child = BaseContext(uid="u", thread_id=task["thread_id"], run_id=task["run_id"], request_id=task["input_id"])
         delivery = {"target": task["thread_id"], "content": "补充资料", "tool_call_id": "memo"}
@@ -638,7 +638,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(worker.close)
         async with self.session() as db:
-            root = AgentSession(uid="u", title="独立测试", thread_id="arq", agent_id="general")
+            root = AgentSession(uid="u", title="独立测试", thread_id="arq", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"})
             db.add(root)
             await db.flush()
             message = Message(agent_session_id=root.id, role="human", content="查资料", message_type="text")
@@ -649,7 +649,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 agent_slug=root.agent_id,
                 request_id="start",
                 trigger_message_id=message.id,
-                run_metadata={"model_spec": "test:model"},
+                run_metadata={"config_snapshot": root.config_snapshot},
             )
             message.agent_run_id = run.id
 

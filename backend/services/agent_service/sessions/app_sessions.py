@@ -25,7 +25,7 @@ class AppSessions:
     async def create(self, title: str | None, key: str) -> dict:
         session = await session_service.create_thread(
             self.db, uid=self.user.uid, agent_id=self.app.agent_id, title=title,
-            metadata={"model_spec": self.app.model_spec}, idempotency_key=key,
+            metadata=None, config_snapshot={"model_spec": self.app.model_spec}, idempotency_key=key,
         )
         await self.db.commit()
         return {"session_id": session.thread_id, "title": session.title, "agent_id": session.agent_id}

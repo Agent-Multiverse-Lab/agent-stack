@@ -17,15 +17,15 @@ from backend.services.agent_service.attachments import (
 )
 from backend.services.agent_service.collaboration.runtime import resume_user_queue
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.input_config import input_snapshot, read_config_snapshot, skill_selection
 from backend.services.agent_service.execution.input_messages import build_agent_input_msg
 from backend.services.agent_service.execution.queue_control import is_steerable_run
 from backend.services.agent_service.execution.scheduler import dispatch_accepted_input, dispatch_head_in_transaction, enqueue_committed_run
-from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentInputRepository, AgentRepository, AgentRunRepository, AgentSessionRepository
+from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentInputRepository, AgentRepository, AgentRunRepository
 from backend.services.agent_service.repositories.cooperation_runtime import lock_input_queue, require_tree_running
 from backend.services.agent_service.repositories.input_receipt import AgentInputReceiptRepository
 from backend.services.agent_service.schemas import QueuedAgentRunResponse, RejectedAgentRunResponse
 from backend.services.agent_service.sessions.access import dialog_run_type
-from backend.services.extension_service.skills.package import SLUG
 from backend.services.model_service import get_enabled_model
 from backend.services.workspace_service import require_workdir
 
@@ -45,21 +45,6 @@ class SubmitAgentRunRequestInput:
     dispatch_policy: Literal["enqueue", "reject", "steer"] = "enqueue"
 
 
-def _skill_selection(metadata: dict[str, Any]) -> dict[str, list[str]]:
-    """只持久化选择意图。缺省使用当前 Agent 的可用清单，空列表关闭披露。"""
-    selection = {}
-    for key in ("skills", "preload_skills"):
-        if key not in metadata:
-            continue
-        values = metadata[key]
-        if not isinstance(values, list) or any(
-            not isinstance(slug, str) or len(slug) > 64 or not SLUG.fullmatch(slug) for slug in values
-        ):
-            raise ValueError(f"request_metadata.{key} 必须是 Skill 标识列表")
-        selection[key] = list(dict.fromkeys(values))
-    return selection
-
-
 async def _accept_input(
     *,
     db: AsyncSession,
@@ -73,13 +58,14 @@ async def _accept_input(
     model_spec: str | None = None,
     image_content: str | None,
     dispatch_policy: str,
+    steer_from: AgentRun | None = None,
     reject_without_dispatch: bool = False,
     reject_error: str | None = None,
-) -> tuple[AgentInput, str | None]:
+) -> AgentInput:
     """在会话锁内保存原始输入和运行配置，等待调度器消费。"""
     if model_spec is not None and model_spec != "" and not isinstance(model_spec, str):
         raise ValueError("所选模型必须是字符串")
-    selection: dict[str, Any] = _skill_selection(request_metadata)
+    selection: dict[str, Any] = skill_selection(request_metadata)
     if "tool_approval_mode" in request_metadata:
         mode = request_metadata["tool_approval_mode"]
         if mode not in ("default", "always_trust") or dispatch_policy == "steer":
@@ -104,44 +90,26 @@ async def _accept_input(
     if agent is None:
         raise LookupError("智能体不存在或已停用")
 
-    resolved_model_ref: str | None = None
     queue_seq = None
+    config = {}
     if not reject_without_dispatch:
-        agent_session_metadata = dict(agent_session.agent_session_metadata or {})
-        selected_model = (
-            model_spec
-            if (model_spec is not None and model_spec != "")
-            else agent_session_metadata.get("model_spec")
-        )
+        selected_model = model_spec or agent_session.config_snapshot.get("model_spec")
         resolved_model = await get_enabled_model(db, selected_model, category="chat")
-        resolved_model_ref = resolved_model.model_ref
+        defaults = agent_session.config_snapshot
+        if steer_from is not None and steer_from.turn_id:
+            # 原轮结束后转向也可能单独派发，只有同轮接续时才继承审批授权。
+            defaults = read_config_snapshot(steer_from.run_metadata)
+            selection = {"tool_approval_mode": "default"}
+        config = {"config_snapshot": input_snapshot(defaults, resolved_model.model_ref, selection)}
         queue_seq = await AgentInputQueueRepository(db).get_next_queue_seq(thread_id)
 
-    request = await AgentInputRepository(db).create(
+    return await AgentInputRepository(db).create(
         request_id=request_id, uid=uid, thread_id=thread_id, agent_id=agent_id,
         message=input_message, dispatch_policy=dispatch_policy,
-        agent_request_config={} if reject_without_dispatch else {"model_spec": resolved_model_ref, **selection},
+        agent_request_config=config,
         status="rejected" if reject_without_dispatch else "queued",
         queue_seq=queue_seq, error=reject_error,
     )
-    return request, resolved_model_ref
-
-
-async def _bind_agent_session_model(
-    agent_session_repo: AgentSessionRepository,
-    agent_session: AgentSession,
-    model_ref: str | None,
-) -> None:
-    if not model_ref:
-        return
-    agent_session_metadata = dict(agent_session.agent_session_metadata or {})
-    if agent_session_metadata.get("model_spec") != model_ref:
-        agent_session_metadata["model_spec"] = model_ref
-        await agent_session_repo.update_agent_session(
-            agent_session,
-            title=agent_session.title,
-            agent_session_metadata=agent_session_metadata,
-        )
 
 
 async def submit_agent_run_request(
@@ -161,6 +129,9 @@ async def submit_agent_run_request(
 
     if not thread_id:
         raise ValueError("会话 ID 不能为空")
+    for key in ("config_snapshot", "manifest", "manifest_fingerprint"):
+        if key in request_metadata:
+            raise ValueError(f"{key} 由服务端生成")
     if {"model", "model_spec"} & request_metadata.keys():
         raise ValueError("模型标识必须通过顶层 model_spec 提交")
     if request_metadata.get("type", "chat") != "chat":
@@ -170,7 +141,6 @@ async def submit_agent_run_request(
 
     uid, user_id = str(current_user.uid), int(current_user.id)
     request_id = str(request_metadata.get("request_id") or uuid.uuid4())
-    agent_session_repo = AgentSessionRepository(db)
     inputs = AgentInputRepository(db)
     request_queue_repo = AgentInputQueueRepository(db)
     agent_run_repo = AgentRunRepository(db)
@@ -247,7 +217,7 @@ async def submit_agent_run_request(
                 if active_run.turn_id:
                     if model_spec is not None:
                         raise ValueError("转向输入继承当前执行段的模型，不能指定模型")
-                    model_spec = (active_run.run_metadata or {}).get("model_spec")
+                    model_spec = read_config_snapshot(active_run.run_metadata).get("model_spec")
                     if not model_spec:
                         raise AgentRunConflictError("当前执行段缺少模型配置")
                 if (
@@ -265,7 +235,7 @@ async def submit_agent_run_request(
 
             if user_input and not reject_without_dispatch:
                 resume_queue = await resume_user_queue(db, agent_session, tree)
-            item, resolved_model_ref = await _accept_input(
+            item = await _accept_input(
                 db=db,
                 agent_session=agent_session,
                 uid=uid,
@@ -277,6 +247,7 @@ async def submit_agent_run_request(
                 model_spec=model_spec,
                 image_content=image_content,
                 dispatch_policy=dispatch_policy,
+                steer_from=active_run if dispatch_policy == "steer" else None,
                 reject_without_dispatch=reject_without_dispatch,
                 reject_error=reject_error,
             )
@@ -297,8 +268,6 @@ async def submit_agent_run_request(
                     db, user_id=user_id, thread_id=thread_id,
                     file_ids=item.msg_metadata.get("attachment_file_ids", []),
                 )
-            if dispatch_policy == "enqueue" or dispatched is not None:
-                await _bind_agent_session_model(agent_session_repo, agent_session, resolved_model_ref)
             await db.commit()
     except IntegrityError:
         await db.rollback()
