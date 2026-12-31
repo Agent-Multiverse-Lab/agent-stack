@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.management import agent_router
-from backend.api.router.public_v1.agents import public_agents_router
+from backend.api.router.controller_v1.agents import public_agents_router
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import (
     Agent,
@@ -206,7 +206,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
         self.db.add(edge)
         self.db.commit()
-        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         return edge
 
     async def test_session_resources_follow_active_ownership_at_any_depth(self):
@@ -263,7 +263,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
             yield 'id: 4-1\ndata: {"type":"agent.session.turn.completed","run_id":"last"}\n\n'
 
         source = self.enterContext(patch(
-            "backend.api.router.public_v1.agents.events.run_service.stream_agent_run_events", side_effect=frames,
+            "backend.api.router.controller_v1.agents.events.run_service.stream_agent_run_events", side_effect=frames,
         ))
         response = await self.client.get(stream, headers={"Last-Event-ID": "last:4-0"})
         self.assertEqual(200, response.status_code, response.text)
@@ -271,7 +271,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         source.assert_called_once_with(run_id="last", current_uid="u", thread_id="thread", after_id="4-0")
         for cursor in ("first:4-0", "not-a-cursor"):
             self.assertEqual(400, (await self.client.get(stream, headers={"Last-Event-ID": cursor})).status_code)
-        package = "backend.api.router.public_v1.agents"
+        package = "backend.api.router.controller_v1.agents"
         with patch(f"{package}.events.session_events", side_effect=frames) as session_source:
             response = await self.client.get(url, headers={"Last-Event-ID": "last:4-0"})
             self.assertEqual(200, response.status_code, response.text)
@@ -350,7 +350,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         edge = AgentSessionRelation(uid="u", parent_agent_session_id=2, child_agent_session_id=1, created_by_run_id="first")
         self.db.add(edge)
         self.db.commit()
-        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         url = "/v1/agents/sessions/other/cooperation"
         self.assertEqual(404, (await self.client.get("/v1/agents/sessions/foreign/cooperation")).status_code)
@@ -380,7 +380,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_resume_checks_waitpoint_and_replays_once(self):
         self.wait_for_answer()
-        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         payload = {
             "turn_id": "b", "expected_run_id": "last", "waitpoint_id": "ask", "key": "answer",
@@ -415,7 +415,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.db.add(parent)
         self.db.commit()
-        self.enterContext(patch("backend.api.router.public_v1.agents.events.config", enable_run_queue=True))
+        self.enterContext(patch("backend.api.router.controller_v1.agents.events.config", enable_run_queue=True))
         enqueue = self.enterContext(patch("backend.services.agent_service.execution.runs.enqueue_agent_run"))
         payload = {"session": "other", "expected_run_id": parent.id, "response": {"type": "answer", "answers": {"q": "yes"}}}
         self.assertEqual(404, (await self.command("resume", root_thread_id="foreign", **payload)).status_code)

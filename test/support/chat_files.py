@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from backend.api.dependencies.auth import get_current_user
-from backend.api.router.public_v1.agents.capabilities import router as capabilities
+from backend.api.router.controller_v1.agents.capabilities import router as capabilities
 from backend.api.router.workspace.sandbox import router as sandbox
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import AgentSession, User

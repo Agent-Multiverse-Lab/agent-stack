@@ -22,7 +22,7 @@ Owner：[凭据服务](../../../../backend/services/identity_service/personal_ke
 | `knowledge` | `GET /api/v1/knowledge/tools/list_kbs` | 本人启用中的个人库标识和名称 |
 | `knowledge` | `POST /api/v1/knowledge/tools/query_kb` | 本人个人库的命中文本、文件标识、文件名与分数 |
 
-[知识库查询](../../../../backend/api/router/public_v1/personal_knowledge.py)只接受库标识、查询和可选条数，例如 `{"kb_id":"example","query":"采购条款","limit":5}`。服务按密钥所有者的 UID 读取库并排除受管库。查询沿用目标库的检索配置，可能调用已配置的外部知识源、向量化或重排服务。
+[知识库查询](../../../../backend/api/router/controller_v1/personal_knowledge.py)只接受库标识、查询和可选条数，例如 `{"kb_id":"example","query":"采购条款","limit":5}`。服务按密钥所有者的 UID 读取库并排除受管库。查询沿用目标库的检索配置，可能调用已配置的外部知识源、向量化或重排服务。
 
 [鉴权依赖](../../../../backend/api/dependencies/auth.py)复核实际路由和请求方法。[仓储](../../../../backend/services/identity_service/key_repository.py)在数据库锁定凭据并检查账号启用状态，凭据服务核对密码版本、有效期与权限。鉴权通过就记录上次使用时间并释放锁，后续业务失败也保留这次使用记录。账号、密钥管理、会话、工作区和管理接口均不接受个人密钥，未列出的新接口默认拒绝。
 

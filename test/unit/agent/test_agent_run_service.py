@@ -5,7 +5,7 @@ import unittest
 
 from langgraph.types import Interrupt
 
-from backend.api.router.public_v1.agents.schemas import InteractionRequired, ResumeEvent
+from backend.api.router.controller_v1.agents.schemas import InteractionRequired, ResumeEvent
 from backend.infrastructure.database.models import AgentRun
 from backend.infrastructure.queue.agent_runs import build_agent_chunk_envolope
 from backend.services.agent_service.execution.queue_control import is_steerable_run
@@ -18,7 +18,7 @@ class AgentRunEventTest(unittest.TestCase):
     def test_event_rejects_client_control_of_identity_and_metadata(self):
         from pydantic import ValidationError
 
-        from backend.api.router.public_v1.agents.schemas import MessageEvent
+        from backend.api.router.controller_v1.agents.schemas import MessageEvent
 
         event = {
             "type": "agent.session.input.message",

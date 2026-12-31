@@ -6,6 +6,8 @@ from .agents.mention_files import router as mention_files_router
 from .agents.mention_sessions import router as mention_resources_router
 from .api_apps.invocation import router as app_invocation_router
 from .api_apps.management import router as app_management_router
+from .controller_v1 import public_agents_router
+from .controller_v1.personal_knowledge import router as personal_knowledge_router
 from .dashboard.diagnostics import router as diagnostics_router
 from .dashboard.overview import router as dashboard_router
 from .extensions.personal_mcp import router as personal_mcp_router
@@ -19,8 +21,6 @@ from .identity.personal_keys import router as personal_keys_router
 from .identity.user_admin import router as user_admin_router
 from .knowledge import knowledge_router
 from .models.providers import router as model_provider_router
-from .public_v1 import public_agents_router
-from .public_v1.personal_knowledge import router as personal_knowledge_router
 from .tasks.background_jobs import router as task_router
 from .tasks.schedules import router as schedule_router
 from .workspace.projects import router as project_router

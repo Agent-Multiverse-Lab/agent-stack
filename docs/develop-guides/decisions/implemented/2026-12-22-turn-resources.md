@@ -21,7 +21,7 @@ Owner：Agent、会话 API、Worker 与聊天页
 | [执行](../../../../backend/services/agent_service/execution/runner.py)和[消息](../../../../backend/services/agent_service/execution/checkpoint_messages.py) | 运行聊天或恢复图，处理流事件、审计与检查点消息 |
 | [轮次](../../../../backend/services/agent_service/execution/turns.py)和[对外表示](../../../../backend/services/agent_service/sessions/public_resources.py) | 校验会话归属，定位等待点、当前执行、结果与用量 |
 
-[轮次路由](../../../../backend/api/router/public_v1/agents/turns.py)位于 `/api/v1/agents/sessions/{session_id}/turns`。列表使用 `after` 和 `order` 翻页。详情读取执行链与明确结果，`/{turn_id}/items` 仅返回该轮的历史。通过[会话事件](../../../../backend/api/router/public_v1/agents/events.py)恢复或取消时须指定 `turn_id` 和 `expected_run_id`。回答还需带上 `waitpoint_id` 和 `response.answers`。恢复沿用父段模型，重复回答不会重复投递。协作等待由 Worker 唤醒。用户从根会话回答子会话的人工提问时，还须在子会话的恢复事件中带上 `root_thread_id`，服务端会验证整条有效关系。前端根据 [current_turn](../../../../frontend/src/pages/chat/thread-turn.ts) 恢复整轮计时。
+[轮次路由](../../../../backend/api/router/controller_v1/agents/turns.py)位于 `/api/v1/agents/sessions/{session_id}/turns`。列表使用 `after` 和 `order` 翻页。详情读取执行链与明确结果，`/{turn_id}/items` 仅返回该轮的历史。通过[会话事件](../../../../backend/api/router/controller_v1/agents/events.py)恢复或取消时须指定 `turn_id` 和 `expected_run_id`。回答还需带上 `waitpoint_id` 和 `response.answers`。恢复沿用父段模型，重复回答不会重复投递。协作等待由 Worker 唤醒。用户从根会话回答子会话的人工提问时，还须在子会话的恢复事件中带上 `root_thread_id`，服务端会验证整条有效关系。前端根据 [current_turn](../../../../frontend/src/pages/chat/thread-turn.ts) 恢复整轮计时。
 
 创建会话与提交事件都要求 `Idempotency-Key`。同一用户和会话内重试须复用原键。命令或输入内容不同返回 409。事件接收成功返回 202。通过 `GET /api/v1/agents/sessions/{session_id}/receipt?idempotency_key=…` 可找回接收时的标识。排队时尚未分配 Run，可按返回的输入标识查询后续派发。回执中不保存原始问题、回答与附件。
 

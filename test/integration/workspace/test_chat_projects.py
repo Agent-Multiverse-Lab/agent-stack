@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI
 
 from backend.api.dependencies.auth import get_current_user
-from backend.api.router.public_v1.agents import public_agents_router
+from backend.api.router.controller_v1.agents import public_agents_router
 from backend.api.router.workspace.projects import router as project_router
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import AgentSession, AgentTurn, Message, Project, User

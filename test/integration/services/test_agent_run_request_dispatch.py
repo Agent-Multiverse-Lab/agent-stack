@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.api.dependencies.auth import get_current_user
-from backend.api.router.public_v1.agents import public_agents_router, subscriptions
+from backend.api.router.controller_v1.agents import public_agents_router, subscriptions
 from backend.configs import config
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import (

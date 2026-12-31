@@ -11,7 +11,7 @@ class DispatchHTTPTest(SQLiteChatTestCase):
         from fastapi import FastAPI
 
         from backend.api.dependencies.auth import get_current_user
-        from backend.api.router.public_v1.agents import public_agents_router
+        from backend.api.router.controller_v1.agents import public_agents_router
         from backend.infrastructure.database import get_db
 
         self.addCleanup(setattr, config, "enable_run_queue", config.enable_run_queue)

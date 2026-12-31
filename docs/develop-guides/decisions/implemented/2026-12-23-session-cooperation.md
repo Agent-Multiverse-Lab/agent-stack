@@ -16,7 +16,7 @@ Owner：Agent 服务、Worker 与聊天页
 - 同一用户可按 `thread_id` 跨项目或跨树提交任务、发消息。完整路径只在本树内解析，短名只定位直属成员。协作工具按用户和有效父子关系校验会话，按输入或轮次标识读取结果。禁止自派发、自等待和自取消。项目归属影响默认目录，不构成用户内部的隔离边界。
 - [会话访问](../../../../backend/services/agent_service/sessions/access.py)按目标会话校验用户归属和删除状态。树内会话还必须能从同一用户的树根沿有效关系到达。详情、消息、排队输入、轮次、执行段、回执和流式订阅使用同一规则。目录仍以独立会话为单位，置顶和归档从目录入口操作，项目在创建会话时确定。
 - `GET /api/v1/agents/sessions/{session_id}/cooperation` 以任一可访问会话为入口，返回 `root_thread_id`、`sessions` 和 `stopped`。`sessions` 包括这棵树的全部有效会话。[侧栏](../../../../frontend/src/pages/chat/components/CooperationSidebar.tsx)按当前会话标记位置，可以打开同树的其他会话。每个标签保留自己的草稿和滚动位置。
-- [回答与取消](../../../../backend/api/router/public_v1/agents/controllers.py)校验目标会话、当前轮次和执行段。回答还须匹配等待点。过期操作不能作用到后继执行。客户端可省略 `root_thread_id`，传入时必须与实际树根一致。
+- [回答与取消](../../../../backend/api/router/controller_v1/agents/controllers.py)校验目标会话、当前轮次和执行段。回答还须匹配等待点。过期操作不能作用到后继执行。客户端可省略 `root_thread_id`，传入时必须与实际树根一致。
 
 ### 工作区和会话导航
 
@@ -28,7 +28,7 @@ Owner：Agent 服务、Worker 与聊天页
 
 ### 各会话的实时输出
 
-[会话事件接口](../../../../backend/api/router/public_v1/agents/events.py)支持按会话订阅 `GET /api/v1/agents/sessions/{session_id}/events`，也可用 `run_id` 或 `input_id` 单独跟踪一次执行或一条输入。服务端校验筛选目标属于该用户和会话。跨执行段续传使用带有执行段标识的游标。
+[会话事件接口](../../../../backend/api/router/controller_v1/agents/events.py)支持按会话订阅 `GET /api/v1/agents/sessions/{session_id}/events`，也可用 `run_id` 或 `input_id` 单独跟踪一次执行或一条输入。服务端校验筛选目标属于该用户和会话。跨执行段续传使用带有执行段标识的游标。
 
 当前会话与侧栏标签共用[流式订阅逻辑](../../../../frontend/src/pages/chat/hooks/useSessionStream.ts)，分别保存消息、游标和连接。侧栏仅为打开的会话跟踪运行中和排队中的请求。切换标签会复用连接，关闭时释放连接，后台任务继续执行。
 

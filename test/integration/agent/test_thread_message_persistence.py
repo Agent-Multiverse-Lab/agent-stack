@@ -8,7 +8,7 @@ from langgraph.types import StateSnapshot
 from sqlalchemy import delete, text
 from sqlalchemy.exc import IntegrityError
 
-from backend.api.router.public_v1.agents.schemas import ThreadMessageResponse
+from backend.api.router.controller_v1.agents.schemas import ThreadMessageResponse
 from backend.infrastructure.database.models import AgentRun, AgentSession, Message, ToolCall
 from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.execution import checkpoint_messages

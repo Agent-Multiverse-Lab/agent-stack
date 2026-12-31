@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from backend.api.dependencies.auth import get_current_user
 from backend.api.router.agents.lifecycle import router as lifecycle_router
 from backend.api.router.agents.management import agent_router
-from backend.api.router.public_v1.agents.directory import router as directory_router
+from backend.api.router.controller_v1.agents.directory import router as directory_router
 from backend.infrastructure.database import get_db
 from backend.infrastructure.database.models import Agent, AgentSession, Skill, SkillAgent
 from backend.services.agent_service.buildin import get_agent_class
