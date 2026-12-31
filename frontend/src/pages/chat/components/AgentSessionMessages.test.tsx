@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AgentSessionMessages } from "./AgentSessionMessages";
+import type { ThreadMessageResponse } from "@/api/thread";
+import { toChatMessages } from "@/pages/chat/hooks/useThread";
 import type { ChatMessage } from "@/pages/chat/types";
 
 afterEach(cleanup);
@@ -73,6 +75,28 @@ it("keeps expanded tool details mounted between narration and the next tool call
   ]} />);
   expect(screen.getByRole("button", { name: /Search the web|网络搜索/ })).toBe(searchButton);
   expect(screen.getByText("Search results")).toBeTruthy();
+});
+
+it("keeps the expanded history card on its own audit when an older same-ID call is prepended", () => {
+  const audit = (message_id: number, output: string) => toChatMessages({
+    message_id, role: "tool", message_type: "tool_audit", content: output,
+    run: { run_id: "run", status: "completed" },
+    tool_calls: [{ tool_call_id: "call-1", name: "web_search", args: {}, output, status: "completed", error: null }],
+  } as ThreadMessageResponse);
+  const history = { ...props, active: false, currentRunId: null, status: "completed" };
+  const recent = audit(3, "Recent result");
+  const view = render(<AgentSessionMessages {...history} messages={recent} />);
+  fireEvent.click(screen.getByRole("button", { name: /Expand thinking details|展开思考/ }));
+  const button = screen.getByRole("button", { name: /Search the web|网络搜索/ });
+  fireEvent.click(button);
+  expect(screen.getByText("Recent result")).toBeTruthy();
+
+  view.rerender(<AgentSessionMessages {...history} messages={[...audit(1, "Older result"), ...recent]} />);
+  const cards = screen.getAllByRole("button", { name: /Search the web|网络搜索/ });
+  expect(cards).toHaveLength(2);
+  expect(cards[1]).toBe(button);
+  expect(screen.getByText("Recent result")).toBeTruthy();
+  expect(screen.queryByText("Older result")).toBeNull();
 });
 
 it("summarizes multiple tools with their names and live status", () => {

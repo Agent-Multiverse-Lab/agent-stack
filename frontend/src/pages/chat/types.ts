@@ -84,6 +84,7 @@ export interface ReasoningBlock extends BaseContentBlock {
 export interface ToolCallBlock extends BaseContentBlock {
   kind: "tool_call"
   toolCallId: string
+  activityId?: string
   imagePreview?: ImagePreview
   name: string
   status: ToolExecutionStatus

@@ -98,6 +98,7 @@ function toContentBlock(message: Message, indexFallback: number, threadId?: stri
         ...(threadId && image ? { imagePreview: { threadId, ...image } } : {}),
         messageId,
         toolCallId,
+        activityId: typeof event.activity_id === "string" ? event.activity_id : undefined,
         name,
         status,
         index: typeof event.index === "number" ? event.index : undefined,
