@@ -30,7 +30,6 @@ from backend.infrastructure.database.models import (
     MessageAttachment,
     ModelProvider,
     Project,
-    ToolCall,
 )
 from test.support.sqlite import AsyncSessionAdapter, chat_provider
 
@@ -42,7 +41,7 @@ class TurnResourceTest(unittest.IsolatedAsyncioTestCase):
         AgentRun.metadata.create_all(engine, tables=[
             model.__table__ for model in (
                 Project, AgentSession, AgentSessionRelation, AgentTurn, AgentRun, AgentInput, AgentInputReceipt,
-                Message, AnswerFeedback, Attachment, MessageAttachment, ToolCall, Agent, AgentRunExecution, CooperationEvent, ModelProvider,
+                Message, AnswerFeedback, Attachment, MessageAttachment, Agent, AgentRunExecution, CooperationEvent, ModelProvider,
             )
         ])
         self.db = Session(engine, expire_on_commit=False)

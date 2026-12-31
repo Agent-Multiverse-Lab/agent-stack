@@ -42,3 +42,14 @@ def test_single_chain_and_offline_baseline(monkeypatch):
     assert ddl.index("CREATE TABLE message (") < ddl.index("ADD CONSTRAINT agent_run_output_message_id_fkey")
     assert "INSERT INTO department (name) VALUES ('默认部门')" in ddl
     assert "DROP TABLE" not in ddl
+
+
+def test_tool_execution_migration_offline_sql(monkeypatch):
+    monkeypatch.setattr(config, "database_url", "postgresql+asyncpg://localhost/offline")
+    output = StringIO()
+    settings = Config(PROJECT_ROOT / "alembic.ini", output_buffer=output)
+    command.upgrade(settings, "0004_agent_config_snapshot:0005_tool_execution", sql=True)
+    sql = output.getvalue()
+    assert "ON message (agent_run_id, operation_id) WHERE role = 'tool' AND operation_id IS NOT NULL" in sql
+    assert sql.index("CREATE UNIQUE INDEX uq_message_run_tool_operation") < sql.index("DROP TABLE tool_call")
+    assert "ck_message_tool_output_only" in sql

@@ -37,7 +37,6 @@ from backend.services.agent_service.models.messages import MODEL_AUDIT_MESSAGE_T
 from backend.services.agent_service.models.messages import TOOL_AUDIT_MESSAGE_TYPE as TOOL_AUDIT_MESSAGE_TYPE
 from backend.services.agent_service.models.messages import AnswerFeedback as AnswerFeedback
 from backend.services.agent_service.models.messages import Message as Message
-from backend.services.agent_service.models.messages import ToolCall as ToolCall
 from backend.services.agent_service.models.runs import AgentRun as AgentRun
 from backend.services.agent_service.models.runs import AgentRunExecution as AgentRunExecution
 from backend.services.agent_service.models.sandbox_settings import SandboxOperation as SandboxOperation

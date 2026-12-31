@@ -28,7 +28,7 @@ from backend.api.dependencies.auth import get_current_user
 from backend.api.router.workspace.sandbox import router as sandbox_router
 from backend.configs import config
 from backend.infrastructure.database import User, get_db
-from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project
 from backend.sandbox import client, docker_runtime, service, transport, worker
 from backend.sandbox.providers.docker.client import DockerClient, _read_logs
 from backend.sandbox.providers.docker.provider import OWNER_LABEL, RUN_LABEL, SCOPE_LABEL, DockerCapacityError, DockerProvider, execution_label
@@ -423,7 +423,7 @@ class DockerSandboxTest(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(db_engine.dispose)
         sessions = async_sessionmaker(db_engine, expire_on_commit=False)
         async with db_engine.begin() as conn:
-            await conn.run_sync(create_test_tables, User, SandboxSettings, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, ToolCall, AgentRun, AgentRunExecution, DockerSandbox, DockerCommand)
+            await conn.run_sync(create_test_tables, User, SandboxSettings, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, DockerSandbox, DockerCommand)
         rid = self.req.run_id = uuid4().hex
         async with sessions.begin() as db:
             db.add(AgentSession(id=1, uid=self.req.uid, thread_id=self.req.thread_id, agent_id="test", title="test"))

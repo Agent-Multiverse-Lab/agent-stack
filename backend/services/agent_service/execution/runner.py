@@ -28,7 +28,7 @@ from backend.services.agent_service.execution.manifest import build_manifest, fi
 from backend.services.agent_service.execution.message_audit import MessageAuditCollector
 from backend.services.agent_service.execution.run_lifecycle import TurnSettlement
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
-from backend.services.agent_service.middlewares.tool_approval import resume_decisions
+from backend.services.agent_service.middlewares.tool_approval import rejected_tool_calls, resume_decisions
 from backend.services.agent_service.repositories import AgentMessageRepository, AgentRepository, AgentRunRepository, AgentSessionRepository
 from backend.services.agent_service.sessions.access import dialog_run_type
 from backend.services.extension_service.skills import SkillService
@@ -252,7 +252,7 @@ async def _save_partial_stream_checkpoint(
             return
     await save_message_from_langgraph_state(
         thread_id=context.thread_id, run_id=context.run_id, worker_id=worker_id,
-        context=context, checkpoint=checkpoint, db=db, partial_only=True,
+        context=context, checkpoint=checkpoint, db=db, partial_only=True, rejected_calls=result.rejected_calls,
     )
 
 
@@ -284,9 +284,10 @@ def _build_stream_event(runtime: dict, thread_id: str, **event: Any) -> dict[str
 
 
 async def _finish_checkpoint(
-    *, db, checkpoint, thread_id, context, runtime_metadata, make_event,
+    *, db, result: AgentStreamResult, thread_id, context, runtime_metadata, make_event,
     on_settled: Callable[[TurnSettlement], None] | None,
 ) -> AsyncIterator[dict[str, Any]]:
+    checkpoint = result.final_checkpoint()
     chunks = [
         chunk async for chunk in check_agent_interrupt_handler(
             checkpoint=checkpoint, runtime_metadata=runtime_metadata, chunk_iterator=make_event, context=context,
@@ -296,7 +297,7 @@ async def _finish_checkpoint(
         async with _scoped_session(db) as session:
             receipt = await save_message_from_langgraph_state(
                 thread_id=thread_id, run_id=runtime_metadata["run_id"], worker_id=runtime_metadata["worker_id"],
-                context=context, checkpoint=checkpoint, db=session, interrupt_chunks=chunks,
+                context=context, checkpoint=checkpoint, db=session, interrupt_chunks=chunks, rejected_calls=result.rejected_calls,
             )
     except Exception:
         logger.exception("最终输出与执行段结算失败 run_id=%s thread_id=%s", log_identifier(runtime_metadata.get("run_id")), log_identifier(thread_id))
@@ -414,7 +415,7 @@ async def stream_agent_response(
                 yield make_event(**chunk)
 
         async for event in _finish_checkpoint(
-            db=db, checkpoint=result.final_checkpoint(), thread_id=thread_id, context=agent_context,
+            db=db, result=result, thread_id=thread_id, context=agent_context,
             runtime_metadata=runtime_metadata, make_event=make_event, on_settled=on_settled,
         ):
             yield event
@@ -543,10 +544,10 @@ async def resume_agent_response(
                 "run_type": "resume",
             },
         )
+        resume = resume_decisions(pending, resume_input, image_model=getattr(agent_context, "image_model", None))
+        result.rejected_calls = rejected_tool_calls(pending, resume, checkpoint)
         stream_events = agent_instance.stream_message_by_resume(
-            Command(resume=resume_decisions(
-                pending, resume_input, image_model=getattr(agent_context, "image_model", None),
-            )),
+            Command(resume=resume),
             runtime_context=agent_context,
             graph=graph,
             **langfuse_config,
@@ -562,7 +563,7 @@ async def resume_agent_response(
                 yield make_event(**chunk)
 
         async for event in _finish_checkpoint(
-            db=db, checkpoint=result.final_checkpoint(), thread_id=thread_id, context=agent_context,
+            db=db, result=result, thread_id=thread_id, context=agent_context,
             runtime_metadata=runtime_metadata, make_event=make_event, on_settled=on_settled,
         ):
             yield event

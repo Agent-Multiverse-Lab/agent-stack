@@ -25,6 +25,7 @@ class AgentStreamResult:
 
     text_parts: list[str] = field(default_factory=list)
     checkpoint: StateSnapshot | None = None
+    rejected_calls: set[tuple[str, str]] = field(default_factory=set)
 
     def partial_message(self) -> AIMessage | None:
         return AIMessage(content="".join(self.text_parts)) if self.text_parts else None

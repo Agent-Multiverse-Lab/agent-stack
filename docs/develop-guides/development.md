@@ -252,6 +252,18 @@ tail -n 200 -f "${AGENT_STACK_LOG_DIR:-logs}/s2c-$(date +%F).log"
 
 [0003_retire_agent_presets](../../migrate/versions/0003_retire_agent_presets.py) 只移除未改动、无关联的引用校验和图像处理预设。管理员配置和历史绑定保留，具体条件见[内置角色范围](decisions/implemented/2026-12-30-agent-presets.md)。
 
+[0005_tool_execution](../../migrate/versions/0005_tool_execution.py) 将工具声明补入模型消息，保留工具审计中的输出并删除 `tool_call` 表。旧表的结果可能已经被同号调用覆盖，无法据此还原未审计的结果。升级前在业务库执行以下只读检查，确认同一 Run 内没有重复工具执行键。
+
+```sql
+SELECT agent_run_id, operation_id, count(*) AS copies
+FROM message
+WHERE role = 'tool' AND agent_run_id IS NOT NULL AND operation_id IS NOT NULL
+GROUP BY agent_run_id, operation_id
+HAVING count(*) > 1;
+```
+
+有结果时先核对执行记录和备份，切勿按时间或编号直接删除。重复键会阻止升级。迁移会建立索引并重写相关消息，需预留磁盘空间和停写时间。所有进程统一升级，回退需恢复备份和旧版服务。详细取舍见[工具执行归属](decisions/implemented/2026-12-31-tool-execution.md)。
+
 ### 空库和已切换的数据库
 
 **Compose 部署**时，`docker compose up` 启动 API、Agent Worker、任务进程或沙箱服务会自动带起一次性服务 `app-init`。它等待 PostgreSQL 健康，执行 Alembic 升级和 LangGraph 初始化，核对两个连接下的必需表，再补齐内置供应商和固定 Agent。成功时 `docker compose ps -a app-init` 显示退出码 0。部署时使用 `up`，单独重启容器或使用 `--no-deps` 会跳过依赖编排。

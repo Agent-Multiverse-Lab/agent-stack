@@ -6,6 +6,8 @@
 
 [原始输入与会话消息](implemented/2026-12-29-agent-input.md)记录接收、消费与正式消息的事务边界。
 
+工具声明、审批恢复、执行结果和旧表迁移见[工具执行由当前 Run 的审计消息记录](implemented/2026-12-31-tool-execution.md)。
+
 [视觉 MCP 和地球观测工具](implemented/2026-12-29-vision-mcp.md)记录独立部署、图片发送审批和产物交付边界。
 
 [Agent 执行评测](implemented/2026-12-29-agent-execution-eval.md)记录 RGB 题目的执行判定、失败证据与重跑边界。

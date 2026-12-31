@@ -10,6 +10,7 @@ from backend.infrastructure.storage.minio import ATTACHMENT_BUCKET_NAME
 from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository, AgentTurnRepository, MessageAttachmentRepository
 from backend.services.agent_service.repositories.answer_feedback import page_feedback
 from backend.services.agent_service.sessions.public_resources import public_run, run_response
+from backend.services.agent_service.tool_results import tool_output_content
 
 
 def model_usage(message: Message) -> dict[str, int] | None:
@@ -51,10 +52,9 @@ async def list_session_items(
 
 
 async def serialize_messages(db: AsyncSession, agent_session: AgentSession, messages: list[Message], *, public: bool = False) -> list[dict]:
-    """批量读取页内 Run 与附件，跨页去除重复的工具记录。"""
+    """批量读取页内 Run 与附件，工具结果由各自的执行消息提供。"""
     if not messages:
         return []
-    message_repo = AgentMessageRepository(db)
     run_ids = list(
         {
             str(message.agent_run_id)
@@ -80,9 +80,6 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
         db
     ).list_attachments_by_message_ids([int(message.id) for message in messages])
     message_attachments = await _message_attachment_payloads(attachment_rows)
-    audited_tool_ids = await message_repo.list_tool_audit_ids(
-        agent_session_id=int(agent_session.id),
-    )
     project_run = public_run if public else run_response
     return [
         {
@@ -90,8 +87,7 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
             "can_rate": message.id in feedback,
             "feedback": feedback.get(message.id),
             "role": str(message.role),
-            "content": str(message.content),
-            **_message_process_response(message, audited_tool_ids, runs.get(str(message.agent_run_id))),
+            **_message_process_response(message, runs.get(str(message.agent_run_id))),
             "image_content": (
                 str(message.image_content)
                 if message.image_content is not None
@@ -124,39 +120,30 @@ async def serialize_messages(db: AsyncSession, agent_session: AgentSession, mess
     ]
 
 
-def _message_process_response(
-    message: Message, audited_tool_ids: set[str], run: AgentRun | None = None,
-) -> dict[str, Any]:
+def _message_process_response(message: Message, run: AgentRun | None = None) -> dict[str, Any]:
     metadata = message.msg_metadata or {}
+    content = message.content
     tool_calls = []
     if message.message_type == "tool_audit":
-        tool_calls.append({
-            "tool_call_id": metadata["tool_call_id"],
-            "name": metadata["tool_name"],
-            "args": metadata.get("input", {}),
-            "status": (
-                "cancelled" if message.execution_status == "interrupted" and run is not None
-                and run.agent_status == "cancelled" else
-                {"failed": "error", "abandoned": "stopped"}.get(
-                    message.execution_status, message.execution_status,
-                )
-            ),
-            "output": metadata.get("output", message.content),
-            "error": metadata.get("error_message"),
-        })
-    else:
-        for tool in message.tool_calls:
-            if tool.tool_call_id in audited_tool_ids:
-                continue
+        output = metadata.get("output", content)
+        content = tool_output_content(output)
+        call_id = message.operation_id or metadata.get("tool_call_id")
+        name = metadata.get("tool_name")
+        # 历史审计可能缺失调用编号或名称，保留输出正文，不构造不完整的工具卡。
+        if call_id and name:
+            status = {"failed": "error", "abandoned": "stopped"}.get(message.execution_status, message.execution_status)
+            if status == "interrupted" and run is not None and run.agent_status == "cancelled":
+                status = "cancelled"
             tool_calls.append({
-                "tool_call_id": tool.tool_call_id,
-                "name": tool.tool_name,
-                "args": tool.tool_arguments,
-                "status": "completed" if tool.status == "success" else (tool.status or "pending"),
-                "output": tool.tool_result,
-                "error": tool.tool_result if tool.status == "error" else None,
+                "tool_call_id": call_id,
+                "name": name,
+                "args": metadata.get("input", {}),
+                "status": status,
+                "output": output,
+                "error": metadata.get("error_message"),
             })
     return {
+        "content": str(content),
         "reasoning_content": metadata.get("reasoning_content", ""),
         "tool_calls": tool_calls,
         "agent_state": metadata.get("agent_state"),

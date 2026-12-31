@@ -1,13 +1,12 @@
-"""正式消息、执行状态与工具调用的持久化。"""
+"""正式消息与执行状态的持久化。"""
 
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from backend.infrastructure.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentSession, Message, ToolCall
+from backend.infrastructure.database.models import AUDIT_MESSAGE_TYPES, AgentRun, AgentSession, Message
 from backend.services.agent_service.repositories.agent_session_repository import AgentSessionRepository
 
 
@@ -73,19 +72,8 @@ class AgentMessageRepository:
                 raise ValueError("消息游标不属于当前会话或轮次")
             statement = statement.where(or_(history_time < cursor, and_(history_time == cursor, Message.id < before_message_id)))
 
-        result = await self.session.execute(
-            statement.options(selectinload(Message.tool_calls))
-            .order_by(history_time.desc(), Message.id.desc()).limit(limit)
-        )
+        result = await self.session.execute(statement.order_by(history_time.desc(), Message.id.desc()).limit(limit))
         return list(result.scalars().all())
-
-    async def list_tool_audit_ids(self, *, agent_session_id: int) -> set[str]:
-        """用于去重 checkpoint ToolCall 与生命周期审计的同一次调用。"""
-        result = await self.session.execute(select(Message.operation_id).where(
-            Message.agent_session_id == agent_session_id,
-            Message.message_type == "tool_audit",
-        ))
-        return set(result.scalars().all())
 
     async def save_agent_state(self, *, run: AgentRun, state: dict) -> Message | None:
         """每个 Run 保留一条最新任务状态，空列表也会覆盖已有状态。"""
@@ -192,57 +180,12 @@ class AgentMessageRepository:
                 AgentSession.thread_id == thread_id,
                 AgentSession.uid == user_id,
                 AgentSession.deleted_at.is_(None),
+                Message.role.in_(("assistant", "ai")),
                 Message.msg_metadata["langgraph_message_id"].as_string()
                 == langgraph_message_id,
             )
         )
         return result.scalar_one_or_none()
-
-    async def add_tool_call(
-        self,
-        *,
-        message_id: int,
-        tool_call_id: str,
-        tool_name: str,
-        tool_arguments: dict,
-        status: str
-    ) -> ToolCall:
-        """为 Assistant Message 创建工具调用。"""
-        if tool_call_id:
-            result = await self.session.execute(
-                select(ToolCall).where(ToolCall.tool_call_id == tool_call_id)
-            )
-            existing = result.scalar_one_or_none()
-            if existing is not None:
-                return existing
-
-        tool_call = ToolCall(
-            message_id=message_id,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            tool_arguments=dict(tool_arguments),
-            status=status
-        )
-        self.session.add(tool_call)
-        await self.session.flush()
-        return tool_call
-
-    async def update_tool_call(
-        self,
-        *,
-        tool_call_id: str,
-        tool_result: str,
-        status: str,
-    ) -> ToolCall:
-        """按 LangGraph Tool Call ID 写入执行结果。"""
-        result = await self.session.execute(
-            select(ToolCall).where(ToolCall.tool_call_id == tool_call_id)
-        )
-        tool_call = result.scalar_one()
-        tool_call.tool_result = tool_result
-        tool_call.status = status
-        await self.session.flush()
-        return tool_call
 
     async def get_run_result_message(
         self,
@@ -258,7 +201,6 @@ class AgentMessageRepository:
                 Message.role.in_(("ai", "assistant")),
                 func.coalesce(Message.message_type, "text").not_in(AUDIT_MESSAGE_TYPES),
             )
-            .options(selectinload(Message.tool_calls))
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()

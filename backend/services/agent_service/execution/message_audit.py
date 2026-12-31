@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -15,6 +14,7 @@ from backend.services.agent_service.event_types import AgentSessionEventType as 
 from backend.services.agent_service.repositories.model_message_audit_repository import ModelMessageAuditRepository
 from backend.services.agent_service.repositories.tool_message_audit_repository import ToolMessageAuditRepository
 from backend.services.agent_service.stream_message import AgentStreamMessage, ModelEvent, ToolEvent, json_safe
+from backend.services.agent_service.tool_results import tool_declarations, tool_output_content
 
 
 @dataclass(slots=True)
@@ -142,7 +142,7 @@ class MessageAuditCollector:
                     "namespace": list(event.namespace),
                     "content": blocks,
                     "reasoning_content": "".join(operation.reasoning_parts),
-                    "tool_calls": [block for block in blocks if block.get("type") == "tool_call"],
+                    "tool_calls": tool_declarations([block for block in blocks if block.get("type") == "tool_call"]),
                     "finished_sequence": seq,
                     "finish_metadata": json_safe(model.attributes),
                 },
@@ -178,9 +178,8 @@ class MessageAuditCollector:
             return
 
         output = tool.output
-        content = _tool_output_content(output)
         failed = isinstance(output, dict) and output.get("status") == "error"
-        error_message = (content or "Tool 执行失败") if failed else None
+        error_message = (tool_output_content(output) or "Tool 执行失败") if failed else None
         # 在写库前记录观察到的事件。数据库不可写时也能定位最后一条工具调用。
         name, started = self._tools.get(tool_call_id, (tool.tool_name, None))
         if not name and isinstance(output, dict):
@@ -197,7 +196,6 @@ class MessageAuditCollector:
                     **self._owner,
                     tool_call_id=tool_call_id,
                     output=output,
-                    content=content,
                     error_message=error_message,
                     finished_at=time,
                     sequence=seq,
@@ -218,9 +216,9 @@ class MessageAuditCollector:
                 # 图中断也会触发 tool-error，等待 Run 结算决定最终状态。
                 await repository.observe_error(**terminal, error_message=tool.message or "Tool 执行失败")
             elif error_message is None:
-                await repository.complete(**terminal, output=output, content=content)
+                await repository.complete(**terminal, output=output)
             else:
-                await repository.fail(**terminal, output=output, content=content, error_message=error_message)
+                await repository.fail(**terminal, output=output, error_message=error_message)
         self._tools.pop(tool_call_id, None)
 
     def _log_tool(self, tool: ToolEvent, name: str, status: str, duration_ms: int | None = None) -> None:
@@ -239,13 +237,3 @@ class MessageAuditCollector:
             log_identifier(tool.tool_call_id), log_identifier(name), tool.type.value.rsplit(".", 1)[-1],
             status, duration_ms if duration_ms is not None else "-", reason,
         )
-
-
-def _tool_output_content(output: Any) -> str:
-    """将 ToolMessage output 规整为兼容展示文本，同时保留原始 output metadata。"""
-    value = output.get("content") if isinstance(output, dict) else output
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, ensure_ascii=False, default=str)

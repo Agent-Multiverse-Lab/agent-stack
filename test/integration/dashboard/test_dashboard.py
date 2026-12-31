@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.middleware import AuthMiddleware
 from backend.api.router import api_router
-from backend.infrastructure.database import Agent, AgentSession, Message, ToolCall, User, get_db
+from backend.infrastructure.database import Agent, AgentSession, Message, User, get_db
 from backend.services.agent_service.dashboard_usage import usage_stats
 from backend.services.identity_service.auth import create_access_token
 from test.support.schema import create_test_tables
@@ -113,7 +113,8 @@ class DashboardUsageTests(DashboardCase):
             ))
 
     def message(self, role, when=START, session_id=1, **kwargs):
-        row = Message(role=role, created_at=when, agent_session_id=session_id, content="private", **kwargs)
+        content = "" if role == "tool" else "private"
+        row = Message(role=role, created_at=when, agent_session_id=session_id, content=content, **kwargs)
         self.session.add(row)
         return row
 
@@ -185,7 +186,7 @@ class DashboardUsageTests(DashboardCase):
         self.tool("blocked", started=False)
         self.tool("hidden", session_id=2)
         self.tool("future", when=END)
-        self.message("ai").tool_calls.append(ToolCall(tool_name="search", tool_call_id="op-search", status="success", created_at=START))
+        self.message("ai", msg_metadata={"tool_calls": [{"name": "search", "id": "op-search", "args": {}}]})
         stats = await usage_stats(self.db, START, END)
         self.assertEqual([2, 1, 0], [point.tool_calls for point in stats.daily])
         tools = stats.tools

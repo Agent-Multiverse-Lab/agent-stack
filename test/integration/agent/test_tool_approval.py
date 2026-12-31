@@ -19,7 +19,7 @@ from backend.configs import config
 from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.buildin import LeaderAgent, SubAgentGraph
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
-from backend.services.agent_service.middlewares.tool_approval import create_tool_approval_middleware, resume_decisions
+from backend.services.agent_service.middlewares.tool_approval import create_tool_approval_middleware, rejected_tool_calls, resume_decisions
 from backend.worker.stream import map_stream_event
 
 
@@ -98,11 +98,28 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
         ]})
         with self.assertRaises(ValueError):
             resume_decisions(changed, answers)
-        result = await graph.ainvoke(Command(resume=resume_decisions(pending, answers)), self.config)
+        checkpoint = await graph.aget_state(self.config)
+        decisions = resume_decisions(pending, answers)
+        self.assertEqual(rejected_tool_calls(pending, decisions, checkpoint), {(checkpoint.values["messages"][-1].id, "1")})
+        result = await graph.ainvoke(Command(resume=decisions), self.config)
         self.assertEqual(self.effects, ["one"])
         self.assertEqual(result["messages"][-1].content, "done")
         outcomes = {item.name: item.status for item in result["messages"] if isinstance(item, ToolMessage)}
         self.assertEqual(outcomes, {"execute": "success", "write_file": "error"})
+
+    async def test_rejection_binds_identical_actions_by_position_and_skips_exempt_calls(self):
+        command = ("execute", {"command": "same"})
+        graph = self.graph([command, ("write_file", {"file_path": "/workspace/report.txt"}), command], project="p")
+        await graph.ainvoke({"messages": ["start"]}, self.config)
+        checkpoint = await graph.aget_state(self.config)
+        pending, = checkpoint.interrupts
+        first, second = build_agent_interrupt_message(pending, thread_id="approval", run_id="r")["questions"]
+        decisions = resume_decisions(pending, {first["question_id"]: "approve", second["question_id"]: "reject"})
+        source = checkpoint.values["messages"][-1]
+        self.assertEqual(rejected_tool_calls(pending, decisions, checkpoint), {(source.id, "2")})
+        wrong = SimpleNamespace(values={"messages": [source.model_copy(update={"tool_calls": source.tool_calls[:1]})]})
+        with self.assertRaisesRegex(ValueError, "声明"):
+            rejected_tool_calls(pending, decisions, wrong)
 
     async def test_image_approvals_bind_to_the_destination_even_with_a_project(self):
         source = "/workspace/private.png"

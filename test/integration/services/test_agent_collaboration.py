@@ -31,7 +31,6 @@ from backend.infrastructure.database.models import (
     CooperationEvent,
     Message,
     Project,
-    ToolCall,
     User,
 )
 from backend.services.agent_service.base_context import BaseContext
@@ -76,7 +75,6 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 DockerSandbox,
                 AgentInput,
                 Message,
-                ToolCall,
                 Agent,
             )
         sessions = async_sessionmaker(engine, expire_on_commit=False)

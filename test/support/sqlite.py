@@ -25,7 +25,6 @@ from backend.infrastructure.database.models import (
     MessageAttachment,
     ModelProvider,
     Project,
-    ToolCall,
     User,
 )
 from backend.infrastructure.storage import get_storage
@@ -117,7 +116,7 @@ class SQLiteChatTestCase(unittest.IsolatedAsyncioTestCase):
             connection.exec_driver_sql("PRAGMA foreign_keys=ON")
             create_test_tables(
                 connection, User, Agent, ModelProvider, Project, AgentSession, AgentSessionRelation, AgentTurn,
-                AgentRun, AgentRunExecution, AgentInput, AgentInputReceipt, Message, ToolCall, Attachment, MessageAttachment,
+                AgentRun, AgentRunExecution, AgentInput, AgentInputReceipt, Message, Attachment, MessageAttachment,
             )
         self.session = Session(engine, expire_on_commit=False)
         self.addCleanup(self.session.close)
