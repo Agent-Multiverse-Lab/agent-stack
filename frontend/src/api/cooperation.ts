@@ -1,5 +1,5 @@
 import type { InteractionRequiredResponse } from "@/api/agent-run";
-import { sendSessionEvent, sessionPath } from "@/api/agent-session";
+import { AgentSessionCommandType, sendSessionEvent, sessionPath } from "@/api/agent-session";
 import { apiClient } from "@/api/client";
 
 export interface CooperationLimits {
@@ -53,7 +53,7 @@ export interface CooperationTree {
 
 export const controlCooperationTree = (sessionId: string, stop: boolean, key: string) =>
   sendSessionEvent(sessionId, {
-    type: stop ? "agent.session.tree.stop" : "agent.session.tree.continue",
+    type: stop ? AgentSessionCommandType.TREE_STOP : AgentSessionCommandType.TREE_CONTINUE,
   }, key);
 
 export const getCooperationTree = (sessionId: string, signal: AbortSignal) =>

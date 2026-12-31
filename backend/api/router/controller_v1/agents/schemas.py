@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from fastapi import Header
 from pydantic import BaseModel, Field
 
+from backend.services.agent_service.event_types import AgentSessionCommandType
 from backend.services.agent_service.schemas import AgentResponse as AgentResponse
 from backend.services.agent_service.schemas import AgentRunRequestViewResponse as AgentRunRequestViewResponse
 from backend.services.agent_service.schemas import AnswerFeedbackValue as AnswerFeedbackValue
@@ -47,7 +48,7 @@ class MessageOptions(WireModel):
 
 
 class MessageEvent(WireModel):
-    type: Literal["agent.session.input.message"]
+    type: Literal[AgentSessionCommandType.MESSAGE]
     input: list[InputMessage] = Field(min_length=1, max_length=1)
     options: MessageOptions = Field(default_factory=MessageOptions)
 
@@ -58,7 +59,7 @@ class Answer(WireModel):
 
 
 class ResumeEvent(WireModel):
-    type: Literal["agent.session.input.resume"]
+    type: Literal[AgentSessionCommandType.RESUME]
     turn_id: Identifier | None = None
     expected_run_id: Identifier
     waitpoint_id: Identifier | None = None
@@ -67,22 +68,22 @@ class ResumeEvent(WireModel):
 
 
 class TreeControlEvent(WireModel):
-    type: Literal["agent.session.tree.stop", "agent.session.tree.continue"]
+    type: Literal[AgentSessionCommandType.TREE_STOP, AgentSessionCommandType.TREE_CONTINUE]
 
 
 class CancelEvent(WireModel):
-    type: Literal["agent.session.input.cancel"]
+    type: Literal[AgentSessionCommandType.CANCEL]
     root_thread_id: Identifier | None = None
     turn_id: Identifier | None = None
     expected_run_id: Identifier
 
 
 class ContinueEvent(WireModel):
-    type: Literal["agent.session.input.continue"]
+    type: Literal[AgentSessionCommandType.CONTINUE]
 
 
 class InputControlEvent(WireModel):
-    type: Literal["agent.session.input.promote", "agent.session.input.cancel_input"]
+    type: Literal[AgentSessionCommandType.PROMOTE, AgentSessionCommandType.CANCEL_INPUT]
     input_id: Identifier
 
 

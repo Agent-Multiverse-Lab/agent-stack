@@ -4,10 +4,12 @@ import json
 import unittest
 
 from langgraph.types import Interrupt
+from pydantic import ValidationError
 
-from backend.api.router.controller_v1.agents.schemas import InteractionRequired, ResumeEvent
+from backend.api.router.controller_v1.agents.schemas import InteractionRequired, MessageEvent, ResumeEvent, SessionEventCreate
 from backend.infrastructure.database.models import AgentRun
 from backend.infrastructure.queue.agent_runs import build_agent_chunk_envolope
+from backend.services.agent_service.event_types import AgentSessionCommandType
 from backend.services.agent_service.execution.queue_control import is_steerable_run
 from backend.services.agent_service.execution.sse import format_agent_run_sse
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
@@ -15,11 +17,28 @@ from test.support.ask_user import ANSWERS, QUESTIONS
 
 
 class AgentRunEventTest(unittest.TestCase):
+    def test_session_commands_round_trip_through_discriminator(self):
+        commands = {
+            "agent.session.input.message": {"input": [{"role": "user", "content": [{"type": "input_text", "text": "你好"}]}]},
+            "agent.session.input.resume": {"expected_run_id": "r", "response": {"type": "answer", "answers": {"q": "yes"}}},
+            "agent.session.input.cancel": {"expected_run_id": "r"},
+            "agent.session.input.continue": {},
+            "agent.session.input.promote": {"input_id": "i"},
+            "agent.session.input.cancel_input": {"input_id": "i"},
+            "agent.session.tree.stop": {},
+            "agent.session.tree.continue": {},
+        }
+        self.assertEqual(set(commands), set(AgentSessionCommandType))
+        for name, fields in commands.items():
+            with self.subTest(name=name):
+                body = {"events": [{"type": name, **fields}]}
+                request = SessionEventCreate.model_validate(body)
+                self.assertIs(request.events[0].type, AgentSessionCommandType(name))
+                self.assertEqual(request.model_dump(mode="json", exclude_unset=True), body)
+        with self.assertRaises(ValidationError):
+            SessionEventCreate.model_validate({"events": [{"type": "agent.session.turn.completed"}]})
+
     def test_event_rejects_client_control_of_identity_and_metadata(self):
-        from pydantic import ValidationError
-
-        from backend.api.router.controller_v1.agents.schemas import MessageEvent
-
         event = {
             "type": "agent.session.input.message",
             "input": [{"role": "user", "content": [{"type": "input_text", "text": "你好"}]}],

@@ -11,6 +11,7 @@ from backend.api.errors import agent_response as respond
 from backend.infrastructure.database import get_db
 from backend.services.agent_service.collaboration.runtime import control_tree
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.event_types import AgentSessionCommandType
 from backend.services.agent_service.execution import request_queue as queue
 from backend.services.agent_service.execution import requests as request_service
 from backend.services.agent_service.execution import runs as run_service
@@ -62,7 +63,7 @@ class SessionController:
             await self.require_session(session_id)
             return await control_tree(
                 self.db, uid=self.uid, thread_id=session_id, idempotency_key=key,
-                stopped=event.type == "agent.session.tree.stop",
+                stopped=event.type == AgentSessionCommandType.TREE_STOP,
             )
         if isinstance(event, MessageEvent):
             session = await self.require_session(session_id)
@@ -96,7 +97,7 @@ class SessionController:
             )
             return dispatch_response(run)
         await self.require_input(session_id, event.input_id)
-        if event.type == "agent.session.input.promote":
+        if event.type == AgentSessionCommandType.PROMOTE:
             result = await queue.steer_queued_request(
                 db=self.db, current_user=self.user, request_id=event.input_id, idempotency_key=key,
             )
