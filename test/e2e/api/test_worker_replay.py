@@ -42,6 +42,49 @@ def test_successful_stream_reconnects_and_matches_persisted_output(replay_stack)
     assert [m["content"] for m in detail["messages"] if m["role"] == "assistant"] == [text]
 
 
+def test_reused_tool_id_keeps_each_owners_result(replay_stack, replay_model, monkeypatch):
+    admin, model = replay_stack
+    call_id = "functions.calculator:0"
+
+    def reply(body):
+        last = body["messages"][-1]
+        if last["role"] == "tool":
+            return {"content": str(last["content"])}
+        value = 17 if "first-owner" in str(last["content"]) else 83
+        return {"tool_calls": [{
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "calculator", "arguments": json.dumps({"a": value, "b": 2})},
+        }]}
+
+    monkeypatch.setattr(replay_model, "reply", reply)
+    with (
+        httpx.Client(base_url=admin.base_url, timeout=120, trust_env=False) as first,
+        httpx.Client(base_url=admin.base_url, timeout=120, trust_env=False) as second,
+    ):
+        runs = []
+        for client, query in ((first, "first-owner"), (second, "second-owner")):
+            login(client)
+            thread = create_session(client, config_snapshot={"model_spec": model})
+            run = event(client, thread, message(query)).raise_for_status().json()
+            runs.append((client, thread, run))
+        for client, thread, run in runs:
+            assert follow_run(client, thread, run) == run["run_id"]
+
+        # 两次调用都结算后再读各自的历史，覆盖先写入的结果被后一次覆盖的情形。
+        for (client, thread, run), value in zip(runs, (17, 83), strict=True):
+            path = f"{SESSIONS}/{thread}"
+            detail = client.get(path).raise_for_status().json()
+            tool, = [item for item in detail["messages"] if item["role"] == "tool"]
+            assert tool["run"]["run_id"] == run["run_id"]
+            call, = [call for item in detail["messages"] for call in item["tool_calls"]]
+            assert (call["tool_call_id"], call["name"], call["status"]) == (call_id, "calculator", "completed")
+            assert call["args"] == {"a": value, "b": 2}
+            assert call["output"]["content"] == tool["content"] == str(value + 2)
+            peer = second if client is first else first
+            assert peer.get(path).status_code == 404
+
+
 @pytest.mark.parametrize("cancel_first", [False, True], ids=["complete", "cancel-then-continue"])
 def test_queued_retry_executes_only_once(replay_stack, replay_model, monkeypatch, cancel_first):
     client, model = replay_stack
@@ -192,5 +235,12 @@ def test_disabled_owner_cannot_resume_then_rejection_keeps_one_turn(replay_stack
         assert turn["result_run_id"] == accepted["run_id"]
         assert turn["output"]["content"] == "已取消写入"
         assert len(model_calls) == 2 and model_calls[-1] == "tool"
+        history = owner.get(path).raise_for_status().json()["messages"]
+        rejected, = [item for item in history if item["role"] == "tool"]
+        assert rejected["run"]["run_id"] == accepted["run_id"]
+        call, = rejected["tool_calls"]
+        assert (call["name"], call["status"]) == ("execute", "error")
+        assert call["args"] == {"command": f"touch {target}"}
+        assert call["output"]["status"] == "error"
         assert owner.get(download, params=params).status_code == 404
         check_turn_traces(turn, run["run_id"], accepted["run_id"])
