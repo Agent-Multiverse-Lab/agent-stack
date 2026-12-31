@@ -52,7 +52,7 @@ class SessionController:
     async def receipt(self, session_id: str, key: str) -> dict:
         receipt = await self.receipts.get_for_scope(self.uid, session_id, key)
         if receipt is None:
-            raise HTTPException(404, "回执不存在")
+            raise HTTPException(404, "当前会话回执不存在")
         return {
             "event_id": receipt.id, "event_type": receipt.event_type, "session_id": session_id,
             "input_id": receipt.input_id, "turn_id": receipt.turn_id, "run_id": receipt.run_id,

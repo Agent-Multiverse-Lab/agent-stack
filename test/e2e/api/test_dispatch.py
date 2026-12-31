@@ -31,7 +31,7 @@ def test_invalid_input_rolls_back_and_key_can_be_reused(client, session):
     invalid = event(client, session, message("取消这次输入", model="deepseek:missing"), key=key)
     assert invalid.status_code == 404 and invalid.json()["detail"] == "模型未配置"
     missing = client.get(path + "/receipt", params={"idempotency_key": key})
-    assert missing.status_code == 404 and missing.json()["detail"] == "回执不存在"
+    assert missing.status_code == 404 and missing.json()["detail"] == "当前会话回执不存在"
     assert not client.get(path + "/turns").raise_for_status().json()["data"]
     accepted = event(client, session, message("有效输入"), key=key).raise_for_status().json()
     assert accepted["run_id"] and accepted["turn_id"]
