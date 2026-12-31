@@ -70,6 +70,9 @@ def test_manifest_tracks_resolved_resources_without_body_or_runtime_identity(mon
     context.run_id = "another-run"
     tools.reverse()
     assert fingerprint(prepare()) == original
+    context.skill_runtime = SkillRuntime("/private/root", gated_tools=frozenset({"calculate"}))
+    assert fingerprint(prepare()) != original
+    context.skill_runtime = SkillRuntime("/private/root")
     tools[1].metadata["mcp_server"] = "other"
     assert fingerprint(prepare()) != original
     tools[1].metadata["mcp_server"] = "docs"

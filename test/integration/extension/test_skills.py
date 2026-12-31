@@ -15,9 +15,10 @@ import httpx
 from fastapi import FastAPI
 from langchain.agents.middleware import ModelRequest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -217,6 +218,78 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         self.user = self.other
         self.assertEqual((await self.runtime(selected=["data-check"], preload=["data-check"])).skills, ())
 
+    async def test_invalid_dependencies_rejected_at_installation(self):
+        for declaration in (
+            "tool_dependencies: search", "mcp_dependencies: [null]", "tool_dependencies: [a, a]",
+            "skill_dependencies: [../bad]", "mcp_dependencies: [' ']",
+        ):
+            with self.subTest(declaration=declaration):
+                body = DOC.replace("metadata:", f"{declaration}\nmetadata:")
+                response = await self.http.post("import/prepare", files={"file": ("SKILL.md", body)})
+                self.assertEqual(response.status_code, 422)
+
+    async def test_dependencies_need_a_live_activation_and_only_expand_authorized_skills(self):
+        directory = self.root / "skills" / "summary"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(DOC.replace("data-check", "summary").replace(
+            "metadata:", "tool_dependencies: [web_search]\nskill_dependencies: [data-check]\nmetadata:",
+        ))
+        body = DOC.replace("metadata:", "mcp_dependencies: [maps]\nskill_dependencies: [summary]\nmetadata:")
+        draft = await self.http.post("import/prepare", files={"file": ("SKILL.md", body)})
+        installed = (await self.confirm(draft.json())).json()
+        options = {"selected": ["summary"], "preload": ["summary"]}
+        loaded = await self.runtime(**options)
+        self.assertEqual([s.slug for s in loaded.current() if s.content], ["summary", "data-check"])
+        self.assertTrue(loaded.tool_allowed("web_search", None, {}))
+        self.assertTrue(loaded.tool_allowed("lookup", "maps", {}))
+
+        lazy = await self.runtime(selected=["summary"])
+        self.assertFalse(lazy.tool_allowed("web_search", None, {}))
+        self.assertFalse(lazy.tool_allowed("lookup", "maps", {}))
+        self.assertTrue(lazy.tool_allowed("other", None, {}))
+        unselected = await self.runtime(selected=[])
+        self.assertFalse(unselected.tool_allowed("lookup", "maps", {}))
+        runtime = SimpleNamespace(context=SimpleNamespace(skill_runtime=lazy))
+        call = {"id": "read", "name": "read_file", "args": {"file_path": "/skill/summary/SKILL.md"}}
+        request = SimpleNamespace(runtime=runtime, tool_call=call)
+        message = ToolMessage(content="instructions", tool_call_id="read")
+        original = Command(update={"messages": [message], "other": 1}, goto="next")
+        result = await SkillMiddleware().awrap_tool_call(request, AsyncMock(return_value=original))
+        self.assertEqual((result.goto, result.update["other"]), ("next", 1))
+        self.assertNotIn("activated_skills", original.update)
+        self.assertTrue(lazy.tool_allowed("lookup", "maps", result.update))
+        self.assertTrue(lazy.tool_allowed("web_search", None, result.update))
+        next_run = await self.runtime(selected=["summary"])
+        self.assertFalse(next_run.tool_allowed("lookup", "maps", result.update))
+
+        await self.http.patch("data-check", json={"enabled": False, "expected_revision": installed["revision"]})
+        self.assertFalse(loaded.tool_allowed("lookup", "maps", {}))
+        self.assertFalse(lazy.tool_allowed("web_search", None, result.update))
+        incomplete = await self.runtime(**options)
+        self.assertFalse(incomplete.tool_allowed("web_search", None, {}))
+        self.assertFalse(incomplete.preloaded)
+
+    async def test_only_successful_manifest_reads_activate_skills(self):
+        await self.confirm(await self.draft())
+        runtime = SimpleNamespace(context=SimpleNamespace(skill_runtime=await self.runtime()))
+        middleware = SkillMiddleware()
+        path = "/skill/data-check/SKILL.md"
+        message = ToolMessage(content=DOC, tool_call_id="read")
+        for name, file_path, limit, output in (
+            ("read_file", path, 1, ToolMessage(content="failed", status="error", tool_call_id="read")),
+            ("read_file", path, 1, Command(update={"messages": []})),
+            ("read_file", path, 0, message),
+            ("read_file", "/skill/data-check/scripts/test.py", 1, message),
+            ("read_file", "/skill/unknown/SKILL.md", 1, message),
+            ("read_file", "/skill/data-check/../data-check/SKILL.md", 1, message),
+            ("read_file", "/workspace/data-check/SKILL.md", 1, message),
+            ("grep", path, 1, message),
+        ):
+            with self.subTest(name=name, file_path=file_path, limit=limit):
+                call = {"id": "read", "name": name, "args": {"file_path": file_path, "limit": limit}}
+                request = SimpleNamespace(runtime=runtime, tool_call=call)
+                self.assertIs(middleware.wrap_tool_call(request, Mock(return_value=output)), output)
+
     async def test_login_owner_expiry_admin_and_one_time_confirmation(self):
         draft = await self.draft()
         deadline = datetime.fromisoformat(draft["expires_at"])
@@ -363,9 +436,10 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         agent = SubAgentGraph()
         store, saver = InMemoryStore(), InMemorySaver()
         model = Model(responses=[
-            AIMessage(content="", tool_calls=[{
-                "name": "read_file", "args": {"file_path": "/skill/data-check/SKILL.md"}, "id": "read-skill",
-            }]),
+            AIMessage(content="", tool_calls=[
+                {"name": "read_file", "args": {"file_path": "/skill/data-check/SKILL.md"}, "id": f"read-{index}"}
+                for index in range(2)
+            ]),
             AIMessage(content="reviewed"),
             AIMessage(content="ok"),
         ])
@@ -394,10 +468,14 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(output["messages"][-2].name, "read_file")
                     self.assertIn("Read the table.", output["messages"][-2].text)
                     self.assertNotIn("Read the table.", calls[0])
+                    self.assertEqual(output["activated_skills"]["slugs"], ["data-check"])
+                    self.assertNotIn("已激活", calls[0])
+                    self.assertIn("已激活", calls[1])
                     result = await self.http.patch(
                         "data-check", json={"expected_revision": installed["revision"], "enabled": False}
                     )
                     self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(output["activated_skills"]["slugs"], [])
         self.assertIn("Inspect columns", calls[0])
         self.assertEqual(len(calls), 3)
         self.assertNotIn("Inspect columns", calls[-1])

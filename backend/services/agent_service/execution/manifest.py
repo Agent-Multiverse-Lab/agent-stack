@@ -41,6 +41,11 @@ def build_manifest(
         server for tool in tools if tool.name in mcp_names
         if isinstance(server := (tool.metadata or {}).get("mcp_server"), str)
     }
+    # 即使用户没有选择某个技能，其声明也可能限制当前图的工具，重试时必须核对。
+    runtime = context.skill_runtime
+    gates = {}
+    if runtime.gated_tools or runtime.gated_mcps:
+        gates = {"skill_dependencies": {"tools": sorted(runtime.gated_tools), "mcps": sorted(runtime.gated_mcps)}}
     return {
         "manifest_version": 1,
         "run_type": run_type,
@@ -51,7 +56,8 @@ def build_manifest(
             "tools": sorted(tool.name for tool in tools),
             "mcps": sorted(servers),
             "mcp_tools": sorted(mcp_names),
-            "skills": context.skill_runtime.snapshot(),
+            "skills": runtime.snapshot(),
+            **gates,
         },
         "limits": {
             "model_retry_times": model_retry_times,

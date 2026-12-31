@@ -55,6 +55,31 @@ def _read_zip(data: bytes) -> dict[str, bytes]:
     return {p.removeprefix(prefix): data for p, data in files.items()}
 
 
+@dataclass(frozen=True, slots=True)
+class SkillDependencies:
+    tools: tuple[str, ...] = ()
+    mcps: tuple[str, ...] = ()
+    skills: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, header: dict) -> "SkillDependencies":
+        def names(key: str) -> tuple[str, ...]:
+            values = header.get(key, [])
+            if not isinstance(values, list) or any(
+                not isinstance(value, str) or not value or value != value.strip() or not value.isprintable()
+                for value in values
+            ):
+                raise ValueError(f"{key} 须为非空名称组成的列表")
+            if len(set(values)) != len(values):
+                raise ValueError(f"{key} 含重复名称")
+            return tuple(values)
+
+        skills = names("skill_dependencies")
+        if any(len(slug) > 64 or not SLUG.fullmatch(slug) for slug in skills):
+            raise ValueError("skill_dependencies 含无效技能名")
+        return cls(names("tool_dependencies"), names("mcp_dependencies"), skills)
+
+
 @dataclass(frozen=True)
 class SkillPackage:
     slug: str
@@ -63,6 +88,7 @@ class SkillPackage:
     content: str
     assets: dict[str, str]
     content_hash: str
+    dependencies: SkillDependencies
 
     @classmethod
     def upload(cls, filename: str, data: bytes):
@@ -128,6 +154,7 @@ class SkillPackage:
             content,
             assets,
             digest.hexdigest(),
+            SkillDependencies.parse(header),
         )
 
     def files(self) -> dict[str, bytes]:

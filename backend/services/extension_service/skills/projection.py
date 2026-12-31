@@ -121,10 +121,13 @@ def publish(
                 revision = skill.revision
                 revisions[name] = revision
                 if previous.get(name) == revision and (target / MANIFEST).is_file():
+                    package = SkillPackage.upload(MANIFEST, (target / MANIFEST).read_bytes())
+                    managed[name] = replace(skill, dependencies=package.dependencies)
                     continue
                 package = SkillPackage.parse(*packages[name])
                 if name != package.slug or skill.content_hash != package.content_hash:
                     raise ValueError("Skill 文件摘要或名称不一致")
+                managed[name] = replace(skill, dependencies=package.dependencies)
                 for path, data in package.files().items():
                     file = staged / path
                     file.parent.mkdir(parents=True, exist_ok=True)
