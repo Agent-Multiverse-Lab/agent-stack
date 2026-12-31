@@ -415,7 +415,9 @@ class SkillService:
         versions = {}
         for row in allowed:
             scope = "builtin" if row.source_type == "builtin" else "personal" if row.visibility == "private" else "shared"
-            versions[row.slug] = (RuntimeSkill(row.slug, row.description, scope, row.revision), row.content_hash)
+            versions[row.slug] = RuntimeSkill(
+                row.slug, row.description, scope, row.revision, version=row.version, content_hash=row.content_hash,
+            )
         return await skill_projection.finish_io(
             skill_projection.publish, uid, thread_id, agent_slug, builtin_root, versions, packages, selected, preload
         )

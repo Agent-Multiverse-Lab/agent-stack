@@ -1,5 +1,6 @@
 """单个 Run 的技能目录。只从已授权的只读视图加载指令。"""
 
+import hashlib
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,6 +19,8 @@ class RuntimeSkill:
     source_scope: Literal["builtin", "personal", "shared"]
     revision: str | None = None
     content: str | None = None
+    version: str | None = None
+    content_hash: str | None = None
 
 
 def builtin_skill(directory: Path) -> RuntimeSkill | None:
@@ -32,7 +35,7 @@ def builtin_skill(directory: Path) -> RuntimeSkill | None:
         return None
     if package.slug != directory.name:
         return None
-    return RuntimeSkill(package.slug, package.description, "builtin")
+    return RuntimeSkill(package.slug, package.description, "builtin", version=package.version)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +69,22 @@ class SkillRuntime:
             skills.append(skill)
         return cls(str(root), tuple(skills))
 
+    def snapshot(self) -> list[dict[str, str | None]]:
+        """记录准备时实际选中的包和预加载结果，排除正文、描述和宿主路径。"""
+        entries = []
+        for skill in self.skills:
+            entry = {
+                "slug": skill.slug,
+                "source_scope": skill.source_scope,
+                "version": skill.version,
+                "revision": skill.revision,
+                "content_hash": skill.content_hash,
+            }
+            if skill.content is not None:
+                entry["preload_content_hash"] = hashlib.sha256(skill.content.encode()).hexdigest()
+            entries.append(entry)
+        return entries
+
     def current(self) -> tuple[RuntimeSkill, ...]:
         """撤权会移除目录。同名重装的修订不能复用上次授权的正文。"""
         if not self.skills:
@@ -80,5 +99,6 @@ class SkillRuntime:
         return tuple(
             skill
             for skill in self.skills
-            if revisions.get(skill.slug) == skill.revision and (root / skill.slug / MANIFEST).is_file()
+            if revisions.get(skill.slug) == (skill.revision or skill.content_hash)
+            and (root / skill.slug / MANIFEST).is_file()
         )

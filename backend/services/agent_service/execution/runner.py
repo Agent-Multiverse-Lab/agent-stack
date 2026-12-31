@@ -24,6 +24,7 @@ from backend.services.agent_service.execution.agent_stream import AgentStreamRes
 from backend.services.agent_service.execution.checkpoint_messages import save_message_from_langgraph_state, save_partial_message
 from backend.services.agent_service.execution.input_config import pop_config_snapshot
 from backend.services.agent_service.execution.input_messages import AgentInputMsg
+from backend.services.agent_service.execution.manifest import build_manifest, fingerprint
 from backend.services.agent_service.execution.message_audit import MessageAuditCollector
 from backend.services.agent_service.execution.run_lifecycle import TurnSettlement
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
@@ -98,12 +99,25 @@ async def _build_agent_runtime(
     context.tool_approval_mode = tool_approval_mode
     context.workdir_path = getattr(current_thread, "workdir_path", None)
     await require_workdir(str(user.uid), context.workdir_path)
+    instance = agent_class()
+    # MCP 发现可能访问外部服务，在获取 Skill 发布锁之前完成。
+    if worker_id:
+        tools, mcp_names = await instance.prepare_tools(context)
     context.skill_runtime = await SkillService(db).prepare_for_run(
         uid=str(user.uid), thread_id=thread_id, agent_slug=agent_record.slug, builtin_root=context.skill_root,
         selected=skills, preload=preload_skills,
     )
+    if worker_id:
+        manifest = build_manifest(
+            run_type=run_type, agent_slug=str(agent_record.slug), backend_id=str(agent_record.backend_id),
+            context=context, tools=tools, mcp_names=mcp_names, skills=skills, preload_skills=preload_skills,
+            model_retry_times=instance.model_retry_times,
+        )
+        await AgentRunRepository(db).record_run_manifest(
+            run_id, worker_id=worker_id, manifest=manifest, fingerprint=fingerprint(manifest),
+        )
     context.skill_root = context.skill_runtime.root
-    return current_thread, agent_record, agent_class(), context
+    return current_thread, agent_record, instance, context
 
 
 def _pending_interrupts(checkpoint) -> list:

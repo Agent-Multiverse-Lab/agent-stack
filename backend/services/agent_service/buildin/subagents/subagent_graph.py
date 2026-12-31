@@ -34,19 +34,6 @@ from backend.services.extension_service.tools.builtin.web import web_fetch, web_
 from backend.services.model_service import load_chat_model
 
 
-async def _create_tools(context: SubAgentContext):
-    mcp_tools = await with_personal_tools(context, await get_mcp_tools(context.mcps))
-    if context.require_mcp_tools or context.mcps:
-        ImageValidationMiddleware.validate_mcp_tools(
-            mcp_tools,
-            context.mcps,
-            list_mcp_servers(),
-            get_mcp_server_errors(),
-        )
-    tools = [*SubAgentGraph.builtin_tools, *mysql_tools_for(context.uid), *mcp_tools]
-    return tools, {tool.name for tool in mcp_tools}
-
-
 def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
     backend = create_composite_backend(context, include_memory=False)
     return [
@@ -58,7 +45,7 @@ def _create_middlewares(context: SubAgentContext, *, mcp_tool_names: set[str]):
         create_custom_filesystem_middleware(context=context, backend=backend),
         SkillMiddleware(),
         create_image_validation_middleware(tool_names=mcp_tool_names),
-        create_model_retry_middleware(),
+        create_model_retry_middleware(max_retries=SubAgentGraph.model_retry_times),
     ]
 
 
@@ -66,15 +53,28 @@ class SubAgentGraph(BaseAgent):
     name: str = "专项任务"
     description: str = "按配置构建专项任务执行图"
     agent_context = SubAgentContext
+    model_retry_times = 1
     builtin_tools = (
         *SKILL_TOOLS,
         list_kbs, knowledge_search, search_file, find_kb_document, open_kb_document, ocr_parse_file, call_image_mcp,
         *COLLABORATION_TOOLS, web_search, web_fetch,
     )
 
+    async def resolve_tools(self, context):
+        mcp_tools = await with_personal_tools(context, await get_mcp_tools(context.mcps))
+        if context.require_mcp_tools or context.mcps:
+            ImageValidationMiddleware.validate_mcp_tools(
+                mcp_tools,
+                context.mcps,
+                list_mcp_servers(),
+                get_mcp_server_errors(),
+            )
+        tools = [*self.builtin_tools, *mysql_tools_for(context.uid), *mcp_tools]
+        return tools, {tool.name for tool in mcp_tools}
+
     async def get_agent(self, context: SubAgentContext):
         """使用当前会话的执行配置，专项 Agent 也可独立发起协作。"""
-        tools, mcp_tool_names = await _create_tools(context)
+        tools, mcp_tool_names = await self.tools_for_graph(context)
         chat_model = await load_chat_model(
             provider_id=context.provider_id,
             model_id=context.model,

@@ -349,7 +349,7 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
         for model_id in ("first/model", "second/model"):
             context = LeaderAgentContext(provider_id="provider", model=model_id)
             with (
-                patch(f"{module}.get_mcp_tools", AsyncMock(return_value=[])),
+                patch(f"{module}.get_mcp_tools", AsyncMock(return_value=[])) as discover,
                 patch(f"{module}.load_chat_model", AsyncMock(return_value=model)) as load_model,
                 patch(f"{module}.create_agent") as create_agent,
                 patch(f"{module}.create_composite_backend"),
@@ -358,7 +358,10 @@ class AgentConstructionTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(leader, "get_checkpointer", return_value=None),
                 patch.object(leader, "get_store", return_value=None),
             ):
+                prepared, _ = await leader.prepare_tools(context)
                 await leader.get_agent(context)
+            discover.assert_awaited_once()
+            self.assertIs(create_agent.call_args.kwargs["tools"], prepared)
             load_model.assert_awaited_once_with(provider_id="provider", model_id=model_id)
             self.assertTrue(all(tool in create_agent.call_args.kwargs["tools"] for tool in COLLABORATION_TOOLS))
             self.assertIs(create_agent.call_args.kwargs["model"], model)

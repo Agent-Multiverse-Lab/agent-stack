@@ -244,6 +244,7 @@ def _wrap(route: Route, tool: Tool) -> BaseTool:
 
     return StructuredTool(
         name=route.prefix + tool.name, description=tool.description or tool.name, args_schema=tool.inputSchema,
+        metadata={"mcp_server": server_name(route.slug)},
         coroutine=invoke, response_format="content_and_artifact", handle_tool_error=True,
     )
 

@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from arq.worker import RetryJob
@@ -51,6 +53,7 @@ from backend.services.agent_service.base_agent import BaseAgent
 from backend.services.agent_service.buildin import AGENT_CLASSES
 from backend.services.agent_service.event_types import AgentSessionEventType as Event
 from backend.services.agent_service.execution import cancellation_cleanup, requests, runner, runs
+from backend.services.agent_service.execution.manifest import fingerprint
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.middlewares.steer_stop_middleware import SteerStopMiddleware
 from backend.services.agent_service.repositories import AgentRunRepository
@@ -268,13 +271,23 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             frames = await self.events(run.id)
             self.assertEqual([row["event_type"] for row in frames[-2:]], [Event.INTERACTION_REQUIRED, Event.INTERRUPTED])
             self.assertNotIn(Event.COMPLETED, [row["event_type"] for row in frames])
+            manifest = run.run_metadata["manifest"]
+            self.assertEqual(manifest["resources"]["skills"], [])
+            self.assertEqual(manifest["run_type"], "chat" if number == 1 else "resume")
+            self.assertEqual(run.run_metadata["manifest_fingerprint"], fingerprint(manifest))
+            self.assertNotIn("manifest", json.dumps(frames, default=str))
             self.assertEqual(frames[-2]["payload"]["created_by_run_id"], run.id)
             self.assertEqual(frames[-2]["payload"]["questions"], run.run_metadata["interrupt"]["questions"])
             self.assertEqual(frames[-1]["payload"]["status"], "interrupted")
             async with self.sessions() as db:
                 point = (await db.get(AgentTurn, self.turn_id)).waitpoint
             key = f"resume-{number}"
-            resume = await self.resume(run.id, key, ANSWERS)
+            resume = await self.resume(
+                run.id, key, ANSWERS, config_snapshot={"model_spec": "forged:model"}, manifest={"forged": True}, manifest_fingerprint="fake",
+            )
+            self.assertEqual(resume.run_metadata["config_snapshot"], run.run_metadata["config_snapshot"])
+            for field in ("manifest", "manifest_fingerprint"):
+                self.assertNotIn(field, resume.run_metadata)
             self.assertEqual((resume.created_by_run_id, resume.run_type, resume.turn_id), (run.id, "resume", self.turn_id))
             self.assertEqual(resume.run_metadata["waitpoint_id"], point["id"])
             self.assertEqual(resume.run_metadata["resume"], {"answers": ANSWERS})
@@ -294,6 +307,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
         await self.process(run_id)
         resumed = await self.saved_run(run_id)
         self.assertEqual(resumed.agent_status, "completed", resumed.error)
+        self.assertEqual(resumed.run_metadata["manifest"]["resources"]["skills"], [])
         async with self.sessions() as db:
             self.assertEqual((await db.get(Message, resumed.output_message_id)).content, "完成")
         self.assertEqual((await self.events(run_id))[-1]["event_type"], Event.COMPLETED)
@@ -302,7 +316,68 @@ class WorkerRecoveryTest(RedisQueueTestCase):
         replies = [m for m in state.values["messages"] if isinstance(m, ToolMessage)]
         self.assertEqual([(m.tool_call_id, json.loads(m.content)) for m in replies], [("ask-1", ANSWERS), ("ask-2", ANSWERS)])
 
+    async def test_run_manifest_is_written_once_under_the_worker_lease(self):
+        directory = Path(config.save_dir) / "skills" / "report"
+        directory.mkdir(parents=True)
+        skill_file = directory / "SKILL.md"
+        skill_file.write_text("---\nname: report\ndescription: Generate a report\n---\noriginal body\n")
+
+        async def prepare(owner, **changes):
+            async with self.sessions.begin() as db:
+                await runner._build_agent_runtime(
+                    "agent", self.user, "thread", db, self.run_id, "input", worker_id=owner,
+                    config_snapshot={"backend_id": "worker-test", "model_spec": "test:model", "preload_skills": ["report"], **changes},
+                )
+
+        await lease.set_run_running(self.run_id, worker_id="first")
+        with self.assertRaisesRegex(RuntimeError, "执行归属"):
+            await prepare("stale")
+        self.assertNotIn("manifest", (await self.saved_run()).run_metadata)
+        await prepare("first")
+        metadata = (await self.saved_run()).run_metadata
+        manifest = metadata["manifest"]
+        self.assertEqual(metadata["manifest_fingerprint"], fingerprint(manifest))
+        self.assertEqual(manifest["agent"], {"slug": "agent", "backend_id": "worker-test"})
+        self.assertEqual(manifest["model"]["spec"], "test:model")
+        self.assertEqual(manifest["limits"]["summary_keep_messages"], 10)
+        snapshot = manifest["resources"]["skills"]
+        self.assertEqual([entry["slug"] for entry in snapshot], ["report"])
+        self.assertIn("preload_content_hash", snapshot[0])
+        self.assertNotIn("original body", json.dumps(snapshot))
+        self.assertTrue(await lease.release_run_for_retry(self.run_id, worker_id="first"))
+        await lease.set_run_running(self.run_id, worker_id="retry")
+        await prepare("retry")
+        for change in (
+            {"system_prompt": "changed"},
+            {"mcps": ["added"]},
+            {"tool_approval_mode": "always_trust"},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "无法按原快照重试"):
+                await prepare("retry", **change)
+        with patch.dict(os.environ, AGENT_STACK_CODE_REVISION="new-build"), self.assertRaisesRegex(RuntimeError, "无法按原快照重试"):
+            await prepare("retry")
+        skill_file.write_text(skill_file.read_text().replace("original body", "changed body"))
+        with self.assertRaisesRegex(RuntimeError, "无法按原快照重试"):
+            await prepare("retry")
+        saved = (await self.saved_run()).run_metadata
+        self.assertEqual(saved["manifest"], manifest)
+        self.assertEqual(saved["manifest_fingerprint"], metadata["manifest_fingerprint"])
+
+    async def test_incomplete_migrated_manifest_cannot_be_replaced_on_retry(self):
+        await lease.set_run_running(self.run_id, worker_id="worker")
+        manifest = {"resources": {"skills": []}}
+        async with self.sessions.begin() as db:
+            run = await db.get(AgentRun, self.run_id)
+            run.run_metadata = {**run.run_metadata, "manifest": manifest}
+            await db.flush()
+            with self.assertRaisesRegex(RuntimeError, "无法按原快照重试"):
+                await AgentRunRepository(db).record_run_manifest(
+                    self.run_id, worker_id="worker", manifest=manifest, fingerprint=fingerprint(manifest),
+                )
+        self.assertNotIn("manifest_fingerprint", (await self.saved_run()).run_metadata)
+
     async def test_resume_runtime_resolves_only_the_owned_session_and_bound_agent(self):
+        await lease.set_run_running(self.run_id, worker_id="worker")
         async with self.sessions() as db:
             options = dict(thread_id="thread", db=db, run_type="resume",
                            config_snapshot={"backend_id": "worker-test", "model_spec": "alt:chosen"},

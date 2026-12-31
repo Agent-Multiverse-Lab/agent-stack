@@ -1,6 +1,7 @@
 """真实 SQLite、FastAPI、Deep Agents 文件工具与模型提示的离线验收。"""
 
 import asyncio
+import hashlib
 import tempfile
 import unittest
 import zipfile
@@ -135,6 +136,37 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         for value in ("demo", None, ["../demo"], [{"slug": "demo", "description": "spoof"}]):
             with self.assertRaises(ValueError):
                 skill_selection({"preload_skills": value})
+
+    async def test_snapshot_identifies_only_resolved_packages_and_actual_preloads(self):
+        detail = (await self.confirm(await self.draft())).json()
+        runtime = await self.runtime(selected=["missing", "data-check"], preload=["data-check"])
+        self.assertEqual(runtime.snapshot(), [{
+            "slug": "data-check", "source_scope": "personal", "version": "1.0",
+            "revision": detail["revision"], "content_hash": detail["content_hash"],
+            "preload_content_hash": hashlib.sha256(DOC.encode()).hexdigest(),
+        }])
+        self.assertEqual((await self.runtime(selected=[])).snapshot(), [])
+        self.assertNotIn("preload_content_hash", (await self.runtime()).snapshot()[0])
+        self.user = self.other
+        self.assertEqual((await self.runtime(preload=["data-check"])).snapshot(), [])
+
+    async def test_builtin_asset_update_invalidates_old_preload_even_with_unchanged_manifest(self):
+        directory = self.root / "skills" / "static"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(DOC.replace("data-check", "static"))
+        script = directory / "check.py"
+        script.write_text("print(1)")
+        original = await self.runtime(preload=["static"])
+        first = original.snapshot()[0]
+        self.assertEqual((first["source_scope"], first["version"]), ("builtin", "1.0"))
+        self.assertEqual((await self.runtime(preload=["static"])).snapshot(), [first])
+        self.assertTrue(original.current())
+        script.write_text("print(2)")
+        latest = (await self.runtime(preload=["static"])).snapshot()[0]
+        self.assertNotEqual(latest["content_hash"], first["content_hash"])
+        self.assertEqual(latest["preload_content_hash"], first["preload_content_hash"])
+        self.assertEqual(original.current(), ())
+        self.assertEqual(original.snapshot(), [first])
 
     async def test_agent_selection_and_preload_use_the_authorized_manifest(self):
         directory = self.root / "skills" / "static"
@@ -386,6 +418,7 @@ class SkillApiTest(unittest.IsolatedAsyncioTestCase):
         large = await self.runtime(selected=["big"], preload=["big"])
         self.assertEqual(large.current()[0].slug, "big")
         self.assertIsNone(large.current()[0].content)
+        self.assertNotIn("preload_content_hash", large.snapshot()[0])
 
     async def test_concurrent_refresh_disabled_and_static_builtin(self):
         source = self.root / "skills" / "static"

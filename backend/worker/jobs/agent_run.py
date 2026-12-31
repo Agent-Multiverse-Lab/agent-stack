@@ -274,6 +274,9 @@ async def _process_agent_run(ctx, run_id: str, deadline: asyncio.Timeout):
             "created_by_run_id": getattr(agent_run_event, "created_by_run_id", None),
         }
 
+        # 执行清单只在数据库锁内核对，不进入图输入或流事件。
+        for key in ("manifest", "manifest_fingerprint"):
+            metadata.pop(key, None)
         run_controller = AgentRunController(run_id, worker_id=worker_id)
         run_controller.start()
         owner_token = run_owner.set(worker_id)

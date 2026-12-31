@@ -20,6 +20,7 @@ def build_registry(results, config_errors: dict[str, str]):
             if tool.name in tools or not tool.name.startswith(prefix):
                 errors[server_name] = f"MCP 工具完整名称冲突：{tool.name}"
                 continue
+            tool.metadata = {**(getattr(tool, "metadata", None) or {}), "mcp_server": server_name}
             tools[tool.name] = tool
             routes[tool.name] = (server_name, tool.name[len(prefix) :])
 
