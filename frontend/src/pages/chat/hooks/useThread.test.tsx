@@ -593,6 +593,54 @@ it("clears buffered text and interaction routing before reusing a call id", () =
   expect(result.current.state.messages[0].payload.event).toMatchObject({ name: "calculator", status: "running" })
 })
 
+const replayPage = [
+  { message_id: 11, role: "assistant", content: "Previous answer", run: { run_id: "run-0" } },
+  { message_id: 12, role: "user", content: "Question", run: { run_id: "run-1" } },
+  { message_id: 13, role: "tool", message_type: "tool_audit", content: "found", run: { run_id: "run-1" },
+    tool_calls: [{ tool_call_id: "call-1", name: "search", args: {}, status: "completed", output: "found", error: null }] },
+] as ThreadMessageResponse[]
+
+it.each(["before", "after"])("keeps one tool card when history arrives %s a full Run replay", (order) => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.setMessages([], 14)
+    result.current.clearRunStreamMessages("run-1")
+    if (order === "before") result.current.prependMessages(replayPage, 11)
+    result.current.applyRunMessageEvent(callEvent({ name: "search" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.result", { output: "found" }), "run-1")
+    if (order === "after") result.current.prependMessages(replayPage, 11)
+    result.current.applyRunMessageEvent(callEvent({ name: "calculator", message_id: "assistant-2" }), "run-1")
+  })
+  expect(result.current.state.nextBeforeMessageId).toBe(11)
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { message_id: 11, content: "Previous answer" },
+    { message_id: 12, content: "Question" },
+    { message_id: "assistant-1", name: "search", output: "found" },
+    { message_id: "assistant-2", name: "calculator" },
+  ])
+})
+
+it("retains earlier history when a replay never delivers any events", () => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.clearRunStreamMessages("run-1")
+    result.current.prependMessages(replayPage, null)
+  })
+  expect(result.current.state.messages.at(-1)?.payload.event).toMatchObject({ message_id: 13, name: "search" })
+})
+
+it.each(["setMessages", "clearMessages", "resetThread"] as const)("restores all history after %s ends a partial replay", (reset) => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.clearRunStreamMessages("run-1")
+    result.current.applyRunMessageEvent(callEvent({ name: "search" }), "run-1")
+    if (reset === "setMessages") result.current.setMessages([], 14)
+    else result.current[reset]()
+    result.current.prependMessages(replayPage, null)
+  })
+  expect(result.current.state.messages.at(-1)?.payload.event).toMatchObject({ message_id: 13, name: "search" })
+})
+
 it("loads earlier messages with ID deduplication without disturbing active streamed messages", async () => {
   const { result } = renderHook(() => useThread())
   const threadMeta = {
