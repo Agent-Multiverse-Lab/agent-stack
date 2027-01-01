@@ -15,7 +15,6 @@ from backend.infrastructure.database.models import (
     Message,
     ModelProvider,
     Project,
-    ToolCall,
 )
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution.run_creation import RunCreation
@@ -34,7 +33,7 @@ class TurnServiceTest(unittest.IsolatedAsyncioTestCase):
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
             create_test_tables(
-                conn, ModelProvider, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentInput, Message, ToolCall, DockerSandbox,
+                conn, ModelProvider, Project, AgentSession, AgentTurn, AgentRun, AgentRunExecution, AgentInput, Message, DockerSandbox,
             )
         self.sql = Session(engine, expire_on_commit=False)
         self.addCleanup(self.sql.close)

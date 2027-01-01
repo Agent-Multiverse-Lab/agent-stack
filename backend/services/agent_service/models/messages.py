@@ -1,6 +1,6 @@
-"""消息、模型审计和工具调用。"""
+"""消息、模型与工具执行审计。"""
 
-from sqlalchemy import JSON, BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import relationship
 
 from backend.infrastructure.database.base import Base
@@ -17,8 +17,16 @@ class Message(Base):
     __tablename__ = "message"
     __table_args__ = (
         Index("ix_message_agent_session_id_id", "agent_session_id", "id"),
-        # 审计行按 (Run, operation_id) 幂等查找。
+        # 按 Run 读取状态等未携带 operation_id 的消息也需要索引。
         Index("ix_message_run_operation", "agent_run_id", "operation_id"),
+        CheckConstraint("message_type != 'tool_audit' OR content = ''", name="ck_message_tool_output_only"),
+        # 恢复 Run 的新模型声明可以复用旧调用编号。无来源的历史执行仍按 Run 和编号唯一。
+        Index(
+            "uq_message_run_tool_declaration", "agent_run_id", "operation_id",
+            text("COALESCE(msg_metadata ->> 'source_model_message_id', '0')"), unique=True,
+            postgresql_where=text("role = 'tool' AND operation_id IS NOT NULL"),
+            sqlite_where=text("role = 'tool' AND operation_id IS NOT NULL"),
+        ),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="消息ID")
@@ -56,11 +64,6 @@ class Message(Base):
         back_populates="messages",
         foreign_keys=[agent_run_id],
     )
-    tool_calls = relationship(
-        "ToolCall",
-        back_populates="message",
-        cascade="all, delete-orphan",
-    )
     attachment_links = relationship(
         "MessageAttachment",
         back_populates="message",
@@ -84,19 +87,3 @@ class AnswerFeedback(Base):
     message_id = Column(Integer, ForeignKey("message.id", ondelete="CASCADE"), nullable=False)
     rating = Column(String(7), nullable=False)
     reason = Column(String(2000), nullable=False)
-
-
-class ToolCall(Base):
-    __tablename__ = "tool_call"
-
-    id = Column(Integer, primary_key=True, autoincrement=True, comment="工具调用ID")
-    message_id = Column(Integer, ForeignKey("message.id", ondelete="CASCADE"), nullable=False, comment="消息ID")
-    tool_call_id = Column(String(255), nullable=True, comment="模型返回的工具调用ID")
-    tool_name = Column(String(255), nullable=False, comment="工具名称")
-    tool_arguments = Column(JSON, nullable=False, default=dict, comment="工具参数")
-    tool_input = Column(JSON , nullable=True, comment="工具输入")
-    tool_result = Column(Text, nullable=True, comment="工具结果")
-    status = Column(String(16), nullable=True, comment="工具执行状态")
-    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
-
-    message = relationship("Message", back_populates="tool_calls")

@@ -2,10 +2,11 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, case, func, or_, select, tuple_
+from sqlalchemy import JSON, BigInteger, String, and_, case, cast, column, func, literal, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, Message, ToolCall
+from backend.infrastructure.database.models import TOOL_AUDIT_MESSAGE_TYPE, AgentRun, AgentRunExecution, AgentSession, Message
 from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.repositories.agent_session_repository import AgentSessionRepository
 
@@ -36,20 +37,28 @@ class ThreadMessagesRepository:
             )
         ))
 
-    def _messages(self, *, include_tools: bool = False):
+    def _declarations(self):
+        """缺少声明或空数组才可读取正文，异常格式既不展示也不展开。"""
+        calls = Message.msg_metadata["tool_calls"]
+        if self.db.get_bind().dialect.name == "sqlite":
+            kind = func.json_type(Message.msg_metadata, "$.tool_calls")
+        else:
+            kind = func.json_typeof(calls)
+        array = case((kind == "array", calls), else_=literal([], type_=JSON))
+        plain = or_(kind.is_(None), and_(kind == "array", func.json_array_length(array) == 0))
+        return plain, array
+
+    def _messages(self, *, tools_in_thread: str | None = None):
         # 与会话页一致，按实际消费输入的执行段顺序排列。
         history_time = func.coalesce(AgentRun.created_at, Message.created_at).label("history_time")
-        # 调用行的模型正文也可能含参数。搜索与默认读取只允许无调用的普通消息。
-        has_calls = Message.tool_calls.any()
-        visible = and_(~has_calls, Message.content != "")
+        plain, _ = self._declarations()
+        visible = and_(plain, Message.content != "")
         content = Message.content
-        if include_tools:
-            # 同一消息可能并行调用多个工具，混有任一非白名单调用时整行不可见。
-            visible = or_(visible, and_(
-                Message.role.in_(("assistant", "ai")), has_calls,
-                ~Message.tool_calls.any(ToolCall.tool_name.not_in(_SUMMARY_TOOLS)),
-            ))
-            content = case((has_calls, ""), else_=Message.content).label("content")
+        if tools_in_thread is not None:
+            # 可定位的工具消息与摘要使用完全相同的范围，保留空正文防止泄露参数。
+            sources = self._tool_rows(tools_in_thread).with_only_columns(Message.id)
+            visible = or_(visible, Message.id.in_(sources))
+            content = case((plain, Message.content), else_="").label("content")
         return (
             select(AgentSession.thread_id, AgentSession.title, Message.id, Message.role, content, history_time)
             .join(AgentSession, AgentSession.id == Message.agent_session_id)
@@ -75,7 +84,7 @@ class ThreadMessagesRepository:
         if title is None:
             raise ValueError("历史会话不存在或不可见")
 
-        statement = self._messages(include_tools=include_tools).where(AgentSession.thread_id == thread_id)
+        statement = self._messages(tools_in_thread=thread_id if include_tools else None).where(AgentSession.thread_id == thread_id)
         time = statement.selected_columns.history_time
         latest = statement.order_by(time.desc(), Message.id.desc())
         if message_id is None:
@@ -98,17 +107,85 @@ class ThreadMessagesRepository:
             )).all())
         return title, rows
 
-    async def tools(self, thread_id: str, message_ids: list[int], limit: int):
-        """仅在查询中投影白名单名称和固定状态，不加载调用标识、参数、错误或输出。"""
-        status = case((ToolCall.status.in_(_SUMMARY_STATUSES), ToolCall.status), else_="unknown")
-        return (await self.db.execute(
-            select(ToolCall.tool_name.label("name"), status.label("status"))
-            .join(Message, Message.id == ToolCall.message_id)
-            .join(AgentSession, AgentSession.id == Message.agent_session_id)
-            .where(
-                self.visible, AgentSession.thread_id == thread_id, Message.id.in_(message_ids),
-                Message.role.in_(("assistant", "ai")),
-                ToolCall.tool_name.in_(_SUMMARY_TOOLS),
+    def _tool_sources(self, thread_id: str):
+        """恢复只能沿同一用户、会话和轮次明确中断的父执行查找声明。"""
+        runs = (
+            select(
+                AgentRun.id, AgentRun.agent_session_id, AgentRun.turn_id, AgentRun.agent_status,
+                case((AgentRun.run_type == "resume", AgentRun.created_by_run_id)).label("parent_id"),
             )
-            .order_by(ToolCall.id).limit(limit)
-        )).all()
+            .join(AgentSession, AgentSession.id == AgentRun.agent_session_id)
+            .where(
+                self.visible, AgentSession.thread_id == thread_id, AgentRun.thread_id == thread_id,
+                AgentRun.uid == AgentSession.uid, AgentRun.agent_id == AgentSession.agent_id,
+            )
+            .cte()
+        )
+        sources = select(
+            runs.c.id.label("execution_id"), runs.c.id.label("source_id"),
+            runs.c.agent_session_id, runs.c.turn_id, runs.c.parent_id,
+        ).cte(recursive=True)
+        # UNION 对重复的父子关系去重，即使历史数据中存在环也能终止。
+        return sources.union(
+            select(sources.c.execution_id, runs.c.id, runs.c.agent_session_id, runs.c.turn_id, runs.c.parent_id)
+            .select_from(sources)
+            .join(runs, runs.c.id == sources.c.parent_id)
+            .where(
+                runs.c.agent_session_id == sources.c.agent_session_id, runs.c.agent_status == "interrupted",
+                runs.c.turn_id == sources.c.turn_id, runs.c.turn_id != "",
+            )
+        )
+
+    def _tool_rows(self, thread_id: str):
+        """按声明消息、会话和轮次核对工具执行，只投影白名单名称和固定状态。"""
+        tool = aliased(Message)
+        sources = self._tool_sources(thread_id)
+        name = tool.msg_metadata["tool_name"].as_string()
+        status = case(
+            (tool.execution_status == "completed", "success"),
+            (tool.execution_status == "failed", "error"),
+            (tool.execution_status.in_(_SUMMARY_STATUSES), tool.execution_status),
+            else_="unknown",
+        )
+
+        _, array = self._declarations()
+        source = tool.msg_metadata["source_model_message_id"]
+        if self.db.get_bind().dialect.name == "sqlite":
+            source_id = case((func.json_type(tool.msg_metadata, "$.source_model_message_id") == "integer", source.as_integer()))
+            calls = func.json_each(array).table_valued(column("value", JSON), "type")
+            declaration = case((calls.c.type == "object", calls.c.value))
+            string_id = func.json_type(declaration, "$.id") == "text"
+        else:
+            # 先验证 JSON 数字再转换，防止错误类型或超长数字中断整个历史查询。
+            raw_id = cast(source, String)
+            source_id = case((raw_id.regexp_match(r"^[1-9][0-9]{0,9}$"), cast(raw_id, BigInteger)))
+            calls = func.json_array_elements(array).table_valued(column("value", JSON))
+            declaration = calls.c.value
+            string_id = func.json_typeof(declaration["id"]) == "string"
+        declared_name = declaration["name"].as_string()
+        declared_id = declaration["id"].as_string()
+        declared = select(1).select_from(calls).correlate(Message, tool)
+        # 即使某个非白名单调用尚未执行，混合声明整行也不允许定位。
+        blocked = declared.where(or_(declared_name.is_(None), declared_name.not_in(_SUMMARY_TOOLS))).exists()
+        matched = declared.where(string_id, declared_id == tool.operation_id, declared_name == name).exists()
+
+        return (
+            select(Message.id.label("source_id"), tool.id.label("audit_id"), name.label("name"), status.label("status"))
+            .select_from(sources)
+            .join(tool, and_(
+                tool.agent_session_id == sources.c.agent_session_id, tool.agent_run_id == sources.c.execution_id,
+            ))
+            .join(Message, and_(
+                Message.id == source_id, Message.agent_session_id == sources.c.agent_session_id,
+                Message.agent_run_id == sources.c.source_id,
+            ))
+            .where(
+                Message.role.in_(("assistant", "ai")),
+                tool.role == "tool", tool.message_type == TOOL_AUDIT_MESSAGE_TYPE, tool.status == "completed",
+                tool.execution_status != "running", tool.operation_id != "", name.in_(_SUMMARY_TOOLS), matched, ~blocked,
+            )
+        )
+
+    async def tools(self, thread_id: str, message_ids: list[int], limit: int):
+        statement = self._tool_rows(thread_id).where(Message.id.in_(message_ids))
+        return (await self.db.execute(statement.order_by(statement.selected_columns.audit_id).limit(limit))).all()

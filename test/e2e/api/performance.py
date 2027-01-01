@@ -15,6 +15,7 @@ from redis import Redis
 
 from test.e2e.api.conftest import _process, _stack
 from test.e2e.api.sessions import configure_replay, create_session, event, login, message
+from test.support.agent_stream import _wait_for_event
 from test.support.load_metrics import matrix, summarize
 
 
@@ -39,6 +40,10 @@ def workers(env, count):
 def measure(client, thread, prompt):
     start = time.perf_counter()
     run = event(client, thread, message(prompt)).raise_for_status().json()
+    # 上一轮刚完成时仍可能在清理。等待新输入实际派发，端到端计时包含这段等待。
+    if run.get("request_events_url"):
+        run = _wait_for_event(client, run["request_events_url"], "run_created")
+    assert run.get("run_id") and run.get("stream_url"), "输入未派发为可订阅的执行段"
     parts = []
     first = None
     with connect_sse(client, "GET", run["stream_url"]) as source:

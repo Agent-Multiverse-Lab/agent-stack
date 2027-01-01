@@ -109,7 +109,9 @@ export function AgentRunSection({ item }: AgentRunSectionProps) {
             <div className="flex min-w-0 flex-col gap-2">
               {item.processBlocks.map((block) => (
                 <AgentBlockSwitch
-                  key={`${block.kind}:${block.kind === "tool_call" ? block.toolCallId : block.messageId}`}
+                  key={block.kind === "tool_call"
+                    ? block.activityId ?? JSON.stringify([block.messageId, block.toolCallId])
+                    : `${block.kind}:${block.messageId}`}
                   runId={item.runId}
                   block={block}
                 />

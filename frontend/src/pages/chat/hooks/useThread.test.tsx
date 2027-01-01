@@ -254,6 +254,109 @@ it("keeps consecutive index-zero tool calls in separate activities", () => {
   ])
 })
 
+it("keeps reused call IDs separate and routes execution to the latest declaration", () => {
+  const { result } = renderHook(() => useThread())
+  const first = callEvent({ name: "lookup", args: { value: "one" } })
+  const second = callEvent({ message_id: "assistant-2", name: "lookup", args: { value: "two" } })
+  act(() => {
+    for (const event of [
+      first, first,
+      toolEvent("agent.session.turn.tool.started", { tool_name: "lookup" }),
+      toolEvent("agent.session.turn.tool.output.delta", { delta: "first" }),
+      toolEvent("agent.session.turn.tool.error", { message: "failed" }),
+      second, second, first,
+      toolEvent("agent.session.turn.tool.started", { tool_name: "lookup" }),
+      toolEvent("agent.session.turn.tool.output.delta", { delta: "second" }),
+      toolEvent("agent.session.turn.tool.finished", { output: "done" }),
+    ]) result.current.applyRunMessageEvent(event, "run-1")
+  })
+  const events = result.current.state.messages.map(message => message.payload.event as Record<string, unknown>)
+  expect(events).toMatchObject([
+    { message_id: "assistant-1", args: { value: "one" }, status: "error", error: "failed", output_deltas: ["first"] },
+    { message_id: "assistant-2", args: { value: "two" }, status: "completed", output: "done", output_deltas: ["second"] },
+  ])
+  expect(events[0].activity_id).not.toBe(events[1].activity_id)
+  expect(events[1]).not.toHaveProperty("error")
+})
+
+it("preserves a resumed execution when the next model reuses its ID", () => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "execute" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.finished", { output: "approved" }), "run-1")
+    result.current.applyRunMessageEvent(callEvent({ name: "lookup" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.result", { output: "found" }), "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { name: "execute", status: "completed", output: "approved" },
+    { message_id: "assistant-1", name: "lookup", status: "completed", output: "found" },
+  ])
+})
+
+it("hides only the ask_user declaration between two ordinary calls with the same ID", () => {
+  const { result } = renderHook(() => useThread())
+  const ask = callEvent({ message_id: "assistant-2", name: "ask_user" })
+  act(() => {
+    for (const event of [
+      callEvent({ name: "lookup" }),
+      toolEvent("agent.session.turn.tool.result", { output: "first" }),
+      ask,
+      toolEvent("agent.session.turn.tool.started", { tool_name: "ask_user" }),
+      toolEvent("agent.session.turn.tool.error", { message: "GraphInterrupt" }),
+      callEvent({ message_id: "assistant-3", name: "calculator" }),
+      ask,
+      toolEvent("agent.session.turn.tool.result", { output: "second" }),
+    ]) result.current.applyRunMessageEvent(event, "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { name: "lookup", output: "first" },
+    { name: "calculator", output: "second" },
+  ])
+})
+
+it("does not let an undeclared ask_user start hide another execution", () => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    for (const event of [
+      toolEvent("agent.session.turn.tool.started", { tool_name: "lookup" }),
+      toolEvent("agent.session.turn.tool.finished", { output: "first" }),
+      toolEvent("agent.session.turn.tool.started", { tool_name: "ask_user" }),
+      toolEvent("agent.session.turn.tool.error", { message: "GraphInterrupt" }),
+      toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }),
+      toolEvent("agent.session.turn.tool.finished", { output: "second" }),
+    ]) result.current.applyRunMessageEvent(event, "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { name: "lookup", output: "first" },
+    { name: "calculator", output: "second" },
+  ])
+})
+
+it("isolates concurrent namespaces and clears their activity routing for a full replay", () => {
+  const { result } = renderHook(() => useThread())
+  const left = callEvent({ name: "left", namespace: ["left"] })
+  act(() => {
+    result.current.applyRunMessageEvent(left, "run-1")
+    result.current.applyRunMessageEvent(callEvent({ name: "right", namespace: ["right"] }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.result", { namespace: ["right"], output: "R" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.result", { namespace: ["left"], output: "L" }), "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { name: "left", output: "L" },
+    { name: "right", output: "R" },
+  ])
+  act(() => {
+    result.current.clearRunStreamMessages("run-1")
+    result.current.applyRunMessageEvent(left, "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", {
+      namespace: ["left"], tool_name: "left",
+    }), "run-1")
+  })
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { name: "left", message_id: "assistant-1", status: "running" },
+  ])
+})
+
 it("closes a short-circuited tool from its result without a start", () => {
   const { result } = renderHook(() => useThread())
   act(() => {
@@ -488,6 +591,54 @@ it("clears buffered text and interaction routing before reusing a call id", () =
   act(() => result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.started", { tool_name: "calculator" }), "run-1"))
   expect(result.current.state.messages).toHaveLength(1)
   expect(result.current.state.messages[0].payload.event).toMatchObject({ name: "calculator", status: "running" })
+})
+
+const replayPage = [
+  { message_id: 11, role: "assistant", content: "Previous answer", run: { run_id: "run-0" } },
+  { message_id: 12, role: "user", content: "Question", run: { run_id: "run-1" } },
+  { message_id: 13, role: "tool", message_type: "tool_audit", content: "found", run: { run_id: "run-1" },
+    tool_calls: [{ tool_call_id: "call-1", name: "search", args: {}, status: "completed", output: "found", error: null }] },
+] as ThreadMessageResponse[]
+
+it.each(["before", "after"])("keeps one tool card when history arrives %s a full Run replay", (order) => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.setMessages([], 14)
+    result.current.clearRunStreamMessages("run-1")
+    if (order === "before") result.current.prependMessages(replayPage, 11)
+    result.current.applyRunMessageEvent(callEvent({ name: "search" }), "run-1")
+    result.current.applyRunMessageEvent(toolEvent("agent.session.turn.tool.result", { output: "found" }), "run-1")
+    if (order === "after") result.current.prependMessages(replayPage, 11)
+    result.current.applyRunMessageEvent(callEvent({ name: "calculator", message_id: "assistant-2" }), "run-1")
+  })
+  expect(result.current.state.nextBeforeMessageId).toBe(11)
+  expect(result.current.state.messages.map(message => message.payload.event)).toMatchObject([
+    { message_id: 11, content: "Previous answer" },
+    { message_id: 12, content: "Question" },
+    { message_id: "assistant-1", name: "search", output: "found" },
+    { message_id: "assistant-2", name: "calculator" },
+  ])
+})
+
+it("retains earlier history when a replay never delivers any events", () => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.clearRunStreamMessages("run-1")
+    result.current.prependMessages(replayPage, null)
+  })
+  expect(result.current.state.messages.at(-1)?.payload.event).toMatchObject({ message_id: 13, name: "search" })
+})
+
+it.each(["setMessages", "clearMessages", "resetThread"] as const)("restores all history after %s ends a partial replay", (reset) => {
+  const { result } = renderHook(() => useThread())
+  act(() => {
+    result.current.clearRunStreamMessages("run-1")
+    result.current.applyRunMessageEvent(callEvent({ name: "search" }), "run-1")
+    if (reset === "setMessages") result.current.setMessages([], 14)
+    else result.current[reset]()
+    result.current.prependMessages(replayPage, null)
+  })
+  expect(result.current.state.messages.at(-1)?.payload.event).toMatchObject({ message_id: 13, name: "search" })
 })
 
 it("loads earlier messages with ID deduplication without disturbing active streamed messages", async () => {

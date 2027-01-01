@@ -12,10 +12,11 @@ from langchain_core.tools import ToolException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, Message, ToolCall
+from backend.infrastructure.database.models import AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, Attachment, Message, MessageAttachment
 from backend.services.agent_service.buildin.leader.agent import LeaderAgent
 from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
 from backend.services.agent_service.repositories.agent_session_repository import AgentSessionRepository
+from backend.services.agent_service.sessions.public_items import list_session_items
 from backend.services.extension_service.tools.builtin import thread_messages as tools
 from test.support.sqlite import AsyncSessionAdapter
 
@@ -24,7 +25,7 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        for model in (AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution, Message, ToolCall):
+        for model in (AgentSession, AgentSessionRelation, AgentRun, AgentRunExecution, Message, Attachment, MessageAttachment):
             model.__table__.create(engine)
         self.db = self.enterContext(Session(engine))
         self.enterContext(patch.object(tools, "session_context", self.connect))
@@ -56,13 +57,16 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
             uid="owner", parent_agent_session_id=1, child_agent_session_id=5, created_by_run_id="run",
         )])
         self.db.flush()
+        self.next_audit_id = 1000
 
     @asynccontextmanager
     async def connect(self):
         yield AsyncSessionAdapter(self.db)
 
     def message(self, key, content, *, session=2, role="user", **kw):
-        self.db.add(Message(id=key, agent_session_id=session, content=content, role=role, **kw))
+        row = Message(id=key, agent_session_id=session, content=content, role=role, **kw)
+        self.db.add(row)
+        return row
 
     async def search(self, query, **kw):
         return await tools.search_thread_messages.coroutine(runtime=self.runtime, query=query, **kw)
@@ -72,7 +76,7 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_top_level_owner_completed_text_is_searchable_and_readable(self):
         self.message(1, "status: 80%_OK", image_content="private", msg_metadata={"reasoning_content": "private"})
-        self.message(2, "status: 800 OK", role="ai", message_type="multimodal")
+        self.message(2, "status: 800 OK", role="ai", message_type="multimodal", msg_metadata={"tool_calls": []})
         for i in range(3, 7):
             self.message(i, "status: private", session=i)
         for index, kw in enumerate((
@@ -81,7 +85,7 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
             {"message_type": "tool_audit"}, {"message_type": "model_audit", "role": "assistant"},
             {"execution_status": "running"}, {"message_type": "tool_result"},
         ), 20):
-            self.message(index, "status: private", **kw)
+            self.message(index, "" if kw.get("message_type") == "tool_audit" else "status: private", **kw)
 
         self.assertEqual([item["message_id"] for item in (await self.search("STATUS"))["items"]], [2, 1])
         self.assertEqual((await self.search("  %_ok  "))["items"], [{
@@ -117,16 +121,63 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ToolException, "搜索词"):
                 await self.search(invalid)
 
-    def tool_call(self, mid, name, status="success"):
-        self.db.add(ToolCall(
-            message_id=mid, tool_call_id=f"private-{mid}-{name}", tool_name=name,
-            tool_arguments={"query": "private SQL"}, tool_input={"input": "private OCR"},
-            status=status, tool_result="private result",
+    def history_run(self, run_id, session=2, *, turn_id=None, parent=None, created_at=None, status="completed"):
+        owner = self.db.get(AgentSession, session)
+        self.db.add(AgentRun(
+            id=run_id, thread_id=owner.thread_id, uid=owner.uid, agent_session_id=session, agent_id="lead",
+            agent_status=status, created_at=created_at, turn_id=turn_id or f"turn-{run_id}",
+            run_type="resume" if parent else "chat", created_by_run_id=parent,
         ))
 
+    def tool_call(self, mid, name, status="completed", *, execute=True):
+        source = self.db.get(Message, mid)
+        sid = source.agent_session_id
+        if not source.agent_run_id:
+            source.agent_run_id = f"run-{mid}"
+            self.history_run(source.agent_run_id, sid, created_at=source.created_at)
+        declarations = source.msg_metadata.get("tool_calls", [])
+        operation = f"private-{len(declarations)}"
+        source.msg_metadata = {"tool_calls": [*declarations, {"id": operation, "name": name, "args": {"query": "private SQL"}}]}
+        if not execute:
+            return
+        self.next_audit_id += 1
+        return self.message(
+            self.next_audit_id, "", role="tool", message_type="tool_audit", session=sid,
+            agent_run_id=source.agent_run_id, operation_id=operation, execution_status=status,
+            msg_metadata={
+                "source_model_message_id": mid, "tool_name": name,
+                "input": {"input": "private OCR"}, "output": "private result", "error_message": "private error",
+            },
+        )
+
+    async def test_public_history_projects_each_audit_once_across_pages(self):
+        start = datetime(2026, 1, 2, tzinfo=UTC)
+        for mid, output in ((1, {"content": "第一轮", "artifact": [1]}), (2, "第二轮")):
+            self.message(mid, "model", role="assistant", created_at=start + timedelta(minutes=mid))
+            audit = self.tool_call(mid, "calculator")
+            audit.msg_metadata = {"tool_name": "calculator", "output": output}
+        self.message(
+            3, "", role="tool", message_type="tool_audit", execution_status="completed", created_at=start,
+            msg_metadata={"tool_name": None, "output": "旧记录"},
+        )
+        db = AsyncSessionAdapter(self.db)
+        session = self.db.get(AgentSession, 2)
+        with patch("backend.services.agent_service.sessions.public_items.get_storage"):
+            page = await list_session_items(db, session, message_limit=2)
+            previous = await list_session_items(
+                db, session, message_limit=3, before_message_id=page["next_before_message_id"],
+            )
+        rows = previous["messages"] + page["messages"]
+        self.assertEqual([row["content"] for row in rows], ["旧记录", "model", "第一轮", "model", "第二轮"])
+        self.assertEqual([len(row["tool_calls"]) for row in rows], [0, 0, 1, 0, 1])
+        calls = [call for row in rows for call in row["tool_calls"]]
+        self.assertEqual([call["tool_call_id"] for call in calls], ["private-0", "private-0"])
+        self.assertEqual([call["output"] for call in calls], [{"content": "第一轮", "artifact": [1]}, "第二轮"])
+
     async def test_only_explicit_bound_tools_are_projected(self):
-        self.message(1, "private preamble", role="assistant")
-        self.message(2, "ok", role="assistant")
+        start = datetime(2026, 1, 2, tzinfo=UTC)
+        self.message(1, "private preamble", role="assistant", created_at=start)
+        self.message(2, "ok", role="assistant", created_at=start + timedelta(minutes=1))
         self.message(3, "foreign", role="assistant", session=3)
         self.tool_call(1, "calculator")
         self.tool_call(1, "web_search", "private")
@@ -142,6 +193,62 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertNotIn("private", str(result))
 
+    async def test_reused_id_is_bound_to_source_session_and_turn_across_resume(self):
+        for mid, session in ((1, 2), (2, 2), (3, 3)):
+            self.message(mid, "private preamble", role="assistant", session=session)
+        self.tool_call(1, "calculator")
+        audit = self.tool_call(2, "web_search", status="failed")
+        self.db.get(AgentRun, "run-2").agent_status = "interrupted"
+        self.history_run("resume", turn_id="turn-run-2", parent="run-2", status="interrupted")
+        self.history_run("resume-again", turn_id="turn-run-2", parent="resume")
+        audit.agent_run_id = "resume-again"
+        self.tool_call(3, "web_fetch")
+        for anchor, name, status in ((1, "calculator", "success"), (2, "web_search", "error")):
+            result = await self.read(message_id=anchor, limit=1, include_tools=True)
+            self.assertEqual(result["messages"], [{"message_id": anchor, "role": "assistant", "content": ""}])
+            self.assertEqual(result["tool_calls"], [{"name": name, "status": status}])
+            self.assertNotIn("private", str(result))
+
+    async def test_unbound_foreign_or_mismatching_audits_do_not_make_a_declaration_visible(self):
+        for mid in range(1, 12):
+            self.message(mid, "private", role="assistant")
+        # 两条来源均复用 private-0，但一条没有审计，另一条没有来源指针。
+        self.tool_call(1, "calculator", execute=False)
+        self.tool_call(2, "calculator").msg_metadata = {"tool_name": "calculator"}
+
+        wrong_turn = self.tool_call(3, "calculator")
+        self.db.get(AgentRun, "run-3").agent_status = "interrupted"
+        self.history_run("another-turn", turn_id="wrong", parent="run-3")
+        wrong_turn.agent_run_id = "another-turn"
+
+        foreign = self.tool_call(4, "calculator")
+        self.db.get(AgentRun, "run-4").agent_status = "interrupted"
+        self.history_run("another-owner", 3, turn_id="turn-run-4", parent="run-4")
+        foreign.agent_session_id, foreign.agent_run_id = 3, "another-owner"
+
+        self.tool_call(5, "calculator").operation_id = "other-call"
+        self.tool_call(6, "calculator").msg_metadata = {"tool_name": "web_search", "source_model_message_id": 6}
+        self.tool_call(7, "calculator")
+        self.tool_call(7, "mysql_query", execute=False)
+
+        for mid, bad_id in ((8, "8"), (9, "malformed"), (10, 999999999999999999999999)):
+            self.tool_call(mid, "calculator").msg_metadata = {"tool_name": "calculator", "source_model_message_id": bad_id}
+
+        unrelated = self.tool_call(11, "calculator")
+        self.db.get(AgentRun, "run-11").agent_status = "interrupted"
+        self.history_run("sibling", turn_id="turn-run-11", parent="run-3")
+        unrelated.agent_run_id = "sibling"
+
+        for mid, malformed in enumerate((None, "private", {}, ["private"], [None]), 12):
+            self.message(mid, "private", role="assistant", msg_metadata={"tool_calls": malformed})
+
+        self.assertEqual((await self.search("private"))["items"], [])
+        result = await self.read(include_tools=True)
+        self.assertEqual(result["messages"], [])
+        self.assertEqual(result["tool_calls"], [])
+        with self.assertRaisesRegex(ToolException, "历史消息不存在"):
+            await self.read(message_id=7, include_tools=True)
+
     async def test_private_and_mixed_calls_cannot_be_located_by_text_count_or_anchor(self):
         names = (
             "mysql_query", "mysql_list_tables", "mysql_describe_table", "mcp_personal_lookup", "ocr_parse_file",
@@ -151,7 +258,7 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
             self.message(mid, f"private SQL {name}", role="ai")
             self.tool_call(mid, name)
         self.tool_call(1, "calculator")
-        self.message(11, "private SQL audit", role="tool", message_type="tool_audit")
+        self.message(11, "", role="tool", message_type="tool_audit", msg_metadata={"output": "private SQL audit"})
         self.message(12, "SQL 语法", role="user")
         self.message(13, "SQL 示例", role="assistant")
         self.assertEqual((await self.search("private"))["items"], [])
@@ -236,8 +343,8 @@ class HistoryToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(json.dumps(result, ensure_ascii=False).encode()), 65536)
         self.assertLessEqual(sum(len(m["content"].encode()) for m in result["messages"]), 32768)
         self.assertTrue(all(len(m["content"].encode()) <= 8192 for m in result["messages"]))
-        for i in range(12):
-            self.db.add(ToolCall(message_id=10, tool_call_id=str(i), tool_name="calculator", tool_result="界" * 2000))
+        for _ in range(12):
+            self.tool_call(10, "calculator", "private")
         result = await self.read(message_id=10, limit=1, include_tools=True)
         self.assertEqual(result["tool_calls"], [{"name": "calculator", "status": "unknown"}] * 10)
         self.assertTrue(result["truncated"])

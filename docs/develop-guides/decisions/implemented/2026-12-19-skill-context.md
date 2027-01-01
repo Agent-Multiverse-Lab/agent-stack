@@ -19,7 +19,10 @@ Owner：聊天输入、Agent Worker、Skill Service
 - 在视图发布锁内生成本轮 Context。内置、个人和共享技能分组展示名称、描述与只读路径。
   模型通过 `read_file` 按需读取。只预加载本轮已选且可读的根级 `SKILL.md`，合计最多 32 KiB。
   [技能清单](../../../../backend/services/extension_service/skills/package.py)通过 `tool_dependencies`、`mcp_dependencies`、`skill_dependencies` 声明工具、服务和其他技能。依赖按声明顺序展开，循环去重。整组超出预算时保留按需读取入口。
-- [SkillMiddleware](../../../../backend/services/agent_service/middlewares/skill_middleware.py) 激活实际预加载的技能。后续成功读取根清单会激活对应技能。失败、空结果和读取附件均不激活。图状态只记录当前运行范围和已读取的标识，并行读取合并去重。新运行范围忽略旧激活记录。
+- [SkillMiddleware](../../../../backend/services/agent_service/middlewares/skill_middleware.py) 激活实际预加载的技能。后续成功读取根清单会激活对应技能。失败、空结果和读取附件均不激活。图状态记录当前运行范围和已读取的标识，并行读取合并去重。新运行范围默认忽略旧激活记录。
+- 敏感工具审批后会从检查点直接进入工具节点。审批前为受技能限制的调用记录摘要，绑定用户、会话、角色、来源消息、调用编号与参数、读取记录、已选技能快照及工具和服务依赖。
+  审批通过后，仅该声明可以在摘要一致时复用上段读取记录。执行时仍复核当前权限、工具实例和已发布修订。读取记录不写入新运行范围，后续推理需要重新读取。
+  核对整份已选清单可以覆盖传递依赖，代价是其他已选技能换版时也需要重新发起调用。
 - [AuthorizationMiddleware](../../../../backend/services/agent_service/middlewares/authorization.py) 在每次模型请求、重试、模型返回和工具执行时核对账号、会话、角色与租约。摘要请求发出前同样复核。应用终端身份还需所属应用、成员和所有者有效。身份失效时终止执行。
 - 模型只看到已注册且当前允许的工具。工具节点独立核对工具实例、MCP 来源和技能路径，拒绝越权的直接调用。角色收紧配置立即缩小范围。技能依赖只能开放既有权限内的能力，缺失或撤销依赖会使对应激活失效。
 - Worker 在首次准备时持有效租约将实际选中的技能按顺序写入[运行清单](2026-11-27-request-model-config.md)的 `resources.skills`。
@@ -42,6 +45,7 @@ Owner：聊天输入、Agent Worker、Skill Service
 
 ## 验证
 
+- [按需读取、审批恢复与依赖变更](../../../../test/integration/agent/test_tool_approval.py)
 - [撤权、模型重试与直接调用](../../../../test/integration/agent/test_authorization.py)
 - [选择、权限、预加载、文件工具及子 Agent 多轮调用](../../../../test/integration/extension/test_skills.py)
 - [请求落库和派发](../../../../test/integration/agent/test_agent_run_request_service.py)、[恢复时的技能继承](../../../../test/integration/services/test_worker_recovery.py)

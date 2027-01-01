@@ -14,7 +14,6 @@ from .models import (
     MessageAttachment,
     Project,
     Skill,
-    ToolCall,
     User,
 )
 from .session import get_db, get_engine, get_session_maker, session_context
@@ -35,7 +34,6 @@ __all__ = [
     "PostgreManger",
     "Skill",
     "AgentSessionRelation",
-    "ToolCall",
     "User",
     "get_db",
     "get_engine",

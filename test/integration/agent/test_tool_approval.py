@@ -1,5 +1,6 @@
 """在真实 LangGraph 调度和内存检查点上验证审批，模型与工具均为本地替身。"""
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +20,9 @@ from backend.configs import config
 from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.buildin import LeaderAgent, SubAgentGraph
 from backend.services.agent_service.execution.waitpoints import build_agent_interrupt_message
-from backend.services.agent_service.middlewares.tool_approval import create_tool_approval_middleware, resume_decisions
+from backend.services.agent_service.middlewares.tool_approval import create_tool_approval_middleware, rejected_tool_calls, resume_decisions
+from backend.services.extension_service.skills.package import SkillDependencies
+from backend.services.extension_service.skills.runtime import RuntimeSkill, SkillRuntime
 from backend.worker.stream import map_stream_event
 
 
@@ -98,11 +101,28 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
         ]})
         with self.assertRaises(ValueError):
             resume_decisions(changed, answers)
-        result = await graph.ainvoke(Command(resume=resume_decisions(pending, answers)), self.config)
+        checkpoint = await graph.aget_state(self.config)
+        decisions = resume_decisions(pending, answers)
+        self.assertEqual(rejected_tool_calls(pending, decisions, checkpoint), {(checkpoint.values["messages"][-1].id, "1")})
+        result = await graph.ainvoke(Command(resume=decisions), self.config)
         self.assertEqual(self.effects, ["one"])
         self.assertEqual(result["messages"][-1].content, "done")
         outcomes = {item.name: item.status for item in result["messages"] if isinstance(item, ToolMessage)}
         self.assertEqual(outcomes, {"execute": "success", "write_file": "error"})
+
+    async def test_rejection_binds_identical_actions_by_position_and_skips_exempt_calls(self):
+        command = ("execute", {"command": "same"})
+        graph = self.graph([command, ("write_file", {"file_path": "/workspace/report.txt"}), command], project="p")
+        await graph.ainvoke({"messages": ["start"]}, self.config)
+        checkpoint = await graph.aget_state(self.config)
+        pending, = checkpoint.interrupts
+        first, second = build_agent_interrupt_message(pending, thread_id="approval", run_id="r")["questions"]
+        decisions = resume_decisions(pending, {first["question_id"]: "approve", second["question_id"]: "reject"})
+        source = checkpoint.values["messages"][-1]
+        self.assertEqual(rejected_tool_calls(pending, decisions, checkpoint), {(source.id, "2")})
+        wrong = SimpleNamespace(values={"messages": [source.model_copy(update={"tool_calls": source.tool_calls[:1]})]})
+        with self.assertRaisesRegex(ValueError, "声明"):
+            rejected_tool_calls(pending, decisions, wrong)
 
     async def test_image_approvals_bind_to_the_destination_even_with_a_project(self):
         source = "/workspace/private.png"
@@ -185,6 +205,84 @@ class ToolApprovalTest(unittest.IsolatedAsyncioTestCase):
                     )]
                     self.assertFalse(output[-1].payload.checkpoint.interrupts)
                     self.assertEqual(path.read_text(), "approved")
+
+    async def test_approval_resumes_tool_activated_by_reading_skill(self):
+        for change in ("unchanged", "revision", "dependency", "uninstalled", "role"):
+            with self.subTest(change=change):
+                await self.check_skill_approval(change)
+
+    async def check_skill_approval(self, change):
+        effects, visible = [], []
+
+        @tool
+        def generate_image(prompt: str) -> str:
+            """只记录本地调用。"""
+            effects.append(prompt)
+            return "ok"
+
+        class Model(LocalModel):
+            def bind_tools(self, tools, **kwargs):
+                visible.append(generate_image in tools)
+                return self
+
+        agent = LeaderAgent()
+        model = Model(responses=[
+            AIMessage(content="", tool_calls=[{
+                "id": "read", "name": "read_file", "args": {"file_path": "/skill/art/SKILL.md"},
+            }]),
+            AIMessage(content="", tool_calls=[{"id": "draw", "name": "generate_image", "args": {"prompt": "draft"}}]),
+            AIMessage(content="done"),
+        ])
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(config, "save_dir", directory),
+            patch("backend.services.agent_service.middlewares.authorization.require_execution", return_value={}) as authorize,
+            patch.object(agent, "get_checkpointer", return_value=InMemorySaver()),
+            patch.object(agent, "get_store", return_value=InMemoryStore()),
+        ):
+            root = Path(directory) / "skills"
+            for slug in ("art", "draw"):
+                (root / slug).mkdir(parents=True)
+                (root / slug / "SKILL.md").write_text("Use generate_image")
+
+            def new_context(update="unchanged"):
+                art = "v2" if update == "revision" else "v1"
+                draw = "v2" if update == "dependency" else "v1"
+                available = {
+                    "art": RuntimeSkill("art", "绘图", "personal", revision=art, dependencies=SkillDependencies(skills=("draw",))),
+                    "draw": RuntimeSkill("draw", "生成", "personal", revision=draw, dependencies=SkillDependencies(tools=("generate_image",))),
+                }
+                if update == "uninstalled":
+                    available.clear()
+                root.with_suffix(".json").write_text(json.dumps({key: item.revision for key, item in available.items()}))
+                context = agent.agent_context(uid="owner", thread_id="approval", image_model="openai:gpt-image-1")
+                context.skill_runtime = SkillRuntime.prepare(root, available, ["art"], [])
+                context.skill_root = context.skill_runtime.root
+                return context
+
+            context = new_context()
+            graph = await agent._build_agent(context, tools=[generate_image], chat_model=model)
+            chunks = [chunk async for chunk in agent.stream_messages_with_event(["start"], context, graph=graph)]
+            pending, = chunks[-1].payload.checkpoint.interrupts
+            self.assertEqual(visible, [False, True])
+            self.assertEqual(effects, [])
+
+            # 审批会创建新的 Run，重新解析技能并重建执行图。
+            if change == "role":
+                authorize.return_value = {"tools": ["read_file"]}
+            resumed = new_context(change)
+            graph = await agent._build_agent(resumed, tools=[generate_image], chat_model=model)
+            question, = build_agent_interrupt_message(pending, thread_id="approval", run_id="r")["questions"]
+            decisions = resume_decisions(pending, {question["question_id"]: "approve"}, image_model=resumed.image_model)
+            output = [chunk async for chunk in agent.stream_message_by_resume(
+                Command(resume=decisions), resumed, graph=graph,
+            )]
+            self.assertFalse(output[-1].payload.checkpoint.interrupts)
+            self.assertEqual(effects, ["draft"] if change == "unchanged" else [])
+            if change == "unchanged":
+                # 该声明执行完后，下一次推理没有继承上段的读取授权。
+                self.assertFalse(visible[-1])
+                self.assertFalse(output[-1].payload.checkpoint.values.get("pending_skill_calls"))
 
     def test_uncertain_paths_and_injected_config_fail_closed(self):
         context = BaseContext()

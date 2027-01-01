@@ -3,12 +3,14 @@
 from datetime import UTC, datetime
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy import select
 
 from backend.infrastructure.database import session_context
 from backend.infrastructure.database.models import Agent, AgentRun, AgentRunExecution, AgentSession, ApiApplication, AppEndUser, User
 from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.execution.manifest import fingerprint
+from backend.services.agent_service.middlewares.tool_approval import SENSITIVE_TOOLS
 from backend.services.agent_service.repositories import AgentSessionRepository
 from backend.services.extension_service.mcp.personal import enabled_servers, server_name
 from backend.services.extension_service.mcp.service import get_mcp_tools
@@ -84,6 +86,17 @@ def _skill_path_allowed(runtime, name, args):
     return runtime is not None and any(skill.slug == slug for skill in runtime.current())
 
 
+def _skill_binding(context, source_id, call, activation):
+    """绑定当前声明及其读取记录。检查点只额外保存摘要。"""
+    skills = context.skill_runtime
+    return fingerprint({
+        "owner": [context.uid, context.thread_id, context.agent_slug],
+        "message": source_id, "call": [call["id"], call["name"], call["args"]],
+        "activation": activation, "skills": skills.snapshot(),
+        "tools": sorted(skills.gated_tools), "mcps": sorted(skills.gated_mcps),
+    })
+
+
 class AuthorizationMiddleware(AgentMiddleware):
     """注册表来自实际图构造。工具节点绕过模型的直接输入同样校验。"""
 
@@ -133,12 +146,37 @@ class AuthorizationMiddleware(AgentMiddleware):
 
     async def aafter_model(self, state, runtime):
         """推理期间可能撤权，工具审批和最终回答前再检查一次。"""
-        await require_execution(runtime.context)
+        context = runtime.context
+        await require_execution(context)
+        skills = context.skill_runtime
+        activation = state.get("activated_skills", {})
+        messages = state.get("messages", [])
+        source = messages[-1] if messages else None
+        pending = {}
+        if skills and activation.get("scope") == skills.scope and isinstance(source, AIMessage) and source.id:
+            for call in source.tool_calls:
+                name = call["name"]
+                if name in SENSITIVE_TOOLS and (name in skills.gated_tools or name == "call_image_mcp" and skills.gated_mcps):
+                    pending[call["id"]] = _skill_binding(context, source.id, call, activation)
+        if pending or state.get("pending_skill_calls"):
+            return {"pending_skill_calls": pending}
+        return None
 
     async def awrap_tool_call(self, request, handler):
         context = request.runtime.context
-        allowed = await self._allowed(context, request.state)
         call = request.tool_call
+        state = request.state
+        binding = state.get("pending_skill_calls", {}).get(call["id"])
+        skills = context.skill_runtime
+        activation = state.get("activated_skills", {})
+        # 审批后图直接进入工具节点。只给原声明临时使用旧读取记录，不写回新 Run。
+        if binding and (not skills or activation.get("scope") != skills.scope):
+            source = next((m for m in reversed(state["messages"]) if isinstance(m, AIMessage)), None)
+            if not skills or not source or binding != _skill_binding(context, source.id, call, activation):
+                await require_execution(context)
+                return ToolMessage(content="技能授权或工具声明已变更，请重新发起调用。", tool_call_id=call["id"], name=call["name"], status="error")
+            state = {**state, "activated_skills": {**activation, "scope": skills.scope}}
+        allowed = await self._allowed(context, state)
         name, args = call["name"], call["args"]
         target = args.get("tool_name") if name == "call_image_mcp" else None
         if (

@@ -252,6 +252,20 @@ tail -n 200 -f "${AGENT_STACK_LOG_DIR:-logs}/s2c-$(date +%F).log"
 
 [0003_retire_agent_presets](../../migrate/versions/0003_retire_agent_presets.py) 只移除未改动、无关联的引用校验和图像处理预设。管理员配置和历史绑定保留，具体条件见[内置角色范围](decisions/implemented/2026-12-30-agent-presets.md)。
 
+[0005_tool_execution](../../migrate/versions/0005_tool_execution.py) 将工具声明补入模型消息，保留工具审计中的输出并删除 `tool_call` 表。旧表的结果可能已经被同号调用覆盖，无法据此还原未审计的结果。升级前在业务库执行以下只读检查，确认同一 Run 内没有重复工具执行键。
+
+```sql
+SELECT agent_run_id, operation_id, count(*) AS copies
+FROM message
+WHERE role = 'tool' AND agent_run_id IS NOT NULL AND operation_id IS NOT NULL
+GROUP BY agent_run_id, operation_id
+HAVING count(*) > 1;
+```
+
+有结果时先核对执行记录和备份，切勿按时间或编号直接删除。重复键会阻止升级。迁移会建立索引并重写相关消息，需预留磁盘空间和停写时间。所有进程统一升级，回退需恢复备份和旧版服务。详细取舍见[工具执行归属](decisions/implemented/2026-12-31-tool-execution.md)。
+
+[0006_tool_declaration](../../migrate/versions/0006_tool_declaration.py) 在工具唯一索引中加入来源模型消息。已处于 0005 的库直接升级，不重写已有消息。不同声明在同一 Run 复用编号后，上述查询会返回合法记录，此时降级到 0005 将因旧索引冲突而失败。保留这些记录，回退时恢复升级前备份和旧版服务。
+
 ### 空库和已切换的数据库
 
 **Compose 部署**时，`docker compose up` 启动 API、Agent Worker、任务进程或沙箱服务会自动带起一次性服务 `app-init`。它等待 PostgreSQL 健康，执行 Alembic 升级和 LangGraph 初始化，核对两个连接下的必需表，再补齐内置供应商和固定 Agent。成功时 `docker compose ps -a app-init` 显示退出码 0。部署时使用 `up`，单独重启容器或使用 `--no-deps` 会跳过依赖编排。
@@ -360,7 +374,7 @@ bash .github/workflows/scripts/test_backend.sh unit
 | [单元测试](../../test/unit/) | 验证单个模块的业务规则、输入校验和协议转换 | `bash .github/workflows/scripts/test_backend.sh unit` |
 | [集成测试](../../test/integration/) | 组件协作、SQLite 事务、工作区文件和[真实服务](../../test/integration/services/)。完整运行需要下文的测试环境 | `bash .github/workflows/scripts/test_isolated.sh integration` |
 | [服务端 E2E](../../test/e2e/api/) | 启动 API、独立测试库和真实 Worker，验证 SSE、审批、排队、协作、撤权和 MCP 故障隔离 | `bash .github/workflows/scripts/test_isolated.sh e2e-api` |
-| [知识库存储](../../test/e2e/api/test_knowledge.py) | 使用临时 Milvus、Neo4j、RustFS 运行存储集成，并用独立任务进程和临时 MinIO 核对解析、检索、引用与删除 | `bash .github/workflows/scripts/test_isolated.sh storage` |
+| [知识库存储](../../test/e2e/api/test_knowledge.py) | 使用临时 Milvus、Neo4j、RustFS 运行存储集成，并用独立任务进程和临时 RustFS 核对解析、检索、引用与删除 | `bash .github/workflows/scripts/test_isolated.sh storage` |
 | [浏览器](../../frontend/browser/) | Chromium 操作真实页面，分别使用受控响应和临时 API | 见下方浏览器命令 |
 | [并发采样](../../test/e2e/api/performance.py) | 不同数量的 Worker 和并发账号分别执行固定回放 | `bash .github/workflows/scripts/test_isolated.sh performance` |
 | [独立供应商探针](../../test/e2e/api/provider.py) | 临时 API、独立普通用户和真实 Worker 核对流式文本、执行结果及历史 | `bash .github/workflows/scripts/test_isolated.sh provider` |

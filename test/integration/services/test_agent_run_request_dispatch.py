@@ -31,7 +31,6 @@ from backend.infrastructure.database.models import (
     MessageAttachment,
     ModelProvider,
     Project,
-    ToolCall,
     User,
 )
 from backend.infrastructure.queue import agent_runs as transport
@@ -72,7 +71,7 @@ class AgentRunRequestDispatchTest(RedisQueueTestCase):
         async with self.engine.begin() as connection:
             await connection.run_sync(
                 create_test_tables, User, Agent, ModelProvider, Project, AgentSession, AgentTurn, Message, AgentRun, AgentRunExecution,
-                Attachment, MessageAttachment, ToolCall, AgentSessionRelation, AgentInputReceipt, AgentInput,
+                Attachment, MessageAttachment, AgentSessionRelation, AgentInputReceipt, AgentInput,
             )
         self.file_id = str(uuid4())
         self.source = f"save/attachments/{self.file_id}"

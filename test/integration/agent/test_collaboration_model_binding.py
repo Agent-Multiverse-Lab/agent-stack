@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from backend.infrastructure.database.models import Agent, AgentInput, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project, ToolCall
+from backend.infrastructure.database.models import Agent, AgentInput, AgentRun, AgentRunExecution, AgentSession, AgentSessionRelation, AgentTurn, Message, Project
 from backend.services.agent_service.collaboration import dispatch as collaboration_service
 from backend.services.agent_service.collaboration.dispatch import CollaborationService
 from backend.services.agent_service.collaboration.recovery import recover_wait
@@ -29,7 +29,7 @@ class CollaborationModelTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(engine.dispose)
         with engine.begin() as conn:
             conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-            create_test_tables(conn, Agent, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, AgentInput, ToolCall, DockerSandbox)
+            create_test_tables(conn, Agent, Project, AgentSession, AgentSessionRelation, AgentTurn, Message, AgentRun, AgentRunExecution, AgentInput, DockerSandbox)
         self.db = Session(engine, expire_on_commit=False)
         self.addCleanup(self.db.close)
         self.agent = Agent(slug="search", backend_id="SubAgentGraph", name="检索", agent_config={"model_spec": "deepseek:deepseek-v4-flash"})

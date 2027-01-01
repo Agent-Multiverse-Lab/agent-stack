@@ -44,7 +44,6 @@ from backend.infrastructure.database.models import (
     Project,
     Skill,
     SkillAgent,
-    ToolCall,
     User,
 )
 from backend.infrastructure.queue import agent_runs
@@ -143,7 +142,7 @@ class WorkerRecoveryTest(RedisQueueTestCase):
             await conn.run_sync(
                 create_test_tables, User, AgentEnvironment, Project, AgentSession, AgentSessionRelation, AgentRun,
                 AgentRunExecution, AgentTurn, Message, Agent, ModelProvider, AgentInput, AgentInputReceipt,
-                Attachment, MessageAttachment, ToolCall, Skill, SkillAgent,
+                Attachment, MessageAttachment, Skill, SkillAgent,
                 AgentSchedule, AgentScheduleOccurrence,
             )
             await conn.execute(text("CREATE TABLE effects (value integer)"))

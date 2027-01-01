@@ -9,11 +9,12 @@ from sqlalchemy import delete, text
 from sqlalchemy.exc import IntegrityError
 
 from backend.api.router.controller_v1.agents.schemas import ThreadMessageResponse
-from backend.infrastructure.database.models import AgentRun, AgentSession, Message, ToolCall
+from backend.infrastructure.database.models import AgentRun, AgentSession, Message
 from backend.services.agent_service.base_context import BaseContext
 from backend.services.agent_service.execution import checkpoint_messages
 from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository
 from backend.services.agent_service.repositories.model_message_audit_repository import ModelMessageAuditRepository
+from backend.services.agent_service.repositories.tool_message_audit_repository import ToolMessageAuditRepository
 from backend.services.agent_service.sessions.public_items import _message_process_response
 from test.support.sqlite import SQLiteChatTestCase
 
@@ -48,7 +49,7 @@ class ThreadMessagePersistenceTest(SQLiteChatTestCase):
             worker_id=worker_id, full_msg=AIMessage(content="部分输出"), **kwargs,
         )
 
-    async def test_checkpoint_saves_ordered_messages_tools_and_output_pointer(self):
+    async def test_checkpoint_preserves_declarations_without_inventing_executions(self):
         await self.checkpoint(
             HumanMessage(content="计算"),
             AIMessage(
@@ -69,24 +70,51 @@ class ThreadMessagePersistenceTest(SQLiteChatTestCase):
         first, last = self.session.query(Message).order_by(Message.id).all()
         self.assertEqual([(m.role, m.content) for m in (first, last)], [("ai", "调用工具"), ("ai", "42")])
         self.assertEqual(first.msg_metadata["reasoning_content"], "检查")
-        tools = {t.tool_call_id: t for t in first.tool_calls}
-        self.assertEqual(set(tools), {"call-1", "call-2", ""})
-        self.assertEqual(tools["call-1"].tool_arguments, {"a": 17, "b": 25})
-        self.assertEqual((tools["call-1"].status, tools["call-1"].tool_result), ("success", "42"))
-        self.assertEqual(tools[""].status, "pending")
-        projection = _message_process_response(first, {"call-1", ""})
+        calls = first.msg_metadata["tool_calls"]
+        self.assertEqual([call["id"] for call in calls], ["call-1", "call-2", ""])
+        self.assertEqual(calls[0]["args"], {"a": 17, "b": 25})
         response = ThreadMessageResponse(
-            message_id=first.id, role=first.role, content=first.content, image_content=None,
-            message_type=first.message_type, status=first.status, request_id=None, run=None,
-            created_at=first.created_at, updated_at=first.updated_at, **projection,
-        ).model_dump()
-        self.assertEqual(response["reasoning_content"], "检查")
-        self.assertEqual([(t["status"], t["error"]) for t in response["tool_calls"]], [("error", "denied")])
+            message_id=first.id, role=first.role, image_content=None, message_type=first.message_type,
+            status=first.status, request_id=None, run=None, created_at=first.created_at, updated_at=first.updated_at,
+            **_message_process_response(first),
+        )
+        self.assertEqual(response.reasoning_content, "检查")
+        self.assertEqual(response.content, "调用工具")
+        self.assertEqual(response.tool_calls, [])
         self.assertEqual((self.run.agent_status, self.run.output_message_id), ("completed", last.id))
         # 同一 Run 后续的审计记录不应改变结果查询。
         self.session.add(Message(agent_session_id=1, agent_run_id="run-1", role="ai", content="later"))
         self.session.flush()
         self.assertEqual((await self.messages.get_run_result_message("run-1")).id, last.id)
+
+    async def test_only_matching_checkpoint_closes_a_pending_tool_error(self):
+        owner = dict(uid="user-1", thread_id="thread-1", run_id="run-1", request_id="request-1", worker_id="owner")
+        now = datetime.now(UTC)
+        source = AIMessage(id="model", content="", tool_calls=[{"id": "same", "name": "lookup", "args": {}}])
+        self.session.add(Message(
+            role="ai", agent_session_id=1, msg_metadata={"langgraph_message_id": "old", "tool_calls": source.tool_calls},
+        ))
+        await ModelMessageAuditRepository(self.db).start(**owner, operation_id=source.id, sequence=1, started_at=now)
+        await self.checkpoint(source, partial_only=True)
+        tools = ToolMessageAuditRepository(self.db)
+        audit, _ = await tools.start(
+            **owner, tool_call_id="same", tool_name="lookup", tool_input={}, sequence=2, started_at=now,
+        )
+        await tools.observe_error(
+            **owner, tool_call_id="same", error_message="pending", finished_at=now, duration_ms=12, finished_sequence=3,
+        )
+        failure = ToolMessage(content="argument missing", tool_call_id="same", status="error")
+        await self.checkpoint(source, failure, partial_only=True)
+        self.assertEqual(audit.execution_status, "running")
+        await self.checkpoint(
+            AIMessage(id="old", content=""), ToolMessage(content="old error", tool_call_id="same", status="error"),
+            HumanMessage(content="retry"), source, failure, AIMessage(id="end", content="done"),
+        )
+        self.session.refresh(audit)
+        self.assertEqual((audit.execution_status, audit.duration_ms), ("failed", 12))
+        self.assertEqual(audit.msg_metadata["output"]["content"], "argument missing")
+        self.assertEqual(audit.msg_metadata["finished_sequence"], 3)
+        self.assertNotIn("awaiting_run_terminal", audit.msg_metadata)
 
     async def test_partial_checkpoint_saves_output_without_settling(self):
         result = await self.checkpoint(AIMessage(content="part"), partial_only=True)
@@ -164,10 +192,10 @@ class ThreadMessagePersistenceTest(SQLiteChatTestCase):
             AIMessage(content="first", tool_calls=[{"id": "tool", "name": "read_file", "args": {}}]),
             AIMessage(content="last"),
         )
-        self.assertEqual(self.session.query(ToolCall).count(), 1)
+        self.assertEqual(self.session.query(Message).count(), 2)
         self.session.execute(delete(Message).where(Message.id == self.run.output_message_id))
         self.session.refresh(self.run)
         self.assertIsNone(self.run.output_message_id)
         self.session.execute(delete(AgentSession).where(AgentSession.id == 1))
-        for model in (AgentRun, Message, ToolCall):
+        for model in (AgentRun, Message):
             self.assertEqual(self.session.query(model).count(), 0)

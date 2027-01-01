@@ -15,7 +15,6 @@ from backend.infrastructure.database.models import (
     Message,
     ModelProvider,
     Project,
-    ToolCall,
 )
 from backend.services.agent_service.errors import AgentRunConflictError
 from backend.services.agent_service.execution import scheduler
@@ -39,7 +38,6 @@ class AgentInputQueueRepositoryTest(unittest.IsolatedAsyncioTestCase):
                         AgentSession,
                         AgentTurn,
                         Message,
-                        ToolCall,
                         ModelProvider,
                         AgentInputReceipt,
                         AgentRun,
