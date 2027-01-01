@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database import session_context
 from backend.infrastructure.database.models import UserMemory
 from backend.services.agent_service.base_context import BaseContext
+from backend.services.agent_service.mem0_index import index_entry, prioritize
 from backend.services.agent_service.repositories.memory import account_memory, run_memory
 from backend.services.agent_service.repositories.memory import is_memory_enabled as is_memory_enabled
 
@@ -46,7 +47,9 @@ async def load_memory_prompt(context: BaseContext) -> str | None:
         memory = await run_memory(db, context)
         if memory is None:
             return None
-        data = escape(memory.content, quote=False).encode("utf-8")
+        content = memory.content
+    ranked = await prioritize(context.uid, getattr(context, "memory_query", ""), content)
+    data = escape(ranked, quote=False).encode("utf-8")
     prompt = data[:MEMORY_PROMPT_MAX_BYTES].decode("utf-8", errors="ignore")
     if len(data) > MEMORY_PROMPT_MAX_BYTES:
         prompt += "\n[记忆已截断，可在账户设置中整理完整内容]"
@@ -69,13 +72,16 @@ async def remember_memory(context: BaseContext, content: str, replaces: str | No
         changed = updated != memory.content
         if changed:
             _save(db, memory, updated, True)
-        return {
+        receipt = {
             "status": "updated" if changed else "unchanged",
             "path": MEMORY_PATH,
             "start_line": updated.count("\n", 0, start) + 1,
             "end_line": updated.count("\n", 0, end) + 1,
             "size": len(updated.encode("utf-8")),
         }
+    if changed:
+        await index_entry(context.uid, content.strip())
+    return receipt
 
 
 def _save(db: AsyncSession, memory: UserMemory, content: str, enabled: bool) -> None:

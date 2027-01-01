@@ -378,6 +378,8 @@ async def stream_agent_response(
 
     graph = None
     try:
+        if runtime_metadata.get("run_type", "chat") == "chat" and isinstance(query, str):
+            agent_context.memory_query = query
         graph = await agent_instance.get_agent(agent_context)
         attachment_file_ids = thread_input_message.msg_metadata.get(
             "attachment_file_ids", []
