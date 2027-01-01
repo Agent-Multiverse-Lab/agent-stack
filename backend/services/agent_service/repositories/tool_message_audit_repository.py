@@ -410,10 +410,10 @@ class ToolMessageAuditRepository:
         self, run: AgentRun, operation_id: str, source_model_message_id: int | None = None,
         *, approval_rejection: bool = False,
     ) -> dict[str, Any]:
-        """按恢复链从近到远匹配声明。审批拒绝只接受等待点指定的消息。"""
+        """未指定来源时，调用编号必须在整条恢复链中唯一。审批拒绝只接受等待点指定的消息。"""
         run_ids = await self._source_run_ids(run)
         statement = select(
-            Message.id, Message.agent_run_id, Message.operation_id,
+            Message.id, Message.operation_id,
             Message.msg_metadata["langgraph_message_id"].as_string(),
             Message.msg_metadata["tool_calls"],
         ).where(
@@ -433,26 +433,25 @@ class ToolMessageAuditRepository:
         if source_model_message_id is not None:
             statement = statement.where(Message.id == source_model_message_id)
 
-        matches = {}
-        for message_id, run_id, model_id, graph_id, calls in (await self.db.execute(statement)).all():
+        match = None
+        for message_id, model_id, graph_id, calls in await self.db.execute(statement):
             if not isinstance(calls, list):
                 continue
             for call in calls:
-                if isinstance(call, dict) and call.get("id") == operation_id:
-                    matches.setdefault(run_id, []).append((message_id, model_id or graph_id, call))
-        for run_id in run_ids:
-            if run_id not in matches:
-                continue
-            if len(matches[run_id]) != 1:
-                raise ValueError("工具声明有歧义，无法绑定执行结果")
-            message_id, model_id, call = matches[run_id][0]
-            if not isinstance(call.get("name"), str) or not call["name"] or not isinstance(call.get("args"), dict):
-                raise ValueError("模型工具声明的名称或参数无效")
-            return {
-                "source_model_message_id": message_id, "source_model_operation_id": model_id,
-                "tool_name": call["name"], "input": call["args"],
-            }
-        raise ValueError("工具执行缺少对应的模型声明")
+                if not isinstance(call, dict) or call.get("id") != operation_id:
+                    continue
+                if match is not None:
+                    raise ValueError("工具声明有歧义，无法绑定执行结果")
+                match = message_id, model_id or graph_id, call
+        if match is None:
+            raise ValueError("工具执行缺少对应的模型声明")
+        message_id, model_id, call = match
+        if not isinstance(call.get("name"), str) or not call["name"] or not isinstance(call.get("args"), dict):
+            raise ValueError("模型工具声明的名称或参数无效")
+        return {
+            "source_model_message_id": message_id, "source_model_operation_id": model_id,
+            "tool_name": call["name"], "input": call["args"],
+        }
 
     async def _source_run_ids(self, run: AgentRun) -> list[str]:
         """created_by_run_id 也用于委派和转向，只有显式恢复可以引用上段声明。"""

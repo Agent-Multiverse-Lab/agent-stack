@@ -609,6 +609,41 @@ class AuditRepositoryTest(unittest.IsolatedAsyncioTestCase):
                 await repo.start(**start, tool_call_id=call_id)
         self.assertEqual(self._messages(TOOL_AUDIT_MESSAGE_TYPE), [])
 
+    async def test_reused_id_across_resume_requires_an_explicit_declaration(self):
+        repo = ToolMessageAuditRepository(self.session)
+        current = self.db.get(AgentRun, "run-1")
+        current.turn_id, current.run_type, current.created_by_run_id = "turn-1", "resume", "prior"
+        self.db.add(AgentRun(
+            id="prior", uid="user-1", agent_session_id=1, thread_id="thread-1", agent_id="agent",
+            turn_id="turn-1", request_id="request-prior", agent_status="interrupted", run_type="chat",
+        ))
+        self.db.commit()
+        prior = self._declare(("same", "lookup", {"q": "A"}), run_id="prior", model_id="model-a")
+        latest = self._declare(("same", "lookup", {"q": "B"}), model_id="model-b")
+        owner = dict(
+            uid="user-1", run_id="run-1", request_id="request-1", thread_id="thread-1",
+            worker_id="worker-1", tool_call_id="same",
+        )
+        start = dict(**owner, tool_name="lookup", tool_input={"q": "B"}, sequence=5, started_at=datetime.now(UTC))
+        blocked = dict(
+            **owner, output={"content": "denied", "status": "error"}, error_message="denied",
+            finished_at=datetime.now(UTC), sequence=2, namespace=[],
+        )
+        with self.assertRaisesRegex(ValueError, "歧义"):
+            await repo.start(**start)
+        with self.assertRaisesRegex(ValueError, "歧义"):
+            await repo.record_unstarted_result(**blocked)
+        self.assertEqual(self._messages(TOOL_AUDIT_MESSAGE_TYPE), [])
+
+        denied = await repo.record_unstarted_result(**blocked, source_model_message_id=prior.id)
+        executed, created = await repo.start(**start, source_model_message_id=latest.id)
+        self.assertTrue(created)
+        self.assertNotEqual(denied.id, executed.id)
+        self.assertEqual(denied.msg_metadata["source_model_message_id"], prior.id)
+        self.assertEqual(denied.msg_metadata["input"], {"q": "A"})
+        self.assertEqual(executed.msg_metadata["source_model_message_id"], latest.id)
+        self.assertEqual(executed.msg_metadata["input"], {"q": "B"})
+
     async def test_resume_requires_unbroken_ancestry_for_execution_and_rejection(self):
         repo = ToolMessageAuditRepository(self.session)
         current = self.db.get(AgentRun, "run-1")
