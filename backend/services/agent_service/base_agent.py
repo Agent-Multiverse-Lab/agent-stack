@@ -49,6 +49,23 @@ class BaseAgent:
     description: str = ""
     agent_context: type[BaseContext] = BaseContext
     builtin_tools: tuple[BaseTool, ...] = ()
+    model_retry_times: int = 0
+    _prepared_tools: tuple[BaseContext, list[BaseTool], set[str]] | None = None
+
+    async def resolve_tools(self, context: BaseContext) -> tuple[list[BaseTool], set[str]]:
+        return list(self.builtin_tools), set()
+
+    async def prepare_tools(self, context: BaseContext) -> tuple[list[BaseTool], set[str]]:
+        """每个 Run 单独准备，交给同一 Context 构图时消费一次。"""
+        tools, mcp_names = await self.resolve_tools(context)
+        self._prepared_tools = context, tools, mcp_names
+        return tools, mcp_names
+
+    async def tools_for_graph(self, context: BaseContext) -> tuple[list[BaseTool], set[str]]:
+        prepared, self._prepared_tools = self._prepared_tools, None
+        if prepared is not None and prepared[0] is context:
+            return prepared[1], prepared[2]
+        return await self.resolve_tools(context)
 
     def get_store(self) -> AsyncPostgresStore:
         '''获取当前进程已初始化的 LangGraph Store。'''

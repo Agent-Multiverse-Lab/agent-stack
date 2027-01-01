@@ -16,7 +16,7 @@ async def generate_thread_title(
     text = " ".join(query.split())[:2000]
     if not text:
         raise ValueError("标题生成内容不能为空")
-    model_ref = (agent_session.agent_session_metadata or {}).get("model_spec")
+    model_ref = agent_session.config_snapshot.get("model_spec")
     if not isinstance(model_ref, str) or not model_ref.strip():
         return text[:30]
     try:

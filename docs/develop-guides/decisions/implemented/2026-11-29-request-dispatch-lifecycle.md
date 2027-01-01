@@ -2,7 +2,7 @@
 
 状态：implemented
 类型：architecture
-Owner：请求与队列 Service/Repository、AgentRunRequest Schema、Worker 恢复巡检、Steer 中间件与前端等待区
+Owner：请求与队列 Service/Repository、AgentInput Schema、Worker 恢复巡检、Steer 中间件与前端等待区
 
 ## 问题
 
@@ -15,14 +15,14 @@ Owner：请求与队列 Service/Repository、AgentRunRequest Schema、Worker 恢
 
 ## 决策
 
-- **扩展 `AgentRunRequest` 生命周期字段与唯一约束**（Alembic revision `0037_request_dispatch_lifecycle`）：
+- **扩展 `AgentInput` 生命周期字段与唯一约束**：
   - `status` 统一为 `queued` / `dispatched` / `cancelled` / `rejected` / `failed`；新增 `dispatched_run_id`（外键 `agent_run.id`，`ON DELETE SET NULL`）、`dispatched_at`、`error` 与 `updated_at`；
-  - 新增部分唯一索引 `uq_agent_run_request_one_queued_steer_per_thread`（`status = 'queued' AND dispatch_policy = 'steer'`），保证单会话至多一条待执行 `steer`；
-  - 会话历史消息分页过滤未执行的输入状态（`queued`、`cancelled`、`rejected`、`failed`）。
+  - 新增部分唯一索引 `uq_agent_input_one_queued_steer_per_thread`（`status = 'queued' AND dispatch_policy = 'steer'`），保证单会话至多一条待执行 `steer`；
+  - [消费输入时创建正式消息](2026-12-29-agent-input.md)。等待区和单条输入查询直接读取原始输入。
 - **统一先入队、队头派发、`reject` 落库与毒丸隔离**：
   - 所有对话提交在 `AgentSession FOR UPDATE` 锁内检查活跃 Run、待回答中断与等待区队头，非空队列禁止新请求插队；
-  - `reject` 在繁忙或队列非空时持久化 `AgentRunRequest(status='rejected')` 与输入 `Message(status='rejected')`（不绑定附件、不覆盖会话模型），返回 `rejected` 视图以保证同 `request_id` 幂等；
-  - 出队转换在 `begin_nested()` 内执行并捕获单活唯一索引冲突；若冻结模型不可用，在同事务内将该请求与未绑定输入消息标为 `failed` 并记录 `error`，继续派发下一条可用队头。
+  - `reject` 在繁忙或队列非空时持久化 `AgentInput(status='rejected')`（不绑定附件、不覆盖会话模型），返回 `rejected` 视图以保证同 `request_id` 幂等；
+  - 出队转换在 `begin_nested()` 内执行并捕获单活唯一索引冲突；若冻结模型不可用，在同事务内将该输入标为 `failed` 并记录 `error`，继续派发下一条可用队头。
 - **安全点 `steer` 与同轮接续**
   - 运行中的主会话 `chat` 段和已经绑定 Turn 的 `resume` 段可以转向。接续沿用当前段模型。重复升级同一条输入返回原结果。详见[轮次与输入回执](2026-12-22-turn-resources.md)。
   - `SteerStopMiddleware` 通过 `abefore_model` 与无工具轮次的 `aafter_model` 在安全点退出。结算时重新检查队头，成功接手后旧段进入 `yielded`，同一 Turn 继续执行。活跃 Run 运行中禁止取消已生效的 `steer`（返回 `409`）。详见[轮次结算](2026-12-21-turn-lifecycle.md)。
@@ -39,10 +39,10 @@ Owner：请求与队列 Service/Repository、AgentRunRequest Schema、Worker 恢
 ## 后果
 
 - 队列顺序、暂停门控、`steer` 语义、`reject` 落库与 Request SSE 全面统一，多渠道 `RunOrigin`、完整 Manifest 快照与沙箱 `runtime_cleanup_pending` 门控保持独立不耦合。
-- 升级部署需对 PostgreSQL 执行 `alembic upgrade head`（应用 `0037_request_dispatch_lifecycle`），迁移会回填历史 `dispatched_run_id`/`dispatched_at` 并将同会话多余排队 `steer` 降级为 `enqueue`。
+- 升级部署按[数据库迁移](../../development.md#数据库迁移)执行。切换前核对历史请求派发状态和待转向输入。
 
 ## 验证
 
 - 后端语法检查与单测全部通过（`test_agent_run_request_service`、`test_agent_run_request_queue`、`test_agent_run_request_dispatch`、`test_request_dispatch_runtime`、`test_thread_agent_session_service` 及 Run 核心测试集；需实库环境变量 `RUN_REQUEST_DISPATCH_TEST=1` 的 PostgreSQL 集成用例按默认跳过）。
-- 前端 `tsc --noEmit`、改动文件 ESLint、对话与等待区 7 个测试文件（77 项测试）与 Vite 生产构建通过（注：全量 `npm test` 中无关模块 `KnowledgeBaseDetailPage.test.tsx` 存在既有 mock 缺失；本地开发库需在启动前执行 `alembic upgrade head`）。
-- 验证入口：[请求接收](../../../../test/integration/test_agent_run_request_service.py)、[请求队列](../../../../test/integration/test_agent_run_request_queue.py)、[派发集成](../../../../test/integration/services/test_agent_run_request_dispatch.py)、[运行时边界](../../../../test/integration/test_request_dispatch_runtime.py)、[前端请求](../../../../frontend/src/api/agent-run.test.ts)、[前端等待区](../../../../frontend/src/pages/chat/components/QueuedRequestList.test.tsx)、[前端接流](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)。
+- 前端 `tsc --noEmit`、改动文件 ESLint、对话与等待区 7 个测试文件（77 项测试）与 Vite 生产构建通过（注：全量 `npm test` 中无关模块 `KnowledgeBaseDetailPage.test.tsx` 存在既有 mock 缺失）。
+- 验证入口：[请求接收](../../../../test/integration/agent/test_agent_run_request_service.py)、[请求队列](../../../../test/integration/agent/test_agent_run_request_queue.py)、[派发集成](../../../../test/integration/services/test_agent_run_request_dispatch.py)、[运行时边界](../../../../test/integration/agent/test_request_dispatch_runtime.py)、[前端请求](../../../../frontend/src/api/agent-run.test.ts)、[前端等待区](../../../../frontend/src/pages/chat/components/QueuedRequestList.test.tsx)、[前端接流](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)。

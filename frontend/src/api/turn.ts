@@ -1,5 +1,5 @@
 import type { AgentRunCancelResponse, AgentRunResumeResponse } from "@/api/agent-run";
-import { sendSessionEvent } from "@/api/agent-session";
+import { AgentSessionCommandType, sendSessionEvent } from "@/api/agent-session";
 
 export interface TurnTarget {
   threadId: string;
@@ -8,7 +8,7 @@ export interface TurnTarget {
 
 export const cancelTurn = (target: TurnTarget & { rootThreadId?: string }, runId: string, key?: string) =>
   sendSessionEvent<AgentRunCancelResponse>(target.threadId, {
-    type: "agent.session.input.cancel", turn_id: target.turnId, expected_run_id: runId,
+    type: AgentSessionCommandType.CANCEL, turn_id: target.turnId, expected_run_id: runId,
     ...(target.rootThreadId ? { root_thread_id: target.rootThreadId } : {}),
   }, key);
 
@@ -22,7 +22,7 @@ export interface TurnAnswer {
 
 export const resumeTurn = (target: TurnTarget, answer: TurnAnswer) =>
   sendSessionEvent<AgentRunResumeResponse>(target.threadId, {
-    type: "agent.session.input.resume",
+    type: AgentSessionCommandType.RESUME,
     turn_id: target.turnId,
     expected_run_id: answer.expected_run_id,
     waitpoint_id: answer.waitpoint_id,

@@ -471,7 +471,7 @@ export function SessionWorkspace(props: WorkspaceProps) {
   });
   /** 页面卸载时使在途操作失效，并关闭当前事件订阅。 */
   const onUnmount = useEffectEvent(() => invalidate());
-  const boundModelSpec = thread.state.thread?.metadata?.model_spec;
+  const boundModelSpec = thread.state.thread?.config_snapshot?.model_spec;
   const selectedModelId = embedded
     ? localModel ?? (typeof boundModelSpec === "string" ? boundModelSpec : "")
     : modelCatalog.selectedModelId;

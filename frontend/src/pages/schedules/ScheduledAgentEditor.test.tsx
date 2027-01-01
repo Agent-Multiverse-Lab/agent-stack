@@ -20,7 +20,7 @@ vi.mock("@/context/ModelContext", () => ({
 
 const thread: ThreadResponse = {
   uid: "me", thread_id: "thread", title: "Weekly reports", agent_id: "reports",
-  metadata: { model_spec: "test:offline" }, project_id: null, pinned: false, pinned_at: null,
+  metadata: {}, config_snapshot: { model_spec: "test:offline" }, project_id: null, pinned: false, pinned_at: null,
   created_at: "", updated_at: "",
 }
 const schedule: Schedule = {
@@ -106,7 +106,7 @@ it("keeps a created chat and the same request key when retrying a failed schedul
 })
 
 it("allows an explicit model when the chat has no saved model", async () => {
-  vi.mocked(listThreads).mockResolvedValue({ items: [{ ...thread, metadata: {} }], next_cursor: null })
+  vi.mocked(listThreads).mockResolvedValue({ items: [{ ...thread, config_snapshot: { model_spec: null } }], next_cursor: null })
   setup()
   fireEvent.click(await screen.findByText(thread.title))
   fireEvent.change(screen.getByLabelText("Task instructions"), { target: { value: "Send report" } })

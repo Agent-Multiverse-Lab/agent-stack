@@ -1,10 +1,12 @@
 """只读 /skill 的宿主副本。挂载根目录保持不变，按完整包替换子目录。"""
 
 import asyncio
+import hashlib
 import json
 import shutil
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -64,11 +66,21 @@ def builtin_catalog(uid: str, builtin_root: str | Path | None) -> dict[str, Runt
     }
 
 
-def _copy_builtin(source: Path, target: Path):
+def _copy_builtin(source: Path, target: Path) -> RuntimeSkill:
     # 内置目录由部署者提供；跳过链接，避免将源目录之外的内容放入投影。
     shutil.copytree(
         source, target, ignore=lambda parent, names: [name for name in names if (Path(parent) / name).is_symlink()]
     )
+    # 以发布副本为准，脚本或附件单独更新也会改变包摘要。
+    skill = builtin_skill(target)
+    if skill is None:
+        raise ValueError("发布期间内置 Skill 清单已变化")
+    digest = hashlib.sha256()
+    files = sorted(path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file())
+    for name in files:
+        with (target / name).open("rb") as stream:
+            digest.update(name.encode() + b"\0" + hashlib.file_digest(stream, "sha256").digest())
+    return replace(skill, content_hash=digest.hexdigest())
 
 
 def cached_revisions(uid: str, thread_id: str, agent_slug: str) -> dict[str, str]:
@@ -84,7 +96,7 @@ def publish(
     thread_id: str,
     agent_slug: str,
     builtin_root: str | Path | None,
-    versions: dict[str, tuple[RuntimeSkill, str | None]],
+    versions: dict[str, RuntimeSkill],
     packages: dict[str, tuple[str, dict[str, str]]],
     selected: list[str] | None,
     preload: list[str] | None,
@@ -99,18 +111,23 @@ def publish(
         revisions = {}
         for name in [*builtins, *managed]:
             target = root / name
-            staged = Path(tmp) / uuid4().hex
+            staged = Path(tmp) / name
             if name in builtins:
-                _copy_builtin(source / name, staged)
+                skill = _copy_builtin(source / name, staged)
+                builtins[name] = skill
+                revisions[name] = skill.content_hash
             else:
-                skill, content_hash = managed[name]
+                skill = managed[name]
                 revision = skill.revision
                 revisions[name] = revision
                 if previous.get(name) == revision and (target / MANIFEST).is_file():
+                    package = SkillPackage.upload(MANIFEST, (target / MANIFEST).read_bytes())
+                    managed[name] = replace(skill, dependencies=package.dependencies)
                     continue
                 package = SkillPackage.parse(*packages[name])
-                if name != package.slug or content_hash != package.content_hash:
+                if name != package.slug or skill.content_hash != package.content_hash:
                     raise ValueError("Skill 文件摘要或名称不一致")
+                managed[name] = replace(skill, dependencies=package.dependencies)
                 for path, data in package.files().items():
                     file = staged / path
                     file.parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +141,7 @@ def publish(
         pending = Path(tmp) / "index.json"
         pending.write_text(json.dumps(revisions))
         pending.replace(index)
-        available = {**builtins, **{name: skill for name, (skill, _) in managed.items()}}
+        available = {**builtins, **managed}
         return SkillRuntime.prepare(root, available, selected, preload)
 
 

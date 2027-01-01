@@ -14,15 +14,26 @@ export async function postSessionCommand<T, Body>(path: string, body: Body, key:
   }
 }
 
+export enum AgentSessionCommandType {
+  MESSAGE = "agent.session.input.message",
+  RESUME = "agent.session.input.resume",
+  CANCEL = "agent.session.input.cancel",
+  CONTINUE = "agent.session.input.continue",
+  PROMOTE = "agent.session.input.promote",
+  CANCEL_INPUT = "agent.session.input.cancel_input",
+  TREE_STOP = "agent.session.tree.stop",
+  TREE_CONTINUE = "agent.session.tree.continue",
+}
+
 type InputEvent =
-  | { type: "agent.session.input.message"; input: { role: "user"; content: { type: "input_text"; text: string }[] }[]
+  | { type: AgentSessionCommandType.MESSAGE; input: { role: "user"; content: { type: "input_text"; text: string }[] }[]
       options: { mode: "follow_up" | "steer" | "reject"; attachment_file_ids: string[]; model?: string } }
-  | { type: "agent.session.input.resume"; turn_id?: string; expected_run_id: string; waitpoint_id?: string
+  | { type: AgentSessionCommandType.RESUME; turn_id?: string; expected_run_id: string; waitpoint_id?: string
       root_thread_id?: string; response: { type: "answer"; answers: Record<string, string> } }
-  | { type: "agent.session.input.cancel"; turn_id?: string; expected_run_id: string; root_thread_id?: string }
-  | { type: "agent.session.input.continue" }
-  | { type: "agent.session.tree.stop" | "agent.session.tree.continue" }
-  | { type: "agent.session.input.promote" | "agent.session.input.cancel_input"; input_id: string }
+  | { type: AgentSessionCommandType.CANCEL; turn_id?: string; expected_run_id: string; root_thread_id?: string }
+  | { type: AgentSessionCommandType.CONTINUE }
+  | { type: AgentSessionCommandType.TREE_STOP | AgentSessionCommandType.TREE_CONTINUE }
+  | { type: AgentSessionCommandType.PROMOTE | AgentSessionCommandType.CANCEL_INPUT; input_id: string }
 
 export function sendSessionEvent<T>(sessionId: string, event: InputEvent, key?: string) {
   return postSessionCommand<T, { events: InputEvent[] }>(

@@ -27,10 +27,10 @@ Owner：扩展模块、管理员设置、内置网页工具
 
 新旧服务进程需使用相同的部署密钥和环境配置。启用自动选择时，仅配置 `DEEPSEEK_API_KEY` 也会使 DeepSeek 网页服务可用。
 同一轮中的下一次工具调用就能读到已提交的更改。已发出的请求仍由原供应商处理。测试会消耗供应商额度。
-[0073 迁移](../../../../migrate/versions/0073_web_search_settings.py)保留已有配置，降级前需备份并清空保存的密钥，把两个操作都恢复为自动选择。
+升级时保留已保存的密钥和服务选择，并备份对应的加密配置。
 
 ## 验证
 
-[离线接口和工具测试](../../../../test/integration/test_web_search_settings.py)通过模拟上游和独立数据库事务核对管理员权限、密文、配置切换、试用隔离、错误与迁移保护。
+[离线接口和工具测试](../../../../test/integration/extension/test_web_search_settings.py)通过模拟上游和独立数据库事务核对管理员权限、密文、配置切换、试用隔离、错误处理。
 [界面测试](../../../../frontend/src/layouts/MainLayout/components/WebSearchSettingsSection.test.tsx)从设置对话框验证选项、请求体、密码草稿、分项结果和清除确认。
 离线验证不证明供应商当前可用性。数据库升级还需在 PostgreSQL 验证迁移和全新建表。

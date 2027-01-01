@@ -27,4 +27,4 @@ Owner：Workspace
 
 ## 验证
 
-[目录接口用例](../../../../test/integration/test_workspace_folders.py)覆盖个人路径、上传冲突、链接、绑定保护与递归上限。[页面测试](../../../../frontend/src/pages/sandbox/SandboxPage.test.tsx)、[上传测试](../../../../frontend/src/pages/sandbox/useWorkspaceUpload.test.ts)和[预览测试](../../../../frontend/src/pages/sandbox/components/WorkspacePreview.test.tsx)覆盖搜索竞态、路径跳转、批量重试、拖放、预览与下载。
+[目录接口用例](../../../../test/integration/workspace/test_workspace_folders.py)覆盖个人路径、上传冲突、链接、绑定保护与递归上限。[页面测试](../../../../frontend/src/pages/sandbox/SandboxPage.test.tsx)、[上传测试](../../../../frontend/src/pages/sandbox/useWorkspaceUpload.test.ts)和[预览测试](../../../../frontend/src/pages/sandbox/components/WorkspacePreview.test.tsx)覆盖搜索竞态、路径跳转、批量重试、拖放、预览与下载。

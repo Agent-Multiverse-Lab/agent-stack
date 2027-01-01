@@ -30,8 +30,8 @@ Owner：工具执行、技能安装与聊天结果卡片
 
 ## 后果
 
-新增[工具回执迁移](../../../../migrate/versions/0064_skill_tool_receipts.py)。待审包适用现有草稿过期规则。草稿失效后需要重新发起申请。同名安装继续使用原冲突规则，用户可在技能管理中处理。
+[工具回执](../../../../backend/infrastructure/database/models.py)记录操作结果。待审包适用现有草稿过期规则。草稿失效后需要重新发起申请。同名安装继续使用原冲突规则，用户可在技能管理中处理。
 
 ## 验证
 
-[离线工具测试](../../../../test/integration/test_skill_tools.py)覆盖真实工具参数、执行租约、跨账号拒绝、工作区边界、权限变化、幂等性与确认安装。[卡片测试](../../../../frontend/src/pages/chat/components/SkillSessionTool.test.tsx)覆盖实时与回放结果、显式确认、错误状态及记录读取。
+[离线工具测试](../../../../test/integration/extension/test_skill_tools.py)覆盖真实工具参数、执行租约、跨账号拒绝、工作区边界、权限变化、幂等性与确认安装。[卡片测试](../../../../frontend/src/pages/chat/components/SkillSessionTool.test.tsx)覆盖实时与回放结果、显式确认、错误状态及记录读取。

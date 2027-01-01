@@ -32,9 +32,49 @@ const hasToolErrorStatus = (value: unknown): boolean => {
 };
 
 interface ToolCallIdentity {
-  toolCallId?: string;
+  toolCallId: string;
   messageId?: string;
   index?: number;
+}
+
+interface ToolActivity {
+  id: string;
+  messageId?: string;
+  index?: number;
+  hidden?: boolean;
+  settled?: boolean;
+}
+
+type RunToolActivities = Map<string, ToolActivity[]>;
+
+function resolveToolActivity(
+  activities: RunToolActivities,
+  event: AgentRunStreamEvent,
+  identity: ToolCallIdentity,
+) {
+  const key = JSON.stringify([event.run_id, event.thread_id, event.namespace ?? [], identity.toolCallId]);
+  const calls = activities.get(key) ?? [];
+  // 执行事件没有模型消息 ID，跟随最近一次声明。旧声明重放不改变当前调用。
+  let activity = calls.at(-1);
+  if (identity.messageId) {
+    const replay = calls.find(call => call.messageId === identity.messageId && call.index === identity.index);
+    if (replay) return replay;
+    // 先到的 start 可以补上声明。恢复段已结束的工具则保留自己的卡片。
+    if (activity?.messageId || activity?.settled) activity = undefined;
+  } else if (activity?.settled && event.type === "agent.session.turn.tool.started") {
+    // 无声明的恢复执行也可能复用上一张卡片的编号。
+    activity = undefined;
+  }
+  if (!activity) {
+    activity = { id: `${key}:${calls.length}` };
+    calls.push(activity);
+    activities.set(key, calls);
+  }
+  if (identity.messageId) {
+    activity.messageId = identity.messageId;
+    activity.index = identity.index;
+  }
+  return activity;
 }
 
 const toChatMessage = (message: ThreadMessageResponse): ChatMessage => ({
@@ -66,7 +106,7 @@ export const toChatMessages = (message: ThreadMessageResponse): ChatMessage[] =>
   }
   for (const tool of message.tool_calls ?? []) {
     if (tool.name === "ask_user") continue;
-    process({ ...tool, type: "tool_call", activity_id: tool.tool_call_id });
+    process({ ...tool, type: "tool_call", activity_id: JSON.stringify([message.message_id, tool.tool_call_id]) });
   }
   // 仅产生工具调用的模型记录也可能有独立用量和耗时。
   if (!messages.length && message.run && (message.is_model_operation || message.message_type === "tool_audit")) {
@@ -125,7 +165,8 @@ export function useThread() {
   const [state, setState] = useState<ThreadState>(initialThreadState);
   const current = useRef(state);
   const nextOptimisticId = useRef(-1);
-  const interactionToolCalls = useRef(new Map<string, Set<string>>());
+  const toolActivities = useRef(new Map<string, RunToolActivities>());
+  const replay = useRef<{ runId: string; hasOutput: boolean } | null>(null);
   const earlierRequest = useRef<AbortController | null>(null);
   const paginationGeneration = useRef(0);
 
@@ -150,11 +191,21 @@ export function useThread() {
   const getMessages = useCallback(() => current.current.messages, []);
   const updateMessages = useCallback(
     (change: ChatMessage[] | ((previous: ChatMessage[]) => ChatMessage[])) => {
-      update((previous) => ({
-        ...previous,
-        messages:
-          typeof change === "function" ? change(previous.messages) : change,
-      }));
+      update((previous) => {
+        let messages = typeof change === "function" ? change(previous.messages) : change;
+        const run = replay.current;
+        // 首条流消息前仍可翻页读取历史，避免连接失败时丢掉旧页。流和历史的消息 ID 不通用。
+        if (run && !run.hasOutput && messages.some(
+          (item) => item.type === "ai" && chatMessageEvent(item)?.run_id === run.runId,
+        )) {
+          run.hasOutput = true;
+          messages = messages.filter((item) => {
+            const historyRun = chatMessageEvent(item)?.run;
+            return item.type !== "ai" || !isRecord(historyRun) || historyRun.run_id !== run.runId;
+          });
+        }
+        return { ...previous, messages };
+      });
     },
     [update],
   );
@@ -176,7 +227,8 @@ export function useThread() {
 
   function clearRunStreamMessages(runId: string) {
     streamSmoother.resetRun(runId);
-    interactionToolCalls.current.delete(runId);
+    toolActivities.current.delete(runId);
+    replay.current = { runId, hasOutput: false };
     updateMessages((messages) =>
       // 从 Stream 起点重放当前 Run，先移除它的历史投影，避免与重放内容重复。
       messages.filter((message) => message.type !== "ai" || chatMessageRunId(message) !== runId),
@@ -280,36 +332,13 @@ export function useThread() {
     patch: Record<string, unknown>,
   ) {
     streamSmoother.flushThread(threadId);
-    const matchesToolCall = (message: ChatMessage) => {
-      const item = chatMessageEvent(message);
-      if (
-        message.type !== "ai" ||
-        message.payload.type !== "tool" ||
-        item?.type !== "tool_call" ||
-        item.run_id !== event.run_id ||
-        item.thread_id !== threadId
-      )
-        return false;
-      const sameCallId =
-        Boolean(identity.toolCallId) &&
-        item.tool_call_id === identity.toolCallId;
-      const sameMessagePosition =
-        Boolean(identity.messageId) &&
-        item.message_id === identity.messageId &&
-        Number(item.index ?? 0) === (identity.index ?? 0);
-      return sameCallId || sameMessagePosition;
-    };
-    const callKey = JSON.stringify([
-      threadId,
-      identity.toolCallId,
-    ]);
-    if (patch.name === "ask_user") {
-      // Later tool events omit the name, so retain the call ID for interaction routing.
-      const calls = interactionToolCalls.current.get(event.run_id) ?? new Set<string>();
-      calls.add(callKey);
-      interactionToolCalls.current.set(event.run_id, calls);
-    }
-    if (interactionToolCalls.current.get(event.run_id)?.has(callKey)) {
+    const activities = toolActivities.current.get(event.run_id) ?? new Map<string, ToolActivity[]>();
+    toolActivities.current.set(event.run_id, activities);
+    const activity = resolveToolActivity(activities, event, identity);
+    if (patch.status === "completed" || patch.status === "error") activity.settled = true;
+    if (patch.name === "ask_user") activity.hidden = true;
+    const matchesToolCall = (message: ChatMessage) => chatMessageEvent(message)?.activity_id === activity.id;
+    if (activity.hidden) {
       const messages = getMessages();
       const remaining = messages.filter((message) => !matchesToolCall(message));
       if (remaining.length !== messages.length) updateMessages(remaining);
@@ -323,20 +352,10 @@ export function useThread() {
         ...currentEvent,
         ...patch,
         type: "tool_call",
-        activity_id:
-          currentEvent?.activity_id ??
-          [
-            event.run_id,
-            threadId ?? "",
-            identity.toolCallId ??
-              `${identity.messageId ?? "tool"}:${identity.index ?? 0}`,
-          ].join(":"),
-        tool_call_id:
-          identity.toolCallId ??
-          currentEvent?.tool_call_id ??
-          `${identity.messageId ?? "tool"}:${identity.index ?? 0}`,
-        message_id: identity.messageId ?? currentEvent?.message_id,
-        index: identity.index ?? currentEvent?.index,
+        activity_id: activity.id,
+        tool_call_id: identity.toolCallId,
+        message_id: activity.messageId,
+        index: activity.index,
         run_id: event.run_id,
         thread_id: threadId,
         created_at: currentEvent?.created_at ?? event.created_at,
@@ -477,7 +496,8 @@ export function useThread() {
 
   function resetMessageRuntime() {
     streamSmoother.reset();
-    interactionToolCalls.current.clear();
+    toolActivities.current.clear();
+    replay.current = null;
   }
 
   function clearMessages() {
@@ -494,6 +514,7 @@ export function useThread() {
   function setThread(thread: ThreadMetadataResponse | null) {
     if (current.current.thread?.thread_id !== thread?.thread_id) {
       abortEarlierLoad();
+      replay.current = null;
     }
     update((previous) => ({
       ...previous,
@@ -512,6 +533,8 @@ export function useThread() {
     messages: ThreadMessageResponse[],
     nextBeforeMessageId?: number | string | null,
   ) {
+    toolActivities.current.clear();
+    replay.current = null;
     update((previous) => ({
       ...previous,
       messages: messages.flatMap(toChatMessages),
@@ -536,8 +559,10 @@ export function useThread() {
       }
       const seenIncoming = new Set<string | number>();
       const uniqueOlder: ThreadMessageResponse[] = [];
+      const run = replay.current;
       for (const message of olderMessages) {
         if (
+          (run?.hasOutput && message.role !== "user" && message.run?.run_id === run.runId) ||
           existingIds.has(message.message_id) ||
           seenIncoming.has(message.message_id)
         ) {

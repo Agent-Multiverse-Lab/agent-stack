@@ -35,6 +35,6 @@ API 单独发现工具会产生额外连接。仅查询 API 本地路由无法�
 
 ## 验证
 
-- [跨进程清单、缓存故障和角色归属](../../../../test/unit/test_mcp_catalog.py)
-- [管理路由](../../../../test/unit/test_agent_session_api.py)与[分配权限](../../../../test/integration/test_agent_catalog.py)
+- [跨进程清单、缓存故障和角色归属](../../../../test/integration/extension/test_mcp_catalog.py)
+- [管理路由](../../../../test/integration/agent/test_agent_session_api.py)与[分配权限](../../../../test/integration/agent/test_agent_catalog.py)
 - [服务搜索、详情与按角色分配](../../../../frontend/src/pages/agent/components/extensions/McpCatalog.test.tsx)

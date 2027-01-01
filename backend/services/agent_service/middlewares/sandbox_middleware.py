@@ -12,6 +12,7 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
 from backend.sandbox.transport import MAX_OUTPUT_BYTES as MAX_EXECUTE_OUTPUT_BYTES
+from backend.services.agent_service.backends.sandbox.service_backend import command_log_context
 
 
 def _limit_execute_output(result: ToolMessage | Command[Any]) -> ToolMessage | Command[Any]:
@@ -36,8 +37,10 @@ class SandboxMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
     ) -> ToolMessage | Command[Any]:
-        result = handler(request)
-        return _limit_execute_output(result) if request.tool_call["name"] == "execute" else result
+        if request.tool_call["name"] != "execute":
+            return handler(request)
+        with command_log_context(request.tool_call["id"]):
+            return _limit_execute_output(handler(request))
 
     @override
     async def awrap_tool_call(
@@ -45,8 +48,10 @@ class SandboxMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        result = await handler(request)
-        return _limit_execute_output(result) if request.tool_call["name"] == "execute" else result
+        if request.tool_call["name"] != "execute":
+            return await handler(request)
+        with command_log_context(request.tool_call["id"]):
+            return _limit_execute_output(await handler(request))
 
 
 def create_sandbox_middleware() -> SandboxMiddleware:

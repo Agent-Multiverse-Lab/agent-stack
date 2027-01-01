@@ -8,6 +8,8 @@ from time import monotonic
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from backend.api.route_template import matched_route_path
+
 DIAGNOSTICS_PATH = "/api/dashboard/diagnostics"
 
 
@@ -54,7 +56,7 @@ class DiagnosticsMiddleware:
             status = 500
             raise
         finally:
-            route = getattr(scope.get("route"), "path", None)
+            route = matched_route_path(scope)
             if route and route != DIAGNOSTICS_PATH:
                 level = "ERROR" if status >= 500 else "WARN" if status >= 400 else "INFO"
                 event = RequestEvent(

@@ -1,5 +1,9 @@
 # Use with: docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml up -d
 # .env.prod is a local secret file and is not committed.
+x-database-env: &database-env
+  DATABASE_URL: &database-url postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+  LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+
 services:
   postgres:
     environment:
@@ -17,12 +21,16 @@ services:
       RUSTFS_SECRET_KEY: ${MINIO_SECRET_KEY:?Set MINIO_SECRET_KEY in .env.prod}
     ports: !override []
 
+  app-init:
+    env_file: !override
+      - ./.env.prod
+    environment: *database-env
+
   api:
     env_file: !override
       - ./.env.prod
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+      <<: *database-env
       MINIO_ENDPOINT: rustfs:9000
       MINIO_SECURE: "false"
     ports: !override
@@ -32,8 +40,7 @@ services:
     env_file: !override
       - ./.env.prod
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+      <<: *database-env
       MINIO_ENDPOINT: rustfs:9000
       MINIO_SECURE: "false"
 
@@ -41,14 +48,13 @@ services:
     env_file: !override
       - ./.env.prod
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+      <<: *database-env
       MINIO_ENDPOINT: rustfs:9000
       MINIO_SECURE: "false"
 
   sandbox-service:
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-multi_agent_s2c}
+      DATABASE_URL: *database-url
 
   milvus:
     ports: !override []

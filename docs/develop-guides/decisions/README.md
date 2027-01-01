@@ -4,13 +4,23 @@
 
 当前 Agent 能力与运行边界见 [Agent 扩展与跨会话协作](implemented/2026-12-15-agent-extensions.md)。 执行段接续、等待点与结果归属见 [Turn 统一管理执行段与结果](implemented/2026-12-21-turn-lifecycle.md)。会话、轮次、输入与命令边界见[轮次与输入回执](implemented/2026-12-22-turn-resources.md)。创建子会话、委派输入和恢复方式见[协作会话与检查点恢复](implemented/2026-12-22-cooperation-sessions.md)。路由和客户端迁移见 [Agent 会话 API](implemented/2026-12-22-agent-session-api.md)。
 
-知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)、[工作台的导入、发布和共享](implemented/2026-12-21-knowledge-workbench.md)和[个人知识库与共享管理目录](implemented/2026-12-27-knowledge-management.md)。评估任务与报告见[知识库评估基准与运行记录](implemented/2026-12-27-knowledge-evaluation.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
+[原始输入与会话消息](implemented/2026-12-29-agent-input.md)记录接收、消费与正式消息的事务边界。
+
+工具声明、审批恢复、执行结果和旧表迁移见[工具执行由当前 Run 的审计消息记录](implemented/2026-12-31-tool-execution.md)。
+
+[视觉 MCP 和地球观测工具](implemented/2026-12-29-vision-mcp.md)记录独立部署、图片发送审批和产物交付边界。
+
+[Agent 执行评测](implemented/2026-12-29-agent-execution-eval.md)记录 RGB 题目的执行判定、失败证据与重跑边界。
+
+知识库当前行为见[发布与读取边界](implemented/2026-12-14-knowledge-publication.md)、[检索、引用与图谱证据](implemented/2026-12-21-knowledge-retrieval.md)和[个人知识库与共享管理目录](implemented/2026-12-27-knowledge-management.md)。评估任务与报告见[知识库评估基准与运行记录](implemented/2026-12-27-knowledge-evaluation.md)。其余提案见[导入、图谱恢复与检索增强](proposed/2026-12-21-knowledge-graph.md)。
 
 回答评价的归属和管理员可见范围见[本人回答反馈](implemented/2026-12-27-answer-feedback.md)。
 
 聊天资源的访问范围与证据关联见[聊天资源提及、文件副本与回答引用](implemented/2026-12-23-chat-resources.md)。
 
 会话提及后的读取、历史搜索与结果展示见[主智能体查询历史消息](implemented/2026-12-27-thread-messages.md)。
+
+个人密钥和诊断使用的[完整路由模板](implemented/2026-12-30-fastapi-route-templates.md)随 FastAPI 升级核对。
 
 HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](implemented/2026-12-23-api-schemas.md)。
 
@@ -31,9 +41,9 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 个人命令时限、空闲休眠与实例管理见[个人沙箱偏好与环境管理](implemented/2026-12-27-user-sandbox.md)。
 
-智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。
+智能体、模型、技能和 MCP 的配置入口见[智能体管理页](implemented/2026-12-26-agent-management.md)。角色创建权限与复制范围见[管理员新建与复制全局智能体](implemented/2026-12-27-agent-lifecycle.md)。 默认角色与旧库清理范围见[内置角色保留通用对话和资料检索](implemented/2026-12-30-agent-presets.md)。
 
-按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。知识库向外部客户端开放检索见[单库只读 MCP 接入](implemented/2026-12-27-knowledge-mcp.md)。个人端点登记、连接测试与授权见[个人 MCP 服务、凭据和运行身份](implemented/2026-12-27-personal-mcp.md)。跨部门的权限变更见[受管库的 MCP 文档读取权限](implemented/2026-12-27-knowledge-mcp-grants.md)。
+按服务浏览工具和角色归属见 [MCP 服务目录与工具发现](implemented/2026-12-27-mcp-catalog.md)。知识库的授权与传输分别见[单库只读 MCP 接入](implemented/2026-12-27-knowledge-mcp.md)和[FastMCP 服务端](implemented/2026-12-30-knowledge-fastmcp.md)。个人端点登记、连接测试与授权见[个人 MCP 服务、凭据和运行身份](implemented/2026-12-27-personal-mcp.md)。跨部门的权限变更见[受管库的 MCP 文档读取权限](implemented/2026-12-27-knowledge-mcp-grants.md)。
 
 技能发版、文件比较和恢复见[Skill 历史版本与恢复](implemented/2026-12-27-skill-versions.md)。
 
@@ -56,9 +66,9 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 
 外部服务的授权、密钥轮换和会话归属见[应用密钥与终端用户的隔离](implemented/2026-12-27-api-apps.md)。
 
-成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。存量库启动条件见[身份表升级和空库初始化](implemented/2026-12-27-identity-bootstrap.md)。
+成员归属和知识权限的生效条件见[部门目录、成员归属与知识库授权](implemented/2026-12-27-departments.md)。
 
-技能版本、定时任务和回答反馈同时上线的升级路径见[并行功能的迁移汇合](implemented/2026-12-27-parity-migrations.md)。
+空库初始化与存量库升级见[PostgreSQL 业务库基线](implemented/2026-12-29-database-baseline.md)。旧链的[身份表初始化](archived/2026-12-27-identity-bootstrap.md)和[并行迁移汇合](archived/2026-12-27-parity-migrations.md)已归档。
 
 首页路由与一次性输入交接见 [AM 首页与新对话草稿](implemented/2026-12-27-home.md)。
 
@@ -71,6 +81,8 @@ HTTP 路由与服务之间的模型归属见[按使用范围组织 API 模型](i
 不同凭据的用途、账号统计口径和迁移依赖见[个人设置与工具授权的组合部署](implemented/2026-12-27-capabilities.md)。
 
 业务服务的职责划分、进程入口和跨服务调用见[后端业务服务边界](implemented/2026-12-27-backend-services.md)。
+
+测试账号、数据隔离与 CI 通过条件见[系统测试的隔离与结果判定](implemented/2026-12-30-isolated-system-tests.md)。
 
 ## 生命周期目录
 

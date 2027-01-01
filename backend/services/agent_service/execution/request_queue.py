@@ -8,13 +8,14 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import AgentRun, AgentRunRequest, AgentSession, Message, User
+from backend.infrastructure.database.models import AgentInput, AgentRun, AgentSession, User
 from backend.infrastructure.database.session import session_context
 from backend.services.agent_service.collaboration.runtime import resume_user_queue
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.execution.input_config import read_config_snapshot
 from backend.services.agent_service.execution.queue_control import get_thread_queue_state, is_steerable_run
 from backend.services.agent_service.execution.scheduler import dispatch_head_in_transaction, enqueue_committed_run
-from backend.services.agent_service.repositories import AgentRunRepository, AgentRunRequestQueueRepository, AgentRunRequestRepository, AgentSessionRepository
+from backend.services.agent_service.repositories import AgentInputQueueRepository, AgentInputRepository, AgentRunRepository, AgentSessionRepository
 from backend.services.agent_service.repositories.cooperation_runtime import lock_input_queue
 from backend.services.agent_service.repositories.input_receipt import AgentInputReceiptRepository
 from backend.services.agent_service.schemas import (
@@ -31,9 +32,8 @@ REQUEST_SSE_MAX_SECONDS = 30 * 60.0
 
 
 def _build_request_view(
-    request: AgentRunRequest,
+    request: AgentInput,
     *,
-    content: str = "",
     queue_position: int | None = None,
 ) -> AgentRunRequestViewResponse:
     status = str(request.status)
@@ -44,7 +44,7 @@ def _build_request_view(
         if request.dispatched_run_id is not None
         else None
     )
-    config = dict(request.agent_request_config or {})
+    config = read_config_snapshot(request.agent_request_config)
     return AgentRunRequestViewResponse(
         request_id=request_id,
         thread_id=thread_id,
@@ -54,7 +54,7 @@ def _build_request_view(
         queue_seq=request.queue_seq,
         queue_position=queue_position if status == "queued" else None,
         model_spec=config.get("model_spec"),
-        content=content,
+        content=request.content,
         run_id=run_id,
         stream_url=(
             run_events_url(thread_id, run_id)
@@ -80,19 +80,17 @@ async def get_request_view(
     request_id: str,
 ) -> AgentRunRequestViewResponse | None:
     """按 request_id 查询单条请求视图（含 uid 归属校验）。"""
-    request = await AgentRunRequestRepository(db).get_run_request_by_request_id(
+    request = await AgentInputRepository(db).get_by_id(
         request_id
     )
     if request is None or str(request.uid) != uid:
         return None
-    message = await db.get(Message, int(request.trigger_message_id))
-    content = str(message.content) if message is not None else ""
     queue_position = (
-        await AgentRunRequestQueueRepository(db).get_queue_position_for(request)
+        await AgentInputQueueRepository(db).get_queue_position_for(request)
         if str(request.status) == "queued"
         else None
     )
-    return _build_request_view(request, content=content, queue_position=queue_position)
+    return _build_request_view(request, queue_position=queue_position)
 
 
 async def get_thread_queue_snapshot(
@@ -108,18 +106,10 @@ async def get_thread_queue_snapshot(
     if agent_session is None:
         raise LookupError("当前会话不存在或已删除")
 
-    queue_repo = AgentRunRequestQueueRepository(db)
+    queue_repo = AgentInputQueueRepository(db)
     items = await queue_repo.list_queued_for_thread(thread_id, uid=uid)
     requests = [
-        _build_request_view(
-            item,
-            content=(
-                str(item.trigger_message.content)
-                if item.trigger_message is not None
-                else ""
-            ),
-            queue_position=position,
-        )
+        _build_request_view(item, queue_position=position)
         for position, item in enumerate(items, start=1)
     ]
     queue = await get_thread_queue_state(
@@ -156,7 +146,7 @@ async def continue_thread_queue(
             await db.commit()
             return run
 
-        queue_repo = AgentRunRequestQueueRepository(db)
+        queue_repo = AgentInputQueueRepository(db)
         head = await queue_repo.peek_queue_head_for_thread(thread_id)
         if head is None:
             raise AgentRunConflictError("等待区为空")
@@ -203,17 +193,17 @@ async def _require_owned_request_with_thread_lock(
     uid: str,
     request_id: str,
 ) -> tuple[
-    AgentRunRequestQueueRepository,
+    AgentInputQueueRepository,
     AgentRunRepository,
     AgentSession,
-    AgentRunRequest,
+    AgentInput,
 ]:
     """校验等待区请求归属后持 AgentSession FOR UPDATE 行锁复查最新状态。"""
-    agent_run_request_repo = AgentRunRequestRepository(db)
-    queue_repo = AgentRunRequestQueueRepository(db)
+    agent_run_request_repo = AgentInputRepository(db)
+    queue_repo = AgentInputQueueRepository(db)
     agent_session_repo = AgentSessionRepository(db)
     run_repo = AgentRunRepository(db)
-    initial = await agent_run_request_repo.get_run_request_by_request_id(request_id)
+    initial = await agent_run_request_repo.get_by_id(request_id)
     if initial is None or str(initial.uid) != uid:
         raise LookupError("等待区请求不存在")
     agent_session = await agent_session_repo.get_agent_session_by_thread_id_for_user(
@@ -223,14 +213,14 @@ async def _require_owned_request_with_thread_lock(
     )
     if agent_session is None:
         raise LookupError("当前会话不存在或已删除")
-    request = await agent_run_request_repo.lock_run_request_by_request_id(request_id)
+    request = await agent_run_request_repo.lock_by_id(request_id)
     if request is None or str(request.uid) != uid:
         raise LookupError("等待区请求不存在")
     return queue_repo, run_repo, agent_session, request
 
 
 async def _raise_dispatched_conflict(
-    run_repo: AgentRunRepository, request: AgentRunRequest
+    run_repo: AgentRunRepository, request: AgentInput
 ) -> None:
     run_id = (
         str(request.dispatched_run_id)
@@ -413,9 +403,9 @@ async def stream_request_events(
     try:
         while True:
             async with session_context() as db:
-                request = await AgentRunRequestRepository(
+                request = await AgentInputRepository(
                     db
-                ).get_run_request_by_request_id(request_id)
+                ).get_by_id(request_id)
                 if request is None or str(request.uid) != current_uid:
                     yield _format_request_sse(
                         "error",
@@ -465,7 +455,7 @@ async def stream_request_events(
                     yield _format_request_sse(status, payload)
                     return
 
-                position = await AgentRunRequestQueueRepository(
+                position = await AgentInputQueueRepository(
                     db
                 ).get_queue_position_for(request)
                 if position != last_position:

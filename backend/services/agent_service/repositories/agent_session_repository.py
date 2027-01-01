@@ -156,9 +156,10 @@ class AgentSessionRepository:
         *,
         uid: str,
         thread_id: str,
+        for_update: bool = False,
     ) -> AgentSession | None:
-        """按用户和 Thread ID 读取未删除的顶层对话。"""
-        result = await self.session.execute(
+        """更新会话默认配置时，锁定并重新加载当前用户的顶层会话。"""
+        statement = (
             select(AgentSession)
             .where(
                 AgentSession.uid == uid,
@@ -176,6 +177,9 @@ class AgentSessionRepository:
             )
             .execution_options(populate_existing=True)
         )
+        if for_update:
+            statement = statement.with_for_update()
+        result = await self.session.execute(statement)
         return result.scalar_one_or_none()
 
     async def get_agent_session_by_id(
@@ -270,7 +274,7 @@ class AgentSessionRepository:
         tree_root_thread_id: str | None = None,
         cooperation_name: str = "root",
         cooperation_path: str = "/root",
-        config_snapshot: dict | None = None,
+        config_snapshot: dict,
     ) -> AgentSession:
         """创建对话并刷新数据库生成字段。"""
         agent_session = AgentSession(
@@ -324,10 +328,13 @@ class AgentSessionRepository:
         title: str,
         agent_session_metadata: dict,
         organization: dict | None = None,
+        config_snapshot: dict | None = None,
     ) -> AgentSession:
         """更新允许修改的对话字段。"""
         agent_session.title = title
         agent_session.agent_session_metadata = dict(agent_session_metadata)
+        if config_snapshot is not None:
+            agent_session.config_snapshot = deepcopy(config_snapshot)
         if organization is not None and "pinned" in organization:
             agent_session.pinned_at = datetime.now(UTC) if organization["pinned"] else None
         agent_session.updated_at = datetime.now(UTC)

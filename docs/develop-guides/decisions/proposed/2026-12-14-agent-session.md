@@ -24,7 +24,7 @@
 
 ## 发布与回滚
 
-暂停旧 API、Worker 和沙箱服务写入，备份数据库。已有 0038 库先执行 `alembic upgrade head`，再启动新版本。旧表尚在时阻止启动自动建出空的新表。回滚时先停止新服务，执行 `alembic downgrade 0038_model_provider_api_key_env`，再切回旧版本。
+旧链的原地改名方案仅供追溯，现行升级和恢复按[数据库迁移](../../development.md#数据库迁移)执行。
 
 ## 核心验收场景
 
@@ -33,5 +33,5 @@
 
 ## 验证入口
 
-- [升级与回滚脚本](../../../../migrate/versions/0039_agent_session.py)和[数据库约束测试](../../../../test/integration/services/test_agent_run_execution_schema.py)
-- [旧分页游标和项目隔离](../../../../test/integration/test_chat_projects.py)、[消息与历史查询](../../../../test/integration/test_thread_agent_session_service.py)和[请求派发](../../../../test/integration/services/test_agent_run_request_dispatch.py)
+- [数据库迁移](../../development.md#数据库迁移)和[数据库约束测试](../../../../test/integration/services/test_agent_run_execution_schema.py)
+- [旧分页游标和项目隔离](../../../../test/integration/workspace/test_chat_projects.py)、[消息与历史查询](../../../../test/integration/agent/test_thread_agent_session_service.py)和[请求派发](../../../../test/integration/services/test_agent_run_request_dispatch.py)

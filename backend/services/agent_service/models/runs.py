@@ -28,6 +28,7 @@ class AgentRun(Base):
             sqlite_where=text("checkpoint_cleanup_pending IS TRUE"),
         ),
         Index("ix_agent_run_turn_status", "turn_id", "agent_status"),
+        Index("ix_agent_run_lease", "agent_status", "lease_expires_at"),
         Index(
             "ix_agent_run_agent_session_status",
             "agent_session_id",
@@ -75,7 +76,7 @@ class AgentRun(Base):
     trigger_message_id = Column(Integer, nullable=True, comment="Input message ID")
     output_message_id = Column(
         Integer,
-        ForeignKey("message.id", ondelete="SET NULL"),
+        ForeignKey("message.id", name="agent_run_output_message_id_fkey", ondelete="SET NULL", use_alter=True),
         nullable=True,
         comment="Output message ID",
     )

@@ -31,4 +31,4 @@ Owner：应用调用接口与会话执行
 
 ## 验证
 
-[SQLite 与 ASGI 测试](../../../../test/unit/test_api_apps.py)覆盖跨应用、跨终端用户访问、陈旧等待点、同键重试、改答冲突、多次等待和子任务来源。[应用集成页测试](../../../../frontend/src/pages/agent/components/integration/ApiIntegrationPanel.test.tsx)验证示例包含人工选择、等待点和受限路径。
+[SQLite 与 ASGI 测试](../../../../test/integration/agent/test_api_apps.py)覆盖跨应用、跨终端用户访问、陈旧等待点、同键重试、改答冲突、多次等待和子任务来源。[应用集成页测试](../../../../frontend/src/pages/agent/components/integration/ApiIntegrationPanel.test.tsx)验证示例包含人工选择、等待点和受限路径。

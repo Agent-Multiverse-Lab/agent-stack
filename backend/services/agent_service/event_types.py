@@ -1,6 +1,17 @@
-"""Agent 会话事件名。图内事件和对外发布的事件在此集中定义。"""
+"""Agent 会话的客户端命令、图内事件和对外发布的事件。"""
 
 from enum import StrEnum
+
+
+class AgentSessionCommandType(StrEnum):
+    MESSAGE = "agent.session.input.message"
+    RESUME = "agent.session.input.resume"
+    CANCEL = "agent.session.input.cancel"
+    CONTINUE = "agent.session.input.continue"
+    PROMOTE = "agent.session.input.promote"
+    CANCEL_INPUT = "agent.session.input.cancel_input"
+    TREE_STOP = "agent.session.tree.stop"
+    TREE_CONTINUE = "agent.session.tree.continue"
 
 
 class AgentSessionEventType(StrEnum):

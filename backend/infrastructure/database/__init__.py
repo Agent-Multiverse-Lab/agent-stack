@@ -2,9 +2,9 @@ from .base import Base
 from .manger import PostgreManger, postgres_manager
 from .models import (
     Agent,
+    AgentInput,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
@@ -14,7 +14,6 @@ from .models import (
     MessageAttachment,
     Project,
     Skill,
-    ToolCall,
     User,
 )
 from .session import get_db, get_engine, get_session_maker, session_context
@@ -22,7 +21,7 @@ from .session import get_db, get_engine, get_session_maker, session_context
 __all__ = [
     "AgentRun",
     "AgentRunExecution",
-    "AgentRunRequest",
+    "AgentInput",
     "Agent",
     "Attachment",
     "Base",
@@ -35,7 +34,6 @@ __all__ = [
     "PostgreManger",
     "Skill",
     "AgentSessionRelation",
-    "ToolCall",
     "User",
     "get_db",
     "get_engine",

@@ -16,7 +16,7 @@ Owner：Agent 服务、Worker 与聊天页
 - 同一用户可按 `thread_id` 跨项目或跨树提交任务、发消息。完整路径只在本树内解析，短名只定位直属成员。协作工具按用户和有效父子关系校验会话，按输入或轮次标识读取结果。禁止自派发、自等待和自取消。项目归属影响默认目录，不构成用户内部的隔离边界。
 - [会话访问](../../../../backend/services/agent_service/sessions/access.py)按目标会话校验用户归属和删除状态。树内会话还必须能从同一用户的树根沿有效关系到达。详情、消息、排队输入、轮次、执行段、回执和流式订阅使用同一规则。目录仍以独立会话为单位，置顶和归档从目录入口操作，项目在创建会话时确定。
 - `GET /api/v1/agents/sessions/{session_id}/cooperation` 以任一可访问会话为入口，返回 `root_thread_id`、`sessions` 和 `stopped`。`sessions` 包括这棵树的全部有效会话。[侧栏](../../../../frontend/src/pages/chat/components/CooperationSidebar.tsx)按当前会话标记位置，可以打开同树的其他会话。每个标签保留自己的草稿和滚动位置。
-- [回答与取消](../../../../backend/api/router/public_v1/agents/controllers.py)校验目标会话、当前轮次和执行段。回答还须匹配等待点。过期操作不能作用到后继执行。客户端可省略 `root_thread_id`，传入时必须与实际树根一致。
+- [回答与取消](../../../../backend/api/router/controller_v1/agents/controllers.py)校验目标会话、当前轮次和执行段。回答还须匹配等待点。过期操作不能作用到后继执行。客户端可省略 `root_thread_id`，传入时必须与实际树根一致。
 
 ### 工作区和会话导航
 
@@ -28,7 +28,7 @@ Owner：Agent 服务、Worker 与聊天页
 
 ### 各会话的实时输出
 
-[会话事件接口](../../../../backend/api/router/public_v1/agents/events.py)支持按会话订阅 `GET /api/v1/agents/sessions/{session_id}/events`，也可用 `run_id` 或 `input_id` 单独跟踪一次执行或一条输入。服务端校验筛选目标属于该用户和会话。跨执行段续传使用带有执行段标识的游标。
+[会话事件接口](../../../../backend/api/router/controller_v1/agents/events.py)支持按会话订阅 `GET /api/v1/agents/sessions/{session_id}/events`，也可用 `run_id` 或 `input_id` 单独跟踪一次执行或一条输入。服务端校验筛选目标属于该用户和会话。跨执行段续传使用带有执行段标识的游标。
 
 当前会话与侧栏标签共用[流式订阅逻辑](../../../../frontend/src/pages/chat/hooks/useSessionStream.ts)，分别保存消息、游标和连接。侧栏仅为打开的会话跟踪运行中和排队中的请求。切换标签会复用连接，关闭时释放连接，后台任务继续执行。
 
@@ -77,14 +77,13 @@ Owner：Agent 服务、Worker 与聊天页
 ## 后果
 
 - 协作树响应将 `members` 改为 `sessions`，同时返回 `root_thread_id`。前端和 API 需同步升级。
-- 在启用新版 API 和 Worker 前执行 `alembic upgrade head`。[0049](../../../../migrate/versions/0049_cooperation_events.py)创建事件表，[0050](../../../../migrate/versions/0050_cooperation_runtime.py)保存根会话的停止状态。旧树默认可运行。避免新旧 Worker 混用。回退前先处理等待中的会话并备份数据，降级会移除消息记录和停止状态。
-- [迁移 0053](../../../../migrate/versions/0053_cooperation_queue_pause.py)为停止树中有积压的会话回填 `queue_paused`。降级前先处理剩余暂停队列，回退到 0052 会删除标记。部署步骤见[开发指南](../../development.md)。
-- [迁移 0054](../../../../migrate/versions/0054_cooperation_settings.py)新增空的 `cooperation_settings` 表。升级保留原有部署默认值。回退会丢失管理员覆盖值，先记录所需配置。
+- 按[数据库迁移](../../development.md#数据库迁移)升级。核对协作事件、根会话的停止状态及有积压的会话的 `queue_paused` 标记，避免混用不同版本的 Worker。
+- `cooperation_settings` 为空时沿用部署默认值。升级前备份管理员的覆盖值。
 - `MAX_COOPERATION_DEPTH` 默认 2，根为第 0 层。设为 0 禁止创建子会话。限制只在创建时检查，已有深层成员仍可访问。`MAX_COOPERATION_CONCURRENCY` 默认 4，按树计算，包含根会话。超出上限的执行等名额释放后再认领。
 - 各会话可以继续独立消耗模型和 Worker 资源。用户需要结束整组工作时使用“停止全部”。
 
 ## 验证
 
-[管理接口测试](../../../../test/integration/test_cooperation_settings.py)覆盖权限、输入校验、持久化和恢复默认值。[通用设置测试](../../../../frontend/src/layouts/MainLayout/components/Settings.test.tsx)覆盖管理员入口、失败重试和保存。真实服务测试还验证调整额度时的租约和模型实际收到的执行上下文。
+[管理接口测试](../../../../test/integration/agent/test_cooperation_settings.py)覆盖权限、输入校验、持久化和恢复默认值。[通用设置测试](../../../../frontend/src/layouts/MainLayout/components/Settings.test.tsx)覆盖管理员入口、失败重试和保存。真实服务测试还验证调整额度时的租约和模型实际收到的执行上下文。
 
-[模型与访问测试](../../../../test/integration/test_collaboration_model_binding.py)覆盖专用 Agent 跨树汇总、跨用户隔离、失效关系与工具重放。[HTTP 测试](../../../../test/integration/test_turn_resources.py)覆盖用户直接操作成员、成员订阅授权和过期事件。[协作集成测试](../../../../test/integration/services/test_agent_collaboration.py)验证消息唤醒、游标与检查点恢复。[并发测试](../../../../test/integration/services/test_cooperation_runtime.py)验证并发认领、整树停止与队列恢复。[侧栏测试](../../../../frontend/src/pages/chat/components/CooperationSidebar.test.tsx)覆盖独立附件、并行输出、断线续传、后继执行和关闭连接。[路由测试](../../../../frontend/src/pages/chat/hooks/useSessionNavigation.test.tsx)覆盖跨树跳转、刷新和失效链接。[工具测试](../../../../frontend/src/pages/chat/components/CooperationTool.test.tsx)覆盖等待、回执关联与导航。
+[模型与访问测试](../../../../test/integration/agent/test_collaboration_model_binding.py)覆盖专用 Agent 跨树汇总、跨用户隔离、失效关系与工具重放。[HTTP 测试](../../../../test/integration/agent/test_turn_resources.py)覆盖用户直接操作成员、成员订阅授权和过期事件。[协作集成测试](../../../../test/integration/services/test_agent_collaboration.py)验证消息唤醒、游标与检查点恢复。[并发测试](../../../../test/integration/services/test_cooperation_runtime.py)验证并发认领、整树停止与队列恢复。[侧栏测试](../../../../frontend/src/pages/chat/components/CooperationSidebar.test.tsx)覆盖独立附件、并行输出、断线续传、后继执行和关闭连接。[路由测试](../../../../frontend/src/pages/chat/hooks/useSessionNavigation.test.tsx)覆盖跨树跳转、刷新和失效链接。[工具测试](../../../../frontend/src/pages/chat/components/CooperationTool.test.tsx)覆盖等待、回执关联与导航。

@@ -6,7 +6,7 @@
 
 Owner：Knowledge、Task Worker、Agent、Web
 
-已落地的后端范围和取舍以[工作台决策](../implemented/2026-12-21-knowledge-workbench.md)为准。
+当前导入、入库和图谱构建流程见[知识库工作台验证](../../development.md#知识库工作台验证)。
 
 ## 问题与目标
 

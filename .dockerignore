@@ -1,0 +1,17 @@
+# Test suites, local configuration and reports do not belong in the build context.
+test/
+test-reports/
+frontend/browser/
+frontend/test-results/
+**/*.test.*
+.github/
+**/.env
+**/.env.*
+
+# Local checkouts and generated dependencies
+.git/
+.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/node_modules/
+frontend/dist/

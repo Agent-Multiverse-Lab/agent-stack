@@ -10,7 +10,7 @@ Owner：Agent、会话 API、Worker 与聊天页
 
 ## 决策
 
-按职责拆分[会话、输入、轮次、执行与消息映射](../../../../backend/services/agent_service/models)。保留现有表名、Run 事件流与旧版客户端入口。[轮次结算规则](2026-12-21-turn-lifecycle.md)继续生效。
+按职责拆分[会话、输入、轮次、执行与消息映射](../../../../backend/services/agent_service/models)。[输入与会话消息](2026-12-29-agent-input.md)按消费时机分别保存。保留 Run 事件流与旧版客户端入口。[轮次结算规则](2026-12-21-turn-lifecycle.md)继续生效。
 
 | 入口 | 职责 |
 | --- | --- |
@@ -21,7 +21,7 @@ Owner：Agent、会话 API、Worker 与聊天页
 | [执行](../../../../backend/services/agent_service/execution/runner.py)和[消息](../../../../backend/services/agent_service/execution/checkpoint_messages.py) | 运行聊天或恢复图，处理流事件、审计与检查点消息 |
 | [轮次](../../../../backend/services/agent_service/execution/turns.py)和[对外表示](../../../../backend/services/agent_service/sessions/public_resources.py) | 校验会话归属，定位等待点、当前执行、结果与用量 |
 
-[轮次路由](../../../../backend/api/router/public_v1/agents/turns.py)位于 `/api/v1/agents/sessions/{session_id}/turns`。列表使用 `after` 和 `order` 翻页。详情读取执行链与明确结果，`/{turn_id}/items` 仅返回该轮的历史。通过[会话事件](../../../../backend/api/router/public_v1/agents/events.py)恢复或取消时须指定 `turn_id` 和 `expected_run_id`。回答还需带上 `waitpoint_id` 和 `response.answers`。恢复沿用父段模型，重复回答不会重复投递。协作等待由 Worker 唤醒。用户从根会话回答子会话的人工提问时，还须在子会话的恢复事件中带上 `root_thread_id`，服务端会验证整条有效关系。前端根据 [current_turn](../../../../frontend/src/pages/chat/thread-turn.ts) 恢复整轮计时。
+[轮次路由](../../../../backend/api/router/controller_v1/agents/turns.py)位于 `/api/v1/agents/sessions/{session_id}/turns`。列表使用 `after` 和 `order` 翻页。详情读取执行链与明确结果，`/{turn_id}/items` 仅返回该轮的历史。通过[会话事件](../../../../backend/api/router/controller_v1/agents/events.py)恢复或取消时须指定 `turn_id` 和 `expected_run_id`。回答还需带上 `waitpoint_id` 和 `response.answers`。恢复沿用父段模型，重复回答不会重复投递。协作等待由 Worker 唤醒。用户从根会话回答子会话的人工提问时，还须在子会话的恢复事件中带上 `root_thread_id`，服务端会验证整条有效关系。前端根据 [current_turn](../../../../frontend/src/pages/chat/thread-turn.ts) 恢复整轮计时。
 
 创建会话与提交事件都要求 `Idempotency-Key`。同一用户和会话内重试须复用原键。命令或输入内容不同返回 409。事件接收成功返回 202。通过 `GET /api/v1/agents/sessions/{session_id}/receipt?idempotency_key=…` 可找回接收时的标识。排队时尚未分配 Run，可按返回的输入标识查询后续派发。回执中不保存原始问题、回答与附件。
 
@@ -31,11 +31,11 @@ Owner：Agent、会话 API、Worker 与聊天页
 
 ## 后果
 
-部署前需执行 `alembic upgrade head`，新增[回执表](../../../../migrate/versions/0047_agent_input_receipt.py)。旧请求无需回填。回退该迁移会删除回执，已生成的输入和 Run 仍保留。当前系统沿用每次派发一个输入、每会话至多一条待转向输入的限制，暂停仍按队头和最近执行终态判定。
+[输入回执](../../../../backend/services/agent_service/models/inputs.py)与请求分别持久化。当前系统沿用每次派发一个输入、每会话至多一条待转向输入的限制，暂停仍按队头和最近执行终态判定。
 
 ## 验证
 
-- [轮次 HTTP 测试](../../../../test/integration/test_turn_resources.py)覆盖隔离、分页、等待点、重放、结果归属和用量。
-- [轮次事务测试](../../../../test/integration/test_turn_service.py)覆盖让位、同轮恢复、取消竞争与失败回滚。
-- [回执迁移](../../../../test/integration/test_input_receipt_migration.py)、[请求服务](../../../../test/integration/test_agent_run_request_service.py)和[队列操作](../../../../test/integration/test_agent_run_request_queue.py)验证升级、回退与重复命令。
+- [轮次 HTTP 测试](../../../../test/integration/agent/test_turn_resources.py)覆盖隔离、分页、等待点、重放、结果归属和用量。
+- [轮次事务测试](../../../../test/integration/agent/test_turn_service.py)覆盖让位、同轮恢复、取消竞争与失败回滚。
+- [请求服务](../../../../test/integration/agent/test_agent_run_request_service.py)和[队列操作](../../../../test/integration/agent/test_agent_run_request_queue.py)验证输入回执与重复命令。
 - [前端状态测试](../../../../frontend/src/pages/chat/hooks/useAgentRun.test.tsx)验证分页恢复、同轮计时和过期响应处理。

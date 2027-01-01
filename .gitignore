@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.template
+!/test/.env.test.example
 
 .claude/
 node_modules
@@ -53,3 +54,6 @@ scripts/*
 
 # Local scratch docs
 docs/vibe/
+
+# Local CI reports
+/test-reports/

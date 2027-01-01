@@ -1,6 +1,6 @@
 import { isAgentRunEndType, isAgentSessionEventType, type AgentRunEndType, type AgentSessionEventType } from "./agent-session-events"
 import { apiClient } from "@/api/client"
-import { sendSessionEvent, sessionPath } from "@/api/agent-session"
+import { AgentSessionCommandType, sendSessionEvent, sessionPath } from "@/api/agent-session"
 import i18n from "@/i18n"
 
 export interface ThreadRunMetadataResponse {
@@ -187,7 +187,7 @@ export const createAgentRun = (
   sendSessionEvent<AgentRunCreateResponse | QueuedAgentRunResponse | RejectedAgentRunResponse>(
     threadId,
     {
-      type: "agent.session.input.message",
+      type: AgentSessionCommandType.MESSAGE,
       input: [{ role: "user", content: query ? [{ type: "input_text", text: query }] : [] }],
       options: {
         mode: dispatchPolicy === "enqueue" ? "follow_up" : dispatchPolicy,
@@ -207,7 +207,7 @@ export const buildAgentRunRequestStreamUrl = (threadId: string, requestId: strin
 
 export const resumeAgentRun = (createdByRunId: string, request: ResumeAnswer) =>
   sendSessionEvent<AgentRunResumeResponse>(request.thread_id, {
-    type: "agent.session.input.resume",
+    type: AgentSessionCommandType.RESUME,
     expected_run_id: createdByRunId,
     response: { type: "answer", answers: request.answers },
   }, request.request_id)
@@ -369,13 +369,13 @@ export const consumeAgentRunRequestStream = async (
 }
 
 export const cancelAgentRun = (threadId: string, runId: string) =>
-  sendSessionEvent<AgentRunCancelResponse>(threadId, { type: "agent.session.input.cancel", expected_run_id: runId })
+  sendSessionEvent<AgentRunCancelResponse>(threadId, { type: AgentSessionCommandType.CANCEL, expected_run_id: runId })
 
 export const getThreadQueueSnapshot = (threadId: string) =>
   apiClient.apiGet<ThreadQueueSnapshotResponse>(`${sessionPath(threadId)}/queue`, { requiresAuth: true })
 
 export const continueThreadQueue = (threadId: string, key?: string) =>
-  sendSessionEvent<AgentRunCreateResponse>(threadId, { type: "agent.session.input.continue" }, key)
+  sendSessionEvent<AgentRunCreateResponse>(threadId, { type: AgentSessionCommandType.CONTINUE }, key)
 
 export const getAgentRunRequest = (threadId: string, requestId: string, signal?: AbortSignal) =>
   apiClient.apiGet<AgentRunRequestViewResponse>(
@@ -385,10 +385,10 @@ export const getAgentRunRequest = (threadId: string, requestId: string, signal?:
 
 export const cancelQueuedAgentRunRequest = (threadId: string, requestId: string, key?: string) =>
   sendSessionEvent<CancelledAgentRunRequestResponse>(threadId, {
-    type: "agent.session.input.cancel_input", input_id: requestId,
+    type: AgentSessionCommandType.CANCEL_INPUT, input_id: requestId,
   }, key)
 
 export const steerQueuedAgentRunRequest = (threadId: string, requestId: string, key?: string) =>
   sendSessionEvent<QueuedAgentRunResponse>(threadId, {
-    type: "agent.session.input.promote", input_id: requestId,
+    type: AgentSessionCommandType.PROMOTE, input_id: requestId,
   }, key)

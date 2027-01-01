@@ -9,6 +9,7 @@ from backend.infrastructure.database.session import session_context
 from backend.infrastructure.observability import logger
 from backend.infrastructure.queue.agent_runs import publish_agent_run_cancel_signal
 from backend.services.agent_service.errors import AgentRunConflictError
+from backend.services.agent_service.event_types import AgentSessionCommandType
 from backend.services.agent_service.execution.scheduler import dispatch_head_in_transaction, enqueue_committed_run
 from backend.services.agent_service.repositories import AgentRunRepository
 from backend.services.agent_service.repositories.cooperation_runtime import (
@@ -102,7 +103,7 @@ async def control_tree(
     ready = []
     try:
         root, members = await lock_tree(db, uid, thread_id)
-        event_type = "agent.session.tree.stop" if stopped else "agent.session.tree.continue"
+        event_type = AgentSessionCommandType.TREE_STOP if stopped else AgentSessionCommandType.TREE_CONTINUE
         receipt, replay = await AgentInputReceiptRepository(db).accept_locked(
             uid, thread_id, idempotency_key, event_type, {"root": root.thread_id},
         )

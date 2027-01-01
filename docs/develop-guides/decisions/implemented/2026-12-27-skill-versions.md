@@ -31,10 +31,10 @@ Owner：Skill Service、智能体管理页
 
 每个安装最多保留 50 份不同内容的快照，重复内容返回冲突。达到上限后由管理者选择删除旧版本。
 恢复会覆盖未发版的已保存内容。需要保留时先发版。数据库备份包含历史文件，按技能正文的隐私要求管理。
-[迁移](../../../../migrate/versions/0058_skill_versions.py)保留现有安装，存在快照时拒绝降级。
+升级时保留现有安装和历史快照，恢复时同时核对工作区文件。
 
 ## 验证
 
-- [权限、完整性与事务回滚](../../../../test/integration/test_skill_versions.py)和[差异边界](../../../../test/unit/test_skill_versions.py)
-- [PostgreSQL 并发与迁移](../../../../test/integration/services/test_skill_postgres.py)
+- [权限、完整性与事务回滚](../../../../test/integration/extension/test_skill_versions.py)和[差异边界](../../../../test/unit/extension/test_skill_versions.py)
+- [PostgreSQL 并发与版本恢复](../../../../test/integration/services/test_skill_postgres.py)
 - [版本面板交互](../../../../frontend/src/pages/agent/components/extensions/SkillHistory.test.tsx)

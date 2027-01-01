@@ -1,17 +1,19 @@
 """将 LangGraph 快照投影到持久化消息，部分消息不结束轮次。"""
 
-import json
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.infrastructure.database.models import Message
+from backend.infrastructure.database.models import AgentRun, Message
 from backend.infrastructure.observability import logger
+from backend.services.agent_service.execution.message_audit import AuditOwner, persist_tool_error
 from backend.services.agent_service.execution.run_lifecycle import RunLifecycle, TurnSettlement
 from backend.services.agent_service.repositories import AgentMessageRepository, AgentRunRepository
 from backend.services.agent_service.repositories.model_message_audit_repository import ModelMessageAuditRepository
+from backend.services.agent_service.repositories.tool_message_audit_repository import ToolMessageAuditRepository
+from backend.services.agent_service.tool_results import tool_declarations
 
 
 def _resolve_interrupt_state(chunk: dict[str, Any]) -> dict:
@@ -122,7 +124,6 @@ async def save_partial_message(
         return None
 
 
-
 async def save_ai_message(
     *,
     db: AsyncSession,
@@ -135,7 +136,6 @@ async def save_ai_message(
 
     message_repo = AgentMessageRepository(db)
 
-    # 抽离toolcall消息，分流到toolcall表
     if hasattr(message, "model_dump"):
         ai_msg = message.model_dump()
     elif isinstance(message, dict):
@@ -143,7 +143,7 @@ async def save_ai_message(
     else:
         return None
 
-    # FIXEME: checkpoint 返回完整消息历史，已有 LangGraph Message 不重复插入。
+    # checkpoint 返回完整历史，已保存的模型声明仍属于原来的执行段。
     langgraph_message_id = ai_msg.get("id")
     if isinstance(langgraph_message_id, str) and langgraph_message_id:
         existing = await message_repo.get_message_by_langgraph_id(
@@ -174,13 +174,7 @@ async def save_ai_message(
     if isinstance(ai_content, list):
         if not tool_content:
             tool_content = [
-                {
-                    "id": content.get("id"),
-                    "name": content.get("name"),
-                    "args": content.get("args", {}),
-                }
-                for content in ai_content
-                if isinstance(content, dict) and content.get("type") == "tool_call"
+                block for block in ai_content if isinstance(block, dict) and block.get("type") == "tool_call"
             ]
         ai_content = "\n".join(
             content.get("text", "")
@@ -190,6 +184,10 @@ async def save_ai_message(
 
     elif not isinstance(ai_content, str):
         ai_content = str(ai_content)
+
+    if tool_content:
+        # 声明用于确认调用来源和历史搜索的可见范围，不代表工具已执行。
+        message_metadata["tool_calls"] = tool_declarations(tool_content)
 
     saved_ai_message = None
     if isinstance(langgraph_message_id, str) and langgraph_message_id and agent_run_id:
@@ -214,61 +212,36 @@ async def save_ai_message(
             msg_metadata=message_metadata or None,
         )
 
-    if saved_ai_message and tool_content:
-        for tool_call in tool_content:
-            if not isinstance(tool_call, dict):
-                continue
-            tool_call_id = tool_call.get("id")
-            tool_name = tool_call.get("name")
-            tool_arguments = tool_call.get("args", {})
-            if (
-                not isinstance(tool_call_id, str)
-                or not isinstance(tool_name, str)
-                or not isinstance(tool_arguments, dict)
-            ):
-                continue
-            await message_repo.add_tool_call(
-                message_id=int(saved_ai_message.id),
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                tool_arguments=tool_arguments,
-                status="pending",
-            )
-
     return saved_ai_message
 
 
-async def save_tool_message(
-    *,
-    db: AsyncSession,
-    message: ToolMessage,
+async def _reconcile_tool_errors(
+    db: AsyncSession, *, run_id: str, worker_id: str, errors: list[tuple[Message, ToolMessage]],
+    rejected_calls: set[tuple[str, str]], partial_only: bool,
 ) -> None:
-    """保存一条 LangGraph Tool Message 的执行结果。"""
-
-    agent_session_repo = AgentMessageRepository(db)
-
-    if hasattr(message, "model_dump"):
-        tool_message = message.model_dump()
-    elif isinstance(message, dict):
-        tool_message = dict(message)
-
-    tool_call_id = tool_message.get("tool_call_id")
-    tool_result = tool_message.get("content", "")
-
-    # FIXME 这里需要关注下，这点可能存在返回的值为""的情况
-    if not tool_call_id:
-        return
-
-    if isinstance(tool_result, list):
-        tool_result = json.dumps(tool_result) if tool_result else ""
-    else:
-        tool_result = str(tool_result)
-
-    await agent_session_repo.update_tool_call(
-        tool_call_id=tool_call_id,
-        tool_result=tool_result,
-        status=tool_message.get("status", "success"),
+    """只接受已验证的审批拒绝或本段尚未裁决的工具异常，忽略历史和已完成的输出。"""
+    run = await db.get(AgentRun, run_id)
+    if run is None:
+        raise ValueError("工具结果缺少所属 Run")
+    owner = AuditOwner(
+        uid=str(run.uid), thread_id=str(run.thread_id), run_id=run_id,
+        request_id=str(run.request_id), worker_id=worker_id,
     )
+    tools = ToolMessageAuditRepository(db)
+    # 等待另一项审批不改变已经返回错误的调用。没有对应 ToolMessage 的中断仍交给 Run 收尾。
+    pending = set() if partial_only else await tools.pending_error_sources(run_id)
+    for source, message in errors:
+        call_id = message.tool_call_id
+        source_id = (source.msg_metadata or {}).get("langgraph_message_id")
+        rejected = (source_id, call_id) in rejected_calls
+        # 审批由仓储沿显式的 resume 链校验来源，普通错误必须属于尚待裁决的执行。
+        key = cast(int, source.id), call_id
+        if not rejected and key not in pending:
+            continue
+        await persist_tool_error(
+            tools, owner=owner, message=message, source_model_message_id=key[0], rejected=rejected,
+        )
+        pending.discard(key)
 
 
 async def save_message_from_langgraph_state(
@@ -281,20 +254,30 @@ async def save_message_from_langgraph_state(
     db: AsyncSession,
     interrupt_chunks: list[dict[str, Any]] | None = None,
     partial_only: bool = False,
+    rejected_calls: set[tuple[str, str]] | None = None,
 ) -> TurnSettlement | None:
     """转换图消息。中途快照只保留已有内容，最终 checkpoint 交给 RunLifecycle 结算。"""
     async def persist_messages() -> Message | None:
-        output = None
+        output = source = None
+        errors = []
         for message in checkpoint.values.get("messages", []):
             if message.type == "ai":
-                saved = await save_ai_message(
+                source = await save_ai_message(
                     db=db, thread_id=thread_id, user_id=context.uid, agent_run_id=run_id, message=message,
                 )
                 # 完整 checkpoint 也包含历史消息，恢复时不能把父段回答当成本段输出。
-                if saved is not None and str(saved.agent_run_id) == run_id:
-                    output = saved
+                if source is not None and str(source.agent_run_id) == run_id:
+                    output = source
             elif message.type == "tool":
-                await save_tool_message(db=db, message=message)
+                if source is not None and message.status == "error" and message.tool_call_id:
+                    errors.append((source, message))
+            else:
+                source = None
+        if errors and (rejected_calls or not partial_only):
+            await _reconcile_tool_errors(
+                db, run_id=run_id, worker_id=worker_id, errors=errors, rejected_calls=rejected_calls or set(),
+                partial_only=partial_only,
+            )
         return output
 
     if partial_only:

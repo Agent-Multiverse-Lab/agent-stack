@@ -19,9 +19,9 @@ Web 端提供登录、会话和聊天界面。FastAPI 接收请求，派发时�
 | 预设 Agent | 当前职责 |
 | --- | --- |
 | `LeaderAgent` | 默认对话入口，按需调用工具与其他 Agent |
-| `SearchAgent` | 网络与知识库检索 |
-| `CitationAgent` | 核对回答声明与检索证据 |
-| `ImageProcessingAgent` | 装配已配置的图像处理 MCP 工具，并校验工具返回的内嵌单帧图像能否完整解码 |
+| `search_agent` | 网络与知识库检索，整理来源和证据 |
+
+其他分工使用 `create_session` 描述任务。省略 `agent_id` 时沿用当前会话的配置和模型，指定时可使用资料检索或管理员配置的角色。发起方核对引用，图像任务可直接使用已授权的图片和 MCP 工具。
 
 知识模块负责文件解析、切块、索引与检索；RustFS 保存文件和解析产物，Milvus 保存向量索引。工作区文件由 API 和 Agent Worker 直接访问。执行命令时，Agent Worker 通过独立 ARQ 队列交给 Sandbox Service，由该服务按部署配置调用 CubeSandbox 或 Docker。MCP 服务需单独部署并在 `.env` 中配置，未配置时相应工具不可用。
 
@@ -70,6 +70,7 @@ flowchart TB
 | 目录 | 职责 |
 | --- | --- |
 | [`backend/api/`](backend/api/) | FastAPI 入口、接口模型、路由与中间件 |
+| [`backend/bootstrap/`](backend/bootstrap/) | 部署时初始化业务表、LangGraph 和共享预设 |
 | [`backend/services/agent_service/`](backend/services/agent_service/) | Agent、会话与执行、协作、项目、聊天附件和定时计划 |
 | [`backend/services/knowledge_service/`](backend/services/knowledge_service/) | 知识库管理、文件处理、检索、图谱、评估和后台任务 |
 | [`backend/services/extension_service/`](backend/services/extension_service/) | 工具、Skill 和 MCP 的注册、授权与调用 |
@@ -92,13 +93,11 @@ flowchart TB
 ```powershell
 Copy-Item .env.template .env
 uv sync
-docker compose up -d postgres redis rustfs milvus
-# 已有 Alembic 基线的数据库
-uv run --no-sync alembic upgrade head
+docker compose up -d --wait postgres redis rustfs milvus
 docker compose up -d --build api agent-worker task-worker
 ```
 
-首次启动空数据库时，历史迁移 `0002` 依赖已有的会话表。跳过上面的升级命令，先执行 `docker compose up -d --build agent-worker`，等 Worker 完成建表，确认是全新数据库且表结构与当前代码一致后执行 `uv run --no-sync alembic stamp head`，然后启动 API 和任务进程。已有数据的数据库按实际版本升级。
+空库和已采用 [`0001_initial`](migrate/versions/0001_initial.py) 的数据库共用上述命令。Compose 自动运行 [`app-init`](backend/bootstrap/app.py)，完成升级、检查表并补齐预设后才启动业务服务。失败时查看 `docker compose logs app-init`。**已有旧版本或未登记版本的业务库，先按[旧迁移链切换](docs/develop-guides/development.md#旧迁移链切换)完成备份和结构核对。**
 
 知识文件上传后默认交给独立任务进程解析。使用 Compose 自带的 RustFS 时在开发环境配置 `MINIO_ENDPOINT=rustfs:9000`，详见[知识任务和定时计划](docs/develop-guides/development.md#知识任务和定时计划)。
 

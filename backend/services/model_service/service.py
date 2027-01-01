@@ -270,7 +270,7 @@ async def refresh_model_list_cache(
 
 
 async def ensure_builtin_model_providers(db: AsyncSession) -> None:
-    """启动时幂等补齐缺失的内置模型供应商预置行，不覆盖既有配置。"""
+    """部署时补齐缺失的内置模型供应商，保留既有配置。"""
     repository = ModelProviderRepository(db)
     try:
         existing_ids = {

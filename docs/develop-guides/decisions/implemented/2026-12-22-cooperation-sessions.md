@@ -22,10 +22,10 @@ Owner：Agent 服务、Worker 与聊天页
 
 ## 后果
 
-在启用新 API 和 Worker 前执行 `alembic upgrade head`。[0048 迁移](../../../../migrate/versions/0048_cooperation_sessions.py)按有效父子关系回填项目和路径，历史分支名采用 `child-<id>`。历史会话没有原配置快照时沿用现有角色配置。降级会删除新增的会话快照和命名字段。切换版本前应先处理仍在等待的新轮次。
+切换版本前先处理仍在等待的轮次，按[数据库迁移](../../development.md#数据库迁移)升级。历史会话没有原配置快照时沿用现有角色配置。
 
 ## 验证
 
-- [会话与模型测试](../../../../test/integration/test_collaboration_model_binding.py)覆盖项目继承、排队、重放、超时和取消。[迁移测试](../../../../test/integration/test_cooperation_session_migration.py)检查嵌套分支和回退。
+- [会话与模型测试](../../../../test/integration/agent/test_collaboration_model_binding.py)覆盖项目继承、排队、重放、超时和取消。
 - [真实队列测试](../../../../test/integration/services/test_agent_collaboration.py)在隔离的 PostgreSQL 和 Redis 上检查行锁、并发唤醒、工具检查点和单槽 Worker。
-- [轮次 HTTP 测试](../../../../test/integration/test_turn_resources.py)验证会话授权和过期等待点。[聊天页测试](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)检查回答其他会话提问期间的当前会话订阅。
+- [轮次 HTTP 测试](../../../../test/integration/agent/test_turn_resources.py)验证会话授权和过期等待点。[聊天页测试](../../../../frontend/src/pages/chat/ChatPage.timer.test.tsx)检查回答其他会话提问期间的当前会话订阅。

@@ -39,6 +39,6 @@ Owner：Agent 会话、工作区与聊天页
 
 ## 验证
 
-- [会话和 MCP](../../../../test/unit/test_mention_sessions.py)、[工作区搜索](../../../../test/integration/test_mention_files.py)覆盖登录、归属、候选过滤与文件路径边界。
-- [附件与另存](../../../../test/integration/test_chat_files.py)覆盖下载、大小限制、归属、软删除和同名冲突。
+- [会话、MCP 和工作区搜索](../../../../test/integration/workspace/test_mentions.py)覆盖登录、归属、候选过滤与文件路径边界。
+- [附件与另存](../../../../test/integration/workspace/test_chat_files.py)覆盖下载、大小限制、归属、软删除和同名冲突。
 - [聊天组件测试](../../../../frontend/src/pages/chat/components/)覆盖提及选择、跨目录搜索和预览。[回答引用测试](../../../../frontend/src/pages/chat/components/messages/AnswerReferences.test.tsx)核对轮次隔离和撤权行为。

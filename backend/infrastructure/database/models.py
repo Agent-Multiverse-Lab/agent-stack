@@ -30,14 +30,13 @@ from backend.services.agent_service.models.cooperation_events import Cooperation
 from backend.services.agent_service.models.cooperation_settings import CooperationSettings as CooperationSettings
 from backend.services.agent_service.models.docker_sandbox import DockerCommand as DockerCommand
 from backend.services.agent_service.models.docker_sandbox import DockerSandbox as DockerSandbox
+from backend.services.agent_service.models.inputs import AgentInput as AgentInput
 from backend.services.agent_service.models.inputs import AgentInputReceipt as AgentInputReceipt
-from backend.services.agent_service.models.inputs import AgentRunRequest as AgentRunRequest
 from backend.services.agent_service.models.messages import AUDIT_MESSAGE_TYPES as AUDIT_MESSAGE_TYPES
 from backend.services.agent_service.models.messages import MODEL_AUDIT_MESSAGE_TYPE as MODEL_AUDIT_MESSAGE_TYPE
 from backend.services.agent_service.models.messages import TOOL_AUDIT_MESSAGE_TYPE as TOOL_AUDIT_MESSAGE_TYPE
 from backend.services.agent_service.models.messages import AnswerFeedback as AnswerFeedback
 from backend.services.agent_service.models.messages import Message as Message
-from backend.services.agent_service.models.messages import ToolCall as ToolCall
 from backend.services.agent_service.models.runs import AgentRun as AgentRun
 from backend.services.agent_service.models.runs import AgentRunExecution as AgentRunExecution
 from backend.services.agent_service.models.sandbox_settings import SandboxOperation as SandboxOperation

@@ -114,7 +114,7 @@ class Config(BaseSettings):
     # ---------- 数据库 ----------
     database_url: str = Field(default="", description="PostgreSQL 数据库连接地址")
     langgraph_database_url: str = Field(default="", description="LangGraph PostgreSQL 连接地址")
-    redis_url: str = Field(default="redis://8.136.2.212:6379/0", description="Redis 连接地址")
+    redis_url: str = Field(default="redis://localhost:6379/0", description="Redis 连接地址")
     arq_queue_name: str = Field(default="agent-runs", description="ARQ 队列名称")
     task_timeout_seconds: int = Field(default=3600, gt=0, description="知识任务单次尝试的最长秒数")
     max_cooperation_depth: int = Field(default=2, ge=0, description="最大协作深度，根会话为第 0 层")
@@ -122,7 +122,6 @@ class Config(BaseSettings):
     arq_max_jobs: int = Field(default=64, description="ARQ worker 最大并发任务数")
     arq_job_timeout_seconds: int = Field(default=3600, gt=0, description="ARQ 单次任务执行超时秒数")
     arq_keep_result_seconds: int = Field(default=60, gt=0, description="ARQ 任务结果保留秒数")
-    enable_run_queue: bool = Field(default=False, description="是否使用 ARQ/Redis 执行 agent run")
     redis_pool_max_connections: int = Field(default=20, description="Redis 连接池最大连接数")
     run_stream_poll_timeout_ms: int = Field(default=15000, description="Redis Stream 阻塞读取超时时间")
     run_stream_max_len: int = Field(default=10000, description="单个 run 事件流保留长度")
@@ -221,7 +220,7 @@ class Config(BaseSettings):
     document_parser_api_timeout_seconds: float = Field(default=120.0, description="Document parser API request timeout")
 
     # ---------- Sandbox ----------
-    sandbox_provider: Literal["cube", "docker"] = "cube"
+    sandbox_provider: Literal["cube", "docker"] = "docker"
     sandbox_docker_image: str = "python:3.13-slim"
     sandbox_docker_socket: str = "/var/run/docker.sock"
     sandbox_docker_host_save_dir: str = ""
@@ -246,7 +245,7 @@ class Config(BaseSettings):
     # ---------- Langfuse ----------
     langfuse_public_key: str = Field(default="", description="Langfuse Public Key")
     langfuse_secret_key: str = Field(default="", description="Langfuse Secret Key")
-    langfuse_base_url: str = Field(default="https://cloud.langfuse.com", description="Langfuse 服务地址")
+    langfuse_base_url: str = Field(default="https://us.cloud.langfuse.com", description="Langfuse 服务地址")
     langfuse_tracing_enabled: bool = Field(default=False, description="是否启用 Langfuse tracing")
     langfuse_tracing_environment: str = Field(default="development", description="Langfuse 环境")
 

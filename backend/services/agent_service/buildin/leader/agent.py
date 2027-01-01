@@ -1,7 +1,6 @@
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
-    ModelRetryMiddleware,
     TodoListMiddleware,
     ToolRetryMiddleware,
 )
@@ -17,8 +16,10 @@ from backend.services.agent_service.base_agent import BaseAgent
 from backend.services.agent_service.base_state import BaseState
 from backend.services.agent_service.buildin.leader.context import LeaderAgentContext
 from backend.services.agent_service.buildin.leader.prompt import TODO_MIDDLEWARE_SYSTEM_PROMPT, build_prompt
+from backend.services.agent_service.middlewares.authorization import AuthorizationMiddleware
 from backend.services.agent_service.middlewares.cooperation_middleware import CooperationMiddleware
 from backend.services.agent_service.middlewares.memory_middleware import create_memory_middleware
+from backend.services.agent_service.middlewares.model_retry_middleware import create_model_retry_middleware, retry_execution
 from backend.services.agent_service.middlewares.sandbox_middleware import create_sandbox_middleware
 from backend.services.agent_service.middlewares.skill_middleware import SkillMiddleware
 from backend.services.agent_service.middlewares.steer_stop_middleware import SteerStopMiddleware
@@ -31,6 +32,7 @@ from backend.services.extension_service.mcp.personal_runtime import with_persona
 from backend.services.extension_service.mcp.service import get_mcp_tools
 from backend.services.extension_service.tools.builtin.ask_user import ask_user
 from backend.services.extension_service.tools.builtin.calculator import calculator
+from backend.services.extension_service.tools.builtin.call_image_mcp import call_image_mcp
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.services.extension_service.tools.builtin.image import edit_image, generate_image
 from backend.services.extension_service.tools.builtin.mysql import mysql_tools_for
@@ -49,9 +51,10 @@ class LeaderAgent(BaseAgent):
     description = "通用多智能体编排器"
     context = LeaderAgentContext
     agent_context = LeaderAgentContext
+    model_retry_times = 3
     builtin_tools = (
         *SKILL_TOOLS, *COLLABORATION_TOOLS, ask_user, calculator, ocr_parse_file, present_artifacts,
-        web_search, web_fetch, generate_image, edit_image,
+        web_search, web_fetch, generate_image, edit_image, call_image_mcp,
     )
 
     async def _create_middlewares(self, context, *, chat_model: BaseChatModel):
@@ -72,31 +75,28 @@ class LeaderAgent(BaseAgent):
                 backend=backend,
                 model=chat_model,
             ),
-            SkillMiddleware(),
             *([memory] if memory is not None else []),
             PatchToolCallsMiddleware(),
-            ModelRetryMiddleware(max_retries=3, on_failure="continue"),
-            ToolRetryMiddleware(max_retries=5),
+            create_model_retry_middleware(max_retries=self.model_retry_times),
+            ToolRetryMiddleware(max_retries=5, retry_on=retry_execution),
             TodoListMiddleware(system_prompt=TODO_MIDDLEWARE_SYSTEM_PROMPT),
         ]
+
+    async def resolve_tools(self, context):
+        mcp_tools = await with_personal_tools(context, await get_mcp_tools(context.mcps))
+        history_tools = await thread_message_tools(context)
+        tools = [*self.builtin_tools, *mysql_tools_for(context.uid), *history_tools, *mcp_tools]
+        return tools, {tool.name for tool in mcp_tools}
 
     async def get_agent(self, context=None) -> CompiledStateGraph:
         """消费已组装的 Context；不在构图过程中重新解析运行配置。"""
         runtime_context = context or self.context()
-        mcp_tools = await with_personal_tools(runtime_context, await get_mcp_tools(runtime_context.mcps))
+        tools, _ = await self.tools_for_graph(runtime_context)
         chat_model = await load_chat_model(
             provider_id=runtime_context.provider_id,
             model_id=runtime_context.model,
         )
-        history_tools = await thread_message_tools(runtime_context)
-        return await self._build_agent(
-            runtime_context,
-            tools=[
-                *self.builtin_tools, *mysql_tools_for(runtime_context.uid),
-                *history_tools, *mcp_tools,
-            ],
-            chat_model=chat_model,
-        )
+        return await self._build_agent(runtime_context, tools=tools, chat_model=chat_model)
 
     async def _build_agent(
         self,
@@ -105,6 +105,8 @@ class LeaderAgent(BaseAgent):
         tools: list[BaseTool],
         chat_model: BaseChatModel,
     ) -> CompiledStateGraph:
+        middleware = await self._create_middlewares(runtime_context, chat_model=chat_model)
+        middleware.extend([AuthorizationMiddleware(tools, middleware), SkillMiddleware()])
         return create_agent(
             model=chat_model,
             tools=tools,
@@ -113,8 +115,5 @@ class LeaderAgent(BaseAgent):
             context_schema=type(runtime_context),
             checkpointer=self.get_checkpointer(),
             store=self.get_store(),
-            middleware=await self._create_middlewares(
-                runtime_context,
-                chat_model=chat_model,
-            ),
+            middleware=middleware,
         )  # ty:ignore[invalid-return-type]

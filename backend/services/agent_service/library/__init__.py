@@ -1,4 +1,4 @@
-"""Agent 属性模型及启动时用于补齐数据库记录的角色预设。"""
+"""Agent 属性模型及部署时用于补齐数据库记录的角色预设。"""
 
 from copy import deepcopy
 from dataclasses import dataclass

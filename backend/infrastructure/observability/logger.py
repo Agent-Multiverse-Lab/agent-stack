@@ -1,4 +1,6 @@
 import logging
+import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -112,6 +114,13 @@ class Logger:
         self.logger.critical(message, *args, **self._with_stacklevel({}))
 
 
+def log_identifier(value: object) -> str:
+    """工具名和调用标识可能由模型提供，只允许单行、有限长度的标识符。"""
+    if isinstance(value, str) and re.fullmatch(r"[\w.:-]{1,180}", value) and not value.startswith(("sk-", "eyJ")):
+        return value
+    return "-"
+
+
 Log = Logger
-_log_dir = Path(__file__).resolve().parents[3] / "logs"
+_log_dir = Path(os.environ.get("AGENT_STACK_LOG_DIR") or Path(__file__).resolve().parents[3] / "logs")
 logger = Logger(name="s2c", log_file=str(_log_dir / "s2c.log"))

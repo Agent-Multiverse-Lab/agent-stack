@@ -12,4 +12,4 @@
 
 ## 验证
 
-运行 `test/unit/test_diagnostics.py` 和前端 `SettingsDiagnostics.test.tsx`、`Settings.test.tsx`。手动核对普通用户无入口、错误请求不含具体路径、切换日志级别后导出范围及开关对已有对话详情的影响。
+运行 `test/integration/test_diagnostics.py` 和前端 `SettingsDiagnostics.test.tsx`、`Settings.test.tsx`。手动核对普通用户无入口、错误请求不含具体路径、切换日志级别后导出范围及开关对已有对话详情的影响。

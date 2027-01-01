@@ -7,7 +7,6 @@ from fastapi.security import APIKeyHeader
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.errors import agent_response
-from backend.configs import config
 from backend.infrastructure.database import get_db
 from backend.services.agent_service.api_apps import KEY_PREFIX, resolve_call
 from backend.services.agent_service.repositories import AgentRepository
@@ -62,8 +61,6 @@ async def list_sessions(context: Context, limit: int = Query(20, ge=1, le=100), 
 
 @router.post("/sessions/{session_id}/inputs", status_code=202)
 async def submit_input(session_id: Identifier, context: Context, payload: SendInput, idempotency_key: CommandKey) -> dict[str, str]:
-    if not config.enable_run_queue:
-        raise HTTPException(503, "应用调用需要开启执行队列")
     return await agent_response(context.submit(session_id, payload.text, idempotency_key))
 
 
@@ -79,8 +76,6 @@ async def answer_input(
 ) -> dict[str, str]:
     if len(request.headers.getlist("idempotency-key")) != 1:
         raise HTTPException(422, "请提供唯一的幂等键")
-    if not config.enable_run_queue:
-        raise HTTPException(503, "应用调用需要开启执行队列")
     return await agent_response(context.answer(
         session_id, input_id, payload.waitpoint_id, payload.answers, idempotency_key,
     ))

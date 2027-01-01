@@ -64,7 +64,7 @@ async def validate_target(db: AsyncSession, thread_id: str, uid: str, model_spec
         raise LookupError("会话不存在")
     if not await AgentRepository(db).get_by_slug_for_run_type(str(thread.agent_id), "chat"):
         raise LookupError("智能体不存在或已停用")
-    model = model_spec or (thread.agent_session_metadata or {}).get("model_spec")
+    model = model_spec or thread.config_snapshot.get("model_spec")
     await get_enabled_model(db, model, category="chat")
     return thread
 

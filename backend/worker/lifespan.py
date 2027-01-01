@@ -1,7 +1,5 @@
 import asyncio
 
-import backend.services.agent_service.buildin as agent
-from backend.configs import config
 from backend.infrastructure.database import postgres_manager
 from backend.infrastructure.observability import logger
 from backend.services.agent_service.collaboration.runtime import reconcile_stopped_trees
@@ -10,8 +8,6 @@ from backend.services.agent_service.execution.runtime_cleanup import reconcile_p
 from backend.services.agent_service.execution.scheduler import (
     recover_ready_queued_requests,
 )
-from backend.services.agent_service.library import discover_agents
-from backend.services.agent_service.repositories import AgentRepository
 from backend.services.agent_service.schedules import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
 from backend.worker.health import HEALTH_TTL_SECONDS, RECONCILE_SECONDS, health_key
 from backend.worker.lease import (
@@ -24,31 +20,14 @@ from backend.worker.scheduler import run_scheduler
 LEASE_REAPER_CTX_KEY = "lease_reaper"
 
 
-async def ensure_agents_exist() -> None:
-    """使用 AgentLibrary 预设补齐缺失记录，保留数据库中的已有配置。"""
-    definitions = discover_agents().values()
-    for definition in definitions:
-        agent_class = agent.get_agent_class(definition.backend_id)
-        definition.validate_context(agent_class.agent_context)
-    async with postgres_manager.get_async_session_context() as session:
-        repository = AgentRepository(session)
-        for definition in definitions:
-            await repository.ensure_agent(definition=definition)
-    logger.info("已注册 Agent %s", ", ".join(item.slug for item in definitions))
-
-
 async def worker_startup(ctx) -> None:
-    """初始化 worker 数据库资源，并单点确保表和固定 Agent 注册。"""
+    """校验业务库版本，恢复任务并启动巡检。"""
 
     try:
         await postgres_manager.initialize()
-        await postgres_manager.ensure_tables_exist()
-        await postgres_manager.setup_langgraph_persistence()
-        await ensure_agents_exist()
         await reconcile_once(ctx["redis"])
         ctx[LEASE_REAPER_CTX_KEY] = asyncio.create_task(_run_lease_reaper(ctx["redis"]))
-        if config.enable_run_queue:
-            ctx["agent_scheduler"] = asyncio.create_task(run_scheduler())
+        ctx["agent_scheduler"] = asyncio.create_task(run_scheduler())
     except Exception:
         logger.exception("Worker 启动资源初始化失败")
         await postgres_manager.dispose()
@@ -76,12 +55,9 @@ async def reconcile_once(redis) -> bool:
         ("cooperation_waits", recover_cooperation_waits),
         ("pending_runs", recover_unclaimed_pending_runs),
         ("queued_requests", recover_ready_queued_requests),
+        ("scheduled_dispatches", recover_scheduled_dispatches),
+        ("due_jobs", claim_and_dispatch_due_jobs),
     ]
-    if config.enable_run_queue:
-        phases.extend([
-            ("scheduled_dispatches", recover_scheduled_dispatches),
-            ("due_jobs", claim_and_dispatch_due_jobs),
-        ])
 
     healthy = True
     for name, operation in phases:

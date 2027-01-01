@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.infrastructure.database.models import AgentRun, AgentSession, CooperationEvent
 from backend.infrastructure.database.session import session_context
 from backend.services.agent_service.collaboration.sessions import identity
-from backend.services.agent_service.repositories.agent_run_request_repository import AgentRunRequestRepository
+from backend.services.agent_service.repositories.agent_input_repository import AgentInputRepository
 from backend.services.agent_service.repositories.cooperation_events import CooperationEventRepository
 from backend.services.agent_service.repositories.cooperation_runtime import occupied_slots
 from backend.services.agent_service.repositories.cooperation_settings import get_cooperation_limits
@@ -64,7 +64,7 @@ class CooperationEvents(ABC):
                 depth=current["path"].count("/") - 1,
                 run_id=run.id,
                 turn_id=run.turn_id,
-                input_ids=await AgentRunRequestRepository(db).dispatched_input_ids(
+                input_ids=await AgentInputRepository(db).dispatched_input_ids(
                     uid=str(run.uid), thread_id=str(run.thread_id), run_id=str(run.id),
                 ),
                 max_cooperation_depth=limits.max_cooperation_depth,

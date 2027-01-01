@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
 from uuid import uuid4
@@ -29,7 +30,7 @@ from backend.services.knowledge_service.factory import KnowledgeFactory
 from backend.services.knowledge_service.flow import Pipeline
 from backend.services.knowledge_service.flow.index_markdown import index_document
 from backend.services.knowledge_service.flow.parser import Parser
-from backend.services.knowledge_service.graph import GraphExtractor
+from backend.services.knowledge_service.graph import GraphEntity, GraphExtractionResult, GraphExtractor
 from backend.services.knowledge_service.parsing import is_supported_file_extension
 from backend.services.knowledge_service.parsing.hosted import asset_prefix, convert
 from backend.services.knowledge_service.repositories import (
@@ -40,10 +41,10 @@ from backend.services.knowledge_service.repositories import (
 from backend.services.knowledge_service.repositories.knowledge_cleanup_repository import enqueue_cleanup, restore_cleanup
 from backend.services.knowledge_service.repositories.knowledge_workspace_repository import KnowledgeWorkspaceRepository, translate_name_conflict
 from backend.services.knowledge_service.repositories.task_repository import LeaseLost, TaskLease
-from backend.services.knowledge_service.retrieval import highlights, source_for, text_filter, validate_retrieval
+from backend.services.knowledge_service.retrieval import apply_score_policy, highlights, source_for, text_filter, validate_retrieval
 from backend.services.knowledge_service.schemas import KnowledgeSearchOptions, KnowledgeSettings
 from backend.services.knowledge_service.store.milvus.milvus import MilvusKnowledge
-from backend.services.knowledge_service.store.neo4j.neo4j_store import get_graph_store
+from backend.services.knowledge_service.store.neo4j.neo4j_store import Neo4jGraphStore, get_graph_store
 from backend.services.knowledge_service.tasks import check_revision, guard_manual_operation, stage_task
 from backend.services.model_service import (
     RerankDocument,
@@ -585,10 +586,7 @@ async def search(
         **({"bm25_top_k": settings.bm25_top_k, "drop_ratio": settings.bm25_drop_ratio_search} if mode != "vector" else {}),
     )
     threshold = settings.min_score if min_score is None else min_score
-    if mode == "vector" and threshold is not None:
-        hits = [hit for hit in hits if hit.get("distance") is not None and hit["distance"] >= threshold]
-    for hit in hits:
-        hit["score_type"] = {"vector": "cosine", "keyword": "bm25", "hybrid": "hybrid"}[mode]
+    hits = apply_score_policy(hits, mode, threshold)
     if settings.enable_graph and settings.graph_weight:
         from backend.services.knowledge_service.graph.build import fuse
 
@@ -870,9 +868,8 @@ async def _require_chat_model_ref(
     raise ValueError("未配置可用的聊天模型")
 
 
-async def _extract_chunks(store, collection_name, file, extractor):
-    """逐页消费已发布的分块，同一文件的节点和有向边各保留首份实际证据。"""
-    entities, relations = {}, {}
+async def _published_chunks(store: MilvusKnowledge, collection_name: str, file: KnowledgeFile):
+    """按原文顺序分页读取旧索引，同时保留分块的定位信息。"""
     offset = 0
     page_size = 64
     while True:
@@ -885,21 +882,30 @@ async def _extract_chunks(store, collection_name, file, extractor):
         for row in rows:
             if row["chunk_index"] != offset:
                 raise ValueError("已发布分块序号不连续，请检查索引")
-            source = {**source_for(file, row.get("metadata") or {}), "chunk_index": offset}
-            result = await extractor.extract(row["chunk"])
-            names = set()
-            for entity in result.entities:
-                name = entity.name.strip().casefold()
-                if name:
-                    names.add(name)
-                    entities.setdefault(name, (entity, source))
-            for relation in result.relations:
-                start, end = relation.source.strip().casefold(), relation.target.strip().casefold()
-                if start in names and end in names and start != end:
-                    relations.setdefault((start, end, relation.type), source)
+            yield row["chunk"], {**source_for(file, row.get("metadata") or {}), "chunk_index": offset}
             offset += 1
         if len(rows) < page_size:
-            return entities, relations
+            return
+
+
+@dataclass
+class _ExtractedGraph:
+    """按文件合并抽取结果，实体和有向关系各保留第一份证据。"""
+
+    entities: dict[str, tuple[GraphEntity, dict]] = field(default_factory=dict)
+    relations: dict[tuple[str, str, str], dict] = field(default_factory=dict)
+
+    def add(self, result: GraphExtractionResult, source: dict) -> None:
+        names = set()
+        for entity in result.entities:
+            name = entity.name.strip().casefold()
+            if name:
+                names.add(name)
+                self.entities.setdefault(name, (entity, source))
+        for relation in result.relations:
+            start, end = relation.source.strip().casefold(), relation.target.strip().casefold()
+            if start in names and end in names and start != end:
+                self.relations.setdefault((start, end, relation.type), source)
 
 
 async def extract_file(
@@ -936,117 +942,138 @@ async def extract_file(
             return await project(db, lease, uid, kb_id, file_record, task)
         entity_store = _get_knowledge("milvus")
         graph_store = get_graph_store()
-        entity_collection = _entity_collection_name(uid, kb_id)
         binding = await _require_binding(db, uid, kb_id)
         chat_model_ref = await _require_chat_model_ref(db, model_ref)
         provider_id, model_id = chat_model_ref.split(":", 1)
         extractor = GraphExtractor(model=await load_chat_model(provider_id=provider_id, model_id=model_id, db=db))
-        by_name, relation_sources = await _extract_chunks(entity_store, binding.collection_name, file_record, extractor)
-        entities = [entity for entity, _ in by_name.values()]
+        graph = _ExtractedGraph()
+        async for text, source in _published_chunks(entity_store, binding.collection_name, file_record):
+            graph.add(await extractor.extract(text), source)
 
-        name_to_id: dict[str, str] = {}
-        new_entities: list[dict[str, Any]] = []
-        entity_rows: list[dict[str, Any]] = []
-        if entities:
+        vectors = []
+        if graph.entities:
             embedding, _, _ = await _create_embedding_service(
                 db,
                 binding.embedding_model_spec,
                 expected_dimension=binding.embedding_dimension,
                 batch_size=binding.embedding_batch_size,
             )
-            vectors = await embedding.embed_texts([entity.name for entity in entities])
+            vectors = await embedding.embed_texts([entity.name for entity, _ in graph.entities.values()])
 
-        # 图谱为原地更新。只在外部投影阶段串行同库写入，模型推理期间不持有库锁。
-        await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id, lock=True)
-        task, file_record = await lease.file(db, uid, kb_id, file_id, "extract")
-        if re_extract:
-            await entity_store.delete(collection_name=entity_collection, filter=f'file_id == "{file_id}"')
-            await graph_store.delete_by_file(kb_id=kb_id, file_id=file_id)
-        if entities:
-            for entity, vector in zip(entities, vectors, strict=True):
-                name_key = entity.name.strip().casefold()
-                hits = await entity_store.search_entities(
-                    collection_name=entity_collection,
-                    vector=vector,
-                    limit=1,
-                )
-                if hits and hits[0]["distance"] >= _ENTITY_DEDUPE_THRESHOLD:
-                    # 旧向量的删除可能还在重试，不要把新关系挂到已失效的实体。
-                    source = hits[0]["entity"]["file_id"]
-                    if await KnowledgeFileRepository(db).published(uid, kb_id, [source], graph=True):
-                        name_to_id[name_key] = hits[0]["id"]
-                        continue
-                entity_id = uuid4().hex
-                name_to_id[name_key] = entity_id
-                new_entities.append(
-                    {
-                        "entity_id": entity_id,
-                        "source": by_name[name_key][1],
-                        "name": entity.name,
-                        "type": entity.type,
-                        "description": entity.description,
-                    }
-                )
-                entity_rows.append(
-                    {
-                        "id": entity_id,
-                        "name": entity.name,
-                        "entity_type": entity.type,
-                        "description": entity.description,
-                        "file_id": file_id,
-                        "entity_embeding": vector,
-                    }
-                )
-        if new_entities:
-            await graph_store.upsert_entities(
-                kb_id=kb_id,
-                file_id=file_id,
-                entities=new_entities,
-            )
-            await entity_store.upsert_entities(
-                collection_name=entity_collection,
-                dimension=binding.embedding_dimension,
-                rows=entity_rows,
-            )
-
-        relations: list[dict[str, Any]] = []
-        seen_relations: set[tuple[str, str, str]] = set()
-        for (source_name, target_name, relation_type), source in relation_sources.items():
-            source_id = name_to_id.get(source_name)
-            target_id = name_to_id.get(target_name)
-            if not source_id or not target_id or source_id == target_id:
-                continue
-            signature = (source_id, target_id, relation_type)
-            if signature in seen_relations:
-                continue
-            seen_relations.add(signature)
-            relations.append(
-                {
-                    "relation_id": uuid4().hex,
-                    "source_entity_id": source_id,
-                    "target_entity_id": target_id,
-                    "type": relation_type,
-                    "source": source,
-                }
-            )
-        if relations:
-            await graph_store.create_relations(
-                kb_id=kb_id,
-                file_id=file_id,
-                relations=relations,
-            )
-
-        task, file_record = await lease.file(db, uid, kb_id, file_id, "extract")
-        file_record.status = "extracted"
-        counts = {"entity_count": len(entities), "relation_count": len(relations)}
-        _complete_file(task, file_record, **counts)
-        await db.commit()
-        return {"kb_id": kb_id, "file_id": file_id, "status": "extracted", **counts}
+        return await _publish_extracted_graph(
+            db, lease=lease, binding=binding, file_id=file_id, re_extract=re_extract,
+            graph=graph, vectors=vectors, entity_store=entity_store, graph_store=graph_store,
+        )
     except LeaseLost:
         raise
     except Exception as exc:
         await _fail_file(db, lease, uid, kb_id, file_id, "extract", "indexed", exc)
         raise
+
+
+async def _publish_extracted_graph(
+    db: AsyncSession,
+    *,
+    lease: TaskLease,
+    binding: KnowledgeEmbeddingBinding,
+    file_id: str,
+    re_extract: bool,
+    graph: _ExtractedGraph,
+    vectors: list[list[float]],
+    entity_store: MilvusKnowledge,
+    graph_store: Neo4jGraphStore,
+) -> dict[str, Any]:
+    """将旧索引的实体和关系写入存储，再随文件状态提交任务结果。"""
+    uid, kb_id = binding.uid, binding.kb_id
+    entity_collection = _entity_collection_name(uid, kb_id)
+    # 图谱为原地更新。只在外部投影阶段串行同库写入，模型推理期间不持有库锁。
+    await KnowledgeWorkspaceRepository(db).require_base(uid, kb_id, lock=True)
+    task, file_record = await lease.file(db, uid, kb_id, file_id, "extract")
+    name_to_id: dict[str, str] = {}
+    new_entities: list[dict[str, Any]] = []
+    entity_rows: list[dict[str, Any]] = []
+    if re_extract:
+        await entity_store.delete(collection_name=entity_collection, filter=f'file_id == "{file_id}"')
+        await graph_store.delete_by_file(kb_id=kb_id, file_id=file_id)
+    for name_key, vector in zip(graph.entities, vectors, strict=True):
+        entity, source = graph.entities[name_key]
+        hits = await entity_store.search_entities(
+            collection_name=entity_collection,
+            vector=vector,
+            limit=1,
+        )
+        if hits and hits[0]["distance"] >= _ENTITY_DEDUPE_THRESHOLD:
+            # 旧向量的删除可能还在重试，不要把新关系挂到已失效的实体。
+            candidate_file_id = hits[0]["entity"]["file_id"]
+            if await KnowledgeFileRepository(db).published(uid, kb_id, [candidate_file_id], graph=True):
+                name_to_id[name_key] = hits[0]["id"]
+                continue
+        entity_id = uuid4().hex
+        name_to_id[name_key] = entity_id
+        new_entities.append(
+            {
+                "entity_id": entity_id,
+                "source": source,
+                "name": entity.name,
+                "type": entity.type,
+                "description": entity.description,
+            }
+        )
+        entity_rows.append(
+            {
+                "id": entity_id,
+                "name": entity.name,
+                "entity_type": entity.type,
+                "description": entity.description,
+                "file_id": file_id,
+                "entity_embeding": vector,
+            }
+        )
+    if new_entities:
+        await graph_store.upsert_entities(
+            kb_id=kb_id,
+            file_id=file_id,
+            entities=new_entities,
+        )
+        await entity_store.upsert_entities(
+            collection_name=entity_collection,
+            dimension=binding.embedding_dimension,
+            rows=entity_rows,
+        )
+
+    relations: list[dict[str, Any]] = []
+    seen_relations: set[tuple[str, str, str]] = set()
+    for (source_name, target_name, relation_type), source in graph.relations.items():
+        source_id = name_to_id.get(source_name)
+        target_id = name_to_id.get(target_name)
+        if not source_id or not target_id or source_id == target_id:
+            continue
+        signature = (source_id, target_id, relation_type)
+        if signature in seen_relations:
+            continue
+        seen_relations.add(signature)
+        relations.append(
+            {
+                "relation_id": uuid4().hex,
+                "source_entity_id": source_id,
+                "target_entity_id": target_id,
+                "type": relation_type,
+                "source": source,
+            }
+        )
+    if relations:
+        await graph_store.create_relations(
+            kb_id=kb_id,
+            file_id=file_id,
+            relations=relations,
+        )
+
+    task, file_record = await lease.file(db, uid, kb_id, file_id, "extract")
+    file_record.status = "extracted"
+    counts = {"entity_count": len(graph.entities), "relation_count": len(relations)}
+    _complete_file(task, file_record, **counts)
+    await db.commit()
+    return {"kb_id": kb_id, "file_id": file_id, "status": "extracted", **counts}
 
 
 async def get_graph(

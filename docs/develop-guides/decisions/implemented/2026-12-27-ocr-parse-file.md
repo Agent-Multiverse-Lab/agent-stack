@@ -32,5 +32,5 @@ Owner：内置工具、工作区文件接口与聊天工具卡片
 
 ## 验证
 
-- [工具节点定向测试](../../../../test/integration/test_ocr_parse_file.py)检查真实 DOCX 配图、PDF 文本、技能修订、越界、错误消息和取消。图片识别在引擎边界替换推理，真实 ONNX 识别另有独立冒烟测试。
+- [工具节点定向测试](../../../../test/integration/knowledge/test_ocr_parse_file.py)检查真实 DOCX 配图、PDF 文本、技能修订、越界、错误消息和取消。图片识别在引擎边界替换推理，真实 ONNX 识别另有独立冒烟测试。
 - [聊天卡片定向测试](../../../../frontend/src/pages/chat/components/tool-results/OcrParseFileTool.test.tsx)检查实时状态、历史回执、空结果、截断提示、错误和纯文本展示。

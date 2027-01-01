@@ -1,0 +1,32 @@
+name: Isolated provider probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: provider-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - run: uv sync --locked
+      - name: Verify one streamed response and saved history with an isolated test account
+        env:
+          TEST_PROVIDER_BASE_URL: ${{ vars.TEST_PROVIDER_BASE_URL }}
+          TEST_PROVIDER_MODEL: ${{ vars.TEST_PROVIDER_MODEL }}
+          TEST_PROVIDER_API_KEY: ${{ secrets.TEST_PROVIDER_API_KEY }}
+          TEST_REPORT_DIR: ${{ github.workspace }}/test-reports
+        run: bash .github/workflows/scripts/test_isolated.sh provider
+      - name: Save sanitized results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-provider
+          path: test-reports/provider.*
+          retention-days: 7
+          if-no-files-found: error

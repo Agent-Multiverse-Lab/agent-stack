@@ -8,7 +8,7 @@
 
 在个人知识库详情和具有管理权限的目录卡片中提供「MCP 接入」。管理端使用登录身份访问 `/api/knowledge/bases/{kb_id}/mcp-keys`。GET 列出未过期凭据的名称、短前缀、时间和撤销 ID。POST 接受 `name` 和 `ttl_days`（1 至 365 天，默认 30），只在启用的库签发，响应含一次性可见的明文。DELETE 追加 `/{key_id}`，允许当前库管理者撤销该库任一客户端的密钥。客户端更换时可先新增，再逐个撤销旧密钥。
 
-迁移 `0063_knowledge_mcp` 新增 `knowledge_mcp_key`。每条授权绑定单库及签发者，保存随机凭据的 SHA-256 摘要和显示用前缀。撤销会删除记录，删除库或签发者时级联删除。到期自动拒绝使用。停用账号、停用库或失去管理权会阻止访问，恢复后未撤销且未过期的密钥可再次使用。回滚迁移会删除全部授权。
+`knowledge_mcp_key` 记录单库授权。每条授权绑定单库及签发者，保存随机凭据的 SHA-256 摘要和显示用前缀。撤销会删除记录，删除库或签发者时级联删除。到期自动拒绝使用。停用账号、停用库或失去管理权会阻止访问，恢复后未撤销且未过期的密钥可再次使用。
 
 ## 接入与边界
 
@@ -22,4 +22,4 @@
 
 ## 验证
 
-`test/unit/knowledge_contracts/test_knowledge_mcp.py` 用内存数据库与真实 ASGI、MCP 协议验证密钥隔离、跨库拒绝、撤销、降权、过期和文档窗口，模型与对象存储使用离线替身。前端 `KnowledgeMcpDialog.test.tsx` 和 `KnowledgeCatalog.test.tsx` 验证签发、复制、关闭后隐藏、撤销确认和管理权限。
+`test/integration/knowledge/test_knowledge_mcp.py` 用内存数据库与真实 ASGI、MCP 协议验证密钥隔离、跨库拒绝、撤销、降权、过期和文档窗口，模型与对象存储使用离线替身。前端 `KnowledgeMcpDialog.test.tsx` 和 `KnowledgeCatalog.test.tsx` 验证签发、复制、关闭后隐藏、撤销确认和管理权限。

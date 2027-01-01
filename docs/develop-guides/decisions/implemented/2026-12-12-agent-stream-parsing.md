@@ -92,9 +92,9 @@ SSE 的 `event` 和 JSON 的 `type` 使用同一名称。[前端事件清单](..
 
 ## 验证
 
-[真实图的重试、中断与关闭](../../../../test/unit/test_agent_graph_events.py)、
-[工具结果与审计](../../../../test/integration/test_message_audit.py)、
-[消息封装与跟踪配置](../../../../test/unit/test_langfuse_execution_config.py)、
-[解析与工具调用](../../../../test/unit/test_agent_stream.py)、
-[会话中断和部分输出](../../../../test/unit/test_thread_stream_events.py)、
-[恢复执行](../../../../test/integration/test_agent_run_interrupt_resume.py)。
+[真实图的重试、中断与关闭](../../../../test/integration/agent/test_agent_graph_events.py)、
+[工具结果与审计](../../../../test/integration/agent/test_message_audit.py)、
+[消息封装与跟踪配置](../../../../test/unit/agent/test_langfuse_execution_config.py)、
+[解析与工具调用](../../../../test/unit/agent/test_agent_stream.py)、
+[会话事件投影与部分正文](../../../../test/unit/agent/test_thread_stream_events.py)、
+[中断恢复与输出保存](../../../../test/integration/services/test_worker_recovery.py)。

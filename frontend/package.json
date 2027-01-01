@@ -9,6 +9,8 @@
     "lint": "eslint .",
     "test:lint": "node --test lint/repository-rules.cases.js",
     "test": "vitest run --environment jsdom --maxWorkers=1",
+    "test:browser": "tsc --noEmit -p browser/tsconfig.json && playwright test -c browser/playwright.config.ts chat.pw.ts",
+    "test:browser:api": "playwright test -c browser/playwright.config.ts api.pw.ts",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"
   },
@@ -45,6 +47,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/react": "^16.3.3",
     "@types/d3-force": "^3.0.10",

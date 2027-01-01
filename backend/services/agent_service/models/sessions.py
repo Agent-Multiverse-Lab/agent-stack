@@ -1,7 +1,7 @@
 """会话和父子会话关系。"""
 
 from sqlalchemy import JSON, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, func, text
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.infrastructure.database.base import Base
 
@@ -35,9 +35,9 @@ class AgentSession(Base):
     queue_paused = Column(Boolean, nullable=False, server_default=text("false"), default=False)
     cooperation_name = Column(String(64), nullable=True)
     cooperation_path = Column(String(1024), nullable=True)
-    config_snapshot = Column(JSON(none_as_null=True), nullable=True)
+    config_snapshot: Mapped[dict] = mapped_column(JSON(none_as_null=True), nullable=False, default=dict)
     pinned_at = Column(DateTime(timezone=True), nullable=True)
-    agent_session_metadata = Column(JSON, nullable=False, default=dict, comment="会话元数据")
+    agent_session_metadata: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, comment="会话元数据")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     deleted_at = Column(DateTime(timezone=True), nullable=True, comment="软删除时间")

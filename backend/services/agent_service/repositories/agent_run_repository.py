@@ -1,5 +1,6 @@
 import json
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -211,7 +212,7 @@ class AgentRunRepository:
             run_type=run_type,
             agent_status=agent_status,
             created_by_run_id=created_by_run_id,
-            run_metadata=dict(run_metadata or {}),
+            run_metadata=deepcopy(run_metadata or {}),
         )
         self.session.add(run)
         await self.session.flush()
@@ -384,6 +385,19 @@ class AgentRunRepository:
         if run is None:
             raise LookupError(f"Agent Run 不存在：{run_id}")
         return run
+
+    async def record_run_manifest(
+        self, run_id: str, *, worker_id: str, manifest: dict, fingerprint: str,
+    ) -> None:
+        """在有效租约下首次写入清单。重试时核对完整清单及指纹，禁止覆盖。"""
+        run = await self.lock_for_output_update(run_id, worker_id=worker_id)
+        metadata = dict(run.run_metadata or {})
+        if "manifest" in metadata or "manifest_fingerprint" in metadata:
+            if metadata.get("manifest_fingerprint") != fingerprint or metadata.get("manifest") != manifest:
+                raise RuntimeError("本次 Run 的执行清单已变化，无法按原快照重试")
+            return
+        run.run_metadata = {**metadata, "manifest": deepcopy(manifest), "manifest_fingerprint": fingerprint}
+        await self.session.flush()
 
     async def lock_output_persistence(
         self,

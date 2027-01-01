@@ -26,4 +26,4 @@ Owner：会话执行、图片与本地 OCR 工具
 
 ## 验证
 
-[工具审批测试](../../../../test/unit/test_tool_approval.py)覆盖项目内确认、显式信任、目标变更与拒绝。[图片测试](../../../../test/integration/test_image_tool.py)使用 SQLite 和模拟 HTTP 核对执行权移交、租约及取消。[OCR 测试](../../../../test/integration/test_ocr_parse_file.py)覆盖读前和发布前撤销。[审批界面测试](../../../../frontend/src/pages/chat/components/HumanApprovalModal.test.tsx)核对目标、计费提示和未知目标处理。
+[工具审批测试](../../../../test/integration/agent/test_tool_approval.py)覆盖项目内确认、显式信任、目标变更与拒绝。[图片测试](../../../../test/integration/extension/test_image_tool.py)使用 SQLite 和模拟 HTTP 核对执行权移交、租约及取消。[OCR 测试](../../../../test/integration/knowledge/test_ocr_parse_file.py)覆盖读前和发布前撤销。[审批界面测试](../../../../frontend/src/pages/chat/components/HumanApprovalModal.test.tsx)核对目标、计费提示和未知目标处理。

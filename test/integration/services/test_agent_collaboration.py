@@ -22,16 +22,15 @@ from backend.infrastructure.database import postgres_manager
 from backend.infrastructure.database.models import (
     Agent,
     AgentEnvironment,
+    AgentInput,
     AgentRun,
     AgentRunExecution,
-    AgentRunRequest,
     AgentSession,
     AgentSessionRelation,
     AgentTurn,
     CooperationEvent,
     Message,
     Project,
-    ToolCall,
     User,
 )
 from backend.services.agent_service.base_context import BaseContext
@@ -40,10 +39,12 @@ from backend.services.agent_service.execution import runs as run_service
 from backend.services.agent_service.execution import scheduler
 from backend.services.agent_service.execution.run_creation import RunCreation
 from backend.services.agent_service.execution.runner import check_agent_interrupt_handler
+from backend.services.agent_service.models.docker_sandbox import DockerSandbox
 from backend.services.agent_service.repositories import AgentRunRepository, AgentTurnRepository
 from backend.services.agent_service.repositories.cooperation_settings import save_cooperation_limits
 from backend.services.extension_service.tools.builtin.collaboration import COLLABORATION_TOOLS
 from backend.worker import lease
+from test.support.sandbox_cleanup import release_empty_sandboxes
 from test.support.schema import create_test_tables
 
 
@@ -71,9 +72,9 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 AgentTurn,
                 AgentRun,
                 AgentRunExecution,
-                AgentRunRequest,
+                DockerSandbox,
+                AgentInput,
                 Message,
-                ToolCall,
                 Agent,
             )
         sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -97,12 +98,19 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(run_service, "enqueue_agent_run", AsyncMock()))
         self.enterContext(patch.object(run_service, "publish_agent_run_cancel_signal", AsyncMock()))
         self.wake = self.enterContext(patch.object(lease, "enqueue_agent_run", AsyncMock()))
-        self.enterContext(patch.object(lease, "enqueue_sandbox_release", AsyncMock()))
+
+        # 这组测试没有独立沙箱进程，收到通知后在独立事务中完成空容器回收。
+        async def release(run_id):
+            await release_empty_sandboxes(sessions, run_id)
+            return True
+
+        self.release = release
+        self.enterContext(patch.object(lease, "enqueue_sandbox_release", release))
         async with self.session() as db:
             db.add(User(uid="u", email="agent@example.test", password_hash="unused"))
             db.add(Agent(slug="general", name="通用", backend_id="LeaderAgent", internal_only=False))
             db.add(Agent(slug="search", name="检索", backend_id="SubAgentGraph", internal_only=True))
-            root = AgentSession(uid="u", title="测试", thread_id="root", agent_id="general")
+            root = AgentSession(uid="u", title="测试", thread_id="root", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"})
             db.add(root)
             await db.flush()
             run = await RunCreation(db).start_turn(
@@ -111,7 +119,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 run_id="a",
                 request_id="initial",
                 trigger_message_id=1,
-                run_metadata={"model_spec": "test:model"},
+                run_metadata={"config_snapshot": root.config_snapshot},
             )
             self.root_turn = run.turn_id
             await AgentRunRepository(db).set_running("a", worker_id="worker-a")
@@ -218,16 +226,16 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((current["tree_occupied_slots"], current["tree_available_slots"]), (2, 1))
         async with self.session() as db:
             await save_cooperation_limits(db, max_cooperation_depth=0, max_cooperation_concurrency=1)
-            original = await db.get(AgentRunRequest, task["input_id"])
+            original = await db.get(AgentInput, task["input_id"])
             for key, uid, thread, seq in (
                 ("later", "u", task["thread_id"], 3),
                 ("unrelated", "u", "root", 4),
                 ("other-user", "other", task["thread_id"], 5),
                 ("earlier", "u", task["thread_id"], 2),
             ):
-                db.add(AgentRunRequest(
+                db.add(AgentInput(
                     request_id=key, uid=uid, thread_id=thread, queue_seq=seq, agent_id=original.agent_id,
-                    trigger_message_id=original.trigger_message_id, agent_request_config={},
+                    content=original.content, status="dispatched", agent_request_config={},
                     dispatched_run_id=task["run_id"],
                 ))
         current, _ = await child.cooperation_inbox(0)
@@ -358,8 +366,8 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
 
         task = await self.spawn()
         async with self.session() as db:
-            db.add(AgentSession(uid="u", title="独立", thread_id="peer", agent_id="general"))
-            db.add(AgentSession(uid="other", title="他人", thread_id="other", agent_id="general"))
+            db.add(AgentSession(uid="u", title="独立", thread_id="peer", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"}))
+            db.add(AgentSession(uid="other", title="他人", thread_id="other", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"}))
             await AgentRunRepository(db).set_running(task["run_id"], worker_id="child")
         child = BaseContext(uid="u", thread_id=task["thread_id"], run_id=task["run_id"], request_id=task["input_id"])
         delivery = {"target": task["thread_id"], "content": "补充资料", "tool_call_id": "memo"}
@@ -411,7 +419,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         async with self.session() as db:
             self.assertEqual(len((await db.scalars(select(CooperationEvent))).all()), 2)
             self.assertEqual(len((await db.scalars(select(AgentTurn))).all()), 2)
-            self.assertEqual(len((await db.scalars(select(AgentRunRequest))).all()), 1)
+            self.assertEqual(len((await db.scalars(select(AgentInput))).all()), 1)
 
     async def test_event_wait_timeout_preserves_target_and_replay_keeps_original_message(self):
         from datetime import UTC, datetime, timedelta
@@ -567,6 +575,8 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
             await runs.set_agent_terminal(
                 task["run_id"], status="interrupted", worker_id="worker-b", error=json.dumps(payload)
             )
+        # 直接写入中断状态时不会触发 Worker 的提交后通知。
+        await self.release(task["run_id"])
         waiting = (await self.service.inspect_turns([task["turn_id"]]))[0]
         self.assertFalse(waiting["terminal"])
         self.assertEqual(waiting["status"], "waiting")
@@ -626,7 +636,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(worker.close)
         async with self.session() as db:
-            root = AgentSession(uid="u", title="独立测试", thread_id="arq", agent_id="general")
+            root = AgentSession(uid="u", title="独立测试", thread_id="arq", agent_id="general", config_snapshot={"backend_id": "LeaderAgent", "model_spec": "test:model"})
             db.add(root)
             await db.flush()
             message = Message(agent_session_id=root.id, role="human", content="查资料", message_type="text")
@@ -637,7 +647,7 @@ class CollaborationTest(unittest.IsolatedAsyncioTestCase):
                 agent_slug=root.agent_id,
                 request_id="start",
                 trigger_message_id=message.id,
-                run_metadata={"model_spec": "test:model"},
+                run_metadata={"config_snapshot": root.config_snapshot},
             )
             message.agent_run_id = run.id
 
