@@ -166,6 +166,7 @@ export function useThread() {
   const current = useRef(state);
   const nextOptimisticId = useRef(-1);
   const toolActivities = useRef(new Map<string, RunToolActivities>());
+  const replay = useRef<{ runId: string; hasOutput: boolean } | null>(null);
   const earlierRequest = useRef<AbortController | null>(null);
   const paginationGeneration = useRef(0);
 
@@ -190,11 +191,21 @@ export function useThread() {
   const getMessages = useCallback(() => current.current.messages, []);
   const updateMessages = useCallback(
     (change: ChatMessage[] | ((previous: ChatMessage[]) => ChatMessage[])) => {
-      update((previous) => ({
-        ...previous,
-        messages:
-          typeof change === "function" ? change(previous.messages) : change,
-      }));
+      update((previous) => {
+        let messages = typeof change === "function" ? change(previous.messages) : change;
+        const run = replay.current;
+        // 首条流消息前仍可翻页读取历史，避免连接失败时丢掉旧页。流和历史的消息 ID 不通用。
+        if (run && !run.hasOutput && messages.some(
+          (item) => item.type === "ai" && chatMessageEvent(item)?.run_id === run.runId,
+        )) {
+          run.hasOutput = true;
+          messages = messages.filter((item) => {
+            const historyRun = chatMessageEvent(item)?.run;
+            return item.type !== "ai" || !isRecord(historyRun) || historyRun.run_id !== run.runId;
+          });
+        }
+        return { ...previous, messages };
+      });
     },
     [update],
   );
@@ -217,6 +228,7 @@ export function useThread() {
   function clearRunStreamMessages(runId: string) {
     streamSmoother.resetRun(runId);
     toolActivities.current.delete(runId);
+    replay.current = { runId, hasOutput: false };
     updateMessages((messages) =>
       // 从 Stream 起点重放当前 Run，先移除它的历史投影，避免与重放内容重复。
       messages.filter((message) => message.type !== "ai" || chatMessageRunId(message) !== runId),
@@ -485,6 +497,7 @@ export function useThread() {
   function resetMessageRuntime() {
     streamSmoother.reset();
     toolActivities.current.clear();
+    replay.current = null;
   }
 
   function clearMessages() {
@@ -501,6 +514,7 @@ export function useThread() {
   function setThread(thread: ThreadMetadataResponse | null) {
     if (current.current.thread?.thread_id !== thread?.thread_id) {
       abortEarlierLoad();
+      replay.current = null;
     }
     update((previous) => ({
       ...previous,
@@ -520,6 +534,7 @@ export function useThread() {
     nextBeforeMessageId?: number | string | null,
   ) {
     toolActivities.current.clear();
+    replay.current = null;
     update((previous) => ({
       ...previous,
       messages: messages.flatMap(toChatMessages),
@@ -544,8 +559,10 @@ export function useThread() {
       }
       const seenIncoming = new Set<string | number>();
       const uniqueOlder: ThreadMessageResponse[] = [];
+      const run = replay.current;
       for (const message of olderMessages) {
         if (
+          (run?.hasOutput && message.role !== "user" && message.run?.run_id === run.runId) ||
           existingIds.has(message.message_id) ||
           seenIncoming.has(message.message_id)
         ) {

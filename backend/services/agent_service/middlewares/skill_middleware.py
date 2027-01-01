@@ -27,6 +27,7 @@ def _merge_activations(previous: dict, update: dict) -> dict:
 
 class SkillState(AgentState):
     activated_skills: NotRequired[Annotated[dict, _merge_activations]]
+    pending_skill_calls: NotRequired[dict]
 
 
 class SkillMiddleware(AgentMiddleware[SkillState]):
